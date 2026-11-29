@@ -299,6 +299,10 @@ export function HouseFixes() {
                     </Button>}
                   </div>
                   {viewer && !sameRevision && <p className="mb-2 text-xs text-ink-3">Captured on an earlier model revision.</p>}
+                  {viewer?.viewpoint.unlistedVent && <p className="mb-3 rounded-md bg-surface-2 p-3 text-sm">
+                    Unlisted vent · measured centre {viewer.viewpoint.unlistedVent.position.map(v => v.toFixed(3)).join(", ")} m
+                  </p>}
+                  {viewer?.viewpoint.grilleCentre && <p className="mb-2 text-xs text-ink-3">Confirmed grille centre in photo · {viewer.viewpoint.grilleCentre.map(v => Math.round(v * 100) + "%").join(", ")} from top left</p>}
                   {sight && <div className="mb-3 rounded-md bg-surface-2 p-3 text-sm">
                     <p className="font-medium text-ink">Observed fitting · {distanceCm(sight.position, sight.modeledPosition)} cm from model</p>
                     <p>Observed {sight.position.map(v => v.toFixed(3)).join(", ")} m · Modeled {sight.modeledPosition.map(v => v.toFixed(3)).join(", ")} m</p>

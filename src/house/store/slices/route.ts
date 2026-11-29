@@ -210,6 +210,8 @@ export const createRouteSlice: StateCreator<HouseStore, Mutators, [], RouteSlice
       if (s.editorSaving || !s.routeDraft) return {};
       const points = [...s.routeDraft.points];
       points.splice(index, 0, point);
+      const pointIds = s.routeDraft.points.map((_, i) => s.routeDraft!.pointIds?.[i] ?? null);
+      pointIds.splice(index, 0, null);
       const pointKinds = s.routeDraft.points.map((_, i) => s.routeDraft!.pointKinds?.[i] ?? "vertex");
       pointKinds.splice(Math.max(0, Math.min(index, pointKinds.length)), 0, "vertex");
       const pointPlaces = s.routeDraft.points.map((_, i) => routePointPlace(s.routeDraft!, i));
@@ -221,6 +223,7 @@ export const createRouteSlice: StateCreator<HouseStore, Mutators, [], RouteSlice
       return withDraft(s, {
         ...s.routeDraft,
         points,
+        pointIds,
         pointKinds,
         pointPlaces,
         segments: pointPlaces.slice(0, -1),
@@ -263,7 +266,7 @@ export const createRouteSlice: StateCreator<HouseStore, Mutators, [], RouteSlice
         .filter((_, i) => i !== index);
       const segments = pointPlaces.slice(0, -1);
       return {
-        ...withDraft(s, { ...s.routeDraft, points, pointPlaces, pointKinds, segments }),
+        ...withDraft(s, { ...s.routeDraft, points, pointIds: s.routeDraft.pointIds?.filter((_, i) => i !== index), pointPlaces, pointKinds, segments }),
         selectedPointIndex: null,
       };
     }),

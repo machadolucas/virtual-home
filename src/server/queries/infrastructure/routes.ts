@@ -209,6 +209,7 @@ export function listRoutes(db: Db, modelId: string, index: ManifestIndex): Route
       fromEndpointId: row.fromEndpointId,
       toEndpointId: row.toEndpointId,
       needsReconciliation: row.needsReconciliation || unknownId,
+      pointIds: points.map((p) => p.id),
       pointKinds: points.map((p) => p.pointKind),
       modelRevisionId: row.modelRevisionId,
     });

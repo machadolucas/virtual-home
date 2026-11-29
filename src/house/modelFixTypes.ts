@@ -18,13 +18,18 @@ const routeMeasurement = z.strictObject({
 export type RouteMeasurement = z.infer<typeof routeMeasurement>;
 // A native observation may use a room-map fit alone. An optional independent
 // check stores the two original points so its residual is inspectable later.
-const fittingObservation = z.strictObject({
-  routeId: id, floorId: id, roomId: id,
-  position: vector, modeledPosition: vector, selectedSpan: z.tuple([vector, vector]),
-  wallInward: z.tuple([unit, unit, unit]).refine(([x,y,z]) => Math.abs(y) < 0.01 && Math.abs(Math.hypot(x,z)-1) < 0.01),
+const ventEvidence = {
   method: z.enum(["mapped_plane", "two_aims"]),
   roomScan: z.strictObject({ medianM: z.number().nonnegative(), p85M: z.number().nonnegative(), floorM: z.number().nonnegative() }).optional(),
   check: z.strictObject({ modeledPosition: vector, position: vector }).optional(),
+};
+const unlistedVent = z.strictObject({ floorId: id, roomId: id, position: vector, ...ventEvidence });
+const fittingObservation = z.strictObject({
+  targetPointId: id.optional(),
+  routeId: id, floorId: id, roomId: id,
+  position: vector, modeledPosition: vector, selectedSpan: z.tuple([vector, vector]),
+  wallInward: z.tuple([unit, unit, unit]).refine(([x,y,z]) => Math.abs(y) < 0.01 && Math.abs(Math.hypot(x,z)-1) < 0.01),
+  ...ventEvidence,
 });
 const selection = z.strictObject({
   kind: z.enum(["room", "surface", "element", "floor", "building", "equipment", "route", "routePoint", "annotation"]),
@@ -74,16 +79,24 @@ export const modelFixViewpoint = z.strictObject({
   overlay: z.enum(["pipes", "ducts", "both"]).optional(),
   routeMeasurement: routeMeasurement.optional(),
   fittingObservation: fittingObservation.optional(),
+  unlistedVent: unlistedVent.optional(),
+  // Confirmed image-space location on the original JPEG, normalized from top left.
+  grilleCentre: z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]).optional(),
   context: z.strictObject({ floorId: id.nullable().optional(), roomId: id.nullable().optional() }).optional(),
 }).refine((value) => value.imageSource === undefined || (
-  value.mode === "mr" && value.overlay === undefined && value.routeMeasurement === undefined && value.fittingObservation === undefined
+  value.mode === "mr" && value.overlay === undefined && value.routeMeasurement === undefined && value.fittingObservation === undefined && value.unlistedVent === undefined
 ), { path: ["imageSource"], message: "A headset camera still records the physical room in mixed reality." }).refine(({ mode, view, context, routeMeasurement, fittingObservation: observation }) => [routeMeasurement, observation].every((mark) => !mark || (
   mode === "mr" && view?.selection?.kind === "route" && view.selection.id === mark.routeId &&
   context?.roomId === mark.roomId && context.floorId === mark.floorId
 )), {
   path: ["routeMeasurement"],
   message: "A route measurement must match the selected route and verified room.",
-}).refine((value) => value.overlay === undefined || value.mode === "mr", {
+}).refine(({ unlistedVent: mark, view, context, mode, fittingObservation, routeMeasurement }) => !mark || (
+  mode === "mr" && !fittingObservation && !routeMeasurement && view?.selection?.kind === "room" &&
+  view.selection.id === mark.roomId && context?.roomId === mark.roomId && context.floorId === mark.floorId
+), { path: ["unlistedVent"], message: "An unlisted vent belongs to its recorded MR room." })
+.refine((value) => !value.grilleCentre || value.imageSource === "quest_camera", { path: ["grilleCentre"] })
+.refine((value) => value.overlay === undefined || value.mode === "mr", {
   path: ["overlay"],
   message: "An overlay filter applies to mixed reality captures.",
 }).refine(({ camera }) => camera.position.some((value, i) => value !== camera.target[i]), {

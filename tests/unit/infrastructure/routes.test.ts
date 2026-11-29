@@ -77,6 +77,16 @@ const list = () =>
   GET(jsonRequest(`/api/house-model/${h.modelId}/routes`, "GET"), ctx({ modelId: h.modelId }));
 
 describe("PUT routes", () => {
+  it("retains a selected outlet identity across insertion and movement, rejecting another route's point", async () => {
+    const { route } = await bodyOf<{ route: RouteDto }>(await put(routeBody()));
+    const points = routeWrite(route).points as {id: string; position: number[]}[];
+    expect(points.map(p => p.id)).toEqual(route.pointIds);
+    const newPoints = [points[0], { position: [2, .4, 1] }, { ...points[1], position: [3.1, .4, 1] }];
+    const updated = await bodyOf<{ route: RouteDto }>(await put(routeBody({ id: route.id, points: newPoints })));
+    expect(updated.route.pointIds?.[2]).toBe(points[1]?.id);
+    expect((await put(routeBody({ points: newPoints }))).status).toBe(409);
+  });
+
   it("persists the polyline with its per-segment floor and room, and its confidence", async () => {
     const res = await put(routeBody());
     expect(res.status).toBe(200);

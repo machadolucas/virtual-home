@@ -258,6 +258,12 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
   };
 
   writeTx(db, (tx) => {
+    const ids = r.points.flatMap((p) => p.id ? [p.id] : []);
+    if (ids.length) {
+      const owned = new Set(tx.select({ id: infraRoutePoint.id }).from(infraRoutePoint)
+        .where(eq(infraRoutePoint.routeId, routeId)).all().map((p) => p.id));
+      if (new Set(ids).size !== ids.length || ids.some((id) => !owned.has(id))) throw conflict("route_point_identity_changed");
+    }
     if (existing) {
       tx.update(infraRoute).set(shared).where(eq(infraRoute.id, routeId)).run();
       // The polyline is replaced wholesale: `seq` is dense and a partial update would leave a hole
@@ -273,7 +279,7 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
     for (const p of points)
       tx
         .insert(infraRoutePoint)
-        .values({ id: newId(), routeId, needsReconciliation: false, ...p })
+        .values({ id: r.points[p.seq]?.id ?? newId(), routeId, needsReconciliation: false, ...p })
         .run();
 
     // Photos are a set, so the write is authoritative: links absent from the payload are removed.

@@ -266,6 +266,8 @@ export interface Route {
   /** Per-vertex place, including the destination of a cross-floor riser. Older local drafts
    * without this array use the outgoing span's place as a compatibility fallback. */
   pointPlaces?: RoutePointPlace[];
+  /** A missing ID identifies a new, unsaved vertex. */
+  pointIds?: Array<string | null>;
   pointKinds?: Array<"vertex" | "junction" | "valve" | "outlet" | "penetration">;
   /** One entry per span: `points.length - 1` entries. */
   segments: RoutePointPlace[];

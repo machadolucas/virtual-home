@@ -509,6 +509,7 @@ export function routeWrite(route: RouteSave): Record<string, unknown> {
     const place = routePointPlace(route, i);
     return {
       position,
+      ...(route.pointIds?.[i] ? { id: route.pointIds[i] } : {}),
       pointKind: route.pointKinds?.[i] ?? "vertex",
       floorId: place.floorId,
       roomId: place.roomId,

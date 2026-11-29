@@ -135,7 +135,15 @@ describe("private model fixes", () => {
     expect(await observed.json()).toMatchObject({ screenshots: [{ viewpoint: { fittingObservation: observation } }] });
     expect((await CREATE(captureRequest({ viewpoint: { ...unchecked, context: { floorId: floor, roomId: "other" } } }), context)).status).toBe(400);
     expect(handle.db.select().from(infraRoutePoint).all()).toEqual(original);
-    expect(handle.db.select().from(modelFix).all()).toHaveLength(2);
+    const identified = { ...observation, targetPointId: original[0]!.id };
+    expect((await CREATE(captureRequest({ viewpoint: { ...unchecked, fittingObservation: identified } }), context)).status).toBe(200);
+    expect((await CREATE(captureRequest({ viewpoint: { ...unchecked, fittingObservation: { ...identified, targetPointId: "missing" } } }), context)).status).toBe(400);
+    const unlistedVent = {roomId: room, floorId: floor, position: [3, 2.1, 1], method: "two_aims"};
+    const unlisted = { ...viewpoint, unlistedVent, view: { selection: { kind: "room", id: room } } };
+    const savedUnlisted = await CREATE(captureRequest({ viewpoint: unlisted }), context);
+    expect(await savedUnlisted.json()).toMatchObject({ description: "Unlisted vent in Workshop.", screenshots: [{ viewpoint: { unlistedVent } }] });
+    expect((await CREATE(captureRequest({ viewpoint: { ...unlisted, view: {} } }), context)).status).toBe(400);
+    expect(handle.db.select().from(modelFix).all()).toHaveLength(4);
   });
   it("captures once across concurrent retries and preserves viewpoint and screenshot context", async () => {
     const id = randomUUID();

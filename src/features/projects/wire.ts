@@ -180,6 +180,7 @@ export const ViewModeSchema = z.string().min(1);
 // ---------------------------------------------------------------------------
 
 export const RoutePointWriteSchema = z.object({
+  id: RowIdSchema.optional(),
   /** Physical site metres. Rounded to millimetres on write. */
   position: PositionSchema,
   pointKind: z.enum(POINT_KINDS).default("vertex"),

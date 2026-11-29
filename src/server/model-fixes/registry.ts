@@ -4,7 +4,7 @@ import { and, count, desc, eq, lt, or } from "drizzle-orm";
 import { z } from "zod";
 import { writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
-import { attachment, auditLog, infraRoute, modelFix, modelFixScreenshot, modelNode, modelRevision, roomSurveyObservation } from "@/db/schema";
+import { attachment, auditLog, infraRoute, infraRoutePoint, modelFix, modelFixScreenshot, modelNode, modelRevision, roomSurveyObservation } from "@/db/schema";
 import {
   MAX_MODEL_FIX_SCREENSHOTS,
   type ModelFix, type ModelFixPatch, type ModelFixScreenshot, type ModelFixSummary,
@@ -146,6 +146,15 @@ export async function saveModelFixScreenshot(db: Db, input: SaveScreenshot): Pro
       const modelRevisionId = revision(tx);
       const mark = viewer?.viewpoint.routeMeasurement ?? viewer?.viewpoint.fittingObservation;
       let description = "";
+      const unlisted = viewer?.viewpoint.unlistedVent;
+      if (unlisted && modelRevisionId) {
+        const room = tx.select({ name: modelNode.name }).from(modelNode).where(and(
+          eq(modelNode.revisionId, modelRevisionId), eq(modelNode.nodeId, unlisted.roomId),
+          eq(modelNode.kind, "room"), eq(modelNode.parentNodeId, unlisted.floorId)
+        )).get();
+        if (!room) throw badRequest("unknown_vent_room");
+        description = `Unlisted vent in ${room.name}.`;
+      }
       if (mark && modelRevisionId) {
         const route = tx.select({ name: infraRoute.name }).from(infraRoute)
           .innerJoin(modelRevision, eq(modelRevision.id, infraRoute.modelRevisionId)).where(and(
@@ -157,6 +166,10 @@ export async function saveModelFixScreenshot(db: Db, input: SaveScreenshot): Pro
           eq(modelNode.kind, "room"), eq(modelNode.parentNodeId, mark.floorId),
         )).get();
         if (!route || !room) throw badRequest("unknown_route_measurement_target");
+        const pointId = viewer?.viewpoint.fittingObservation?.targetPointId;
+        if (pointId && !tx.select({ id: infraRoutePoint.id }).from(infraRoutePoint)
+          .where(and(eq(infraRoutePoint.routeId, mark.routeId), eq(infraRoutePoint.id, pointId))).get())
+          throw badRequest("unknown_fitting_point");
         description = viewer?.viewpoint.fittingObservation
           ? `Observed fitting on ${route.name} in ${room.name}.`
           : `Measured position for ${route.name} in ${room.name}.`;
