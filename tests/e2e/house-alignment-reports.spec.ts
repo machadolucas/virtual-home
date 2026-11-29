@@ -3,6 +3,34 @@ import { randomUUID } from "node:crypto";
 import manifest from "../fixtures/model/house-model/model.json";
 import { login, nextClientIp } from "./fixtures";
 
+test("a native Quest checkpoint is readable in the signed-in House timeline", async ({ page }) => {
+  const base = "/api/house-model/" + manifest.modelId;
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja", { next: "/house" });
+  const id = randomUUID();
+  const ack = await page.evaluate(async ({ base, id }) => {
+    const { user } = await (await fetch("/api/auth/get-session")).json();
+    const { fingerprint } = await (await fetch(base + "/status")).json();
+    const response = await fetch(base + "/alignment-attempts", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-VH-Alignment": "1" },
+      body: JSON.stringify({ id, userId: user.id, fingerprint, startedAtMs: Date.now() - 1200,
+        elapsedMs: 1200, revision: 1, mode: "quest", status: "interrupted", roomId: null,
+        features: ["app-version:0.7.1"], snapshots: [], events: [
+          { atMs: 1000, kind: "xr", detail: "focus_lost" },
+          { atMs: 1200, kind: "room", detail: "wrong_floor_above" },
+        ] }),
+    });
+    return { status: response.status, body: await response.json() };
+  }, { base, id });
+  expect(ack).toEqual({ status: 200, body: { id, revision: 1 } });
+  await page.getByRole("button", { name: "View", exact: true }).click();
+  await page.getByRole("button", { name: "Alignment reports", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Alignment reports" });
+  await dialog.getByRole("button", { name: /Headset session.*Tracking interrupted/ }).first().click();
+  await expect(dialog.getByText(/Focus lost/)).toBeVisible();
+  await expect(dialog.getByText(/Wrong floor above/)).toBeVisible();
+});
+
 test("a failed Quest alignment opens as a private, reviewable plan",async ({page})=>{
   const base="/api/house-model/"+manifest.modelId;
   await page.context().setExtraHTTPHeaders({"x-forwarded-for":nextClientIp()});
