@@ -67,7 +67,8 @@ export function listAlignmentAttempts(db: Db, actor: string, input: z.infer<type
   return readTx(db, tx => {
     const where = and(eq(row.userId, actor), gt(row.startedAtMs, now - ALIGNMENT_ATTEMPT_RETENTION_MS),
       input.modelId === undefined ? undefined : eq(model.modelId, input.modelId),
-      input.roomId === undefined ? undefined : eq(row.roomId, input.roomId));
+      input.roomId === undefined ? undefined : eq(row.roomId, input.roomId),
+      input.mode === undefined ? undefined : eq(row.mode, input.mode));
     const cursor = input.cursor ? tx.select({ id: row.id, at: row.startedAtMs }).from(row).innerJoin(model, eq(model.id, row.modelRevisionId))
       .where(and(where, eq(row.id, input.cursor))).get() : undefined;
     if (input.cursor && !cursor) throw badRequest("invalid_cursor");

@@ -38,15 +38,16 @@ const event = z.strictObject({
   atMs: offset, kind: code, detail: z.string().max(320),
   measurement: z.strictObject({space:count, roomId:id, featureId:id, modeled:triple, observed:triple}).optional(),
 });
+const mode = z.enum(["mr", "survey", "quest"]);
 export const alignmentAttemptInput = z.strictObject({
   id: z.uuid(), userId: id, fingerprint: z.string().regex(/^[0-9a-f]{8,64}$/),
   revision: z.int().min(1).max(2_147_483_647), startedAtMs: z.int().positive(), elapsedMs: offset,
-  mode: z.enum(["mr", "survey"]), status: z.enum(["aligning", "aligned", "ended", "interrupted"]),
+  mode, status: z.enum(["aligning", "aligned", "ended", "interrupted"]),
   roomId: id.nullable(), features: z.array(code).max(32), events: z.array(event).max(48), snapshots: z.array(snapshot).max(4),
 }).refine(r => [...r.events, ...r.snapshots].every(item => item.atMs <= r.elapsedMs),
   { message: "Observation time exceeds session duration" });
-export const alignmentAttemptListInput = z.strictObject({ modelId: id.optional(), roomId: id.optional(), cursor: z.uuid().optional(),
-  limit: z.int().min(1).max(50).default(12) });
+export const alignmentAttemptListInput = z.strictObject({ modelId: id.optional(), roomId: id.optional(), mode: mode.optional(),
+  cursor: z.uuid().optional(), limit: z.int().min(1).max(50).default(12) });
 export type AlignmentDiagnosis = z.infer<typeof diagnosis>;
 export type AlignmentAttemptSnapshot = z.infer<typeof snapshot>;
 export type AlignmentAttemptEvent = z.infer<typeof event>;

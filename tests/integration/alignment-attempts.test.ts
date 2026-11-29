@@ -41,6 +41,8 @@ function post(body: unknown, headers: Record<string, string> = {}) {
     body: typeof body === "string" ? body : JSON.stringify(body) }), ctx);
 }
 const detail = (id: string, bound = modelId) => DETAIL(new Request(url + "/" + id), { params: Promise.resolve({ modelId: bound, attemptId: id }) });
+const questReport = (): AlignmentAttempt => ({ ...sample, id: randomUUID(), mode: "quest", status: "interrupted",
+  roomId: null, features: ["quest-native"], events: [{ atMs: 300, kind: "xr", detail: "focus_lost" }], snapshots: [] });
 
 it("authenticates before reading, requires same-origin browser writes and keeps evidence bound to the account and model", async () => {
   vi.mocked(requireSession).mockRejectedValue(new UnauthorizedError());
@@ -64,6 +66,25 @@ it("authenticates before reading, requires same-origin browser writes and keeps 
   expect((await post(sample)).status).toBe(403);
   expect((await post({ ...sample, userId: other, events: [] })).status).toBe(200);
   expect((await (await detail(sample.id)).json()).events).toEqual([]);
+});
+
+it("stores and filters native Quest timelines through the same private model registry", async () => {
+  const native = questReport();
+  vi.mocked(requireSession).mockRejectedValue(new UnauthorizedError());
+  expect((await post(native)).status).toBe(401);
+  login(actor);
+  expect((await post(native, { "x-vh-alignment": "0" })).status).toBe(403);
+  expect((await post(native, { origin: "https://example.invalid" })).status).toBe(403);
+  expect((await post(native)).status).toBe(200);
+  expect((await post(sample)).status).toBe(200);
+  const list = await LIST(new Request(url + "?mode=quest"), ctx);
+  expect(list.headers.get("cache-control")).toContain("no-store");
+  expect(await list.json()).toMatchObject({ items: [{ id: native.id, mode: "quest" }], nextCursor: null });
+  expect((await LIST(new Request(url + "?mode=unknown"), ctx)).status).toBe(400);
+  expect(await (await detail(native.id)).json()).toMatchObject(native);
+  login(other);
+  expect((await detail(native.id)).status).toBe(404);
+  expect(await (await LIST(new Request(url + "?mode=quest"), ctx)).json()).toEqual({ items: [], nextCursor: null });
 });
 
 it("acknowledges the highest stored revision through retries and binds queued work to its original package", async () => {
@@ -124,6 +145,13 @@ it("allows read-scoped MCP list and paged detail only for the connection owner's
   const args = { id: sample.id, snapshotIndex: 0, section: "traces" };
   const found = await (await rpc(own.token, "get_alignment_attempt", args)).json();
   expect(found.result.structuredContent.snapshot.traces).toEqual(sample.snapshots[0]!.traces);
+  const native = questReport();
+  expect((await post(native)).status).toBe(200);
+  const nativeList = await (await rpc(own.token, "list_alignment_attempts", { mode: "quest" })).json();
+  expect(nativeList.result.structuredContent.items).toMatchObject([{ id: native.id, mode: "quest" }]);
+  const nativeDetail = await (await rpc(own.token, "get_alignment_attempt", { id: native.id })).json();
+  expect(nativeDetail.result.structuredContent).toMatchObject({ mode: "quest", events: native.events, snapshots: [] });
+  expect((await (await rpc(foreign.token, "get_alignment_attempt", { id: native.id })).json()).result.isError).toBe(true);
   expect((await (await rpc(foreign.token, "get_alignment_attempt", args)).json()).result.isError).toBe(true);
   expect((await (await rpc(foreign.token, "list_alignment_attempts")).json()).result.structuredContent.items).toEqual([]);
   writeTx(handle.db, tx => tx.update(mcpConnection).set({ revokedAtMs: Date.now() }).where(eq(mcpConnection.id, own.id)).run());

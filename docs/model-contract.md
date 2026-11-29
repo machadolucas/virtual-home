@@ -862,6 +862,10 @@ The headset retries interrupted uploads for the same account. The household inst
 to 60 attempts per account for 30 days. Camera images, mesh triangles and controller motion are
 excluded. Account-bound MCP read tools can retrieve the observations and solver diagnostics for replay.
 
+The same viewer lists native **Quest app diagnostics** for the signed-in account. The timeline can
+show tracking interruptions, Quest Space Setup results, room placement and model interactions.
+Native reports can be inspected from House or through the same read-scoped MCP tools.
+
 In a furnished room, look across exposed wall faces above the furniture, then toward a
 doorway or window. Two nonparallel measured wall sections, a measured floor height and
 an independently observed opening can register the room even when its wall bases are

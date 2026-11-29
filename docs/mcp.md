@@ -185,14 +185,17 @@ show the virtual overlay. A separately attached Quest screenshot can include the
 The registry supplies evidence for corrections through the existing private model or
 infrastructure editing workflow.
 
-### MR alignment diagnostics
+### Headset diagnostics
 
-`list_alignment_attempts` lists the signed-in connection owner's recent headset alignment
-attempts, including interrupted sessions. Use `modelId`, `roomId`, `limit` and `cursor`
-to narrow the results. `get_alignment_attempt` takes an attempt `id` and returns its event
+`list_alignment_attempts` lists the connection owner's recent headset reports, including
+interrupted sessions. Filter by `modelId`, `roomId` or `mode` and page with `limit` and `cursor`.
+Use `mode: "quest"` for native Quest app reports. Browser reports use `mr` or `survey`.
+`get_alignment_attempt` takes an attempt `id` and returns its event
 timeline, model fingerprint and snapshot index. Pass `snapshotIndex` to inspect the detected
 floor outline, wall segments, openings, traced endpoints and solver diagnosis. For a compact
-read, add `section` with `floor`, `walls`, `landmarks`, `traces` or `diagnosis`.
+read, add `section` with `floor`, `walls`, `landmarks`, `traces` or `diagnosis`. Native Quest
+reports may contain only events. Their timeline can include tracking interruptions, room setup,
+navigation, model use and counts of detected room surfaces.
 
 Both tools require a read-scoped credential. Coordinates use metres in the headset's local
 tracking space. Compare samples only within the same attempt and space segment. Event and

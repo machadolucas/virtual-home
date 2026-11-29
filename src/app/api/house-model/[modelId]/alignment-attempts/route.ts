@@ -20,6 +20,7 @@ export const GET = authed<Ctx>(async (session, req, ctx) => {
   const { modelId } = await ctx.params;
   const query = new URL(req.url).searchParams;
   const input = alignmentAttemptListInput.parse({ modelId, roomId: query.get("roomId") ?? undefined,
-    cursor: query.get("cursor") ?? undefined, limit: query.has("limit") ? Number(query.get("limit")) : undefined });
+    mode: query.get("mode") ?? undefined, cursor: query.get("cursor") ?? undefined,
+    limit: query.has("limit") ? Number(query.get("limit")) : undefined });
   return Response.json(listAlignmentAttempts(getDb().db, session.user.id, input), { headers: NO_STORE });
 });

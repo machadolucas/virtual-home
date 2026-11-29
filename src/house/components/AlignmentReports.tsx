@@ -5,6 +5,18 @@ import { Button, Dialog } from "@/ui";
 import { useHouseRuntime, useHouseStore } from "../hooks/useHouseStore";
 import type { AlignmentAttemptDetail, AlignmentAttemptSnapshot, AlignmentAttemptSummary, AlignmentDiagnosis } from "../alignmentAttemptTypes";
 
+const modes = { mr: "Browser mixed reality", survey: "Browser room survey", quest: "Quest app diagnostics" };
+const questOutcomes = { aligning: "In progress", ended: "Session ended", interrupted: "Tracking interrupted", aligned: "Room aligned" };
+const questEvents: Record<string, string> = {
+  app: "App", mode: "View", xr: "Headset tracking", room: "Room setup", nav: "Navigation",
+  use: "Interaction", model: "Model", issue: "Issue", counts: "Detected surfaces",
+};
+const codeLabel = (code: string) => code.replace(/[_.-]+/g, " ").replace(/^./, first => first.toUpperCase());
+const questEventLabel = (kind: string) =>
+  (Object.hasOwn(questEvents, kind) ? questEvents[kind] : undefined) ?? codeLabel(kind);
+function questEventDetail(detail: string) {
+  return detail.replace(/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?:$|(?=[: ]))/, codeLabel);
+}
 const outcomes = {aligning:"Last checkpoint", ended:"Ended before alignment", interrupted:"Tracking interrupted", aligned:"Alignment verified"};
 const reasons: Record<string,string> = {
   "marked-plan-correspondence-conflict":"A checked position fits different walls from the ones paired on the plan.",
@@ -27,6 +39,7 @@ const reasons: Record<string,string> = {
   "insufficient-wall-directions":"The scan lacked distinct wall directions or enough openings.",
   "no-compatible-rigid-fit":"The available measurements did not establish a matching room position.",
 };
+const outcome = (report: AlignmentAttemptSummary) => (report.mode === "quest" ? questOutcomes : outcomes)[report.status];
 type Point = readonly [number,number];
 const cm = (n:number) => (n * 100).toFixed(1) + " cm";
 function ScanPlan({sample, model}: {sample?:AlignmentAttemptSnapshot;model?: readonly Point[]}) {
@@ -83,16 +96,17 @@ export function AlignmentReports() {
   };
   const sample=detail?.snapshots[sampleIndex];
   const roomName=(id:string|null)=>id ? runtime.manifest?.rooms.get(id)?.name ?? id : "Room discovery";
+  const reportName=(report:AlignmentAttemptSummary)=>report.mode === "quest" && report.roomId === null ? "Headset session" : roomName(report.roomId);
   const room = sample?.roomId && detail?.fingerprint === fingerprint ? runtime.manifest?.rooms.get(sample.roomId) : null;
   return <Dialog open={open} onOpenChange={value=>{setOpen(value); if(value) void load(); else {request.current?.abort();setDetail(null);} }}
     title="Alignment reports" size="lg" trigger={<Button variant="ghost" size="sm" icon={<ScanSearch/>}>Alignment reports</Button>}
-    description="Private checkpoints saved automatically during mixed reality setup.">
+    description="Private reports from the Quest app and browser mixed reality setup.">
     {error && <p role="alert">{error} <Button size="sm" onClick={()=>void load(detail?.id)}>Retry</Button></p>}
     {busy && <p role="status">Loading reports…</p>}
     {detail ? <div className="grid gap-3 text-sm">
       <div><Button size="sm" variant="ghost" onClick={()=>void load()}>All attempts</Button>
-        <h3 className="mt-2 font-semibold">{roomName(detail.roomId)} · {outcomes[detail.status]}</h3>
-        <p className="text-ink-3">{new Date(detail.startedAtMs).toLocaleString()}</p></div>
+        <h3 className="mt-2 font-semibold">{reportName(detail)} · {outcome(detail)}</h3>
+        <p className="text-ink-3">{modes[detail.mode]} · {new Date(detail.startedAtMs).toLocaleString()}</p></div>
       {sample ? <>
         <label>Observation <select value={sampleIndex} onChange={e=>setSampleIndex(Number(e.target.value))}>
           {detail.snapshots.map((s,i)=><option value={i} key={i}>{i+1} · {Math.round(s.atMs/1000)}s · {roomName(s.roomId)}</option>)}</select></label>
@@ -101,12 +115,19 @@ export function AlignmentReports() {
         <p className="text-xs">Blue floor outline · Solid walls ({sample.walls.length}) · Green doors ({sample.landmarks.filter(m=>m.kind==="door").length}) · Purple windows ({sample.landmarks.filter(m=>m.kind==="window").length}) · Dashed gold marks ({sample.traces.length})</p>
         {sample.diagnosis && <Result diagnosis={sample.diagnosis}/>}
         {sample.detections && <p className="text-xs text-ink-3">Headset input · planes {sample.detections.planes ?? "unavailable"} · meshes {sample.detections.meshes ?? "unavailable"}</p>}
-      </> : <p>The session ended or stopped reporting before a tracked observation was available.</p>}
-      <details><summary className="cursor-pointer font-medium">Attempt timeline</summary><ol className="mt-2 grid gap-1">{detail.events.map((e,i)=><li key={i}>{Math.round(e.atMs/1000)}s · {e.detail}</li>)}</ol></details>
+      </> : detail.mode !== "quest" && <p>The session ended or stopped reporting before a tracked observation was available.</p>}
+      <details key={detail.id} open={detail.mode === "quest"}>
+        <summary className="cursor-pointer font-medium">Attempt timeline</summary>
+        <ol className="mt-2 grid gap-1">{detail.events.map((e,i)=><li key={i}>
+          {Math.round(e.atMs/1000)}s · {detail.mode === "quest"
+            ? <><strong>{questEventLabel(e.kind)}</strong>{e.detail && ` · ${questEventDetail(e.detail)}`}</>
+            : e.detail}
+        </li>)}</ol>
+      </details>
     </div> : <div className="grid gap-2">
-      {!busy && !error && !items.length && <p>No attempts saved yet. Enter mixed reality on the headset to record one.</p>}
+      {!busy && !error && !items.length && <p>No reports saved yet. Start a session in the Quest app or enter mixed reality in the browser.</p>}
       {items.map(r=><button key={r.id} className="rounded-md border border-line p-3 text-left hover:bg-surface-2" onClick={()=>void load(r.id)}>
-        <strong>{roomName(r.roomId)}</strong> · {outcomes[r.status]}<span className="block text-xs text-ink-3">{new Date(r.startedAtMs).toLocaleString()}</span></button>)}
+        <strong>{reportName(r)}</strong> · {outcome(r)}<span className="block text-xs text-ink-3">{modes[r.mode]} · {new Date(r.startedAtMs).toLocaleString()}</span></button>)}
       {cursor && <Button disabled={busy} onClick={()=>void load(undefined,cursor)}>Load older attempts</Button>}
     </div>}
   </Dialog>;
