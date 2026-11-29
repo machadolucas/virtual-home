@@ -21,10 +21,12 @@ export const GET = authed(async (session) => {
     const sensor = sensors.find((item) => item.registryId === config[fan]);
     const row = sensor && states.find((state) => state.entityId === sensor.entityId);
     const unit = row?.attributes.unit_of_measurement;
-    return classifyVentilationFeedback(config, fan, row && {
+    const feedback = classifyVentilationFeedback(config, fan, row && {
       state: row.state, unit: typeof unit === "string" ? unit : sensor?.unit,
       lastUpdated: row.lastUpdatedMs, lastReported: row.lastReportedMs, observedAt: row.observedAtMs,
     }, connected, now);
+    const reportedAt = row?.lastReportedMs ?? row?.lastUpdatedMs;
+    return { ...feedback, readingAgeMs: reportedAt == null ? null : Math.max(0, now - reportedAt) };
   }
   return Response.json({
     accountId: session.user.id,
