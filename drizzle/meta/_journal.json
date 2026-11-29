@@ -183,6 +183,13 @@
       "when": 1795779292359,
       "tag": "0025_mr_alignment_attempts",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1795951827702,
+      "tag": "0026_quest_device_authorization",
+      "breakpoints": true
     }
   ]
 }

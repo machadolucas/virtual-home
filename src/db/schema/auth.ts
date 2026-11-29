@@ -158,3 +158,17 @@ export const rateLimit = sqliteTable("rateLimit", {
   count: integer("count").notNull(),
   lastRequest: integer("lastRequest").notNull(),
 });
+
+/** First-party device authorization. Better Auth looks these fields up by their JS names. */
+export const deviceCode = sqliteTable("deviceCode", {
+  id: text("id").primaryKey(),
+  deviceCode: text("deviceCode").notNull().unique(),
+  userCode: text("userCode").notNull().unique(),
+  userId: text("userId"),
+  expiresAt: integer("expiresAt", { mode: "timestamp_ms" }).notNull(),
+  status: text("status").notNull(),
+  lastPolledAt: integer("lastPolledAt", { mode: "timestamp_ms" }),
+  pollingInterval: integer("pollingInterval"),
+  clientId: text("clientId"),
+  scope: text("scope"),
+});

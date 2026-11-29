@@ -118,6 +118,7 @@ export function createMcpServer(identity:McpIdentity) {
             structuredContent: { content: found.content },
             content: [
               { type: "text", text: found.content === "ar_overlay_only" ? "Mixed reality overlay only" :
+                found.content === "quest_camera_still" ? "Physical room photo from Quest camera" :
                 found.content === "quest_system_screenshot" ? "Attached Quest system screenshot" : "Model fix screenshot" },
               { type: "image", mimeType: "image/jpeg", data: bytes.toString("base64") },
             ],

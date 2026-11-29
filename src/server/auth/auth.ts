@@ -2,7 +2,8 @@ import "server-only";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { admin, username } from "better-auth/plugins";
+import { admin, deviceAuthorization, username } from "better-auth/plugins";
+import { setSessionCookie } from "better-auth/cookies";
 import { nextCookies } from "better-auth/next-js";
 import { passkey } from "@better-auth/passkey";
 import { and, eq, ne } from "drizzle-orm";
@@ -114,6 +115,10 @@ async function finishRevokeOtherSessions(ctx: AuthHookContext): Promise<void> {
 }
 
 const afterAuthEndpoint = createAuthMiddleware(async (ctx) => {
+  // The native client uses the same signed session cookie as password sign-in.
+  if (ctx.path === "/device/token" && ctx.context.newSession) {
+    await setSessionCookie(ctx, ctx.context.newSession);
+  }
   await stampPasskeyLastUsed(ctx);
   await finishRevokeOtherSessions(ctx);
 });
@@ -172,6 +177,7 @@ export function buildAuthOptions(variant: AuthVariant = {}): BetterAuthOptions {
       window: 60,
       max: 120,
       customRules: {
+        "/device/code": { window: 60, max: 6 },
         "/sign-in/username": { window: 60, max: 5 },
         "/sign-in/email": { window: 60, max: 5 },
         "/reset-password": { window: 300, max: 5 },
@@ -208,6 +214,12 @@ export function buildAuthOptions(variant: AuthVariant = {}): BetterAuthOptions {
     plugins: [
       username({ minUsernameLength: 3, maxUsernameLength: 30 }),
       admin(),
+      deviceAuthorization({
+        validateClient: (id) => id === "virtual-home-quest",
+        verificationUri: "/quest",
+        expiresIn: "5m",
+        interval: "5s",
+      }),
       passkey({
         // A passkey is bound to this exact hostname, which is the point: password autofill matches
         // the registrable domain and mixes sibling apps, a passkey never does. The RP ID cannot be

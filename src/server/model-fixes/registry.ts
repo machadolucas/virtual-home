@@ -36,9 +36,10 @@ function findFix(db: Db, id: string, modelId?: string): FixRow {
   return row;
 }
 
-function screenshotContent(mode: ModelFixViewpoint["mode"]): ModelFixViewScreenshot["content"] {
-  if (mode === "mr") return "ar_overlay_only";
-  return mode === "vr" ? "vr_scene" : "house_view";
+function screenshotContent(view: ModelFixViewpoint): ModelFixViewScreenshot["content"] {
+  if (view.imageSource === "quest_camera") return "quest_camera_still";
+  if (view.mode === "mr") return "ar_overlay_only";
+  return view.mode === "vr" ? "vr_scene" : "house_view";
 }
 
 export function getModelFix(db: Db, id: string, modelId?: string): ModelFix {
@@ -52,7 +53,7 @@ export function getModelFix(db: Db, id: string, modelId?: string): ModelFix {
     .limit(MAX_MODEL_FIX_SCREENSHOTS).all().map(({ secondImageId, viewpoint, fingerprint, ...entry }): ModelFixScreenshot => {
       const imageCount = secondImageId ? 2 : 1;
       if (viewpoint && fingerprint)
-        return { ...entry, imageCount, viewpoint, fingerprint, content: screenshotContent(viewpoint.mode) };
+        return { ...entry, imageCount, viewpoint, fingerprint, content: screenshotContent(viewpoint) };
       return { ...entry, imageCount, viewpoint: null, fingerprint: null, content: "quest_system_screenshot" };
     });
   const linked = db.select({
@@ -143,7 +144,7 @@ export async function saveModelFixScreenshot(db: Db, input: SaveScreenshot): Pro
       const duplicate = replay(tx);
       if (duplicate) return { fix: getModelFix(tx, duplicate, modelId), committed: new Set<string>() };
       const modelRevisionId = revision(tx);
-      const mark = viewer?.viewpoint.routeMeasurement;
+      const mark = viewer?.viewpoint.routeMeasurement ?? viewer?.viewpoint.fittingObservation;
       let description = "";
       if (mark && modelRevisionId) {
         const route = tx.select({ name: infraRoute.name }).from(infraRoute)
@@ -156,7 +157,9 @@ export async function saveModelFixScreenshot(db: Db, input: SaveScreenshot): Pro
           eq(modelNode.kind, "room"), eq(modelNode.parentNodeId, mark.floorId),
         )).get();
         if (!route || !room) throw badRequest("unknown_route_measurement_target");
-        description = `Measured position for ${route.name} in ${room.name}.`;
+        description = viewer?.viewpoint.fittingObservation
+          ? `Observed fitting on ${route.name} in ${room.name}.`
+          : `Measured position for ${route.name} in ${room.name}.`;
       }
       const target = ensureTarget(tx);
       const fixId = target?.id ?? newId();
@@ -222,5 +225,5 @@ export function getModelFixImage(db: Db, fixId: string, screenshotId: string, in
     .innerJoin(attachment, eq(attachment.id, index === 0 ? screenshot.imageId : screenshot.secondImageId))
     .where(and(eq(screenshot.id, screenshotId), eq(screenshot.fixId, fixId))).get();
   if (!row) throw notFound("unknown_model_fix_image");
-  return { image: row.image, content: row.mode ? screenshotContent(row.mode.mode) : "quest_system_screenshot" as const };
+  return { image: row.image, content: row.mode ? screenshotContent(row.mode) : "quest_system_screenshot" as const };
 }

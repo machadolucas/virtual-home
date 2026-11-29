@@ -127,7 +127,15 @@ describe("private model fixes", () => {
       {...view, mode:"vr"},
       {...view, context:{floorId:floor, roomId:"unknown-room"}, routeMeasurement:{...mark, roomId:"unknown-room"}},
     ]) expect((await CREATE(captureRequest({viewpoint:invalid}),context)).status).toBe(400);
-    expect(handle.db.select().from(modelFix).all()).toHaveLength(1);
+    const observation = { routeId: route, floorId: floor, roomId: room, modeledPosition: [2, 2.5, 1], position: [2.3, 2.5, 1.2],
+      selectedSpan: mark.selectedSpan, wallInward: [0, 0, 1], method: "mapped_plane", roomScan: { medianM: .07, p85M: .09, floorM: .01 } };
+    const unchecked = { ...view, routeMeasurement: undefined, fittingObservation: observation };
+    const observed = await CREATE(captureRequest({ viewpoint: unchecked }), context);
+    expect(observed.status).toBe(200);
+    expect(await observed.json()).toMatchObject({ screenshots: [{ viewpoint: { fittingObservation: observation } }] });
+    expect((await CREATE(captureRequest({ viewpoint: { ...unchecked, context: { floorId: floor, roomId: "other" } } }), context)).status).toBe(400);
+    expect(handle.db.select().from(infraRoutePoint).all()).toEqual(original);
+    expect(handle.db.select().from(modelFix).all()).toHaveLength(2);
   });
   it("captures once across concurrent retries and preserves viewpoint and screenshot context", async () => {
     const id = randomUUID();
@@ -172,6 +180,22 @@ describe("private model fixes", () => {
     expect(await page.json()).toMatchObject({ items: [{ id: fix.id, status: "resolved" }], nextCursor: null });
     const pending = await LIST(new Request(`${endpoint}?status=pending`), context);
     expect(await pending.json()).toEqual({ items: [], nextCursor: null });
+  });
+
+  it("keeps a private headset camera still distinct from its overlay and system screenshots", async () => {
+    const fix = await capture();
+    const cameraView = { ...viewpoint, overlay: undefined, imageSource: "quest_camera" };
+    const id = randomUUID();
+    const send = () => ADD_SCREENSHOT(captureRequest({ id, viewpoint: cameraView }), detailContext(fix.id));
+    const first = await send();
+    expect(first.status).toBe(200);
+    const withPhoto = await first.json() as ModelFix;
+    expect(withPhoto.screenshots.map((s) => s.content)).toEqual(["ar_overlay_only", "quest_camera_still"]);
+    expect(await (await send()).json()).toEqual(withPhoto);
+    expect((await ADD_SCREENSHOT(captureRequest({ viewpoint: { ...cameraView, overlay: "ducts" } }), detailContext(fix.id))).status).toBe(400);
+    expect((await ADD_SCREENSHOT(captureRequest({ viewpoint: cameraView, second: image }), detailContext(fix.id))).status).toBe(400);
+    vi.mocked(requireSession).mockRejectedValueOnce(new UnauthorizedError());
+    expect((await send()).status).toBe(401);
   });
 
   it("attaches a Quest file independently of the active model revision with no invented pose", async () => {

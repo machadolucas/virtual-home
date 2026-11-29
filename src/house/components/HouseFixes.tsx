@@ -26,6 +26,10 @@ import { OPEN_ROOM_SURVEY } from "../roomSurveyApi";
 
 const source = { desktop: "Desktop", vr: "Virtual reality", mr: "Mixed reality overlay only" } as const;
 
+function distanceCm(a: [number, number, number], b: [number, number, number]) {
+  return (100 * Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])).toFixed(1);
+}
+
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : "Could not complete the model fix request.";
 }
@@ -278,9 +282,10 @@ export function HouseFixes() {
             {fix.screenshots.map((screenshot) => {
               const viewer = screenshot.content === "quest_system_screenshot" ? null : screenshot;
               const sameRevision = viewer?.fingerprint === fingerprint;
-              const title = viewer ? source[viewer.viewpoint.mode] : "Quest system screenshot";
+              const title = screenshot.content === "quest_camera_still" ? "Quest camera still" : viewer ? source[viewer.viewpoint.mode] : "Quest system screenshot";
               const overlay = viewer?.viewpoint.overlay;
               const mark = viewer?.viewpoint.routeMeasurement;
+              const sight = viewer?.viewpoint.fittingObservation;
               return (
                 <section key={screenshot.id} className="rounded-lg border border-line p-3">
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -294,7 +299,14 @@ export function HouseFixes() {
                     </Button>}
                   </div>
                   {viewer && !sameRevision && <p className="mb-2 text-xs text-ink-3">Captured on an earlier model revision.</p>}
-                  {mark && <div className="mb-3 rounded-md bg-surface-2 p-3 text-sm">
+                  {sight && <div className="mb-3 rounded-md bg-surface-2 p-3 text-sm">
+                    <p className="font-medium text-ink">Observed fitting · {distanceCm(sight.position, sight.modeledPosition)} cm from model</p>
+                    <p>Observed {sight.position.map(v => v.toFixed(3)).join(", ")} m · Modeled {sight.modeledPosition.map(v => v.toFixed(3)).join(", ")} m</p>
+                    <p className="text-xs text-ink-3">{sight.method === "two_aims" ? "Two controller sights" : "Mapped room surface"}{sight.roomScan && ` · Room outline median ${(100 * sight.roomScan.medianM).toFixed(1)} cm`}{sight.check
+                      ? ` · Independent corner difference ${distanceCm(sight.check.position, sight.check.modeledPosition)} cm`
+                      : " · No independent corner check"}</p>
+                  </div>}
+                  {mark && !sight && <div className="mb-3 rounded-md bg-surface-2 p-3 text-sm">
                     <p className="font-medium text-ink">Measured route position</p>
                     <p>{mark.position.map((v, i) => `${["X", "Y", "Z"][i]} ${v.toFixed(3)} m`).join(" · ")}</p>
                     <p className="text-xs text-ink-3">{mark.method === "two_aims" ? "Two controller aims" : "Tracked surface"} · Room alignment check {(mark.registrationErrorM * 100).toFixed(1)} cm</p>
@@ -302,7 +314,7 @@ export function HouseFixes() {
                   <div className={screenshot.imageCount === 2 ? "grid grid-cols-2 gap-2" : ""}>
                     {Array.from({ length: screenshot.imageCount }, (_, i) => {
                       const url = modelFixImageUrl(base, fix.id, screenshot, i);
-                      const alt = `${viewer ? `${title} screenshot` : title}${screenshot.imageCount === 2 ? (i === 0 ? ", left eye" : ", right eye") : ""}`;
+                      const alt = `${viewer && screenshot.content !== "quest_camera_still" ? `${title} screenshot` : title}${screenshot.imageCount === 2 ? (i === 0 ? ", left eye" : ", right eye") : ""}`;
                       return <a key={url} href={url} target="_blank" rel="noreferrer" aria-label={`Open ${alt}`}>
                         {/* eslint-disable-next-line @next/next/no-img-element -- authenticated same-origin image bytes */}
                         <img src={url} alt={alt} loading="lazy" className="w-full max-h-80 rounded object-contain bg-surface-3" />

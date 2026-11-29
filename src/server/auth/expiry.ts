@@ -17,7 +17,7 @@
  */
 import { lt } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { session, verification } from "@/db/schema/auth";
+import { deviceCode, session, verification } from "@/db/schema/auth";
 
 /** Delete sessions whose `expiresAt` is before `nowMs`. Returns the count. Call inside `writeTx`. */
 export function deleteExpiredSessions(tx: Db, nowMs: number): number {
@@ -26,5 +26,6 @@ export function deleteExpiredSessions(tx: Db, nowMs: number): number {
 
 /** Delete verification rows whose `expiresAt` is before `nowMs`. Returns the count. Call inside `writeTx`. */
 export function deleteExpiredVerifications(tx: Db, nowMs: number): number {
+  tx.delete(deviceCode).where(lt(deviceCode.expiresAt, new Date(nowMs))).run();
   return Number(tx.delete(verification).where(lt(verification.expiresAt, new Date(nowMs))).run().changes ?? 0);
 }

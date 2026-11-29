@@ -8,6 +8,16 @@ exports[`migrations > produces the expected schema 1`] = `
     "type": "index",
   },
   {
+    "name": "deviceCode_deviceCode_unique",
+    "sql": "CREATE UNIQUE INDEX \`deviceCode_deviceCode_unique\` ON \`deviceCode\` (\`deviceCode\`)",
+    "type": "index",
+  },
+  {
+    "name": "deviceCode_userCode_unique",
+    "sql": "CREATE UNIQUE INDEX \`deviceCode_userCode_unique\` ON \`deviceCode\` (\`userCode\`)",
+    "type": "index",
+  },
+  {
     "name": "ix_action_context",
     "sql": "CREATE INDEX \`ix_action_context\` ON \`notification_action_event\` (\`ha_context_id\`)",
     "type": "index",
@@ -1472,6 +1482,22 @@ exports[`migrations > produces the expected schema 1`] = `
 	FOREIGN KEY (\`command_id\`) REFERENCES \`ha_notify_command\`(\`id\`) ON UPDATE no action ON DELETE cascade,
 	CONSTRAINT "ck_delivery_attempt_outcome" CHECK(outcome IN ('accepted', 'ha_unavailable', 'ha_error', 'timeout', 'no_device', 'invalid_payload')),
 	CONSTRAINT "ck_delivery_attempt_no" CHECK(attempt_no >= 1)
+)",
+    "type": "table",
+  },
+  {
+    "name": "deviceCode",
+    "sql": "CREATE TABLE \`deviceCode\` (
+	\`id\` text PRIMARY KEY NOT NULL,
+	\`deviceCode\` text NOT NULL,
+	\`userCode\` text NOT NULL,
+	\`userId\` text,
+	\`expiresAt\` integer NOT NULL,
+	\`status\` text NOT NULL,
+	\`lastPolledAt\` integer,
+	\`pollingInterval\` integer,
+	\`clientId\` text,
+	\`scope\` text
 )",
     "type": "table",
   },

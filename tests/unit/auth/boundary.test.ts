@@ -313,3 +313,29 @@ it("deactivation rejects signed cached sessions immediately and refuses a new si
     expect(denied.headers.getSetCookie().some(cookie => cookie.startsWith("vh.session_token="))).toBe(false);
   } finally { writeTx(handle.db, tx => tx.delete(memberAccess).where(eq(memberAccess.userId, loggedIn.user.id)).run()); }
 });
+
+describe("phone-assisted Quest sign-in", () => {
+  it("requires approval from a signed-in member and issues a separate, single-use headset session", async () => {
+    const client = { client_id: "virtual-home-quest" };
+    const result = await post("/device/code", client, {}, "10.8.0.1");
+    expect(result.status).toBe(200);
+    const grant = await result.json();
+    const approve = { userCode: grant.user_code };
+    expect((await post("/device/approve", approve, {}, "10.8.0.2")).ok).toBe(false);
+    const phone = await signInCookies("10.8.0.3");
+    const headers = { cookie: phone.all, origin: BASE };
+    const checked = await auth.handler(new Request(BASE + "/api/auth/device?user_code=" + encodeURIComponent(grant.user_code), { headers }));
+    expect((await checked.json()).client_id).toBe(client.client_id);
+    expect((await post("/device/approve", approve, headers, "10.8.0.4")).ok).toBe(true);
+    const redemption = { ...client, device_code: grant.device_code, grant_type: "urn:ietf:params:oauth:grant-type:device_code" };
+    const redeemed = await post("/device/token", redemption, {}, "10.8.0.5");
+    expect(redeemed.status).toBe(200);
+    const cookie = redeemed.headers.getSetCookie().map((line) => line.split(";")[0]!).find((c) => c.startsWith("vh.session_token="));
+    expect(cookie).toBeTruthy();
+    expect(cookie).not.toBe(phone.tokenOnly);
+    requestHeaders = new Headers({ cookie: cookie! });
+    expect((await freshRoute()(new Request(BASE))).status).toBe(200);
+    expect((await post("/device/token", redemption, {}, "10.8.0.6")).ok).toBe(false);
+    expect((await post("/device/code", { client_id: "unknown" }, {}, "10.8.0.7")).ok).toBe(false);
+  });
+});

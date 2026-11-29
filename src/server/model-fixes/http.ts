@@ -71,7 +71,7 @@ async function readMultipartCapture(req: Request, maxImages: number) {
 export async function readModelFixCapture(req: Request) {
   const { metadata, images } = await readMultipartCapture(req, 2);
   const input = captureInput.parse(metadata);
-  if (input.viewpoint.mode === "desktop" && images.length !== 1) throw badRequest("invalid_screenshot_count");
+  if ((input.viewpoint.mode === "desktop" || input.viewpoint.imageSource === "quest_camera") && images.length !== 1) throw badRequest("invalid_screenshot_count");
   return { ...input, images };
 }
 
