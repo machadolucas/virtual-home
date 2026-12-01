@@ -155,6 +155,30 @@ test("a direct new plan can be cancelled or saved without a starting date for la
   await expect(plan.getByRole("radiogroup", { name: "Kind of schedule", exact: true })).toHaveCount(0);
   await expect(plan.getByLabel(/^What needs doing/)).toHaveCount(0);
   await expect(setStartingPoint).toBeDisabled();
+  for (const hub of ["/today", "/plans"]) {
+    await page.goto(hub);
+    const row = page.getByRole("listitem").filter({ hasText: title });
+    await row.getByRole("link", { name: /^Set (the )?starting point/i }).press("Enter");
+    await expect(plan.getByRole("heading", { name: "Set up the schedule", exact: true })).toBeFocused();
+    await plan.getByRole("button", { name: "View plan", exact: true }).click();
+    await expect(setup).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(hub);
+  }
+  const setupLink = page.getByRole("link", { name: `Set starting point for ${title}`, exact: true });
+  await page.getByRole("link", { name: title, exact: true }).press("Enter");
+  await plan.getByRole("button", { name: "Edit plan", exact: true }).press("Enter");
+  const notes = plan.getByLabel("Notes", { exact: true });
+  await notes.fill("Keep the meter reading");
+  await plan.getByRole("button", { name: "View plan", exact: true }).click();
+  await plan.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await setupLink.press("Enter");
+  await expect(notes).toHaveValue("Keep the meter reading");
+  page.once("dialog", dialog => dialog.accept());
+  await plan.getByRole("button", { name: "Discard changes", exact: true }).press("Enter");
+  await page.goBack();
+  await setupLink.press("Enter");
+  await expect(setStartingPoint).toBeVisible();
   await plan.getByRole("radio", { name: /^Start today/ }).check();
   await setStartingPoint.press("Enter");
   await expect(plan.getByText("A start date chosen at setup.", { exact: true })).toBeVisible();

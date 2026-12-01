@@ -10,6 +10,10 @@ A **Once only** plan asks for a due date and immediately creates its single task
 schedule input, never a completion. Completing or skipping the task creates no successor; later
 scheduler ticks cannot recreate it. An unknown date creates no task until setup is completed.
 
+**Maintenance plans** lists open tasks by due date. Choose **Set starting point** on a waiting
+plan to enter its first date directly. Expand **Past one-time work** to open the recorded work
+or revisit a skipped task. Reopening the task returns it to the open list.
+
 ## Professional maintenance
 
 `/providers` and global search match providers by name, trade, contact person, phone or email.

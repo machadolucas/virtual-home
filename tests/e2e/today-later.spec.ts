@@ -43,4 +43,15 @@ test("postpone beyond a month, reopen the exact task from Later and complete it"
   await task.getByRole("button", { name: "Close", exact: true }).press("Enter");
   await expect(page).toHaveURL(/queue=later&scope=mine/);
   await expect(row).toHaveCount(0);
+
+  await page.goto("/plans");
+  const past = page.locator("details").filter({ has: page.locator("summary").filter({ hasText: "Past one-time work" }) });
+  await expect(page.getByRole("link", { name: title, exact: true })).toHaveCount(0);
+  await past.locator("summary").press("Enter");
+  const finished = past.getByRole("listitem").filter({ has: page.getByRole("link", { name: title, exact: true }) });
+  await finished.getByRole("link", { name: /View recorded work/ }).press("Enter");
+  const receipt = page.getByRole("dialog", { name: "Recorded completion", exact: true });
+  await expect(receipt.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  await receipt.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(page).toHaveURL(/\/plans$/);
 });

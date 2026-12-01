@@ -187,7 +187,7 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
                   </p>
                 </div>
                 <Link
-                  href={`/plans/${plan.id}`}
+                  href={{ pathname: `/plans/${plan.id}`, query: { view: "setup" } }}
                   className={buttonClasses({ variant: "secondary", size: "sm" })}
                 >
                   Set the starting point

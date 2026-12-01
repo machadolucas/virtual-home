@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { CalendarPlus, Pencil } from "lucide-react";
 import { confirmDiscardEdits, recordHasUnsavedEdits } from "@/features/forms/unsaved";
 import { PlanForm, type PlanFormProps } from "@/features/maintenance/PlanForm";
@@ -33,6 +34,28 @@ export function PlanRecordView({
   const focusNext = useRef<"form" | PanelMode | null>(null);
   const wasActive = useRef(false);
   const href = form ? `/plans/${form.planId}` : null;
+  const setupLink = useSearchParams().get("view") === "setup";
+  const openedFromLink = useRef(false);
+
+  useEffect(() => {
+    if (!active || !setupLink) {
+      openedFromLink.current = false;
+      return;
+    }
+    if (openedFromLink.current || !href || !needsSetup) return;
+    const frame = requestAnimationFrame(() => {
+      openedFromLink.current = true;
+      // Another entry point may have parked the plan's full editor with changes.
+      focusNext.current = "form";
+      if (mounted === "edit" && recordHasUnsavedEdits(href)) {
+        setView("edit");
+        return;
+      }
+      setMounted("setup");
+      setView("setup");
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active, href, mounted, needsSetup, setupLink]);
 
   useEffect(() => {
     if (active) {
@@ -105,7 +128,9 @@ export function PlanRecordView({
           </h2>
           <p className="text-sm text-ink-3">
             {mounted === "edit"
-              ? "Changes take effect on the next task. The open task keeps its existing schedule, materials and instructions."
+              ? setupLink && needsSetup
+                ? "Save your plan edits or choose View plan to return to the starting point."
+                : "Changes take effect on the next task. The open task keeps its existing schedule, materials and instructions."
               : ruleText}
           </p>
           <PlanForm
