@@ -126,6 +126,7 @@ type RateSession = XRSession & {
 export class FrameBudget {
   readonly log = new FrameLog();
   private intervals: number[] = [];
+  private sampleRate = 0;
   private last = 0;
   private stable = 0;
   private slow = 0;
@@ -163,6 +164,9 @@ export class FrameBudget {
     return (
       this.stable >= 2 &&
       !this.low &&
+      !this.changed &&
+      (this.session.frameRate || this.requested || this.rate) < 90 &&
+      !!this.session.updateTargetFrameRate &&
       !!this.session.supportedFrameRates?.includes(90) &&
       !this.rejected.has(90)
     );
@@ -176,12 +180,21 @@ export class FrameBudget {
   resetClock() {
     this.last = 0;
     this.intervals.length = 0;
+    this.stable = 0;
+    this.slow = 0;
+    this.p95 = 0;
+    this.rate = 0;
   }
   tick(time: number, area: FrameArea) {
+    const target = this.session.frameRate || this.requested || 72;
+    if (target !== this.sampleRate) {
+      this.resetClock();
+      this.sampleRate = target;
+    }
     const dt = time - this.last;
     if (this.last && dt > 0 && dt < 500) {
       this.intervals.push(dt);
-      this.log.sample(area, dt, this.session.frameRate || this.requested || 72);
+      this.log.sample(area, dt, target);
     }
     this.last = time;
     if (this.intervals.length < 120) return;

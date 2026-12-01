@@ -31,7 +31,7 @@ export function FrameTiming({ userId }: { userId?: string }) {
       <summary className="cursor-pointer">Last headset frame timing</summary>
       <ul>
         {rows.map((r) => (
-          <li key={r.area}>
+          <li key={`${r.area}-${r.hz}`}>
             {r.area} · {r.samples} frames · {r.hz} Hz target · p95 {r.p95Ms} ms · {r.missedPercent}% late
           </li>
         ))}

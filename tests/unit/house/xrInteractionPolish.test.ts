@@ -1497,7 +1497,7 @@ describe("Quest motion and pointing", () => {
     expect(long.maxScroll).toBeGreaterThan(0);
     expect(long.rows[1]!.x + long.rows[1]!.width).toBeLessThan(long.track.x);
   });
-  it("reduces optional detail on sustained missed frames and excludes a suspended interval", () => {
+  it("reduces optional detail on sustained missed frames and excludes a suspended interval", async () => {
     const s = {
       frameRate: 72,
       supportedFrameRates: new Float32Array([72, 90]),
@@ -1512,6 +1512,42 @@ describe("Quest motion and pointing", () => {
     budget.resetClock();
     for (let i = 0; i < 605; i++) budget.tick((now += 14), "Garage");
     expect(budget.low).toBe(false);
-    expect(budget.canTry90).toBe(true);
+    await vi.waitFor(() => expect(budget.canTry90).toBe(true));
+  });
+
+  it("reports distinct frame timings across refresh rates and requires fresh evidence for a 90 Hz trial", async () => {
+    const stored = vi.fn();
+    vi.stubGlobal("localStorage", { setItem: stored });
+    vi.stubGlobal("window", new EventTarget());
+    const session = {
+      frameRate: 72,
+      supportedFrameRates: Float32Array.of(72, 90),
+      updateTargetFrameRate: vi.fn(async () => {}),
+    };
+    const budget = new FrameBudget(session as unknown as XRSession);
+    let time = 100;
+    const frames = (n: number, ms: number) => {
+      for (let i = 0; i < n; i++) budget.tick(time += ms, "House");
+    };
+    budget.tick(time, "House");
+    frames(240, 14);
+    await vi.waitFor(() => expect(budget.canTry90).toBe(true));
+    budget.resetClock();
+    expect(budget.canTry90).toBe(false);
+    budget.tick(time += 3000, "House");
+    frames(240, 14);
+    budget.try90();
+    expect(session.updateTargetFrameRate).toHaveBeenLastCalledWith(90);
+
+    session.frameRate = 90;
+    budget.tick(time += 14, "House");
+    frames(240, 11);
+    expect(budget.canTry90).toBe(false);
+    frames(20, 200);
+    budget.log.save("timing-fixture");
+    expect(JSON.parse(stored.mock.calls[0]![1])).toEqual([
+      { area: "House", hz: 72, samples: 480, p95Ms: 14, missedPercent: 0 },
+      { area: "House", hz: 90, samples: 260, p95Ms: 200, missedPercent: 7.7 },
+    ]);
   });
 });
