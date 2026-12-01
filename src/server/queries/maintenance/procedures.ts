@@ -92,11 +92,11 @@ export interface ProcedureDetail {
   archivedAtMs: number | null;
   /** Every version, newest first, for the history panel. */
   versions: ProcedureVersionSummary[];
-  /** The version being shown: the draft when there is one, otherwise the published one. */
+  /** The requested published version, or the current one when no version was requested. */
   shown: FrozenProcedure | null;
   shownMaterials: MaterialLine[];
-  /** `true` when `shown` is the current version or the active editing version. */
-  editable: boolean;
+  /** Canonical records can edit their draft or start from the published version. */
+  editor: { version: FrozenProcedure; materials: MaterialLine[] } | null;
   planCount: number;
 }
 
@@ -123,10 +123,18 @@ export function loadProcedureDetail(
     .orderBy(desc(procedureVersion.version))
     .all();
 
-  const draft = versions.find((version) => version.status === "draft") ?? null;
-  const chosenId =
-    versionId ?? draft?.id ?? row.currentVersionId ?? versions[0]?.id ?? null;
-  const chosen = versions.find((version) => version.id === chosenId) ?? null;
+  const draft = versions.find((version) => version.status === "draft");
+  const shownId = versions.find((version) =>
+    version.id === (versionId ?? row.currentVersionId) && version.status !== "draft",
+  )?.id ?? null;
+  const shown = loadFrozenProcedure(db, shownId);
+  const shownMaterials = shownId === null ? [] : loadProcedureMaterials(db, shownId);
+  const editorId = versionId === undefined ? draft?.id ?? shownId : null;
+  const editVersion = editorId === shownId ? shown : loadFrozenProcedure(db, editorId);
+  const editor = editVersion === null ? null : {
+    version: editVersion,
+    materials: editVersion.versionId === shownId ? shownMaterials : loadProcedureMaterials(db, editVersion.versionId),
+  };
 
   const planCount = db
     .select({ id: maintenancePlan.id, procedureId: maintenancePlan.procedureId, status: maintenancePlan.status })
@@ -144,10 +152,9 @@ export function loadProcedureDetail(
     currentVersionId: row.currentVersionId,
     archivedAtMs: row.archivedAtMs,
     versions,
-    shown: loadFrozenProcedure(db, chosen?.id ?? null),
-    shownMaterials: chosen?.id === undefined ? [] : loadProcedureMaterials(db, chosen.id),
-    editable:
-      versionId === undefined && (chosen?.status === "draft" || chosenId === row.currentVersionId),
+    shown,
+    shownMaterials,
+    editor,
     planCount,
   };
 }

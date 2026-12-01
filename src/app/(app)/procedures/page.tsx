@@ -27,7 +27,7 @@ export default async function ProceduresPage() {
       <PageHeader
         eyebrow="Household"
         title="Procedures"
-        description="How each job is actually done — steps, checks, tools, parts and the page in the manual. Attached to plans, and frozen onto every task as it is generated."
+        description="Open a procedure for the steps, checks and tools you need. Open the task in Today to record your work."
         actions={<NewProcedureButton />}
       />
 
@@ -60,11 +60,11 @@ export default async function ProceduresPage() {
                       </Link>
                       {procedure.currentVersion === null ? (
                         <Badge tone="unknown" size="sm">
-                          Needs first save
+                          Draft
                         </Badge>
                       ) : (
                         <Badge tone="ok" size="sm">
-                          v{procedure.currentVersion} in force
+                          Published · v{procedure.currentVersion}
                         </Badge>
                       )}
                     </div>

@@ -1,6 +1,7 @@
 import "server-only";
 import { and, asc, desc, eq, inArray, isNotNull, or } from "drizzle-orm";
 import type { Db } from "@/db/client";
+import { asset } from "@/db/schema/assets";
 import { attachment, attachmentLink } from "@/db/schema/attachments";
 import { part } from "@/db/schema/inventory";
 import {
@@ -100,7 +101,7 @@ export interface FrozenProcedure {
   looseChecklist: FrozenChecklistItem[];
   tools: { id: string; name: string; isRequired: boolean; notes: string | null }[];
   references: FrozenReference[];
-  equipmentNotes: { id: string; note: string; assetId: string | null; assetModelName: string | null }[];
+  equipmentNotes: { id: string; note: string; assetId: string | null; assetName: string | null; assetModelName: string | null }[];
 }
 
 export interface FrozenStep {
@@ -356,8 +357,15 @@ export function loadFrozenProcedure(db: Db, versionId: string | null): FrozenPro
     .orderBy(asc(procedureReference.id))
     .all();
   const equipmentNotes = db
-    .select()
+    .select({
+      id: procedureEquipmentNote.id,
+      note: procedureEquipmentNote.note,
+      assetId: procedureEquipmentNote.assetId,
+      assetModelName: procedureEquipmentNote.assetModelName,
+      assetName: asset.name,
+    })
     .from(procedureEquipmentNote)
+    .leftJoin(asset, eq(asset.id, procedureEquipmentNote.assetId))
     .where(eq(procedureEquipmentNote.versionId, versionId))
     .orderBy(asc(procedureEquipmentNote.id))
     .all();
@@ -417,12 +425,7 @@ export function loadFrozenProcedure(db: Db, versionId: string | null): FrozenPro
       pageTo: ref.pageTo,
       attachmentId: ref.attachmentId,
     })),
-    equipmentNotes: equipmentNotes.map((row) => ({
-      id: row.id,
-      note: row.note,
-      assetId: row.assetId,
-      assetModelName: row.assetModelName,
-    })),
+    equipmentNotes,
   };
 }
 

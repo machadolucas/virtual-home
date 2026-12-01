@@ -8,18 +8,37 @@ import { RecordActivityProvider } from "./RecordActivity";
 import { deriveNavigation, isRecordPath, matchingNavigation, type RecordNavigation } from "./navigation";
 import { Sheet } from "@/ui/Sheet";
 
-type Entry = { href: string; hub: string; title: string; compact?: boolean; children: ReactNode; intercepted: boolean; opener: HTMLElement | null; generation?: number; navigation?:RecordNavigation };
+type QueryView = { name: string; value: string | null };
+type Entry = { href: string; queryView?: QueryView; hub: string; title: string; compact?: boolean; children: ReactNode; intercepted: boolean; opener: HTMLElement | null; generation?: number; navigation?:RecordNavigation };
+// Some records have read-only views that must be able to open while a draft of the same record is parked.
+function recordScope(entry: Pick<Entry, "href" | "queryView">) {
+  const view = entry.queryView;
+  return view && view.value !== null ? `${entry.href}?${new URLSearchParams({ [view.name]: view.value })}` : entry.href;
+}
+function matchesView(entry: Pick<Entry, "href" | "queryView">, pathname: string, search: URLSearchParams) {
+  if (entry.href !== pathname) return false;
+  const view = entry.queryView;
+  if (!view) return true;
+  const values = search.getAll(view.name);
+  return (values.length === 1 ? values[0] : null) === view.value;
+}
+
 const Records = createContext<((entry: Omit<Entry,"opener">) => () => void) | null>(null);
 /** Retained editor bodies live above route slots; changing a URL never silently discards a draft. */
 export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname(); const router = useRouter();const search=useSearchParams().toString();
+  const searchParams = new URLSearchParams(search);
   const [session]=useState(()=>crypto.randomUUID());
   const lastLocation=useRef({path:pathname,url:`${pathname}${search?`?${search}`:""}`});
   const transition=useRef<{to:string;from:string}|null>(null);
   const lastNavigation=useRef<RecordNavigation|null>(null);
+  const lastNavigationScope=useRef<string|null>(null);
   const pendingFrom=useRef(new Map<string,string>());
   useEffect(() => {
-    if (!isRecordPath(pathname)) lastNavigation.current = null;
+    if (!isRecordPath(pathname)) {
+      lastNavigation.current = null;
+      lastNavigationScope.current = null;
+    }
     const url = `${pathname}${search ? `?${search}` : ""}`;
     if (lastLocation.current.url !== url) {
       transition.current = { to: pathname, from: lastLocation.current.url };
@@ -35,7 +54,7 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
   const openers=useRef(new Map<string,HTMLElement>());
   const originOpeners=useRef(new Map<string,HTMLElement>());
   useEffect(()=>{const capture=(event:MouseEvent)=>{if(event.button!==0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)return;const link=event.target instanceof Element?event.target.closest<HTMLAnchorElement>("a[href]"):null;if(!link)return;const url=new URL(link.href,location.href);if(url.origin===location.origin){openers.current.set(url.pathname,link);pendingFrom.current.set(url.pathname,`${location.pathname}${location.search}${location.hash}`);if(openers.current.size>50)openers.current.delete(openers.current.keys().next().value!);}};document.addEventListener("click",capture,true);return()=>document.removeEventListener("click",capture,true);},[]);
-  const mounts=useRef(new Map<symbol,{href:string;intercepted:boolean}>());
+  const mounts=useRef(new Map<symbol,{scope:string;intercepted:boolean}>());
   const [entries, setEntries] = useState<Map<string,Entry>>(new Map());
   const [dirtyPaths,setDirtyPaths]=useState<string[]>([]);
   useEffect(()=>{const update=()=>setDirtyPaths([...entries.keys()].filter(recordHasUnsavedEdits));update();return subscribeUnsaved(update);},[entries]);
@@ -47,14 +66,15 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
     return()=>clearTimeout(timer);
   },[pathname]);
   const register = useCallback((entry: Omit<Entry,"opener">) => {
+    const scope = recordScope(entry);
     let navigation:RecordNavigation|undefined;
-    if(location.pathname===entry.href) {
+    if(matchesView(entry, location.pathname, new URLSearchParams(location.search))) {
       const from=pendingFrom.current.get(entry.href) ?? (transition.current?.to===entry.href ? transition.current.from : lastLocation.current.url);
       // Next can replace the same history entry during a server-action refresh and drop
       // our marker. Preserve its original opener and depth across that refresh. An actual
       // link activation starts a new entry, even when it opens a previously visited record.
       const currentEntry = matchingNavigation(history.state?.vhRecord, session, entry.href)
-        ?? matchingNavigation(lastNavigation.current, session, entry.href);
+        ?? (lastNavigationScope.current === scope ? matchingNavigation(lastNavigation.current, session, entry.href) : null);
       navigation = deriveNavigation({
         session, href: entry.href, hub: entry.hub, intercepted: entry.intercepted,
         from, previous: lastNavigation.current,
@@ -64,19 +84,20 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
       pendingFrom.current.delete(entry.href);
       history.replaceState({...history.state,vhRecord:navigation},"",location.href);
       lastNavigation.current=navigation;
+      lastNavigationScope.current=scope;
     }
-    const token=Symbol();mounts.current.set(token,{href:entry.href,intercepted:entry.intercepted});
+    const token=Symbol();mounts.current.set(token,{scope,intercepted:entry.intercepted});
     setEntries(previous => {
-      const existing = previous.get(entry.href);
+      const existing = previous.get(scope);
       if (existing && existing.compact === entry.compact && existing.children === entry.children && existing.intercepted === entry.intercepted && (!navigation || existing.navigation===navigation)) return previous;
       const next = new Map(previous);
-      next.set(entry.href, {...entry, children: existing && recordHasUnsavedEdits(entry.href) ? existing.children : entry.children, generation: existing?.generation, navigation:navigation ?? existing?.navigation, opener: (navigation && originOpeners.current.get(navigation.origin)) ?? openers.current.get(entry.href) ?? existing?.opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)});
-      for (const [key] of next) { if(next.size <= 6)break; if(key !== entry.href && !recordHasUnsavedEdits(key))next.delete(key); }
+      next.set(scope, {...entry, children: existing && recordHasUnsavedEdits(scope) ? existing.children : entry.children, generation: existing?.generation, navigation:navigation ?? existing?.navigation, opener: (navigation && originOpeners.current.get(navigation.origin)) ?? openers.current.get(entry.href) ?? existing?.opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)});
+      for (const [key] of next) { if(next.size <= 6)break; if(key !== scope && !recordHasUnsavedEdits(key))next.delete(key); }
       return next;
     });
-    return ()=>{mounts.current.delete(token);setEntries(previous=>{const cached=previous.get(entry.href);if(!cached)return previous;const intercepted=[...mounts.current.values()].some(mount=>mount.href===entry.href && mount.intercepted);if(cached.intercepted===intercepted)return previous;const next=new Map(previous);next.set(entry.href,{...cached,intercepted});return next;});};
+    return ()=>{mounts.current.delete(token);setEntries(previous=>{const cached=previous.get(scope);if(!cached)return previous;const intercepted=[...mounts.current.values()].some(mount=>mount.scope===scope && mount.intercepted);if(cached.intercepted===intercepted)return previous;const next=new Map(previous);next.set(scope,{...cached,intercepted});return next;});};
   }, [session]);
-  return <Records.Provider value={register}><RecordActivityProvider active={![...entries.values()].some(entry=>entry.href===pathname)}>{children}</RecordActivityProvider>{dirtyPaths.length>0 && <details className="vh-record-drafts fixed z-20 overflow-y-auto overscroll-contain rounded-lg border border-line bg-surface p-3 text-sm shadow-overlay"><summary className="cursor-pointer">{dirtyPaths.length} unsaved {dirtyPaths.length===1?"draft":"drafts"}</summary><ul>{dirtyPaths.map(href=><li key={href}><Link href={href as Route} scroll={false} className="block py-2 text-accent-text">{entries.get(href)?.title}</Link></li>)}</ul></details>}{[...entries.values()].map(entry => <RetainedRecord key={`${entry.href}:${entry.generation??0}`} entry={entry} active={pathname === entry.href} close={() => {
+  return <Records.Provider value={register}><RecordActivityProvider active={![...entries.values()].some(entry=>matchesView(entry,pathname,searchParams))}>{children}</RecordActivityProvider>{dirtyPaths.length>0 && <details className="vh-record-drafts fixed z-20 overflow-y-auto overscroll-contain rounded-lg border border-line bg-surface p-3 text-sm shadow-overlay"><summary className="cursor-pointer">{dirtyPaths.length} unsaved {dirtyPaths.length===1?"draft":"drafts"}</summary><ul>{dirtyPaths.map(href=><li key={href}><Link href={href as Route} scroll={false} className="block py-2 text-accent-text">{entries.get(href)?.title}</Link></li>)}</ul></details>}{[...entries.values()].map(entry => <RetainedRecord key={`${recordScope(entry)}:${entry.generation??0}`} entry={entry} active={matchesView(entry,pathname,searchParams)} close={() => {
     const navigation=matchingNavigation(history.state?.vhRecord,session,entry.href) ?? entry.navigation;
     if(navigation && !navigation.direct && navigation.depth>0) history.go(-navigation.depth);
     else router.replace((navigation?.origin ?? entry.hub) as Route,{scroll:false});
@@ -99,13 +120,18 @@ function RetainedRecord({entry,active,close}:{entry:Entry;active:boolean;close:(
     returnFocusRef={returnFocusRef} title={entry.title} titleAs={entry.compact ? "h1" : "h2"} side="right"
     description={entry.compact ? "Close keeps your draft in this tab." : "Close to return to your starting view. Unfinished edits are kept until you save or cancel."}
     className={`!inset-y-0 !right-0 !max-h-dvh !w-screen !rounded-none ${width}`}>
-    <div data-record-scope={entry.href} className="record-content h-full min-h-0"><RecordActivityProvider active={active && sheetReady}>{entry.children}</RecordActivityProvider></div>
+    <div data-record-scope={recordScope(entry)} className="record-content h-full min-h-0"><RecordActivityProvider active={active && sheetReady}>{entry.children}</RecordActivityProvider></div>
   </Sheet>;
 }
 /** Shared adapter for a direct URL (hub behind it) and an intercepted contextual navigation. */
-export function RecordSurface({href,hub,title,children,compact,intercepted=false}:Omit<Entry,"opener"|"intercepted">&{intercepted?:boolean}) {
+export function RecordSurface({href,hub,title,children,compact,queryView,intercepted=false}:Omit<Entry,"opener"|"intercepted">&{intercepted?:boolean}) {
   const register=useContext(Records);
-  const entry=useMemo(()=>({href,hub,title,children,compact,intercepted}),[href,hub,title,children,compact,intercepted]);
+  const queryName = queryView?.name;
+  const queryValue = queryView?.value;
+  const entry=useMemo(()=>({
+    href,hub,title,children,compact,intercepted,
+    queryView: queryName && queryValue !== undefined ? { name: queryName, value: queryValue } : undefined,
+  }),[href,hub,title,children,compact,intercepted,queryName,queryValue]);
   useEffect(()=>register?.(entry),[register,entry]);
   return null;
 }

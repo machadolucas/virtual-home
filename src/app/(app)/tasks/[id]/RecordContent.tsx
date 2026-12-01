@@ -1,10 +1,10 @@
 import type { Route } from "next";
 
 import { AddToProject } from "@/features/projects/AddToProject";
-import { DocumentLink } from "@/features/documents/DocumentViewer";
+import { ProcedureEquipmentNotes, ProcedureReferenceList } from "@/features/maintenance/ProcedureSupportingDetails";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ExternalLink, FileText, HardHat, MapPin } from "lucide-react";
+import { HardHat, MapPin } from "lucide-react";
 import { Avatar, Badge, Panel, StatusBadge, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { requireSessionPage } from "@/server/auth/session";
@@ -368,54 +368,14 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
       )}
 
       {task.procedure !== null && task.procedure.references.length > 0 ? (
-        <Panel title="References" flush>
-          <ul>
-            {task.procedure.references.map((reference) => (
-              <li
-                key={reference.id}
-                className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5 last:border-b-0"
-              >
-                <span className="text-sm text-ink">
-                  {reference.label}
-                  {reference.manualName === null ? "" : ` — ${reference.manualName}`}
-                  {reference.pageFrom === null
-                    ? ""
-                    : `, p. ${reference.pageFrom}${reference.pageTo === null ? "" : `–${reference.pageTo}`}`}
-                </span>
-                {reference.attachmentId !== null ? (
-                  <DocumentLink document={{id:reference.attachmentId}}
-                    className={buttonClasses({ variant: "ghost", size: "sm" })}
-                  >
-                    <FileText aria-hidden="true" className="size-3.5" />
-                    Open
-                  </DocumentLink>
-                ) : reference.url !== null ? (
-                  <a
-                    href={reference.url}
-                    rel="noreferrer noopener"
-                    target="_blank"
-                    className={buttonClasses({ variant: "ghost", size: "sm" })}
-                  >
-                    <ExternalLink aria-hidden="true" className="size-3.5" />
-                    Open link
-                  </a>
-                ) : null}
-              </li>
-            ))}
-          </ul>
+        <Panel title="References">
+          <ProcedureReferenceList references={task.procedure.references} />
         </Panel>
       ) : null}
 
       {task.procedure !== null && task.procedure.equipmentNotes.length > 0 ? (
         <Panel title="Notes about this equipment">
-          <ul className="flex flex-col gap-2 text-sm text-ink-2">
-            {task.procedure.equipmentNotes.map((note) => (
-              <li key={note.id}>
-                {note.assetModelName === null ? "" : `${note.assetModelName}: `}
-                {note.note}
-              </li>
-            ))}
-          </ul>
+          <ProcedureEquipmentNotes notes={task.procedure.equipmentNotes} />
         </Panel>
       ) : null}
 

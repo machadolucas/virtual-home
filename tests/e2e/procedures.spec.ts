@@ -1,36 +1,163 @@
 import { expect, test, type Locator, type Page, type Request } from "@playwright/test";
 import { login, nextClientIp, openContext } from "./fixtures";
+import { disableServiceWorkerRegistration } from "./helpers/house";
 
-test("procedure edits save new versions while earlier instructions remain read-only", async ({ page }) => {
+test("published procedures open for reading and tasks keep the version they started with", async ({ page }) => {
+  test.setTimeout(120_000);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await disableServiceWorkerRegistration(page);
   await login(page, "lucas", { next: "/procedures" });
+  const title = `Filter service ${Date.now()}`;
+  const record = page.getByRole("dialog", { name: "Procedure", exact: true });
+  const save = record.getByRole("button", { name: "Save procedure", exact: true });
+  const edit = record.getByRole("button", { name: "Edit procedure", exact: true });
+  const view = record.getByRole("button", { name: "View instructions", exact: true });
+  const stepTitle = record.getByRole("textbox", { name: "Step 1 title", exact: true });
+
   await page.getByRole("button", { name: "New procedure", exact: true }).click();
-  await page.getByRole("dialog").getByLabel(/^Title/).fill("E2E filter service");
+  await page.getByRole("dialog", { name: "New procedure", exact: true }).getByLabel(/^Title/).fill(title);
   await page.getByRole("button", { name: "Create procedure", exact: true }).click();
-
-  await page.getByRole("button", { name: "Add a step", exact: true }).click();
-  const stepTitle = page.getByRole("textbox", { name: "Step 1 title", exact: true });
-  await stepTitle.fill("Turn the unit off");
-  await page.getByRole("button", { name: "Save procedure", exact: true }).click();
-  await expect(page.getByText("Version history (1)", { exact: true })).toBeVisible();
-
-  await stepTitle.fill("Turn the unit off at the isolator");
-  await page.getByRole("button", { name: "Save procedure", exact: true }).click();
-  await expect(page.getByText("Version history (2)", { exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "E2E filter service", exact: true })).toBeVisible();
-
-  const history = page.getByText("Version history (2)", { exact: true });
-  await history.click();
-  await page.getByRole("link", { name: "v1", exact: true }).click();
-  await expect(page).toHaveURL(/\?version=/);
-  await expect(page.getByText(/^1\s*Turn the unit off$/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Save procedure", exact: true })).toHaveCount(0);
-
-  await page.getByRole("link", { name: "Edit current procedure", exact: true }).click();
   await expect(page).toHaveURL(/\/procedures\/[0-9a-f-]+$/);
-  await expect(page.getByRole("textbox", { name: "Step 1 title", exact: true })).toHaveValue(
-    "Turn the unit off at the isolator",
-  );
+  const path = new URL(page.url()).pathname;
+
+  // A brand-new draft opens directly in its editor.
+  await record.getByRole("button", { name: "Add a step", exact: true }).press("Enter");
+  await stepTitle.fill("Turn the unit off");
+  await record.getByRole("button", { name: "Add a check", exact: true }).first().press("Enter");
+  await record.getByRole("textbox", { name: "Checks for step 1 item 1", exact: true }).fill("Power is off");
+  await record.getByRole("button", { name: "Add a check", exact: true }).last().press("Enter");
+  await record.getByRole("textbox", { name: "Final checks item 1", exact: true }).fill("Check final pressure");
+  await record.getByRole("combobox", { name: "Value required for Final checks item 1", exact: true }).click();
+  await page.getByRole("option", { name: "A number", exact: true }).click();
+  await record.getByRole("textbox", { name: "Unit for Final checks item 1", exact: true }).fill("Pa");
+  await record.getByRole("button", { name: "Add a tool", exact: true }).press("Enter");
+  await record.getByRole("textbox", { name: "Tool 1 name", exact: true }).fill("Inspection mirror");
+  await record.getByRole("checkbox", { name: "Required", exact: true }).uncheck();
+  await record.getByRole("button", { name: "Add a note", exact: true }).press("Enter");
+  await record.getByLabel("Model name", { exact: true }).fill("Fixture model");
+  await record.getByLabel(/^Note/).fill("The clip faces the grille");
+  const addReference = record.getByRole("button", { name: "Add a reference", exact: true });
+  for (const [label, url] of [["Unit guide", "https://example.test/guide"], ["Old guide", "ftp://example.test/old"]]) {
+    await addReference.press("Enter");
+    await record.getByRole("combobox", { name: "Kind", exact: true }).last().click();
+    await page.getByRole("option", { name: "Link", exact: true }).click();
+    await record.getByLabel(/^Label/).last().fill(label!);
+    await record.getByLabel("Link", { exact: true }).last().fill(url!);
+  }
+  await save.press("Enter");
+  await expect(record.getByText(/^1\s*Turn the unit off$/)).toBeVisible();
+  await expect(record.getByText("v1 · current version", { exact: true })).toBeVisible();
+  await expect(edit).toBeFocused();
+
+  const taskPath = await openProcedureTask(page, title);
+  await page.goto("/procedures");
+  await page.getByRole("main").getByRole("link", { name: title, exact: true }).press("Enter");
+  await expect(page).toHaveURL(path);
+  const originalStep = record.getByText(/^1\s*Turn the unit off$/);
+  const updatedStep = record.getByText(/^1\s*Turn the unit off at the isolator$/);
+  await expect(originalStep).toBeVisible();
+  await expect(record.getByText("Power is off", { exact: true })).toBeVisible();
+  const supportingDetails = async () => {
+    await expect(record.getByText(/Measurement \(Pa\)/)).toBeVisible();
+    await expect(record.getByText(/Inspection mirror.*optional/)).toBeVisible();
+    await expect(record.getByText("The clip faces the grille", { exact: true })).toBeVisible();
+    await expect(record.getByRole("link", { name: "Open link for Unit guide", exact: true }))
+      .toHaveAttribute("href", "https://example.test/guide");
+    await expect(record.getByText("Old guide", { exact: true })).toBeVisible();
+    await expect(record.getByRole("link", { name: "Open link for Old guide", exact: true })).toHaveCount(0);
+  };
+  await supportingDetails();
+  await expect(record.getByRole("checkbox")).toHaveCount(0);
+  await expect(save).toHaveCount(0);
+
+  await edit.press("Enter");
+  await expect(record.getByLabel(/^Title/)).toBeFocused();
+  await expect(page).toHaveURL(path);
+  await stepTitle.fill("Turn the unit off at the isolator");
+  await record.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(page).toHaveURL(/\/procedures$/);
+  await page.getByText("1 unsaved draft", { exact: true }).press("Enter");
+  await page.getByRole("link", { name: "Procedure", exact: true }).press("Enter");
+  await expect(stepTitle).toHaveValue("Turn the unit off at the isolator");
+  const submissions: string[] = [];
+  await page.route(path, async route => {
+    const request = route.request();
+    if (request.method() !== "POST" || !request.headers()["next-action"]) return route.continue();
+    submissions.push(request.postData() ?? "");
+    if (submissions.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
+  await save.press("Enter");
+  await expect(record.getByRole("alert")).toContainText("Confirm the previous save");
+  await expect(stepTitle).toHaveValue("Turn the unit off at the isolator");
+  await expect(stepTitle).toBeDisabled();
+  await expect(edit).toHaveCount(0);
+  await record.getByRole("button", { name: "Confirm previous save", exact: true }).press("Enter");
+  await expect(updatedStep).toBeVisible();
+  expect(submissions).toHaveLength(2);
+  expect(submissions[1]).toBe(submissions[0]);
+  await page.unroute(path);
+  await expect(record.getByText("v2 · current version", { exact: true })).toBeVisible();
+  await expect(edit).toBeFocused();
+
+  await edit.press("Enter");
+  await stepTitle.fill("Discard this temporary wording");
+  page.once("dialog", dialog => dialog.accept());
+  await view.press("Enter");
+  await expect(updatedStep).toBeVisible();
+
+  await record.getByText("Version history (2)", { exact: true }).press("Enter");
+  const oldLink = record.getByRole("link", { name: "v1", exact: true });
+  const oldPath = await oldLink.getAttribute("href");
+  expect(oldPath).toMatch(/\?version=/);
+  await oldLink.press("Enter");
+  await expect(page).toHaveURL(/\?version=/);
+  await expect(originalStep).toBeVisible();
+  await expect(updatedStep).toHaveCount(0);
+  await expect(edit).toHaveCount(0);
+
+  await supportingDetails();
+  const current = record.getByRole("link", { name: "View current procedure", exact: true });
+  await current.press("Enter");
+  await expect(page).toHaveURL(path);
+  await expect(updatedStep).toBeVisible();
+  await edit.press("Enter");
+  await stepTitle.fill("Keep this draft when viewing v1");
+  await page.goBack();
+  await expect(page).toHaveURL(oldPath!);
+  await expect(originalStep).toBeVisible();
+  await expect(save).toHaveCount(0);
+  await page.goForward();
+  await expect(page).toHaveURL(path);
+  await expect(stepTitle).toHaveValue("Keep this draft when viewing v1");
+  page.once("dialog", dialog => dialog.accept());
+  await view.press("Enter");
+  await expect(updatedStep).toBeVisible();
+
+  await page.goto(oldPath!);
+  await expect(originalStep).toBeVisible();
+  await supportingDetails();
+  await page.goto(path);
+  await expect(updatedStep).toBeVisible();
+  await edit.press("Enter");
+  await expect(stepTitle).toHaveValue("Turn the unit off at the isolator");
+  await record.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(page).toHaveURL(/\/procedures$/);
+  await page.getByRole("main").getByRole("link", { name: title, exact: true }).press("Enter");
+  await expect(updatedStep).toBeVisible();
+  await expect(edit).toBeVisible();
+  await expect(save).toHaveCount(0);
+
+  await page.goto(taskPath);
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  await expect(task.getByText(/version 1 \(the version this task was created with\)/)).toBeVisible();
+  await expect(task.getByRole("button", { name: /^Turn the unit off at the isolator/ })).toHaveCount(0);
+  const check = task.getByRole("checkbox", { name: "Power is off", exact: true });
+  await check.press("Space");
+  await expect(check).toBeChecked();
+  await page.reload();
+  await expect(check).toBeChecked();
 });
 
 async function openCompletionDetails(dialog: Locator) {
@@ -52,8 +179,11 @@ async function openGaugeTask(page: Page, title: string) {
   await page.getByRole("button", { name: "Add a step", exact: true }).click();
   await page.getByRole("textbox", { name: "Step 2 title", exact: true }).fill("Check the cover");
   await page.getByRole("button", { name: "Save procedure", exact: true }).click();
-  await expect(page.getByText("Version history (1)", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit procedure", exact: true })).toBeVisible();
+  return openProcedureTask(page, title);
+}
 
+async function openProcedureTask(page: Page, title: string) {
   await page.goto("/plans/new");
   await page.getByLabel(/^What needs doing/).fill(title);
   await page.getByRole("combobox", { name: /^What it is attached to/ }).click();

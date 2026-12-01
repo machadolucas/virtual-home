@@ -1,10 +1,10 @@
 "use client";
-import { markActiveEditorDirty } from "@/features/forms/unsaved";
+import { editorScope, markActiveEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
 /**
  * The current procedure editor. Each save publishes a new immutable version in one transaction,
  * while older versions stay frozen for historical tasks.
  */
-import { useState } from "react";
+import { useState, type RefCallback } from "react";
 import { ChevronDown, ChevronUp, Plus, Save, Trash2 } from "lucide-react";
 import {
   Badge,
@@ -21,6 +21,7 @@ import type { PartUnit } from "@/db/schema/inventory";
 import { saveProcedure } from "@/server/actions/maintenance/procedures";
 import { messageFor, useAction } from "./useAction";
 import { parseQty } from "./materials";
+import { procedureReferenceInput, type EditorReference } from "./procedureReferenceInput";
 
 export interface EditorChecklistItem {
   text: string;
@@ -49,15 +50,6 @@ export interface EditorMaterial {
   isRequired: boolean;
 }
 
-export interface EditorReference {
-  kind: "manual" | "page" | "url" | "video" | "datasheet";
-  label: string;
-  url: string;
-  manualName: string;
-  pageFrom: string;
-  pageTo: string;
-}
-
 export interface EditorEquipmentNote {
   assetId: string;
   assetModelName: string;
@@ -83,6 +75,9 @@ export interface ProcedureEditorProps {
   expectedVersionId: string;
   initial: ProcedureEditorValues;
   parts: readonly { value: string; label: string; hint?: string; unit: PartUnit }[];
+  titleInputRef?: RefCallback<HTMLInputElement>;
+  onViewInstructions?: () => void;
+  onPublished: (version: number) => void;
 }
 
 const EMPTY_STEP: EditorStep = {
@@ -99,13 +94,15 @@ export function ProcedureEditor({
   expectedVersionId: initialVersionId,
   initial,
   parts,
+  titleInputRef,
+  onViewInstructions,
+  onPublished,
 }: ProcedureEditorProps) {
   const [values, setValues] = useState<ProcedureEditorValues>(initial);
-  // The token belongs to these form values. Refreshing server props must not silently rebase
-  // an unsaved editor onto someone else's version; our own successful save advances it.
-  const [expectedVersionId, setExpectedVersionId] = useState(initialVersionId);
+  // Keep the version these values were opened with, even if server props refresh while editing.
+  const [expectedVersionId] = useState(initialVersionId);
 
-  const save = useAction(saveProcedure, { success: "Procedure saved." });
+  const save = useAction(saveProcedure, { inlineErrors: true });
 
   function patch(next: Partial<ProcedureEditorValues>): void {
     markActiveEditorDirty();
@@ -152,16 +149,7 @@ export function ProcedureEditor({
           notes: tool.notes.trim() === "" ? null : tool.notes.trim(),
         })),
       materials: values.materials,
-      references: values.references
-        .filter((reference) => reference.label.trim() !== "")
-        .map((reference) => ({
-          kind: reference.kind,
-          label: reference.label.trim(),
-          url: reference.url.trim() === "" ? null : reference.url.trim(),
-          manualName: reference.manualName.trim() === "" ? null : reference.manualName.trim(),
-          pageFrom: reference.pageFrom.trim() === "" ? null : Number(reference.pageFrom),
-          pageTo: reference.pageTo.trim() === "" ? null : Number(reference.pageTo),
-        })),
+      references: procedureReferenceInput(values.references),
       equipmentNotes: values.equipmentNotes
         .filter((note) => note.note.trim() !== "")
         .map((note) => ({
@@ -174,15 +162,18 @@ export function ProcedureEditor({
 
   const stepCount = values.steps.filter((step) => step.title.trim() !== "").length;
   const failure = save.failure;
+  const unconfirmed = failure?.error === "connection_lost" || failure?.error === "internal";
 
   return (
     <div data-unsaved className="flex flex-col gap-5">
+      <fieldset disabled={save.pending || unconfirmed} className="contents">
       <Panel title="The procedure">
         <div className="flex flex-col gap-4">
           <Field label="Title" required>
             {({ id }) => (
               <Input
                 id={id}
+                ref={titleInputRef}
                 value={values.title}
                 onChange={(event) => patch({ title: event.target.value })}
               />
@@ -476,7 +467,7 @@ export function ProcedureEditor({
               patch({
                 references: [
                   ...values.references,
-                  { kind: "manual", label: "", url: "", manualName: "", pageFrom: "", pageTo: "" },
+                  { kind: "manual", label: "", url: "", manualName: "", pageFrom: "", pageTo: "", attachmentId: null },
                 ],
               })
             }
@@ -692,30 +683,38 @@ export function ProcedureEditor({
         )}
       </Panel>
 
+      </fieldset>
       {failure !== null ? (
-        <p className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
-          {messageFor(failure)}
+        <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
+          {unconfirmed ? "Your changes are still here. Confirm the previous save to check whether this version was published." : messageFor(failure)}
         </p>
       ) : null}
 
       <div className="sticky bottom-0 -mx-4 flex flex-wrap items-center gap-2 border-t border-line bg-paper/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6">
+        {onViewInstructions ? (
+          <Button variant="ghost" size="lg" disabled={save.pending} onClick={onViewInstructions}>
+            View instructions
+          </Button>
+        ) : null}
         <Button
           variant="secondary"
           size="lg"
           loading={save.pending}
           disabled={values.title.trim() === "" || stepCount === 0}
           icon={<Save aria-hidden="true" />}
-          onClick={async () => {
+          onClick={async event => {
+            const scope = editorScope(event.currentTarget);
+            if (scope) markEditorDirty(scope);
             const saved = await save.run({
               procedureId,
               expectedVersionId,
               content: payload(),
               idempotencyKey: save.requestKey,
             });
-            if (saved) setExpectedVersionId(saved.versionId);
+            if (saved) onPublished(saved.version);
           }}
         >
-          Save procedure
+          {unconfirmed ? "Confirm previous save" : "Save procedure"}
         </Button>
         <Badge tone="neutral" icon={null} size="sm">
           {stepCount} {stepCount === 1 ? "step" : "steps"}

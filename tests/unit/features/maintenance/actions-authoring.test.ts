@@ -31,11 +31,14 @@ vi.mock("@/server/auth/session", () => ({
 
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
+import { attachment } from "@/db/schema/attachments";
+import { procedureReferenceEditorValue, procedureReferenceInput } from "@/features/maintenance/procedureReferenceInput";
 import { asset, system } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
 import { part } from "@/db/schema/inventory";
 import { listPlanTargets } from "@/server/queries/maintenance/targets";
 import { listMaterialOptions } from "@/server/queries/maintenance/plans";
+import { loadProcedureDetail } from "@/server/queries/maintenance/procedures";
 import {
   completion,
   maintenanceOccurrence,
@@ -483,6 +486,13 @@ describe("procedure authoring", () => {
   it("creates a draft, saves it, publishes it, and forks a fresh draft on the next edit", async () => {
     const created = expectOk(await createProcedure({ title: "Replace the ventilation filters" }));
 
+    const read = (versionId?: string) => loadProcedureDetail(world.handle.db, created.procedureId, versionId);
+    expect(read()).toMatchObject({
+      shown: null,
+      editor: { version: { versionId: created.versionId } },
+    });
+    expect(read(created.versionId)).toMatchObject({ shown: null, editor: null });
+
     // A brand-new procedure has one draft and nothing published.
     let versions = world.handle.db
       .select()
@@ -586,12 +596,30 @@ describe("procedure authoring", () => {
     expect(again.created).toBe(false);
     expect(again.versionId).toBe(forked.versionId);
 
+    const revisedStep = { ...content.steps[0]!, title: "Switch off the unit before opening the panel" };
+    expectOk(await saveProcedureDraft({
+      procedureId: created.procedureId,
+      content: { ...content, steps: [revisedStep, ...content.steps.slice(1)] },
+    }));
+    const whileDrafted = read();
+    expect(whileDrafted?.shown?.versionId).toBe(published.versionId);
+    expect(whileDrafted?.shown?.steps[0]?.title).toBe("Open the access panel");
+    expect(whileDrafted?.editor?.version.versionId).toBe(forked.versionId);
+    expect(whileDrafted?.editor?.version.steps[0]?.title).toBe(revisedStep.title);
+    expect(read(forked.versionId)).toMatchObject({ shown: null, editor: null });
+
     // Publishing v2 supersedes v1 without deleting it.
     expectOk(await publishProcedureDraft({ procedureId: created.procedureId }));
     expect(
       world.handle.db.select().from(procedureVersion).where(eq(procedureVersion.id, v1!.id)).get()
         ?.status,
     ).toBe("superseded");
+
+    expect(read()?.shown?.steps[0]?.title).toBe(revisedStep.title);
+    expect(read(published.versionId)).toMatchObject({
+      shown: { versionId: published.versionId, status: "superseded" },
+      editor: null,
+    });
 
     // And the discarded draft path leaves the published version in force.
     expectOk(await startProcedureDraft({ procedureId: created.procedureId }));
@@ -603,6 +631,36 @@ describe("procedure authoring", () => {
         .where(eq(procedureVersion.procedureId, created.procedureId))
         .all(),
     ).toHaveLength(2);
+  });
+
+  it("preserves references to uploaded files when an editor publishes an unrelated change", async () => {
+    const attachmentId = "fixture-procedure-manual";
+    writeTx(world.handle.db, (tx) => {
+      tx.insert(attachment).values({
+        id: attachmentId, kind: "manual", mime: "application/pdf", byteSize: 1024,
+        sha256: "b".repeat(64), storagePath: "2026/09/filter.pdf", originalFilename: "filter.pdf",
+        createdAtMs: clock.now(), updatedAtMs: clock.now(),
+      }).run();
+    });
+    const created = expectOk(await createProcedure({ title: "Procedure with manual" }));
+    const first = expectOk(await saveProcedure({
+      procedureId: created.procedureId,
+      expectedVersionId: created.versionId,
+      content: { ...content, references: [{ ...content.references[0]!, attachmentId }] },
+    }));
+    const editor = loadProcedureDetail(world.handle.db, created.procedureId)?.editor;
+    expect(editor?.version.references[0]?.attachmentId).toBe(attachmentId);
+    expectOk(await saveProcedure({
+      procedureId: created.procedureId,
+      expectedVersionId: first.versionId,
+      content: {
+        ...content, safetyNotes: "Wait for the fan to stop.",
+        references: procedureReferenceInput(editor!.version.references.map(procedureReferenceEditorValue)),
+      },
+    }));
+    const version = (versionId?: string) => loadProcedureDetail(world.handle.db, created.procedureId, versionId)?.shown;
+    expect(version()?.references[0]).toMatchObject({ attachmentId, pageFrom: 14, pageTo: 16 });
+    expect(version(first.versionId)?.references[0]).toMatchObject({ attachmentId, pageFrom: 14, pageTo: 16 });
   });
 
   it("refuses to publish a version with no steps", async () => {

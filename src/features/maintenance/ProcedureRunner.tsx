@@ -184,6 +184,7 @@ export function ProcedureRunner({
                     {tool.name}
                     {tool.isRequired ? "" : " (optional)"}
                   </Badge>
+                  {tool.notes ? <span className="ms-2 whitespace-pre-wrap text-xs text-ink-2">{tool.notes}</span> : null}
                 </li>
               ))}
             </ul>

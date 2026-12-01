@@ -2,23 +2,21 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { requireSessionPage } from "@/server/auth/session";
 import { Badge, Panel, buttonClasses } from "@/ui";
-import { PageHeader, PageScroll } from "@/ui/shell";
 import { formatInstant, formatMinutes } from "@/features/maintenance/dueDate";
 import { formatQty } from "@/features/maintenance/materials";
-import { ProcedureEditor } from "@/features/maintenance/ProcedureEditor";
+import { ProcedureEquipmentNotes, ProcedureReadChecklist, ProcedureReferenceList } from "@/features/maintenance/ProcedureSupportingDetails";
+import { procedureReferenceEditorValue } from "@/features/maintenance/procedureReferenceInput";
+import type { ProcedureEditorProps } from "@/features/maintenance/ProcedureEditor";
 import { loadMembers, maintenanceContext } from "@/server/queries/maintenance/context";
 import { listMaterialOptions } from "@/server/queries/maintenance/plans";
 import { loadProcedureDetail } from "@/server/queries/maintenance/procedures";
+import { ProcedureSurface } from "./ProcedureRecordView";
 
 export const metadata: Metadata = { title: "Procedure" };
 
-/**
- * One procedure: its version history and current editor. Older versions remain read-only.
- *
- * `?version=<id>` shows an older version read-only, which is how you check what a task from two
- * years ago actually said.
- */
+/** Read the published instructions or a specific published version from history. */
 export default async function ProcedurePage(props: {
+  intercepted?: boolean;
   params: Promise<{ id: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
@@ -30,267 +28,228 @@ export default async function ProcedurePage(props: {
   const { db, tz } = maintenanceContext(session.user.id);
 
   const detail = loadProcedureDetail(db, id, requestedVersion);
-  if (detail === null) return <p role="status">This record is unavailable. It may have been removed. Close this view to continue.</p>;
+  const surface = { id, version: requestedVersion ?? null, intercepted: props.intercepted ?? false };
+  if (detail === null) return <ProcedureSurface {...surface}><p role="status">This record is unavailable. It may have been removed. Close this view to continue.</p></ProcedureSurface>;
 
   const members = loadMembers(db, { includeInactive: true });
   const shown = detail.shown;
   const history = detail.versions.filter((version) => version.status !== "draft");
 
+  const editVersion = detail.editor?.version;
+  const editor: Omit<ProcedureEditorProps, "onPublished"> | null = editVersion && detail.editor ? {
+    procedureId: detail.id,
+    expectedVersionId: editVersion.versionId,
+    parts: listMaterialOptions(db),
+    initial: {
+      title: detail.title,
+      summary: detail.summary ?? "",
+      defaultEffortMinutes:
+        detail.defaultEffortMinutes === null ? "" : String(detail.defaultEffortMinutes),
+      prerequisites: editVersion.prerequisites ?? "",
+      safetyNotes: editVersion.safetyNotes ?? "",
+      steps: editVersion.steps.map((step) => ({
+        title: step.title,
+        bodyMd: step.bodyMd ?? "",
+        expectedMinutes: step.expectedMinutes === null ? "" : String(step.expectedMinutes),
+        isOptional: step.isOptional,
+        warning: step.warning ?? "",
+        checklist: step.checklist.map((item) => ({
+          text: item.text,
+          requiresValue: item.requiresValue,
+          unit: item.unit,
+        })),
+      })),
+      looseChecklist: editVersion.looseChecklist.map((item) => ({
+        text: item.text,
+        requiresValue: item.requiresValue,
+        unit: item.unit,
+      })),
+      tools: editVersion.tools.map((tool) => ({
+        name: tool.name,
+        isRequired: tool.isRequired,
+        notes: tool.notes ?? "",
+      })),
+      materials: detail.editor.materials.map((line) => ({
+        partId: line.partId,
+        qtyMilli: line.expectedQtyMilli,
+        isRequired: line.isRequired,
+      })),
+      references: editVersion.references.map(procedureReferenceEditorValue),
+      equipmentNotes: editVersion.equipmentNotes.map((note) => ({
+        assetId: note.assetId ?? "",
+        assetModelName: note.assetModelName ?? "",
+        note: note.note,
+      })),
+    },
+  } : null;
+
   return (
-    <PageScroll>
-      <PageHeader
-        eyebrow={
-          <Link href="/procedures" className="hover:underline">
-            Procedures
-          </Link>
-        }
-        title={detail.title}
-        description={detail.summary ?? undefined}
-        actions={
-          shown === null ? null : detail.editable ? null : (
+    <ProcedureSurface {...surface} view={{
+      title: detail.title,
+      summary: detail.summary,
+      editor,
+      initialEditing: shown === null && editor !== null,
+      publishedVersion: shown?.version ?? null,
+      readActions: (
+        <>
+          {shown ? (
             <Badge tone={shown.versionId === detail.currentVersionId ? "ok" : "unknown"}>
               v{shown.version} · {shown.versionId === detail.currentVersionId ? "current" : "earlier"} version
             </Badge>
-          )
-        }
-      />
-
-      {shown === null ? (
-        <Panel title="No version to show">
-          <p className="text-sm text-ink-2">
-            This procedure has no versions, which should not happen — it was created without its
-            first draft.
-          </p>
-        </Panel>
-      ) : detail.editable ? (
-        <ProcedureEditor
-          procedureId={detail.id}
-          expectedVersionId={shown.versionId}
-          parts={listMaterialOptions(db)}
-          initial={{
-            title: detail.title,
-            summary: detail.summary ?? "",
-            defaultEffortMinutes:
-              detail.defaultEffortMinutes === null ? "" : String(detail.defaultEffortMinutes),
-            prerequisites: shown.prerequisites ?? "",
-            safetyNotes: shown.safetyNotes ?? "",
-            steps: shown.steps.map((step) => ({
-              title: step.title,
-              bodyMd: step.bodyMd ?? "",
-              expectedMinutes: step.expectedMinutes === null ? "" : String(step.expectedMinutes),
-              isOptional: step.isOptional,
-              warning: step.warning ?? "",
-              checklist: step.checklist.map((item) => ({
-                text: item.text,
-                requiresValue: item.requiresValue,
-                unit: item.unit,
-              })),
-            })),
-            looseChecklist: shown.looseChecklist.map((item) => ({
-              text: item.text,
-              requiresValue: item.requiresValue,
-              unit: item.unit,
-            })),
-            tools: shown.tools.map((tool) => ({
-              name: tool.name,
-              isRequired: tool.isRequired,
-              notes: tool.notes ?? "",
-            })),
-            materials: detail.shownMaterials.map((line) => ({
-              partId: line.partId,
-              qtyMilli: line.expectedQtyMilli,
-              isRequired: line.isRequired,
-            })),
-            references: shown.references.map((reference) => ({
-              kind: reference.kind,
-              label: reference.label,
-              url: reference.url ?? "",
-              manualName: reference.manualName ?? "",
-              pageFrom: reference.pageFrom === null ? "" : String(reference.pageFrom),
-              pageTo: reference.pageTo === null ? "" : String(reference.pageTo),
-            })),
-            equipmentNotes: shown.equipmentNotes.map((note) => ({
-              assetId: note.assetId ?? "",
-              assetModelName: note.assetModelName ?? "",
-              note: note.note,
-            })),
-          }}
-        />
-      ) : (
-        <>
-          <Panel
-            title={`Version ${shown.version}`}
-            subtitle={
-              shown.versionId === detail.currentVersionId
-                ? "Use Edit current procedure to make changes."
-                : "Earlier versions stay as recorded for their tasks and completions."
-            }
-          >
-            {detail.currentVersionId !== null ? (
-              <Link href={`/procedures/${detail.id}`} className={buttonClasses({ variant: "secondary", size: "sm" })}>
-                Edit current procedure
-              </Link>
-            ) : null}
-            <div className="flex flex-col gap-4 text-sm">
-              {shown.safetyNotes !== null ? (
-                <section>
-                  <h3 className="font-semibold text-ink">Safety</h3>
-                  <p className="mt-1 whitespace-pre-wrap text-ink-2">{shown.safetyNotes}</p>
-                </section>
-              ) : null}
-              {shown.prerequisites !== null ? (
-                <section>
-                  <h3 className="font-semibold text-ink">Before you start</h3>
-                  <p className="mt-1 whitespace-pre-wrap text-ink-2">{shown.prerequisites}</p>
-                </section>
-              ) : null}
-              {shown.tools.length > 0 ? (
-                <section>
-                  <h3 className="font-semibold text-ink">Tools</h3>
-                  <p className="mt-1 text-ink-2">
-                    {shown.tools
-                      .map((tool) => `${tool.name}${tool.isRequired ? "" : " (optional)"}`)
-                      .join(", ")}
-                  </p>
-                </section>
-              ) : null}
-              {detail.shownMaterials.length > 0 ? (
-                <section>
-                  <h3 className="font-semibold text-ink">Materials</h3>
-                  <ul className="vh-tnum mt-1 text-ink-2">
-                    {detail.shownMaterials.map((line) => (
-                      <li key={line.partId}>
-                        {line.partName}: {formatQty(line.expectedQtyMilli, line.unit)}
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ) : null}
-              <section>
-                <h3 className="font-semibold text-ink">Steps</h3>
-                {shown.steps.length === 0 ? (
-                  <p className="mt-1 text-ink-3">This version has no steps.</p>
-                ) : (
-                  <ol className="mt-2 flex flex-col gap-3">
-                    {shown.steps.map((step, index) => (
-                      <li key={step.id}>
-                        <p className="font-medium text-ink">
-                          <span className="vh-tnum mr-2 text-ink-3">{index + 1}</span>
-                          {step.title}
-                          {step.isOptional ? (
-                            <span className="ml-2 text-xs text-ink-3">optional</span>
-                          ) : null}
-                          {formatMinutes(step.expectedMinutes) === null ? null : (
-                            <span className="ml-2 text-xs text-ink-3">
-                              {formatMinutes(step.expectedMinutes)}
-                            </span>
-                          )}
-                        </p>
-                        {step.warning !== null ? (
-                          <p className="mt-0.5 text-xs text-due">{step.warning}</p>
-                        ) : null}
-                        {step.bodyMd !== null ? (
-                          <p className="mt-0.5 whitespace-pre-wrap text-ink-2">{step.bodyMd}</p>
-                        ) : null}
-                        {step.checklist.length > 0 ? (
-                          <ul className="mt-1 list-disc pl-5 text-ink-2">
-                            {step.checklist.map((item) => (
-                              <li key={item.id}>
-                                {item.text}
-                                {item.requiresValue === null
-                                  ? ""
-                                  : ` — records a ${item.requiresValue}${item.unit === null ? "" : ` in ${item.unit}`}`}
-                              </li>
-                            ))}
-                          </ul>
-                        ) : null}
-                      </li>
-                    ))}
-                  </ol>
-                )}
-              </section>
-              {shown.looseChecklist.length > 0 ? (
-                <section>
-                  <h3 className="font-semibold text-ink">Final checks</h3>
-                  <ul className="mt-1 list-disc pl-5 text-ink-2">
-                    {shown.looseChecklist.map((item) => (
-                      <li key={item.id}>{item.text}</li>
-                    ))}
-                  </ul>
-                </section>
-              ) : null}
-              {shown.references.length > 0 ? (
-                <section>
-                  <h3 className="font-semibold text-ink">References</h3>
-                  <ul className="mt-1 text-ink-2">
-                    {shown.references.map((reference) => (
-                      <li key={reference.id}>
-                        {reference.label}
-                        {reference.manualName === null ? "" : ` — ${reference.manualName}`}
-                        {reference.pageFrom === null
-                          ? ""
-                          : `, p. ${reference.pageFrom}${reference.pageTo === null ? "" : `–${reference.pageTo}`}`}
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ) : null}
-            </div>
-          </Panel>
-
-          {requestedVersion !== undefined ? (
-            <p>
-              <Link
-                href={`/procedures/${detail.id}`}
-                className={buttonClasses({ variant: "ghost", size: "sm" })}
-              >
-                Back to the current version
-              </Link>
-            </p>
+          ) : null}
+          {requestedVersion !== undefined && detail.currentVersionId !== null ? (
+            <Link href={`/procedures/${detail.id}`} prefetch={false} className={buttonClasses({ variant: "secondary", size: "sm" })}>
+              View current procedure
+            </Link>
           ) : null}
         </>
-      )}
+      ),
+    }}>
       {history.length > 0 ? (
         <details className="rounded-lg border border-line bg-surface">
           <summary className="cursor-pointer px-4 py-3 text-sm font-medium">
             Version history ({history.length})
           </summary>
-          <Panel flush subtitle="Tasks and completions keep the instructions they started with.">
-            <ul>
-              {history.map((version) => (
-                <li
-                  key={version.id}
-                  className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line px-4 py-2.5 last:border-b-0"
-                >
-                  <span className="flex flex-wrap items-baseline gap-2 text-sm">
-                    <Link
-                      href={`/procedures/${detail.id}?version=${version.id}`}
-                      className="vh-tnum text-ink hover:text-accent-text hover:underline"
-                    >
-                      v{version.version}
-                    </Link>
-                    <Badge tone={version.id === detail.currentVersionId ? "ok" : "unknown"} size="sm">
-                      {version.id === detail.currentVersionId ? "Current" : "Earlier"}
-                    </Badge>
-                    {version.changeNote !== null ? (
-                      <span className="text-xs text-ink-2">{version.changeNote}</span>
-                    ) : null}
-                  </span>
-                  <span className="vh-tnum text-xs text-ink-3">
-                    {version.publishedAtMs === null
-                      ? `created ${formatInstant(version.createdAtMs, tz)}`
-                      : `${formatInstant(version.publishedAtMs, tz)}${
-                          members.find((member) => member.id === version.publishedBy)?.name === undefined
-                            ? ""
-                            : ` by ${members.find((member) => member.id === version.publishedBy)?.name}`
-                        }`}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </Panel>
+          <ul className="border-t border-line">
+            {history.map((version) => (
+              <li
+                key={version.id}
+                className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line px-4 py-2.5 last:border-b-0"
+              >
+                <span className="flex flex-wrap items-baseline gap-2 text-sm">
+                  <Link
+                    href={`/procedures/${detail.id}?version=${version.id}`}
+                    prefetch={false}
+                    aria-current={version.id === shown?.versionId ? "true" : undefined}
+                    className="vh-tnum text-ink hover:text-accent-text hover:underline"
+                  >
+                    v{version.version}
+                  </Link>
+                  <Badge tone={version.id === detail.currentVersionId ? "ok" : "unknown"} size="sm">
+                    {version.id === detail.currentVersionId ? "Current" : "Earlier"}
+                  </Badge>
+                  {version.changeNote !== null ? (
+                    <span className="text-xs text-ink-2">{version.changeNote}</span>
+                  ) : null}
+                </span>
+                <span className="vh-tnum text-xs text-ink-3">
+                  {version.publishedAtMs === null
+                    ? `created ${formatInstant(version.createdAtMs, tz)}`
+                    : `${formatInstant(version.publishedAtMs, tz)}${
+                        members.find((member) => member.id === version.publishedBy)?.name === undefined
+                          ? ""
+                          : ` by ${members.find((member) => member.id === version.publishedBy)?.name}`
+                      }`}
+                </span>
+              </li>
+            ))}
+          </ul>
         </details>
       ) : null}
-    </PageScroll>
+      {shown === null ? (
+        <Panel title={requestedVersion === undefined ? "No published instructions" : "Version unavailable"}>
+          <p className="text-sm text-ink-2">
+            {requestedVersion === undefined ? "There are no published instructions for this procedure." : "This procedure has no published version at this address."}
+          </p>
+        </Panel>
+      ) : (
+        <Panel
+          title="Instructions"
+          subtitle={requestedVersion === undefined ? (
+            <>Open the task in <Link href="/today" className="text-accent-text underline">Today</Link> to record checks and readings.</>
+          ) : "Tasks and completions keep the instructions they started with."}
+        >
+          <div className="flex flex-col gap-4 text-sm">
+            {shown.safetyNotes !== null ? (
+              <section>
+                <h3 className="font-semibold text-ink">Safety</h3>
+                <p className="mt-1 whitespace-pre-wrap text-ink-2">{shown.safetyNotes}</p>
+              </section>
+            ) : null}
+            {shown.prerequisites !== null ? (
+              <section>
+                <h3 className="font-semibold text-ink">Before you start</h3>
+                <p className="mt-1 whitespace-pre-wrap text-ink-2">{shown.prerequisites}</p>
+              </section>
+            ) : null}
+            {shown.tools.length > 0 ? (
+              <section>
+                <h3 className="font-semibold text-ink">Tools</h3>
+                <ul className="mt-1 space-y-1 text-ink-2">
+                  {shown.tools.map((tool) => (
+                    <li key={tool.id}>
+                      <span className="font-medium">{tool.name}</span>{tool.isRequired ? "" : " (optional)"}
+                      {tool.notes ? <span className="whitespace-pre-wrap"> · {tool.notes}</span> : null}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+            {detail.shownMaterials.length > 0 ? (
+              <section>
+                <h3 className="font-semibold text-ink">Materials</h3>
+                <ul className="vh-tnum mt-1 text-ink-2">
+                  {detail.shownMaterials.map((line) => (
+                    <li key={line.partId}>
+                      {line.partName}: {formatQty(line.expectedQtyMilli, line.unit)}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+            <section>
+              <h3 className="font-semibold text-ink">Steps</h3>
+              {shown.steps.length === 0 ? (
+                <p className="mt-1 text-ink-3">This version has no steps.</p>
+              ) : (
+                <ol className="mt-2 flex flex-col gap-3">
+                  {shown.steps.map((step, index) => (
+                    <li key={step.id}>
+                      <p className="font-medium text-ink">
+                        <span className="vh-tnum mr-2 text-ink-3">{index + 1}</span>
+                        {step.title}
+                        {step.isOptional ? (
+                          <span className="ml-2 text-xs text-ink-3">optional</span>
+                        ) : null}
+                        {formatMinutes(step.expectedMinutes) === null ? null : (
+                          <span className="ml-2 text-xs text-ink-3">
+                            {formatMinutes(step.expectedMinutes)}
+                          </span>
+                        )}
+                      </p>
+                      {step.warning !== null ? (
+                        <p className="mt-0.5 text-xs text-due">{step.warning}</p>
+                      ) : null}
+                      {step.bodyMd !== null ? (
+                        <p className="mt-0.5 whitespace-pre-wrap text-ink-2">{step.bodyMd}</p>
+                      ) : null}
+                      {step.checklist.length > 0 ? <ProcedureReadChecklist items={step.checklist} /> : null}
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+            {shown.looseChecklist.length > 0 ? (
+              <section>
+                <h3 className="font-semibold text-ink">Final checks</h3>
+                <ProcedureReadChecklist items={shown.looseChecklist} />
+              </section>
+            ) : null}
+            {shown.equipmentNotes.length > 0 ? (
+              <section>
+                <h3 className="font-semibold text-ink">Notes about specific equipment</h3>
+                <ProcedureEquipmentNotes notes={shown.equipmentNotes} />
+              </section>
+            ) : null}
+            {shown.references.length > 0 ? (
+              <section>
+                <h3 className="font-semibold text-ink">References</h3>
+                <ProcedureReferenceList references={shown.references} />
+              </section>
+            ) : null}
+          </div>
+        </Panel>
+      )}
+    </ProcedureSurface>
   );
 }

@@ -461,10 +461,10 @@ next one, and the page says that out loud.
 
 ### 10.5 `/procedures`
 
-The current procedure opens directly in its editor. Save creates a new immutable version and makes
-it current in one transaction; existing tasks and completions keep their original version. The
-version history links to earlier read-only versions, and `?version=<id>` shows one for reference.
-A procedure needs at least one step before it can be saved.
+A published procedure opens as instructions. **Edit procedure** opens the editor, and a new
+procedure opens in its first draft. Saving requires at least one step and makes the saved version
+current. Version history links to published versions via `?version=<id>`. Existing tasks and
+completions keep the version they started with. Open the task in Today to record checks and readings.
 
 ### 10.6 `/history`
 
