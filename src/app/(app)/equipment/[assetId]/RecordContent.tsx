@@ -164,7 +164,7 @@ export default async function EquipmentDetailPage({
   };
 
   return (
-    <EquipmentEditMode initialEditing={editing}>
+    <EquipmentEditMode initialEditing={editing} updatedAtMs={asset.updatedAtMs}>
     <PageScroll>
       <PageHeader
         eyebrow={CATEGORY_LABEL[asset.category]}

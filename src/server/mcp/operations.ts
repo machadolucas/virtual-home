@@ -43,7 +43,7 @@ export const operations: Record<string, McpOperation> = {
       const input = z.object({assetId:z.string(),patch:z.record(z.string(),z.unknown())}).parse(raw);
       const row = getDb().db.select().from(asset).where(eq(asset.id,input.assetId)).get();
       if (!row) throw new HttpError(404,"not_found");
-      return runOperation(equipment.updateEquipment,{...row,...input.patch,assetId:row.id},actor);
+      return runOperation(equipment.updateEquipment,{...row,...input.patch,assetId:row.id,status:undefined},actor);
     },
   },
   "equipment.consumables":registered(equipment.setConsumables,"Replace equipment consumable links with the supplied complete list. Requires expectedRevision."),

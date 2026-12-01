@@ -2,9 +2,9 @@ import "server-only";
 
 import { revalidatePath } from "@/server/operations/core";
 import { and, eq } from "drizzle-orm";
-import { getDb, writeTx } from "@/db/client";
+import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
-import { asset, assetConsumable, assetHaLink, systemAsset } from "@/db/schema";
+import { asset, assetConsumable, assetHaLink, location, systemAsset } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { replaceAsset as replaceAssetDomain } from "@/domain/assets";
 import { writeAudit } from "@/domain/inventory";
@@ -51,6 +51,14 @@ function assertCreatableStatus(status: string): void {
   }
 }
 
+function checkEquipmentLocation(tx: Db, input: { locationId?: string | null; isVirtual: boolean }): void {
+  if (!input.locationId) return;
+  if (input.isVirtual) throw new ValidationError("virtual_asset_has_location", "A software unit has no room.");
+  if (!tx.select({ id: location.id }).from(location).where(eq(location.id, input.locationId)).get()) {
+    throw new ValidationError("equipment_location_unavailable", "Choose another location or leave the location open.");
+  }
+}
+
 export const createEquipment = action(createAssetInput, (input, session) => {
   const { db } = getDb();
   const assetId = mapDomainErrors(() =>
@@ -59,14 +67,7 @@ export const createEquipment = action(createAssetInput, (input, session) => {
       const at = nowMs();
       const id = newId();
 
-      if (input.isVirtual && input.locationId != null) {
-        // Allowed by the schema, but a software "device" with a room is almost always a mistake in
-        // the import flow, and silently keeping it makes the house view lie.
-        throw new ValidationError(
-          "virtual_asset_has_location",
-          "a software unit has no room — clear the location or untick “software”",
-        );
-      }
+      checkEquipmentLocation(tx, input);
       assertCreatableStatus(input.status);
 
       tx.insert(asset)
@@ -146,12 +147,24 @@ export const createEquipment = action(createAssetInput, (input, session) => {
 
 export const updateEquipment = action(updateAssetInput, (input, session) => {
   const { db } = getDb();
-  mapDomainErrors(() =>
+  const saved = mapDomainErrors(() =>
     writeTx(db, (tx) => {
       const ctx = userContext(session, tx);
       const before = tx.select().from(asset).where(eq(asset.id, input.assetId)).get();
       if (!before) throw new NotFoundError("asset", input.assetId);
-      if(input.isVirtual&&input.locationId!=null)throw new ValidationError("virtual_asset_has_location","A software unit has no room.");
+      // Editing details may put a planned unit into service. Removal and replacement each
+      // have their own transaction for the date, maintenance plans, and equipment links.
+      const status = input.status ?? before.status;
+      if (status !== before.status &&
+        !(before.status === "planned" && status === "installed" && input.expectedStatus === "planned")) {
+        throw new ConflictError("equipment_status_changed", "Review the equipment’s current status.", { status: before.status });
+      }
+      const guardedNotes = input.expectedNotes !== undefined;
+      const notes = guardedNotes && input.notes === undefined ? before.notes : input.notes ?? null;
+      if (guardedNotes && (before.notes || null) !== input.expectedNotes && notes !== before.notes) {
+        throw new ConflictError("equipment_notes_changed", "The equipment notes changed while this form was open.", { notes: before.notes });
+      }
+      checkEquipmentLocation(tx, input);
       if (input.parentAssetId === input.assetId) {
         throw new ValidationError("self_parent", "a unit cannot be its own parent");
       }
@@ -180,15 +193,15 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
         locationId: input.locationId ?? null,
         parentAssetId: input.parentAssetId ?? null,
         isVirtual: input.isVirtual,
-        status: input.status,
+        status,
         installedOn: requestedDate,
         installedOnPrecision: requestedPrecision,
         purchasePriceCents: input.purchasePriceCents ?? null,
         currency: input.currency ?? "EUR",
         warrantyUntil: input.warrantyUntil ?? null,
         expectedLifeYears: input.expectedLifeYears ?? null,
-        notes: input.notes ?? null,
-        updatedAtMs: nowMs(),
+        notes,
+        updatedAtMs: Math.max(nowMs(), before.updatedAtMs + 1),
         updatedBy: ctx.actorUserId,
       };
       tx.update(asset).set(next).where(eq(asset.id, input.assetId)).run();
@@ -208,10 +221,16 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
           changes,
         });
       }
+      return { statusChanged: status !== before.status, updatedAtMs: next.updatedAtMs };
     }),
   );
   revalidateEquipment(input.assetId);
-  return { assetId: input.assetId };
+  if (saved.statusChanged) {
+    revalidatePath("/today");
+    revalidatePath("/tasks/new");
+    revalidatePath("/plans/new");
+  }
+  return { assetId: input.assetId, updatedAtMs: saved.updatedAtMs };
 });
 
 export const setConsumables = action(setConsumablesInput, (input, session) => {

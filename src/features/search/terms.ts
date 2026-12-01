@@ -1,6 +1,6 @@
 /** Keep list searches insensitive to case, accents, and repeated whitespace between terms. */
 export function normaliseSearchText(text: string): string {
-  return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  return text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().trim();
 }
 
 export function searchTerms(query: string): string[] {

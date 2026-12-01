@@ -58,6 +58,7 @@ import {
 } from "@/db/schema";
 import { listLinkableEntities } from "@/server/queries/ha/registry";
 import { listTrashEquipment } from "@/server/queries/assets/trash";
+import { listPlanTargets } from "@/server/queries/maintenance/targets";
 import { replacementChain } from "@/domain/assets";
 import { bulkRemoveEquipment } from "@/server/actions/assets/bulk";
 import { permanentlyDeleteEquipment } from "@/server/actions/assets/trash";
@@ -242,6 +243,55 @@ describe("updateEquipment", () => {
     expect(
       world.handle.db.select().from(asset).where(eq(asset.id, assetId)).get()?.name,
     ).toBe("Parmair MAC 120");
+  });
+
+  it("puts a planned unit into service once, without inventing an installation date", async () => {
+    const form = { name: "Fixture appliance", category: "appliance", locationId: world.locationId } as const;
+    const { assetId } = unwrap(await createEquipment({ ...form, status: "planned" }));
+    const eligible = () => listPlanTargets(world.handle.db).some(option => option.value === `asset:${assetId}`);
+    expect(eligible()).toBe(false);
+    unwrap(await updateEquipment({ ...form, assetId, notes: "Awaiting installation" }));
+    expect(eligible()).toBe(false);
+    const commission = { ...form, assetId, expectedStatus: "planned", status: "installed" };
+    const first = unwrap(await updateEquipment(commission));
+    const reopened = unwrap(await updateEquipment(commission));
+    expect(reopened.updatedAtMs).toBeGreaterThan(first.updatedAtMs);
+    expect(eligible()).toBe(true);
+    expect(world.handle.db.select().from(asset).where(eq(asset.id, assetId)).get()).toMatchObject({
+      status: "installed", installedOn: null, installedOnPrecision: null, locationId: world.locationId, updatedAtMs: reopened.updatedAtMs,
+    });
+  });
+
+  it("keeps a failed location choice recoverable on both create and edit", async () => {
+    const form = { name: "Fixture appliance", category: "appliance", idempotencyKey: newId() } as const;
+    expect(await createEquipment({ ...form, locationId: "departed-room" })).toMatchObject({ ok: false, error: "equipment_location_unavailable" });
+    const { assetId } = unwrap(await createEquipment({ ...form, locationId: world.locationId }));
+    expect(await updateEquipment({ assetId, name: "Unconfirmed edit", category: "appliance", locationId: "departed-room" })).toMatchObject({
+      ok: false, error: "equipment_location_unavailable",
+    });
+    expect(world.handle.db.select().from(asset).where(eq(asset.id, assetId)).get()).toMatchObject({
+      name: form.name, locationId: world.locationId,
+    });
+  });
+
+  it("preserves a retirement during an ordinary edit and refuses an obsolete status change", async () => {
+    const assetId = seedAsset(world);
+    const form = { assetId, name: "Fixture appliance", category: "appliance" } as const;
+    unwrap(await retireEquipment({ assetId, status: "retired", removedOn: "2026-09-02", notes: "Unit removed from service" }));
+    expect(await updateEquipment({ ...form, status: "installed", expectedStatus: "planned" })).toMatchObject({
+      ok: false, error: "equipment_status_changed", details: { status: "retired" },
+    });
+    expect(await updateEquipment({ ...form, status: "installed" })).toMatchObject({ ok: false, error: "equipment_status_changed" });
+    unwrap(await updateEquipment({ ...form, modelName: "Fixture model", expectedNotes: null, expectedStatus: "installed" }));
+    expect(world.handle.db.select().from(asset).where(eq(asset.id, assetId)).get()).toMatchObject({
+      status: "retired", removedOn: "2026-09-02", notes: "Unit removed from service", modelName: "Fixture model",
+    });
+    const edit = { ...form, modelName: "Fixture model", notes: "Manual filed", expectedNotes: null };
+    expect(await updateEquipment(edit)).toMatchObject({
+      ok: false, error: "equipment_notes_changed", details: { notes: "Unit removed from service" },
+    });
+    unwrap(await updateEquipment({ ...edit, expectedNotes: "Unit removed from service", notes: "Unit removed from service. Manual filed." }));
+    expect(world.handle.db.select().from(asset).where(eq(asset.id, assetId)).get()?.notes).toBe("Unit removed from service. Manual filed.");
   });
 
   it("preserves a newer installation date on an unrelated guarded edit", async () => {

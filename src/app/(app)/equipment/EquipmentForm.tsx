@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import {
   ASSET_CATEGORIES,
+  ASSET_STATUSES,
   CONSUMABLE_ROLES,
   DATE_PRECISIONS,
   type AssetCategory,
@@ -13,7 +14,7 @@ import {
   type DatePrecision,
 } from "@/db/schema";
 import { Button, Checkbox, Field, IconButton, Input, Panel, Select, Textarea } from "@/ui";
-import { CATEGORY_LABEL, CONSUMABLE_ROLE_LABEL } from "@/features/assets/labels";
+import { ASSET_STATUS_LABEL, CATEGORY_LABEL, CONSUMABLE_ROLE_LABEL } from "@/features/assets/labels";
 import {
   INSTALLATION_MONTHS,
   installationDateLabel,
@@ -25,7 +26,7 @@ import {
 import { readPrice, readRowQuantity } from "@/features/inventory/units";
 import { useAction } from "@/features/settings/actionClient";
 import { confirmDiscardEdits, markEditorDirty } from "@/features/forms/unsaved";
-import { createdEquipmentHubHref } from "./OpenCreatedEquipment";
+import { createdEquipmentHubHref, equipmentDirectoryHref } from "./new/links";
 import { createEquipment, updateEquipment } from "@/server/actions/assets/equipment";
 
 const NONE = "__none";
@@ -108,6 +109,7 @@ export function EquipmentForm({
   onDiscard,
   onSaved,
   directCreate = false,
+  createLocationId,
 }: {
   initial: EquipmentFormInitial;
   locations: readonly Option[];
@@ -116,14 +118,22 @@ export function EquipmentForm({
   systems: readonly Option[];
   mappedLocation?: { name: string; levelOnly: boolean } | null;
   directCreate?: boolean;
+  createLocationId?: string;
   onDiscard?: () => void;
-  onSaved?: () => void;
+  onSaved?: (updatedAtMs: number) => void;
 }) {
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
   const additionalDetails = useRef<HTMLDetailsElement>(null);
+  const notesDetails = useRef<HTMLDetailsElement>(null);
   const editing = initial.assetId !== undefined;
-  const [form, setForm] = useState<EquipmentFormInitial>(initial);
+  const [form, setForm] = useState<EquipmentFormInitial>(() =>
+    !editing && createLocationId ? { ...initial, locationId: createLocationId } : initial,
+  );
+  const [openedStatus] = useState(initial.status);
+  const [savedNotes, setSavedNotes] = useState<string | null>(initial.notes || null);
+  const [notesConflict, setNotesConflict] = useState<{ current: string | null } | null>(null);
+  const [statusConflict, setStatusConflict] = useState<{ current?: AssetStatus; accepted: boolean } | null>(null);
   const [savedInstallation, setSavedInstallation] = useState(() => ({
     installedOn: initial.installedOn || null,
     installedOnPrecision: initial.installedOnPrecision || null,
@@ -131,10 +141,21 @@ export function EquipmentForm({
   const [installation, setInstallation] = useState(() => startInstallationDate(savedInstallation));
   const installationDate = readInstallationDate(installation, savedInstallation);
   const [installationConflict, setInstallationConflict] = useState<StoredInstallationDate | null>(null);
-  const updateWithDateConflict = useCallback(async (input: Parameters<typeof updateEquipment>[0]) => {
+  const updateWithConflicts = useCallback(async (input: Parameters<typeof updateEquipment>[0]) => {
     const result = await updateEquipment(input);
     if (!result.ok && result.error === "installation_date_changed") {
       setInstallationConflict(installationDateConflictDetails(result.details));
+    } else if (!result.ok && result.error === "equipment_status_changed") {
+      const details = result.details;
+      const current = details && typeof details === "object" && "status" in details
+        ? ASSET_STATUSES.find(status => status === details.status) : undefined;
+      setStatusConflict({ current, accepted: false });
+    } else if (!result.ok && result.error === "equipment_notes_changed") {
+      const details = result.details;
+      if (details && typeof details === "object" && "notes" in details &&
+          (typeof details.notes === "string" || details.notes === null)) {
+        setNotesConflict({ current: details.notes });
+      }
     }
     return result;
   }, []);
@@ -142,16 +163,18 @@ export function EquipmentForm({
   const create = useAction(createEquipment, {
     successTitle: "Equipment added",
     onSuccess: (data) => {
-      if (directCreate) router.replace(createdEquipmentHubHref(data.assetId), { scroll: false });
+      if (directCreate) router.replace(createdEquipmentHubHref(data.assetId, createLocationId), { scroll: false });
       else router.push(`/equipment/${data.assetId}`);
     },
   });
-  const update = useAction(updateWithDateConflict, {
+  const update = useAction(updateWithConflicts, {
     successTitle: "Equipment saved",
     messages: {
       installation_date_changed: "The installation date changed while you were editing. Review the latest date and try again.",
+      equipment_status_changed: "The service status changed while you were editing. Review it before saving your other details.",
+      equipment_notes_changed: "The note changed while you were editing. Choose which note to save.",
     },
-    onSuccess: () => { onSaved?.(); router.refresh(); },
+    onSuccess: (data) => { if (onSaved) onSaved(data.updatedAtMs); else router.refresh(); },
   });
   const call = editing ? update : create;
 
@@ -159,6 +182,7 @@ export function EquipmentForm({
     if (onDiscard) {
       if (confirmDiscardEdits(formRef.current)) onDiscard();
     } else if (editing) router.replace(`/equipment/${initial.assetId}`, { scroll: false });
+    else if (directCreate) router.replace(equipmentDirectoryHref(createLocationId), { scroll: false });
     else router.back();
   };
 
@@ -180,12 +204,16 @@ export function EquipmentForm({
     !editing && consumableErrors.some((entry) => entry.part !== null || entry.qty !== null);
 
   const invalidAdditionalInput = price.error !== null || consumablesIncomplete ||
-    installationDate.error !== null || installationConflict !== null;
+    installationDate.error !== null || installationConflict !== null || statusConflict?.accepted === false || notesConflict !== null;
   const additionalError = invalidAdditionalInput ||
     Object.keys(call.fieldErrors).some((field) => !["name", "category", "locationId"].includes(field));
   useEffect(() => {
     if (additionalError && additionalDetails.current) additionalDetails.current.open = true;
   }, [additionalError, call.fieldErrors]);
+
+  useEffect(() => {
+    if (notesConflict && notesDetails.current) notesDetails.current.open = true;
+  }, [notesConflict]);
 
   const submit = (): void => {
     if (invalidAdditionalInput || installationDate.value === null) return;
@@ -199,13 +227,11 @@ export function EquipmentForm({
       locationId: form.locationId === "" ? null : form.locationId,
       parentAssetId: form.parentAssetId === "" ? null : form.parentAssetId,
       isVirtual: form.isVirtual,
-      status: form.status,
       purchasePriceCents: price.cents,
       currency: form.currency === "" ? null : form.currency.toUpperCase(),
       warrantyUntil: form.warrantyUntil === "" ? null : form.warrantyUntil,
       expectedLifeYears:
         form.expectedLifeYears === "" ? null : Number.parseInt(form.expectedLifeYears, 10),
-      notes: form.notes,
     };
 
     if (editing) {
@@ -214,12 +240,18 @@ export function EquipmentForm({
         ...(installationDate.value === savedInstallation ? {} : installationDate.value),
         assetId: initial.assetId!,
         expectedInstallationDate: savedInstallation,
+        expectedStatus: openedStatus,
+        expectedNotes: savedNotes,
+        ...(form.notes === (savedNotes ?? "") ? {} : { notes: form.notes }),
+        ...(openedStatus === "planned" && form.status === "installed" && !statusConflict ? { status: "installed" } : {}),
       });
       return;
     }
     create.run({
       ...base,
       ...installationDate.value,
+      status: form.status,
+      notes: form.notes,
       idempotencyKey: create.idempotencyKey,
       consumables: form.consumables.flatMap((line) => {
         const { qtyMilli } = readRowQuantity(line.qty);
@@ -232,6 +264,20 @@ export function EquipmentForm({
   };
 
   const fieldError = (name: string): string | undefined => call.fieldErrors[name]?.[0];
+
+  const serviceStatus = (
+    <Field label="Service status" error={fieldError("status")}
+      help={editing ? "Choose In service once the unit is installed or in use." : "Choose Planned for equipment awaiting installation."}>
+      {({ id, describedBy, invalid }) => (
+        <Select id={id} describedBy={describedBy} invalid={invalid} value={form.status}
+          onValueChange={value => set("status", value === "planned" ? "planned" : "installed")}
+          options={[
+            { value: "installed", label: ASSET_STATUS_LABEL.installed },
+            { value: "planned", label: ASSET_STATUS_LABEL.planned },
+          ]} />
+      )}
+    </Field>
+  );
 
   const basics = (
     <>
@@ -313,6 +359,14 @@ export function EquipmentForm({
     </>
   );
 
+  const resolveNote = (keepCurrent: boolean) => {
+    if (!notesConflict) return;
+    if (keepCurrent) set("notes", notesConflict.current ?? "");
+    setSavedNotes(notesConflict.current);
+    setNotesConflict(null);
+    update.reset();
+  };
+
   const notes = (
     <Panel title="Notes and how to find it">
       <Field
@@ -331,6 +385,16 @@ export function EquipmentForm({
           />
         )}
       </Field>
+      {notesConflict && (
+        <div className="mt-3 space-y-2 rounded-md border border-line p-3">
+          <p className="text-sm font-medium">Current saved note</p>
+          <p className="whitespace-pre-wrap break-words text-sm text-ink-2">{notesConflict.current || "No note recorded."}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => resolveNote(true)}>Keep current note</Button>
+            <Button type="button" variant="secondary" size="sm" onClick={() => resolveNote(false)}>Use my edited note</Button>
+          </div>
+        </div>
+      )}
     </Panel>
   );
 
@@ -418,6 +482,20 @@ export function EquipmentForm({
 
       <Panel title={editing ? "Its history and its life" : "Purchase and installation"}>
         <div className="grid gap-4 sm:grid-cols-2">
+          {(!editing || (openedStatus === "planned" && !statusConflict)) && serviceStatus}
+          {statusConflict && (
+            <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
+              <p className="text-sm text-ink-2">
+                {statusConflict.current ? `Current service status · ${ASSET_STATUS_LABEL[statusConflict.current]}` : "The service status changed."}
+              </p>
+              {!statusConflict.accepted && (
+                <Button type="button" variant="secondary" size="sm" onClick={() => {
+                  setStatusConflict({ ...statusConflict, accepted: true });
+                  update.reset();
+                }}>Keep current status</Button>
+              )}
+            </div>
+          )}
           <Field
             label="Installation date"
             help={savedInstallation.installedOn && installationDate.value?.installedOn === null
@@ -740,7 +818,7 @@ export function EquipmentForm({
       )}
 
       {editing ? (
-        <details open>
+        <details ref={notesDetails} open>
           <summary className="cursor-pointer py-2 font-medium">Notes and how to find it (optional)</summary>
           {notes}
         </details>
@@ -770,12 +848,15 @@ export function EquipmentForm({
         </Panel>
       )}
       {editing ? detailFields : (
-        <details ref={additionalDetails} className="rounded-lg border border-line">
+        <details ref={additionalDetails} className="group rounded-lg border border-line">
           <summary className="cursor-pointer rounded-lg px-4 py-3 font-medium focus-visible:outline-2 focus-visible:outline-offset-2">
             Additional details <span className="font-normal text-ink-3">(optional)</span>
+            <span className="mt-1 block text-xs font-normal text-ink-2 group-open:hidden">Service status · {ASSET_STATUS_LABEL[form.status]}</span>
             {additionalError ? <span className="ml-2 text-sm text-overdue">Needs attention</span> : null}
           </summary>
-          <div className="flex flex-col gap-4 px-4 pb-4">{detailFields}</div>
+          <div className="flex flex-col gap-4 px-4 pb-4">
+            {detailFields}
+          </div>
         </details>
       )}
 

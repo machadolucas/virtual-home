@@ -17,6 +17,9 @@ test("selects search without changing the committed value and keep keyboard focu
   await expect(page.getByRole("listbox", { name: "Options", exact: true })).toBeVisible();
 
   const original = await timezone.textContent();
+  await search.fill("Honolulú   pacific");
+  await expect(page.getByRole("option", { name: "Pacific/Honolulu", exact: true })).toBeVisible();
+  await expect(timezone).toHaveText(original ?? "");
   await search.fill("Pacific/Honolulu");
   await expect(page.getByRole("option", { name: "Pacific/Honolulu", exact: true })).toBeVisible();
   await expect(timezone).toHaveText(original ?? "");

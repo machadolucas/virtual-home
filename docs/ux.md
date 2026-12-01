@@ -110,6 +110,11 @@ that level, but only a recorded location or mapped room establishes membership i
 Equipment → Edit details → Location lets members override the map location or return to it.
 Changing the directory location keeps the marker at its saved coordinates.
 
+Adding equipment from a location opens the form with that location selected. The member can
+choose another location and return to the original directory. A planned unit can be recorded
+before installation and put into service from its details when ready. That change makes it
+eligible for maintenance. The installation date stays optional.
+
 Equipment records enter **Edit details** locally inside their current panel. Save and Discard
 controls stay available at the top and bottom of the form. Save returns to details only after a
 successful write; Discard confirms unsaved work. Neither action navigates away from a House

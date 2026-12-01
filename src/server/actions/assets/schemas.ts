@@ -80,6 +80,9 @@ export const createAssetInput = assetFields.extend({
 
 export const updateAssetInput = assetFields.extend({
   assetId: z.string().min(1),
+  status: z.enum(ASSET_STATUSES).optional(),
+  expectedStatus: z.enum(ASSET_STATUSES).optional(),
+  expectedNotes: z.string().nullable().optional(),
   expectedInstallationDate: z.object({
     installedOn: localDate.nullable(),
     installedOnPrecision: z.enum(DATE_PRECISIONS).nullable(),

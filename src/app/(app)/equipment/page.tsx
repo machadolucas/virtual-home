@@ -29,14 +29,14 @@ export default async function EquipmentPage({
   await requireSessionPage("/equipment");
   const params = await searchParams;
   const trash = firstValue(params["view"]) === "trash";
-  const placeId = firstValue(params.location);
+  const placeId = Array.isArray(params.location) ? "" : params.location;
   const { db, household, nowMs } = pageContext();
   const scope = placeId ? equipmentLocationScope(db, placeId) : null;
   const options = {
     nowMs,
     batteryThresholdPct: household.batteryThresholdPct,
     batteryStaleHours: household.batteryStaleHours,
-    locationIds: placeId ? [...(scope?.ids ?? [])] : undefined,
+    locationIds: placeId !== undefined ? [...(scope?.ids ?? [])] : undefined,
     buildingScope: scope?.kind === "building",
   };
   const trashResult = trash ? listTrashEquipment(db, options) : null;
@@ -49,13 +49,22 @@ export default async function EquipmentPage({
         eyebrow="House"
         title={scope ? `${trash ? "Equipment trash" : "Equipment"} in ${scope.name}` : trash ? "Equipment trash" : "Equipment"}
         description={
-          placeId ? undefined : trash
+          placeId !== undefined ? undefined : trash
             ? "Out-of-service records. Unused records can be permanently deleted; anything tied to history or another part of the house is kept."
             : "Find equipment by room to see its readings, manuals and maintenance."
         }
         actions={
-          placeId ? (
-            <Link href="/equipment" className={buttonClasses({ variant: "secondary" })}>All equipment</Link>
+          placeId !== undefined ? (
+            <>
+              {scope && !trash && (
+                <Link href={`/equipment/new?location=${encodeURIComponent(placeId)}`}
+                  className={`${buttonClasses({ variant: "primary" })} min-h-9 max-w-full h-auto! py-1.5`}>
+                  <Plus aria-hidden="true" className="size-4 shrink-0" />
+                  <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">Add equipment in {scope.name}</span>
+                </Link>
+              )}
+              <Link href="/equipment" className={buttonClasses({ variant: "secondary" })}>All equipment</Link>
+            </>
           ) : trash ? (
             <Link href="/equipment" className={buttonClasses({ variant: "secondary" })}>
               Active equipment
@@ -85,7 +94,7 @@ export default async function EquipmentPage({
         }
       />
 
-      {placeId && total === 0 ? (
+      {placeId !== undefined && total === 0 ? (
         <EmptyState icon={<Wrench />} title={scope ? "No equipment here" : "Location unavailable"}
           description={scope ? "Equipment recorded or mapped to this location appears here." : "This location may have been removed."} />
       ) : total === 0 ? (

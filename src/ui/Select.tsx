@@ -5,6 +5,7 @@ import { Popover as RadixPopover } from "radix-ui";
 import { Check, ChevronDown, Search } from "lucide-react";
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { cn, focusRing, focusRingInset } from "./cn";
+import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 import type { InputSize } from "./Input";
 
 const SIZE: Record<InputSize, string> = {
@@ -37,10 +38,6 @@ export interface SelectProps {
   ariaLabel?: string;
   selectSize?: InputSize;
   className?: string;
-}
-
-function searchableText(option: SelectOption): string {
-  return `${option.label} ${option.hint ?? ""}`.normalize("NFKD").toLocaleLowerCase();
 }
 
 function nextFocusableFrom(trigger: HTMLButtonElement | null, backwards: boolean): void {
@@ -95,9 +92,9 @@ export function Select({
   const skipRestoreFocusRef = useRef(false);
 
   const filteredOptions = useMemo(() => {
-    const needle = query.trim().normalize("NFKD").toLocaleLowerCase();
-    if (!needle) return options;
-    return options.filter((option) => searchableText(option).includes(needle));
+    const terms = searchTerms(query);
+    if (!terms.length) return options;
+    return options.filter((option) => matchesSearchTerms(terms, [option.label, option.hint ?? null]));
   }, [options, query]);
 
   const activeIndex = filteredOptions.findIndex(

@@ -104,6 +104,7 @@ const BASE_MESSAGES: Record<string, string> = {
   notify_service_taken: "That notification service is already registered to somebody.",
   status_not_creatable:
     "Add the unit as planned or in service, then retire it — that records the date.",
+  equipment_location_unavailable: "That location is no longer available. Choose another location or select No location.",
   unsafe_path: "That is not a directory inside the incoming folder.",
   invalid_package: "The package has validation errors and was not installed.",
 };
