@@ -75,6 +75,41 @@ test("equipment documents link back to a fileless service record", async ({ page
   await expect(service.getByText(note, { exact: true })).toBeVisible();
 });
 
+test("a service record waits for its attached file before saving", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/documents" });
+  const documentNumber = `Upload in progress ${Date.now()}`;
+  await page.getByRole("button", { name: "New service record", exact: true }).click();
+  const number = page.getByLabel("Document number", { exact: true });
+  await number.fill(documentNumber);
+  await page.getByRole("main").locator("select[name=assetId]").selectOption({ label: "Yard lamp" });
+  const save = page.getByRole("button", { name: "Save service record", exact: true });
+
+  const upload = Promise.withResolvers<void>();
+  await page.route("**/api/upload", async (route) => {
+    await upload.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await page.getByLabel("Choose service document file", { exact: true }).setInputFiles({
+      name: `${documentNumber}.pdf`,
+      mimeType: "application/pdf",
+      buffer: syntheticPdf([documentNumber]),
+    });
+    await expect(page.getByText("Uploading file. You can save when it finishes.", { exact: true })).toBeVisible();
+    await expect(save).toBeDisabled();
+    await number.press("Enter");
+    await expect(page).toHaveURL(/\/documents$/);
+  } finally {
+    upload.resolve();
+  }
+  await expect(page.getByText("File attached", { exact: true })).toBeVisible();
+  await save.click();
+  const service = page.getByRole("dialog", { name: "Document", exact: true });
+  await expect(service.getByRole("heading", { name: documentNumber, exact: true })).toBeVisible();
+  await expect(service.getByText("Page 1 / 1", { exact: true })).toBeVisible();
+});
+
 test("record documents retain drafts through close and browser history", async ({page})=>{
   await page.context().setExtraHTTPHeaders({"x-forwarded-for":nextClientIp()});
   await login(page,"lucas",{next:"/documents"});

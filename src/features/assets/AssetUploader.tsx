@@ -35,6 +35,7 @@ export interface AssetUploaderProps {
   disabled?: boolean;
   /** Accessible name for the hidden input, read by screen readers before the button's own label. */
   inputLabel: string;
+  onUploadStateChange?: (uploading: boolean) => void;
   onUploaded: (file: UploadedFile) => Promise<void> | void;
 }
 
@@ -47,6 +48,7 @@ export function AssetUploader({
   icon,
   disabled = false,
   inputLabel,
+  onUploadStateChange,
   onUploaded,
 }: AssetUploaderProps) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -54,6 +56,7 @@ export function AssetUploader({
 
   async function upload(file: File): Promise<void> {
     setUploading(true);
+    onUploadStateChange?.(true);
     try {
       const body = new FormData();
       body.set("file", file);
@@ -80,14 +83,15 @@ export function AssetUploader({
       // this the rejection escapes the `void upload(file)` at the call site unhandled, the spinner
       // just stops, and nothing on screen says the file never arrived.
       toast({
-        title: "The file was not sent",
+        title: "Could not confirm the upload",
         description:
-          "The connection dropped before the upload finished. Nothing was stored — try again.",
+          "Check the document library for the file before uploading it again.",
         tone: "error",
         duration: 0,
       });
     } finally {
       setUploading(false);
+      onUploadStateChange?.(false);
       if (inputRef.current) inputRef.current.value = "";
     }
   }
