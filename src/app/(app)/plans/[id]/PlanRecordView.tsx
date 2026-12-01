@@ -1,0 +1,130 @@
+"use client";
+
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
+import { CalendarPlus, Pencil } from "lucide-react";
+import { confirmDiscardEdits, recordHasUnsavedEdits } from "@/features/forms/unsaved";
+import { PlanForm, type PlanFormProps } from "@/features/maintenance/PlanForm";
+import { useRecordActivity } from "@/features/records/RecordActivity";
+import { Button } from "@/ui";
+import { PageHeader, PageScroll } from "@/ui/shell/Page";
+
+type PanelMode = "edit" | "setup";
+export type EditablePlan = Omit<PlanFormProps, "mode" | "askSetup" | "setupOnly" | "onDiscard" | "onSaved" | "visible"> & { planId: string };
+
+export function PlanRecordView({
+  title, description, ruleText, status, form, needsSetup, children,
+}: {
+  title: string;
+  description: string | null;
+  ruleText: string;
+  status: ReactNode;
+  form: EditablePlan | null;
+  needsSetup: boolean;
+  children: ReactNode;
+}) {
+  const active = useRecordActivity();
+  const [mounted, setMounted] = useState<PanelMode | null>(null);
+  const [view, setView] = useState<PanelMode | null>(null);
+  const formRegion = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const setupButton = useRef<HTMLButtonElement>(null);
+  const focusNext = useRef<"form" | PanelMode | null>(null);
+  const wasActive = useRef(false);
+  const href = form ? `/plans/${form.planId}` : null;
+
+  useEffect(() => {
+    if (active) {
+      wasActive.current = true;
+      return;
+    }
+    if (!wasActive.current || !mounted || !href) return;
+    const reset = setTimeout(() => {
+      if (!recordHasUnsavedEdits(href)) {
+        setMounted(null);
+        setView(null);
+      }
+    }, 0);
+    return () => clearTimeout(reset);
+  }, [active, href, mounted]);
+
+  useEffect(() => {
+    if (!active || !focusNext.current) return;
+    const target = focusNext.current === "form" ? heading.current
+      : focusNext.current === "setup" ? setupButton.current ?? editButton.current : editButton.current;
+    if (target) {
+      focusNext.current = null;
+      target.focus();
+    }
+  }, [active, view]);
+
+  function open(next: PanelMode) {
+    if (mounted !== next && formRegion.current && !confirmDiscardEdits(formRegion.current)) return;
+    focusNext.current = "form";
+    setMounted(next);
+    setView(next);
+  }
+
+  function showPlan(keepDraft = false) {
+    focusNext.current = mounted === "setup" && keepDraft ? "setup" : "edit";
+    setView(null);
+    if (!keepDraft || !href || !recordHasUnsavedEdits(href)) setMounted(null);
+  }
+
+  return (
+    <PageScroll>
+      <PageHeader
+        eyebrow={<Link href="/plans" className="hover:underline">Maintenance plans</Link>}
+        title={title}
+        description={view === null ? description ?? undefined : undefined}
+        actions={
+          <>
+            {status}
+            {form && view === null ? (
+              <>
+                {needsSetup ? (
+                  <Button variant="primary" ref={setupButton} icon={<CalendarPlus aria-hidden="true" />} onClick={() => open("setup")}>
+                    Set a starting point
+                  </Button>
+                ) : null}
+                <Button variant="secondary" ref={editButton} icon={<Pencil aria-hidden="true" />} onClick={() => open("edit")}>
+                  Edit plan
+                </Button>
+              </>
+            ) : null}
+            {view !== null ? <Button variant="secondary" onClick={() => showPlan(true)}>View plan</Button> : null}
+          </>
+        }
+      />
+      {view === null ? children : null}
+      {form && mounted ? (
+        <div ref={formRegion} hidden={view === null} className={view === null ? undefined : "space-y-4"}>
+          <h2 ref={heading} tabIndex={-1} className="text-sm font-semibold text-ink">
+            {mounted === "edit" ? "Edit maintenance plan" : "Set up the schedule"}
+          </h2>
+          <p className="text-sm text-ink-3">
+            {mounted === "edit"
+              ? "Changes take effect on the next task. The open task keeps its existing schedule, materials and instructions."
+              : ruleText}
+          </p>
+          <PlanForm
+            key={mounted}
+            {...form}
+            mode="edit"
+            askSetup={mounted === "setup"}
+            setupOnly={mounted === "setup"}
+            visible={active && view !== null}
+            canCancel={mounted === "edit"}
+            onSaved={() => {
+              if (!href || !recordHasUnsavedEdits(href)) showPlan();
+            }}
+            onDiscard={() => {
+              if (formRegion.current && confirmDiscardEdits(formRegion.current)) showPlan();
+            }}
+          />
+        </div>
+      ) : null}
+    </PageScroll>
+  );
+}

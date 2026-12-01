@@ -3,10 +3,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { requireSessionPage } from "@/server/auth/session";
 import { Badge, Panel, StatusBadge, buttonClasses } from "@/ui";
-import { PageHeader, PageScroll } from "@/ui/shell";
-import { describeDue, formatDate, formatInstant } from "@/features/maintenance/dueDate";
+import { describeDue, formatDate, formatInstant, formatMinutes } from "@/features/maintenance/dueDate";
 import { formatQty } from "@/features/maintenance/materials";
-import { PlanForm } from "@/features/maintenance/PlanForm";
+import { PlanRecordView, type EditablePlan } from "./PlanRecordView";
 import { formKindOf, formStateFromRule } from "@/features/maintenance/schedule";
 import { loadMembers, maintenanceContext } from "@/server/queries/maintenance/context";
 import {
@@ -45,27 +44,60 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
 
   const members = loadMembers(db);
   const formKind = plan.rule === null ? null : formKindOf(plan.rule);
-  const editable = plan.status !== "cancelled" && formKind !== null;
+  const editable = plan.status !== "cancelled" && formKind !== null && plan.rule !== null;
+  const providers = editable || plan.defaultProviderId ? loadProviders(db) : [];
+  const providerName = providers.find((provider) => provider.id === plan.defaultProviderId)?.name;
+  const assignedTo = plan.assignmentMode === "shared" ? "Shared with the household"
+    : members.find((member) => member.id === plan.assigneeUserId)?.name ?? "Assigned member";
+  const estimate = formatMinutes(plan.estimatedMinutes);
+  const form: EditablePlan | null = editable && plan.rule ? {
+    planId: plan.id,
+    initial: {
+      target:
+        plan.assetId !== null
+          ? `asset:${plan.assetId}`
+          : plan.systemId !== null
+            ? `system:${plan.systemId}`
+            : plan.locationId !== null
+              ? `location:${plan.locationId}`
+              : "",
+      title: plan.title,
+      description: plan.description ?? "",
+      procedureId: plan.procedureId ?? "__none__",
+      schedule: formStateFromRule(plan.rule),
+      assignmentMode: plan.assignmentMode,
+      assigneeUserId: plan.assigneeUserId ?? "",
+      priority: plan.priority,
+      estimatedMinutes:
+        plan.estimatedMinutes === null ? "" : String(plan.estimatedMinutes),
+      requiresProfessional: plan.requiresProfessional,
+      defaultProviderId: plan.defaultProviderId ?? "__none__",
+      materials: plan.materials.map((line) => ({
+        partId: line.partId,
+        qtyMilli: line.expectedQtyMilli,
+        isRequired: line.isRequired,
+      })),
+      status: plan.status === "paused" ? "paused" : "active",
+    },
+    targets: listPlanTargets(db),
+    procedures: loadProcedureOptions(db),
+    parts: listMaterialOptions(db),
+    providers: providers.map((provider) => ({ value: provider.id, label: provider.name, hint: provider.trade ?? undefined })),
+    members: members.map((member) => ({ id: member.id, name: member.name })),
+    today,
+    anchorDate: plan.scheduleAnchorDate,
+  } : null;
 
   return (
-    <PageScroll>
-      <PageHeader
-        eyebrow={
-          <Link href="/plans" className="hover:underline">
-            Maintenance plans
-          </Link>
-        }
-        title={plan.title}
-        description={plan.description ?? plan.ruleText}
-        actions={
-          plan.status === "cancelled" ? (
-            <Badge tone="unknown">Cancelled</Badge>
-          ) : plan.status === "paused" ? (
-            <Badge tone="unknown">Paused</Badge>
-          ) : null
-        }
-      />
-
+    <PlanRecordView
+      title={plan.title}
+      description={plan.description}
+      ruleText={plan.ruleText}
+      form={form}
+      needsSetup={plan.needsSetup}
+      status={plan.status === "cancelled" ? <Badge tone="unknown">Cancelled</Badge>
+        : plan.status === "paused" ? <Badge tone="unknown">Paused</Badge> : null}
+    >
       <Panel title="Where the next date comes from">
         <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
           <div>
@@ -100,8 +132,9 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
                   href={`/tasks/${plan.openOccurrence.id}`}
                   className="text-accent-text hover:underline"
                 >
-                  {formatDate(plan.openOccurrence.dueDate)} —{" "}
-                  {describeDue(plan.openOccurrence.dueDate, today)}
+                  <time dateTime={plan.openOccurrence.dueDate} title={formatDate(plan.openOccurrence.dueDate)}>
+                    {describeDue(plan.openOccurrence.dueDate, today)}
+                  </time>
                 </Link>
               )}
             </dd>
@@ -147,6 +180,39 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
         ) : null}
       </Panel>
 
+      <Panel title="Plan details">
+        <dl className="grid gap-3 text-sm sm:grid-cols-2">
+          <div>
+            <dt className="text-ink-3">Assigned to</dt>
+            <dd>{assignedTo}</dd>
+          </div>
+          <div>
+            <dt className="text-ink-3">Priority</dt>
+            <dd className="capitalize">{plan.priority}</dd>
+          </div>
+          {estimate ? (
+            <div>
+              <dt className="text-ink-3">Estimated time</dt>
+              <dd>{estimate}</dd>
+            </div>
+          ) : null}
+          {plan.procedureId && plan.procedureTitle ? (
+            <div>
+              <dt className="text-ink-3">Instructions</dt>
+              <dd><Link href={`/procedures/${plan.procedureId}`} className="text-accent-text underline">{plan.procedureTitle}</Link></dd>
+            </div>
+          ) : null}
+          {plan.requiresProfessional || providerName ? (
+            <div>
+              <dt className="text-ink-3">Professional</dt>
+              <dd>{providerName && plan.defaultProviderId ? (
+                <Link href={`/providers/${plan.defaultProviderId}`} className="text-accent-text underline">{providerName}</Link>
+              ) : "Usually booked with a professional"}</dd>
+            </div>
+          ) : null}
+        </dl>
+      </Panel>
+
       {plan.materials.length > 0 ? (
         <Panel title="Parts this plan requires" flush>
           <ul>
@@ -175,7 +241,7 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
         footer={
           plan.occurrences.length === 0
             ? "Nothing generated yet."
-            : `${plan.occurrences.length} tasks, newest due date first`
+            : plan.occurrences.length === 1 ? "1 task" : `${plan.occurrences.length} tasks, newest due date first`
         }
       >
         {plan.occurrences.length === 0 ? (
@@ -227,61 +293,7 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
         )}
       </Panel>
 
-      {editable && formKind !== null && plan.rule !== null ? (
-        <>
-          <h2 className="mt-2 text-sm font-semibold uppercase tracking-[0.06em] text-ink-3">
-            Edit this plan
-          </h2>
-          <p className="-mt-3 text-sm text-ink-3">
-            Changes take effect on the next task. The open task keeps the schedule, materials and
-            instructions it was generated with, so nobody’s work changes under them.
-          </p>
-          <PlanForm
-            mode="edit"
-            planId={plan.id}
-            initial={{
-              target:
-                plan.assetId !== null
-                  ? `asset:${plan.assetId}`
-                  : plan.systemId !== null
-                    ? `system:${plan.systemId}`
-                    : plan.locationId !== null
-                      ? `location:${plan.locationId}`
-                      : "",
-              title: plan.title,
-              description: plan.description ?? "",
-              procedureId: plan.procedureId ?? "__none__",
-              schedule: formStateFromRule(plan.rule),
-              assignmentMode: plan.assignmentMode,
-              assigneeUserId: plan.assigneeUserId ?? "",
-              priority: plan.priority,
-              estimatedMinutes:
-                plan.estimatedMinutes === null ? "" : String(plan.estimatedMinutes),
-              requiresProfessional: plan.requiresProfessional,
-              defaultProviderId: plan.defaultProviderId ?? "__none__",
-              materials: plan.materials.map((line) => ({
-                partId: line.partId,
-                qtyMilli: line.expectedQtyMilli,
-                isRequired: line.isRequired,
-              })),
-              status: plan.status === "paused" ? "paused" : "active",
-            }}
-            targets={listPlanTargets(db)}
-            procedures={loadProcedureOptions(db)}
-            parts={listMaterialOptions(db)}
-            providers={loadProviders(db).map((provider) => ({
-              value: provider.id,
-              label: provider.name,
-              hint: provider.trade ?? undefined,
-            }))}
-            members={members.map((member) => ({ id: member.id, name: member.name }))}
-            today={today}
-            anchorDate={plan.scheduleAnchorDate}
-            askSetup={plan.needsSetup}
-            canCancel
-          />
-        </>
-      ) : plan.rule === null ? (
+      {plan.rule === null ? (
         <Panel title="This plan cannot be edited here">
           <p className="text-sm text-ink-2">
             Its stored schedule could not be read, so the form is not offered rather than risking
@@ -296,7 +308,7 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
           </p>
         </Panel>
       ) : null}
-    </PageScroll>
+    </PlanRecordView>
   );
 }
 

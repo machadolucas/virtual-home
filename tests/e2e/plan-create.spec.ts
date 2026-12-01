@@ -6,6 +6,7 @@ import { login, nextClientIp } from "./fixtures";
 test.use({ serviceWorkers: "block" });
 
 test("New plan requires a target and a starting point, retaining advanced details in the draft", async ({ page }) => {
+  test.setTimeout(120_000);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/supplies/new" });
   const partName = `Plan fixture part ${Date.now()}`;
@@ -93,6 +94,9 @@ test("New plan requires a target and a starting point, retaining advanced detail
 
   const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
   await expect(plan.getByRole("heading", { name: taskName, exact: true })).toBeVisible();
+  await expect(plan.getByText("1 task", { exact: true })).toBeVisible();
+  const deadline = plan.locator('a[href^="/tasks/"] time');
+  await expect(deadline).toHaveText(`Due ${formatDate((await deadline.getAttribute("datetime"))!)}`);
   await expect(plan.getByText(formatDate(today), { exact: true })).toBeVisible();
   await expect(plan.locator("header").getByText("Use a dry cloth", { exact: true })).toBeVisible();
   await expect(plan.getByText("A start date chosen at setup.", { exact: true })).toBeVisible();
@@ -100,6 +104,29 @@ test("New plan requires a target and a starting point, retaining advanced detail
   const materials = plan.locator("section").filter({ has: page.getByRole("heading", { name: "Parts this plan requires" }) });
   await expect(materials).toContainText(partName);
   await expect(materials).toContainText("2 pcs");
+
+  const path = new URL(page.url()).pathname;
+  const edit = plan.getByRole("button", { name: "Edit plan", exact: true });
+  const editNotes = plan.getByLabel("Notes", { exact: true });
+  await expect(plan.getByRole("heading", { name: "Next three dates" })).toHaveCount(0);
+  await expect(editNotes).toHaveCount(0);
+  await edit.press("Enter");
+  await expect(plan.getByRole("heading", { name: "Edit maintenance plan", exact: true })).toBeFocused();
+  await expect(page).toHaveURL(path);
+  await editNotes.fill("Use a clean brush");
+  await plan.getByRole("button", { name: "View plan", exact: true }).press("Enter");
+  await expect(plan.locator("header").getByText("Use a dry cloth", { exact: true })).toBeVisible();
+  await expect(plan.getByRole("heading", { name: "Next three dates" })).toHaveCount(0);
+  await plan.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(page).toHaveURL(url => url.pathname + url.search === origin);
+
+  await page.getByRole("main").locator(`a[href="${path}"]`).first().press("Enter");
+  await expect(plan.locator("header").getByText("Use a dry cloth", { exact: true })).toBeVisible();
+  await edit.press("Enter");
+  await expect(editNotes).toHaveValue("Use a clean brush");
+  await plan.getByRole("button", { name: "Save changes", exact: true }).press("Enter");
+  await expect(plan.locator("header").getByText("Use a clean brush", { exact: true })).toBeVisible();
+  await expect(editNotes).toHaveCount(0);
 });
 
 test("a direct new plan can be cancelled or saved without a starting date for later setup", async ({ page }) => {
@@ -120,10 +147,31 @@ test("a direct new plan can be cancelled or saved without a starting date for la
   const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
   await expect(plan.getByRole("heading", { name: title, exact: true })).toBeVisible();
   await expect(plan.getByText("None — the plan is waiting for a starting point.", { exact: true })).toBeVisible();
+  const setup = plan.getByRole("button", { name: "Set a starting point", exact: true });
   const setStartingPoint = plan.getByRole("button", { name: "Set the starting point", exact: true });
+  await expect(setStartingPoint).toHaveCount(0);
+  await setup.press("Enter");
+  await expect(plan.getByRole("heading", { name: "Set up the schedule", exact: true })).toBeFocused();
+  await expect(plan.getByRole("radiogroup", { name: "Kind of schedule", exact: true })).toHaveCount(0);
+  await expect(plan.getByLabel(/^What needs doing/)).toHaveCount(0);
   await expect(setStartingPoint).toBeDisabled();
-  await plan.getByRole("radio", { name: /^No idea — start now/ }).check();
+  await plan.getByRole("radio", { name: /^Start today/ }).check();
   await setStartingPoint.press("Enter");
   await expect(plan.getByText("A start date chosen at setup.", { exact: true })).toBeVisible();
   await expect(plan.locator('a[href^="/tasks/"]:visible').first()).toBeVisible();
+  await expect(plan.getByRole("button", { name: "Set a starting point", exact: true })).toHaveCount(0);
+
+  const planPath = new URL(page.url()).pathname;
+  await plan.getByRole("button", { name: "Edit plan", exact: true }).press("Enter");
+  await plan.getByRole("button", { name: "Cancel this plan", exact: true }).press("Enter");
+  const cancel = page.getByRole("dialog", { name: "Cancel this plan", exact: true });
+  await cancel.getByRole("button", { name: "Keep the plan", exact: true }).press("Enter");
+  await expect(cancel).toBeHidden();
+  await plan.getByRole("button", { name: "Cancel this plan", exact: true }).press("Enter");
+  await cancel.getByLabel(/^Why/).fill("The fixture no longer needs this service");
+  await cancel.getByRole("button", { name: "Cancel the plan", exact: true }).press("Enter");
+  await expect(page).toHaveURL(/\/plans$/);
+  await page.goto(planPath);
+  await expect(plan.getByText(/^Cancelled.*The fixture no longer needs this service/).first()).toBeVisible();
+  await expect(plan.getByRole("button", { name: "Edit plan", exact: true })).toHaveCount(0);
 });

@@ -11,10 +11,11 @@
  * a *schedule anchor*; none of it writes a completion. "Sometime in spring 2024" produces an
  * immediately-overdue first task and an empty history, which is the truth (§2.4).
  */
+import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
 import { ProviderPicker } from "@/features/providers/ProviderPicker";
 import { isValidLocalDate } from "@/domain/time";
 import { startNowAnchor } from "@/domain/recurrence";
-import { useId, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDown, Plus, Save, Trash2 } from "lucide-react";
 import {
@@ -95,6 +96,10 @@ export interface PlanFormProps {
   /** Show the starting-point section on create and when an existing plan still needs setup. */
   askSetup: boolean;
   canCancel?: boolean;
+  setupOnly?: boolean;
+  visible?: boolean;
+  onSaved?: () => void;
+  onDiscard?: () => void;
 }
 
 const NO_PROCEDURE = "__none__";
@@ -121,12 +126,18 @@ export function PlanForm({
   anchorDate,
   askSetup,
   canCancel = false,
+  setupOnly = false,
+  visible = true,
+  onSaved,
+  onDiscard,
 }: PlanFormProps) {
   const router = useRouter();
 
   const optionsId = useId();
+  const formScope = useRef<HTMLFormElement>(null);
   const creating = mode === "create";
   const compactPlan = creating && !taskEntry;
+  const compactStartingPoints = compactPlan || setupOnly;
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [seedOptionsOpen, setSeedOptionsOpen] = useState(false);
   const showOptions = !taskEntry || optionsOpen;
@@ -172,7 +183,7 @@ export function PlanForm({
 
   const create = useAction(createPlan, { refresh: false });
   const update = useAction(updatePlan, { success: "Plan saved." });
-  const seed = useAction(seedPlan, { success: "Starting point recorded. No completion was logged." });
+  const seed = useAction(seedPlan, { success: "Starting point recorded. No completion was logged.", onDone: onSaved });
   const cancel = useAction(cancelPlanAction, { refresh: false });
 
   const ruleResult = toRecurrenceRule(schedule);
@@ -194,8 +205,9 @@ export function PlanForm({
   const canSave = target !== "" && title.trim() !== "" && ruleResult.ok && (!creating || seedReady);
 
   const seedOptions = SEED_EXPLANATIONS.filter((entry) =>
-    !compactPlan || seedOptionsOpen || entry.kind === seedKind ||
-    entry.kind === "start_now" || entry.kind === "baseline_exact" || entry.kind === "ask_later",
+    (entry.kind !== "ask_later" || !setupOnly) &&
+    (!compactStartingPoints || seedOptionsOpen || entry.kind === seedKind ||
+      entry.kind === "start_now" || entry.kind === "baseline_exact" || entry.kind === "ask_later"),
   );
 
   function seedPayload() {
@@ -248,7 +260,8 @@ export function PlanForm({
       return;
     }
     if (planId === undefined) return;
-    await update.run({ planId, plan: planPayload(), idempotencyKey: update.requestKey });
+    const result = await update.run({ planId, plan: planPayload(), idempotencyKey: update.requestKey });
+    if (result !== null) onSaved?.();
   }
 
   const failure = create.failure ?? update.failure ?? seed.failure ?? cancel.failure;
@@ -256,7 +269,7 @@ export function PlanForm({
 
   const dateField = (
     <Field
-      label={once ? "Due date" : seedKind === "baseline_approx" ? "Approximate date" : compactPlan && seedKind === "baseline_exact" ? "Last done on" : "Date"}
+      label={once ? "Due date" : seedKind === "baseline_approx" ? "Approximate date" : compactStartingPoints && seedKind === "baseline_exact" ? "Last done on" : "Date"}
       required
       error={dateError}
       help={
@@ -293,11 +306,17 @@ export function PlanForm({
     else if (seedKind !== undefined && dateRequired) disabledHint = "Enter the starting date.";
     else disabledHint = "Choose a starting point for the schedule.";
   }
-  const Container = creating ? "form" : "div";
+  const seedCanSubmit = seedReady && (once || seedKind !== "ask_later");
   function submitPlan(event: FormEvent) {
     if (event.target !== event.currentTarget) return;
     event.preventDefault();
-    if (!pending) void save();
+    if (setupOnly) {
+      if (planId && seedCanSubmit && !seed.pending) {
+        void seed.run({ planId, seed: seedPayload(), idempotencyKey: seed.requestKey });
+      }
+    } else if (!pending) {
+      void save();
+    }
   }
 
   const notesFields = (
@@ -435,15 +454,17 @@ export function PlanForm({
         title="What it needs"
         subtitle="Pre-fills the completion form and feeds the reorder list. The procedure's own materials are added on top of these."
       >
-        <MaterialEditor parts={parts} materials={materials} onChange={setMaterials} />
+        <MaterialEditor parts={parts} materials={materials} onChange={(next) => {
+          if (formScope.current) markEditorDirty(formScope.current);
+          setMaterials(next);
+        }} />
       </Panel>
     </>
   );
 
   return (
-    <Container data-unsaved className="flex flex-col gap-5" noValidate={creating || undefined}
-      onSubmit={creating ? submitPlan : undefined}>
-      <Panel title={taskEntry ? undefined : "What and where"}>
+    <form ref={formScope} data-unsaved className="flex flex-col gap-5" noValidate onSubmit={submitPlan}>
+      {!setupOnly && <Panel title={taskEntry ? undefined : "What and where"}>
         <div className="flex flex-col gap-4">
           <Field
             label="What needs doing"
@@ -510,11 +531,11 @@ export function PlanForm({
           )}
           {!compactPlan && <div id={`${optionsId}-notes`} hidden={!showOptions}>{notesFields}</div>}
         </div>
-      </Panel>
+      </Panel>}
 
       <div id={optionsId} hidden={!showOptions} className="space-y-5">
-        <Panel title={compactPlan ? "Schedule" : "How often"}>
-          {showOptions && <SchedulePicker
+        {!setupOnly && <Panel title={compactPlan ? "Schedule" : "How often"}>
+          {showOptions && visible && <SchedulePicker
             value={schedule}
             onChange={setSchedule}
             anchorDate={previewAnchor}
@@ -524,7 +545,7 @@ export function PlanForm({
           {compactPlan && !once && seedKind === undefined && ruleResult.ok && (
             <p className="mt-3 text-sm text-ink-2">Choose a starting point below to preview the dates.</p>
           )}
-        </Panel>
+        </Panel>}
 
         {askSetup && !quickOnce ? (
           <Panel
@@ -536,10 +557,10 @@ export function PlanForm({
                 ? schedule.kind === "fixed_interval"
                   ? "Choose when to begin generating tasks. The date that sets the interval pattern is in Schedule."
                   : "This sets the schedule. Record completed work from the task in Today."
-                : "This plan is still waiting for a starting point, so it is paused and generates nothing. Answering here writes the anchor the schedule is measured from — never a completion, so History stays empty until real work is logged. It is its own act, separate from saving the rest of the form."
+                : "Set a starting point to activate the plan and generate its first task. This only sets the schedule."
             }
           >
-            <div className="flex flex-col gap-4">
+            <fieldset disabled={seed.pending} className="flex min-w-0 flex-col gap-4">
               {!once && (
                 <>
                   <div id={`${optionsId}-seed-choices`}>
@@ -550,19 +571,19 @@ export function PlanForm({
                       onValueChange={(value) => setSeedKind(value as SeedExplanationKind)}
                       options={seedOptions.map((entry) => ({
                         value: entry.kind,
-                        label: compactPlan && entry.kind === "start_now" ? "Start today"
-                          : compactPlan && entry.kind === "baseline_exact" ? "Use the last-done date"
+                        label: compactStartingPoints && entry.kind === "start_now" ? "Start today"
+                          : compactStartingPoints && entry.kind === "baseline_exact" ? "Use the last-done date"
                             : entry.label,
                         disabled: entry.kind === "install_date" && !installDate,
                         hint: entry.kind === "install_date" && !installDate
                           ? "Choose equipment with a recorded installation date to use this option."
-                          : compactPlan && entry.kind === "start_now" ? "Start the schedule today, without recording completed work."
-                            : compactPlan && entry.kind === "baseline_exact" ? "Use a previous date you know."
+                          : compactStartingPoints && entry.kind === "start_now" ? "Start the schedule today, without recording completed work."
+                            : compactStartingPoints && entry.kind === "baseline_exact" ? "Use a previous date you know."
                               : entry.plain,
                       }))}
                     />
                   </div>
-                  {compactPlan && (
+                  {compactStartingPoints && (
                     <Button
                       variant="ghost"
                       className="self-start"
@@ -598,39 +619,19 @@ export function PlanForm({
                     : "That is where this plan already is: paused, with no task generated, listed on Today under “Plans waiting for a starting point”. Pick one of the answers above to get it running."}
                 </p>
               ) : null}
-              {/* Edit mode needs its own submit: "Save changes" writes the plan's fields, and a
-                  starting point is a different act with a different consequence (the plan unpauses
-                  and a first task appears). Folding it into the same button would make one press
-                  mean two things, and the seed would be invisible in the audit trail as its own
-                  decision. */}
-              {mode === "edit" && planId !== undefined ? (
+              {setupOnly && planId ? (
                 <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4">
-                  <Button
-                    variant="primary"
-                    loading={seed.pending}
-                    disabled={
-                      !seedReady || (!once && seedKind === "ask_later")
-                    }
-                    onClick={() =>
-                      void seed.run({
-                        planId,
-                        seed: seedPayload(),
-                        idempotencyKey: seed.requestKey,
-                      })
-                    }
-                  >
-                    {schedule.kind === "one_off" ? "Set the due date" : "Set the starting point"}
+                  <Button variant="primary" loading={seed.pending} type="submit" disabled={!seedCanSubmit}>
+                    {once ? "Set the due date" : "Set the starting point"}
                   </Button>
-                  <span className="text-xs text-ink-3">
-                    Writes a schedule anchor and nothing else. No work is recorded as done.
-                  </span>
+                  <Button variant="ghost" disabled={seed.pending} onClick={onDiscard}>Discard changes</Button>
                 </div>
               ) : null}
-            </div>
+            </fieldset>
           </Panel>
         ) : null}
 
-        {!compactPlan && optionalPanels}
+        {!setupOnly && !compactPlan && optionalPanels}
       </div>
 
       {compactPlan && (
@@ -652,7 +653,7 @@ export function PlanForm({
         </p>
       ) : null}
 
-      <div className="sticky bottom-0 -mx-4 flex flex-wrap items-center gap-2 border-t border-line bg-paper/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6">
+      {!setupOnly && <div className="sticky bottom-0 -mx-4 flex flex-wrap items-center gap-2 border-t border-line bg-paper/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6">
         <Button
           variant="primary"
           size="lg"
@@ -660,8 +661,7 @@ export function PlanForm({
           disabled={!canSave}
           aria-describedby={disabledHint ? `${optionsId}-hint` : undefined}
           icon={<Save aria-hidden="true" />}
-          type={creating ? "submit" : "button"}
-          onClick={creating ? undefined : () => void save()}
+          type="submit"
         >
           {quickOnce ? "Create task" : mode === "create" ? "Create the plan" : "Save changes"}
         </Button>
@@ -670,7 +670,7 @@ export function PlanForm({
             <Button data-discard-editor variant="ghost" size="lg">Cancel</Button>
           </SheetClose>
         ) : (
-          <Button data-discard-editor variant="ghost" size="lg" onClick={() => router.back()}>Cancel</Button>
+          <Button variant="ghost" size="lg" disabled={pending} onClick={onDiscard}>Discard changes</Button>
         )}
         {disabledHint && <span id={`${optionsId}-hint`} className="text-xs text-ink-3">{disabledHint}</span>}
         {canCancel && planId !== undefined ? (
@@ -684,11 +684,11 @@ export function PlanForm({
             Cancel this plan
           </Button>
         ) : null}
-      </div>
+      </div>}
 
       {canCancel && planId !== undefined ? (
         <Dialog
-          open={cancelOpen}
+          open={visible && cancelOpen}
           onOpenChange={setCancelOpen}
           size="sm"
           title="Cancel this plan"
@@ -709,7 +709,10 @@ export function PlanForm({
                       idempotencyKey: cancel.requestKey,
                     })
                     .then((result) => {
-                      if (result !== null) router.push("/plans");
+                      if (result === null) return;
+                      if (formScope.current) clearEditorDirty(formScope.current);
+                      onSaved?.();
+                      router.push("/plans");
                     })
                 }
               >
@@ -730,7 +733,7 @@ export function PlanForm({
           </Field>
         </Dialog>
       ) : null}
-    </Container>
+    </form>
   );
 }
 
