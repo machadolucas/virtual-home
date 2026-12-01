@@ -924,14 +924,16 @@ export class HouseSession {
     }
     this.presses.set(source, press);
   };
-  private end = (e: XRInputSourceEvent) => {
-    if (this.panel.owns(e.inputSource)) this.panel.cancel();
-    const kind = this.presses.get(e.inputSource)?.kind;
+  private cancelPress(source: XRInputSource) {
+    if (this.panel.owns(source)) this.panel.cancel();
+    const kind = this.presses.get(source)?.kind;
     if (kind === "wallTrace") this.mixed?.cancelWallTrace();
     if (kind === "tabletop") this.map?.cancel();
     if (kind === "travel" || kind === "landing") this.arc.clear();
-    this.presses.delete(e.inputSource);
-  };
+    this.presses.delete(source);
+  }
+  private end = (e: XRInputSourceEvent) => this.cancelPress(e.inputSource);
+
   private select = (e: XRInputSourceEvent) => {
     const source = e.inputSource,
       press = this.presses.get(source);
@@ -939,6 +941,10 @@ export class HouseSession {
     const hasRay = this.rayFrom(e.frame, source);
     this.lastMenu = 0;
     if (press.kind === "wallTrace") {
+      if (!hasRay) {
+        this.cancelPress(source);
+        return;
+      }
       if (this.mixed?.finishWallTrace(e.frame, source)) this.haptics.play(source, "select");
     } else if (press.kind === "panel") {
       this.panelClickSource = source;
@@ -1187,11 +1193,9 @@ export class HouseSession {
         slot.probe.visible = !!this.mixed.probePosition(frame, source, slot.probe.position);
       if (!source || !this.rayFrom(frame, source)) {
         this.panel.cursor(i, null);
-        if (source && this.panel.owns(source)) this.panel.cancel();
         if (source) {
           this.haptics.hover(source, null, now);
-          if (this.presses.get(source)?.kind === "tabletop") this.map?.cancel();
-          this.presses.delete(source);
+          this.cancelPress(source);
         }
         continue;
       }

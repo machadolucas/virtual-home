@@ -413,6 +413,59 @@ describe("Quest motion and pointing", () => {
     expect(pulse).toHaveBeenCalledExactlyOnceWith(0.7, 38);
     active.dispose();
   });
+
+  it.each(["animation frame", "release event"])("cancels a wall sweep when its controller ray becomes untracked in the %s", (interruption) => {
+    const { active, frame, inputs, source, render } = sessionFixture(undefined, "mr");
+    const pilot = active["mixed"]!;
+    const origin = new T.Vector3(0, 1.25, 0);
+    const up = new T.Vector3(0, 1, 0);
+    const aim = new T.Matrix4();
+    let emulatedPosition = false;
+    frame.getPose = () => ({ emulatedPosition, transform: { matrix: aim.toArray() } });
+    const send = (type: string) => inputs.dispatchEvent(Object.assign(new Event(type), { frame, inputSource: source }));
+    try {
+      pilot.enter(pilot.rooms[0]!);
+      render();
+      const startTracing = pilot.menu("", () => {}).rows.find(row => row.label === "Trace wall bases")?.act;
+      expect(startTracing).toBeTypeOf("function");
+      startTracing!(0);
+      active["panel"].hide();
+      const trace = pilot["trace"]!;
+      function sweep(z: number) {
+        aim.lookAt(origin, new T.Vector3(0, 0, z), up).setPosition(origin);
+        send("selectstart");
+        expect(trace.source).toBe(source);
+        for (let i = 1; i <= 8; i++) {
+          aim.lookAt(origin, new T.Vector3(i / 8, 0, z), up).setPosition(origin);
+          render();
+        }
+      }
+      sweep(-2);
+      send("select");
+      send("selectend");
+      expect(trace.walls).toHaveLength(1);
+
+      sweep(-3);
+      emulatedPosition = true;
+      if (interruption === "animation frame") {
+        render();
+        emulatedPosition = false;
+      }
+      send("select");
+      send("selectend");
+      expect(trace.source).toBeNull();
+      expect(trace.walls).toHaveLength(1);
+
+      emulatedPosition = false;
+      sweep(-3);
+      send("select");
+      send("selectend");
+      expect(trace.walls).toHaveLength(2);
+    } finally {
+      active.dispose();
+    }
+  });
+
   it("restores both fit arrangements and the pinned step only after the original room verifies again", async () => {
     let verified = true,
       roomIndex = 0;
