@@ -51,6 +51,10 @@ paginated picker for every supported record kind, including tasks, completions a
 records. Users do not need to copy database IDs. Tasks and completed history entries provide
 **Add to project**, and a project's timeline links to the exact recorded completion.
 
+The Projects list shows work in progress and planned work first, followed by ideas and closed
+projects. When the list reaches six projects, typing part of a name filters it immediately.
+Closing a project returns to that filtered list.
+
 `/history?completion=<id>` isolates a completion, including a voided entry belonging to a task
 that has since reopened. This avoids navigating to a newer completion on the same task. The
 ordinary history page uses expandable rows on phones and the detailed table on larger screens.
