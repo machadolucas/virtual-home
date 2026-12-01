@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type RefObject } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { Button, Popover } from "@/ui";
 import { CutawayControl } from "./CutawayControl";
@@ -34,7 +34,7 @@ export function ViewSettings({ phone = false, onFollowRoute, onFixNavigationPend
   </div>;
 }
 
-export function ViewControls({ inspectorDetailsRef }: { inspectorDetailsRef: RefObject<HTMLElement | null> }) {
+export function ViewControls({ inspectorDetailsRef, help }: { inspectorDetailsRef: RefObject<HTMLElement | null>; help: ReactNode }) {
   const [viewOpen, setViewOpen] = useState(false);
   const focusInspectorOnClose = useRef(false);
   const fixNavigationPending = useRef(false);
@@ -45,6 +45,7 @@ export function ViewControls({ inspectorDetailsRef }: { inspectorDetailsRef: Ref
     <FullscreenButton />
     <DownloadImageButton />
     <RoomSurveys />
+    {help}
     <Popover
       open={viewOpen}
       onOpenChange={(next) => { if (next || !fixNavigationPending.current) setViewOpen(next); }}

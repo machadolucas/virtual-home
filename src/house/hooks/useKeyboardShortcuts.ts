@@ -60,7 +60,7 @@ export function useKeyboardShortcuts(
       // Native root listeners run before React/Radix handlers. Leave widget keys alone,
       // but let Slash reach property search after F6 focuses a region's first button.
       if (event.key !== "Escape" && event.key !== "/" && (event.target as HTMLElement | null)?.closest(
-        'button, a[href], [role="tab"], [role="radio"], [role="slider"], [role="switch"], [role="combobox"]',
+        'button, a[href], [role="tab"], [role="radio"], [role="slider"], [role="switch"], [role="combobox"], [role="separator"]',
       )) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
 

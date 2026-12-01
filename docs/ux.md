@@ -88,6 +88,8 @@ expanded equipment label remains open, and outside interactions collapse it.
 Camera, floors/walls, fullscreen and image export remain immediately available. View opens one
 popover with Visibility, Cut and separation, Lighting, Appearance and Advanced disclosures. There
 are no nested view/rendering tabs. All existing rendering controls and preference scopes remain.
+The desktop toolbar's **3D help** opens gesture instructions on demand. Phones show a dismissible
+touch hint beside the model.
 Phone Browse/Add, Details and View sheets reuse the desktop contents around a persistent canvas.
 
 Equipment records enter **Edit details** locally inside their current panel. Save and Discard

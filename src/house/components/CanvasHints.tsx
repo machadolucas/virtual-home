@@ -1,19 +1,13 @@
 "use client";
 /**
- * The first-run card: how to work the 3D view, said once.
- *
- * A 3D viewport is the one part of this app that does not explain itself — nothing on screen says
- * that dragging orbits, that scrolling zooms, or that there are tools at all. Someone who has
- * never seen the app should not have to discover that by experiment.
- *
- * Shown once per browser and then dismissed for good (`localStorage`), and reachable again from
- * the keyboard-shortcut dialog, so it is a hint rather than a modal to fight past. It never blocks
- * the canvas: it sits in a corner and the view stays fully interactive behind it.
+ * The desktop toolbar opens gesture help on demand, leaving the canvas controls reachable.
+ * The phone keeps its brief touch hint, with the same per-browser dismissal preference.
  */
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import { useHouseStore } from "../hooks/useHouseStore";
-import { X } from "lucide-react";
-import { IconButton, Kbd } from "@/ui";
+import { SHORTCUTS } from "../hooks/useKeyboardShortcuts";
+import { CircleHelp, X } from "lucide-react";
+import { Button, Dialog, IconButton, Kbd } from "@/ui";
 
 const STORAGE_KEY = "vh.house.hintsSeen";
 
@@ -66,31 +60,67 @@ const GESTURES: ReadonlyArray<{ do: string; get: string }> = [
   { do: "Double-click", get: "fly to what you clicked" },
 ];
 
-export function CanvasHints({ compact = false }: { compact?: boolean }) {
-  const inputPreset = useHouseStore((s) => s.inputPreset);
+export function PhoneCanvasHint() {
   const seen = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   if (seen) return null;
+  return <aside aria-label="How to use the 3D view" className="pointer-events-auto absolute bottom-2 right-2 left-2 z-10 flex items-center gap-2 rounded-md border border-line bg-surface/95 px-3 py-1 shadow-pop"><p className="flex-1 text-xs text-ink-2">Drag to turn · two fingers to pan or pinch to zoom.</p><IconButton label="Dismiss this hint" size="sm" variant="ghost" icon={<X aria-hidden="true" />} onClick={() => setHintsSeen(true)} /></aside>;
+}
 
-  if (compact) return <aside aria-label="How to use the 3D view" className="pointer-events-auto absolute bottom-2 right-2 left-2 z-10 flex items-center gap-2 rounded-md border border-line bg-surface/95 px-3 py-1 shadow-pop"><p className="flex-1 text-xs text-ink-2">Drag to turn · two fingers to pan or pinch to zoom.</p><IconButton label="Dismiss this hint" size="sm" variant="ghost" icon={<X aria-hidden="true" />} onClick={() => setHintsSeen(true)} /></aside>;
+export type DesktopHelp = { open: boolean; view: "gestures" | "shortcuts" };
 
+export function DesktopCanvasHelp({ help, onChange, opener }: {
+  help: DesktopHelp;
+  onChange: (help: DesktopHelp, from?: HTMLElement | null) => void;
+  opener: RefObject<HTMLElement | null>;
+}) {
+  const inputPreset = useHouseStore((s) => s.inputPreset);
+  const seen = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const title = useRef<HTMLSpanElement>(null);
+  const shortcuts = help.view === "shortcuts";
+  useLayoutEffect(() => {
+    if (help.open) title.current?.focus();
+  }, [help.open, help.view]);
+
+  const close = () => onChange({ ...help, open: false });
   return (
-    <aside
-      aria-label="How to use the 3D view"
-      className="pointer-events-auto absolute bottom-3 right-3 z-10 w-64 rounded-lg border border-line bg-surface/95 p-3 shadow-pop backdrop-blur"
+    <Dialog
+      open={help.open}
+      onOpenChange={(open) => {
+        if (open) onChange({ open: true, view: "gestures" }, trigger.current);
+        else close();
+      }}
+      onOpenAutoFocus={(event) => {
+        if (!title.current) return;
+        event.preventDefault();
+        title.current.focus();
+      }}
+      returnFocusRef={opener}
+      size="sm"
+      title={<span ref={title} tabIndex={-1}>{shortcuts ? "Keyboard shortcuts" : "How to use the 3D view"}</span>}
+      description={shortcuts ? "Keyboard controls for the House workspace." : "Move the camera and inspect the house."}
+      trigger={<Button ref={trigger} size="sm" variant={seen ? "ghost" : "secondary"} icon={<CircleHelp aria-hidden="true" />}>3D help</Button>}
+      footer={shortcuts ? <Button size="sm" onClick={() => {
+        setHintsSeen(false);
+        onChange({ open: true, view: "gestures" });
+      }}>Show the “working the 3D view” hint again</Button> : <>
+        <Button size="sm" variant="ghost" onClick={() => onChange({ open: true, view: "shortcuts" })}>Keyboard shortcuts</Button>
+        {!seen && <Button size="sm" onClick={() => {
+          setHintsSeen(true);
+          close();
+        }}>Dismiss this hint</Button>}
+      </>}
     >
-      <div className="flex items-start justify-between gap-2">
-        <h2 className="text-xs font-semibold text-ink">Working the 3D view</h2>
-        <IconButton
-          label="Dismiss this hint"
-          size="sm"
-          variant="ghost"
-          icon={<X aria-hidden="true" />}
-          onClick={() => setHintsSeen(true)}
-        />
-      </div>
-
-      {inputPreset === "trackpad" ? <p className="mt-2 text-xs">Two fingers pan · pinch zooms · drag rotates.</p> : null}
-      <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-[11px] leading-4">
+      {shortcuts ? <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+        {SHORTCUTS.map(({ keys, action }) => (
+          <div key={keys} className="col-span-2 grid grid-cols-subgrid">
+            <dt className="font-mono text-ink-3">{keys}</dt>
+            <dd>{action}</dd>
+          </div>
+        ))}
+      </dl> : <>
+      {inputPreset === "trackpad" ? <p className="mb-3">Two fingers pan · pinch zooms · drag rotates.</p> : null}
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
         {GESTURES.filter((gesture) => inputPreset !== "trackpad" || gesture.do !== "Scroll").map((gesture) => (
           <div key={gesture.do} className="col-span-2 grid grid-cols-subgrid">
             <dt className="font-medium text-ink-2">{gesture.do}</dt>
@@ -99,10 +129,11 @@ export function CanvasHints({ compact = false }: { compact?: boolean }) {
         ))}
       </dl>
 
-      <p className="mt-2 border-t border-line pt-1.5 text-[11px] leading-4 text-ink-3">
-        The tools on the left choose what dragging does. Hold <Kbd>Space</Kbd> for the camera at any
-        time, and press <Kbd>?</Kbd> for every shortcut.
+      <p className="mt-3 border-t border-line pt-3">
+        The tools on the left choose what dragging does. In the house view, hold <Kbd>Space</Kbd> for
+        the camera or press <Kbd>?</Kbd> for shortcuts.
       </p>
-    </aside>
+      </>}
+    </Dialog>
   );
 }

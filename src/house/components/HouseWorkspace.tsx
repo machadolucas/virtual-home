@@ -13,7 +13,7 @@
  * `F6` cycles the regions; the shortcut map (§11.2) is registered on this element, not on
  * `window`, so the rest of the app is unaffected when the workspace is not focused.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MAX_EXPLODE_GAP } from "@/house/model/explodeGroups";
 import { cutRange } from "@/house/model/framingBoxes";
 import { EMPTY_VENTILATION_FEEDBACK, type VentilationFeedbackConfig } from "@/domain/ventilationFeedback";
@@ -36,7 +36,6 @@ import { readUrlState, syncUrl } from "@/house/store/urlSync";
 import {
   floorIdByIndex,
   isTypingTarget,
-  SHORTCUTS,
   useKeyboardShortcuts,
   type ShortcutHandlers,
 } from "../hooks/useKeyboardShortcuts";
@@ -47,7 +46,7 @@ import { useIsPhone } from "../hooks/useReducedMotion";
 import { setPanelCollapsed, usePanelLayout } from "../hooks/usePanelLayout";
 import { HouseCanvasLazy } from "./HouseCanvasLazy";
 import { HouseErrorBoundary } from "./HouseErrorBoundary";
-import { CanvasHints, setHintsSeen } from "./CanvasHints";
+import { DesktopCanvasHelp, type DesktopHelp } from "./CanvasHints";
 import { EditSwitchDialog } from "./edit/EditSwitchDialog";
 import { requestEditSwitch } from "./edit/confirmSwitch";
 import { ScopedBrowser } from "./ScopedBrowser";
@@ -155,11 +154,18 @@ function WorkspaceBody({
   const rootRef = useRef<HTMLDivElement>(null);
   const treeRef = useRef<HTMLDivElement>(null);
   const canvasRegionRef = useRef<HTMLDivElement>(null);
+  const viewControlsRef = useRef<HTMLDivElement>(null);
   const inspectorRef = useRef<HTMLDivElement>(null);
   const inspectorDetailsRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const [helpOpen, setHelpOpen] = useState(false);
+  const [help, setHelp] = useState<DesktopHelp>({ open: false, view: "gestures" });
+  const helpOpener = useRef<HTMLElement | null>(null);
+  const changeHelp = useCallback((next: DesktopHelp, from?: HTMLElement | null) => {
+    if (from !== undefined) helpOpener.current = from;
+    setHelp(next);
+  }, []);
   const phone = useIsPhone();
+  const helpActive = !phone && help.open;
   const { busy: furnishingsBusy, selectedId: furnitureSelected, select: selectFurniture } = useFurnishings();
   const furnitureEditor = useFurnitureEditor();
   const furnitureOpen = !!furnitureEditor.draft || furnitureEditor.catalogOpen;
@@ -206,12 +212,15 @@ function WorkspaceBody({
     setPanelCollapsed("tree", false);
     requestAnimationFrame(() => searchRef.current?.focus());
   }, []);
-  const showHelp = useCallback(() => setHelpOpen((v) => !v), []);
+  const showHelp = useCallback(() => {
+    if (phone) return;
+    changeHelp({ open: true, view: "shortcuts" }, document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  }, [changeHelp, phone]);
   const handlers = useShortcutHandlers(runtime, focusSearch, showHelp);
   const immersive = useHouseStore((s) => s.immersiveMode);
-  useKeyboardShortcuts(rootRef, handlers, !state.fatal && !immersive, phone);
-  useRegionCycling(rootRef, [treeRef, canvasRegionRef, inspectorRef]);
-  useToolCamera(runtime);
+  useKeyboardShortcuts(rootRef, handlers, !state.fatal && !immersive && !helpActive, phone);
+  useRegionCycling(rootRef, [treeRef, canvasRegionRef, inspectorRef], !helpActive);
+  useToolCamera(runtime, !helpActive);
   const panels = usePanelLayout();
   const panelWidths = usePanelWidths();
   useEffect(() => runtime.store.subscribe((next, previous) => {
@@ -219,7 +228,30 @@ function WorkspaceBody({
       setPanelCollapsed("inspector", false);
   }), [runtime]);
 
-  if (state.phase === "failed" || state.fatal)
+  const setupRequired = state.phase === "failed" || !!state.fatal;
+  useLayoutEffect(() => {
+    if (phone || setupRequired) return;
+    const workspace = rootRef.current;
+    const controls = viewControlsRef.current;
+    if (!workspace || !controls) return;
+    const property = "--vh-house-toolbar-bottom";
+    const measure = () => {
+      const bottom = controls.getBoundingClientRect().bottom - workspace.getBoundingClientRect().top;
+      const value = `${Math.ceil(bottom)}px`;
+      if (workspace.style.getPropertyValue(property) !== value) workspace.style.setProperty(property, value);
+    };
+    // Only the absolute inspector uses this value, so moving it cannot change the measured boxes.
+    const observer = new ResizeObserver(measure);
+    observer.observe(controls);
+    observer.observe(workspace);
+    measure();
+    return () => {
+      observer.disconnect();
+      workspace.style.removeProperty(property);
+    };
+  }, [phone, setupRequired]);
+
+  if (setupRequired)
     return (
       <div className="h-full p-4">
         <SetupState
@@ -238,6 +270,7 @@ function WorkspaceBody({
 
   if (phone) return <PhoneHouse workspaceRef={rootRef} />;
 
+  const detailsPosition = "absolute right-4 top-[var(--vh-house-toolbar-bottom,3.5rem)] z-20 mt-2";
   return (
     <div
       ref={rootRef}
@@ -281,11 +314,13 @@ function WorkspaceBody({
             <CanvasWithBackground />
           </HouseErrorBoundary>
           <ToolPalette />
-          <div className="absolute right-2 top-2 z-10 max-w-[calc(100%-4rem)]"><ViewControls inspectorDetailsRef={inspectorDetailsRef} /></div>
+          <div ref={viewControlsRef} className="absolute right-2 top-2 z-10 max-w-[calc(100%-4rem)]">
+            <ViewControls inspectorDetailsRef={inspectorDetailsRef}
+              help={<DesktopCanvasHelp help={help} onChange={changeHelp} opener={helpOpener} />} />
+          </div>
           <FloorControls />
           <SnapReadoutOverlay />
           {state.routeDraft ? <RoutePath3D /> : null}
-          <CanvasHints />
           <LoadProgress />
         </div>
       </section>
@@ -293,7 +328,7 @@ function WorkspaceBody({
       {(state.selection || furnitureSelected || state.adjusting || (state.routeDraft && !state.newRoute) || furnitureEditor.draft?.id) ? <aside
         ref={inspectorRef} aria-label="Inspector"
         style={{width:panelWidths.inspector,maxWidth:"min(38%, 28rem)",display:panels.collapsed.inspector?"none":undefined}}
-        className="absolute right-4 top-16 z-20 flex max-h-[calc(100%-5rem)] flex-col overflow-hidden rounded-lg border border-line bg-surface/95 shadow-pop backdrop-blur"
+        className={cn(detailsPosition, "flex max-h-[calc(100%_-_var(--vh-house-toolbar-bottom,3.5rem)_-_1.5rem)] flex-col overflow-hidden rounded-lg border border-line bg-surface/95 shadow-pop backdrop-blur")}
       >
         <PanelHeader title={furnitureOpen?"Furniture details":state.editing?"Edit in 3D":state.routeDraft?"Edit route":"Selected item"} collapseLabel="Close inspector" icon={<X aria-hidden="true"/>} disabled={state.editorSaving||furnishingsBusy} onCollapse={()=>{
           if(state.editing||state.routeDraft||furnitureEditor.draft)panels.setCollapsed("inspector",true);
@@ -303,13 +338,12 @@ function WorkspaceBody({
         <PanelResizeHandle panel="inspector"/>
         <section ref={inspectorDetailsRef} tabIndex={-1} aria-label="Selected item details" className="min-h-0 flex-1 overflow-y-auto p-3"><SelectionDetails/></section>
       </aside> : null}
-      {panels.collapsed.inspector && (state.selection || furnitureSelected || state.adjusting || (state.routeDraft&&!state.newRoute) || furnitureEditor.draft?.id) ? <div className="absolute right-4 top-16 z-20"><PanelRail side="right" label="Resume details" onExpand={()=>panels.toggle("inspector")}/></div> : null}
+      {panels.collapsed.inspector && (state.selection || furnitureSelected || state.adjusting || (state.routeDraft&&!state.newRoute) || furnitureEditor.draft?.id) ? <div className={detailsPosition}><PanelRail side="right" label="Resume details" onExpand={()=>panels.toggle("inspector")}/></div> : null}
 
       <p aria-live="polite" className="sr-only">
         {state.announcement}
       </p>
 
-      {helpOpen ? <ShortcutHelp onClose={() => setHelpOpen(false)} /> : null}
     </div>
   );
 }
@@ -793,7 +827,7 @@ function useShortcutHandlers(
  * instance when the default camera changes, so writing `enabled` onto a captured instance silently
  * disabled a dead object while the live one kept orbiting.
  */
-function useToolCamera(runtime: HouseRuntime): void {
+function useToolCamera(runtime: HouseRuntime, acceptsKeys: boolean): void {
   const { editing, setCameraOverride, setTool } = useHouseStore(
     useShallow((s) => ({
       // A route draft aims with the pointer just like a placement does, so it takes the camera
@@ -820,6 +854,11 @@ function useToolCamera(runtime: HouseRuntime): void {
   }, [editing, setTool, runtime]);
 
   useEffect(() => {
+    if (!acceptsKeys) {
+      setCameraOverride(false);
+      runtime.store.getState().setPanOverride(false);
+      return;
+    }
     const onKeyDown = (event: KeyboardEvent) => {
       if (runtime.store.getState().immersiveMode) return;
       if (event.key === "Shift" && !isTypingTarget(event.target)) { runtime.store.getState().setPanOverride(!event.altKey); return; }
@@ -845,17 +884,18 @@ function useToolCamera(runtime: HouseRuntime): void {
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [setCameraOverride, runtime]);
+  }, [setCameraOverride, runtime, acceptsKeys]);
 }
 
 /** `F6` cycles the landmark regions forwards, `Shift+F6` backwards. */
 function useRegionCycling(
   rootRef: React.RefObject<HTMLElement | null>,
   regions: ReadonlyArray<React.RefObject<HTMLElement | null>>,
+  enabled: boolean,
 ): void {
   useEffect(() => {
     const root = rootRef.current;
-    if (!root) return;
+    if (!root || !enabled) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "F6") return;
       event.preventDefault();
@@ -875,7 +915,7 @@ function useRegionCycling(
     };
     root.addEventListener("keydown", onKeyDown);
     return () => root.removeEventListener("keydown", onKeyDown);
-  }, [rootRef, regions]);
+  }, [rootRef, regions, enabled]);
 }
 
 // ---------------------------------------------------------------------------
@@ -974,52 +1014,6 @@ function PanelRail({
         }
         onClick={onExpand}
       />
-    </div>
-  );
-}
-
-function ShortcutHelp({ onClose }: { onClose: () => void }) {
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Keyboard shortcuts"
-      className="absolute inset-0 z-20 flex items-center justify-center bg-scrim p-6"
-      onClick={onClose}
-    >
-      <div
-        className="max-h-full w-full max-w-md overflow-y-auto rounded-lg bg-surface p-4 shadow-overlay"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="flex items-baseline justify-between">
-          <h2 className="text-sm font-semibold text-ink">Keyboard shortcuts</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-8 rounded-md border border-line px-2 text-xs font-medium"
-          >
-            Close
-          </button>
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            setHintsSeen(false);
-            onClose();
-          }}
-          className="mt-2 min-h-8 rounded-md border border-line px-2 text-xs font-medium text-ink hover:bg-surface-3"
-        >
-          Show the “working the 3D view” hint again
-        </button>
-        <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
-          {SHORTCUTS.map((s) => (
-            <div key={s.keys} className="col-span-2 grid grid-cols-subgrid">
-              <dt className="font-mono text-ink-3">{s.keys}</dt>
-              <dd className="text-ink">{s.action}</dd>
-            </div>
-          ))}
-        </dl>
-      </div>
     </div>
   );
 }
