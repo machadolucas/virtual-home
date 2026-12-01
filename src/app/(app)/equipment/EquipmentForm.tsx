@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import {
   ASSET_CATEGORIES,
@@ -14,9 +14,17 @@ import {
 } from "@/db/schema";
 import { Button, Checkbox, Field, IconButton, Input, Panel, Select, Textarea } from "@/ui";
 import { CATEGORY_LABEL, CONSUMABLE_ROLE_LABEL } from "@/features/assets/labels";
+import {
+  INSTALLATION_MONTHS,
+  installationDateLabel,
+  readInstallationDate,
+  startInstallationDate,
+  switchInstallationDate,
+  type StoredInstallationDate,
+} from "@/features/assets/installationDate";
 import { readPrice, readRowQuantity } from "@/features/inventory/units";
 import { useAction } from "@/features/settings/actionClient";
-import { confirmDiscardEdits } from "@/features/forms/unsaved";
+import { confirmDiscardEdits, markEditorDirty } from "@/features/forms/unsaved";
 import { createEquipment, updateEquipment } from "@/server/actions/assets/equipment";
 
 const NONE = "__none";
@@ -73,10 +81,10 @@ export const EMPTY_EQUIPMENT: EquipmentFormInitial = {
 };
 
 const DATE_PRECISION_LABEL: Record<DatePrecision, string> = {
-  exact: "The exact day",
-  month: "The month, not the day",
-  year: "The year only",
-  unknown: "Genuinely unknown",
+  exact: "Exact date",
+  month: "Month and year",
+  year: "Year only",
+  unknown: "Unknown",
 };
 
 /**
@@ -108,15 +116,33 @@ export function EquipmentForm({
 }) {
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
+  const additionalDetails = useRef<HTMLDetailsElement>(null);
   const editing = initial.assetId !== undefined;
   const [form, setForm] = useState<EquipmentFormInitial>(initial);
+  const [savedInstallation, setSavedInstallation] = useState(() => ({
+    installedOn: initial.installedOn || null,
+    installedOnPrecision: initial.installedOnPrecision || null,
+  }));
+  const [installation, setInstallation] = useState(() => startInstallationDate(savedInstallation));
+  const installationDate = readInstallationDate(installation, savedInstallation);
+  const [installationConflict, setInstallationConflict] = useState<StoredInstallationDate | null>(null);
+  const updateWithDateConflict = useCallback(async (input: Parameters<typeof updateEquipment>[0]) => {
+    const result = await updateEquipment(input);
+    if (!result.ok && result.error === "installation_date_changed") {
+      setInstallationConflict(installationDateConflictDetails(result.details));
+    }
+    return result;
+  }, []);
 
   const create = useAction(createEquipment, {
     successTitle: "Equipment added",
     onSuccess: (data) => router.push(`/equipment/${data.assetId}`),
   });
-  const update = useAction(updateEquipment, {
+  const update = useAction(updateWithDateConflict, {
     successTitle: "Equipment saved",
+    messages: {
+      installation_date_changed: "The installation date changed while you were editing. Review the latest date and try again.",
+    },
     onSuccess: () => { onSaved?.(); router.refresh(); },
   });
   const call = editing ? update : create;
@@ -145,8 +171,16 @@ export function EquipmentForm({
   const consumablesIncomplete =
     !editing && consumableErrors.some((entry) => entry.part !== null || entry.qty !== null);
 
+  const invalidAdditionalInput = price.error !== null || consumablesIncomplete ||
+    installationDate.error !== null || installationConflict !== null;
+  const additionalError = invalidAdditionalInput ||
+    Object.keys(call.fieldErrors).some((field) => !["name", "category", "locationId"].includes(field));
+  useEffect(() => {
+    if (additionalError && additionalDetails.current) additionalDetails.current.open = true;
+  }, [additionalError, call.fieldErrors]);
+
   const submit = (): void => {
-    if (price.error !== null || consumablesIncomplete) return;
+    if (invalidAdditionalInput || installationDate.value === null) return;
     const base = {
       name: form.name,
       category: form.category,
@@ -158,9 +192,6 @@ export function EquipmentForm({
       parentAssetId: form.parentAssetId === "" ? null : form.parentAssetId,
       isVirtual: form.isVirtual,
       status: form.status,
-      installedOn: form.installedOn === "" ? null : form.installedOn,
-      installedOnPrecision:
-        form.installedOnPrecision === "" ? null : form.installedOnPrecision,
       purchasePriceCents: price.cents,
       currency: form.currency === "" ? null : form.currency.toUpperCase(),
       warrantyUntil: form.warrantyUntil === "" ? null : form.warrantyUntil,
@@ -170,11 +201,17 @@ export function EquipmentForm({
     };
 
     if (editing) {
-      update.run({ ...base, assetId: initial.assetId! });
+      update.run({
+        ...base,
+        ...(installationDate.value === savedInstallation ? {} : installationDate.value),
+        assetId: initial.assetId!,
+        expectedInstallationDate: savedInstallation,
+      });
       return;
     }
     create.run({
       ...base,
+      ...installationDate.value,
       idempotencyKey: create.idempotencyKey,
       consumables: form.consumables.flatMap((line) => {
         const { qtyMilli } = readRowQuantity(line.qty);
@@ -188,80 +225,111 @@ export function EquipmentForm({
 
   const fieldError = (name: string): string | undefined => call.fieldErrors[name]?.[0];
 
-  return (
-    <form ref={formRef} data-unsaved
-      className="flex flex-col gap-5"
-      onSubmit={(event) => {
-        event.preventDefault();
-        submit();
-      }}
-    >
-      <div role="group" aria-label="Equipment form actions" className="sticky top-0 z-20 -mx-4 flex flex-wrap items-center gap-2 border-b border-line bg-surface/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6">
-        <Button
-          type="submit"
-          loading={call.pending}
-          disabled={price.error !== null || consumablesIncomplete}
-        >
-          {editing ? "Save changes" : "Add the equipment"}
-        </Button>
-        <Button data-discard-editor={onDiscard ? undefined : true} type="button" variant="ghost" onClick={discard} disabled={call.pending}>
-          {editing ? "Discard changes" : "Cancel"}
-        </Button>
-      </div>
-      <Panel title="What it is">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field
-            label="Name"
+  const basics = (
+    <>
+      <Field
+        label="Name"
+        required
+        error={fieldError("name")}
+        help={editing ? "What you would call it out loud: “Master bedroom smoke alarm”." : undefined}
+        className="sm:col-span-2"
+      >
+        {({ id, describedBy, invalid }) => (
+          <Input
+            id={id}
+            aria-describedby={describedBy}
+            aria-invalid={invalid || undefined}
+            value={form.name}
+            onChange={(event) => set("name", event.target.value)}
             required
-            error={fieldError("name")}
-            help="What you would call it out loud: “Master bedroom smoke alarm”."
-            className="sm:col-span-2"
-          >
-            {({ id, describedBy, invalid }) => (
-              <Input
-                id={id}
-                aria-describedby={describedBy}
-                aria-invalid={invalid || undefined}
-                value={form.name}
-                onChange={(event) => set("name", event.target.value)}
-                required
-              />
-            )}
-          </Field>
+          />
+        )}
+      </Field>
 
-          <Field label="Category" required>
-            {({ id }) => (
-              <Select
-                id={id}
-                value={form.category}
-                onValueChange={(value) => set("category", value as AssetCategory)}
-                options={ASSET_CATEGORIES.map((category) => ({
-                  value: category,
-                  label: CATEGORY_LABEL[category],
-                }))}
-              />
-            )}
-          </Field>
+      <Field label="Category" required error={fieldError("category")}>
+        {({ id, describedBy, invalid }) => (
+          <Select
+            id={id}
+            required
+            describedBy={describedBy}
+            invalid={invalid}
+            value={form.category}
+            onValueChange={(value) => set("category", value as AssetCategory)}
+            options={ASSET_CATEGORIES.map((category) => ({
+              value: category,
+              label: CATEGORY_LABEL[category],
+            }))}
+          />
+        )}
+      </Field>
 
-          <Field
-            label="Where it is"
-            help={
-              form.isVirtual
-                ? "A software unit has no room, so this is disabled."
-                : "The room or zone. Leave unset for a spare in storage."
-            }
-          >
-            {({ id, describedBy }) => (
-              <Select
-                id={id}
-                describedBy={describedBy}
-                disabled={form.isVirtual}
-                value={form.locationId === "" ? NONE : form.locationId}
-                onValueChange={(value) => set("locationId", value === NONE ? "" : value)}
-                options={[{ value: NONE, label: "No location" }, ...locations]}
-              />
-            )}
-          </Field>
+      <Field
+        label={editing ? "Where it is" : "Location"}
+        error={fieldError("locationId")}
+        help={
+          form.isVirtual
+            ? "A software unit has no room, so this is disabled."
+            : "Choose a room or zone if you know it."
+        }
+      >
+        {({ id, describedBy, invalid }) => (
+          <Select
+            id={id}
+            describedBy={describedBy}
+            invalid={invalid}
+            disabled={form.isVirtual}
+            value={form.locationId === "" ? NONE : form.locationId}
+            onValueChange={(value) => set("locationId", value === NONE ? "" : value)}
+            options={[{ value: NONE, label: "No location" }, ...locations]}
+          />
+        )}
+      </Field>
+    </>
+  );
+
+  const actions = (
+    <>
+      <Button type="submit" loading={call.pending} disabled={invalidAdditionalInput}>
+        {editing ? "Save changes" : "Add the equipment"}
+      </Button>
+      <Button
+        data-discard-editor={onDiscard ? undefined : true}
+        type="button"
+        variant="ghost"
+        onClick={discard}
+        disabled={call.pending}
+      >
+        {editing ? "Discard changes" : "Cancel"}
+      </Button>
+    </>
+  );
+
+  const notes = (
+    <Panel title="Notes and how to find it">
+      <Field
+        label="Notes"
+        hideLabel
+        help="Include how to reach it: “behind the sauna wall panel, second screw from the left”. Close-up photos go on the unit's own page."
+      >
+        {({ id, describedBy }) => (
+          <Textarea
+            id={id}
+            aria-label="Notes about this unit and how to find it"
+            aria-describedby={describedBy}
+            rows={5}
+            value={form.notes}
+            onChange={(event) => set("notes", event.target.value)}
+          />
+        )}
+      </Field>
+    </Panel>
+  );
+
+  const detailFields = (
+    <>
+      <Panel title={editing ? "What it is" : "Identification"}>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {editing ? basics : null}
 
           <Field label="Manufacturer">
             {({ id }) => (
@@ -339,34 +407,26 @@ export function EquipmentForm({
         </div>
       </Panel>
 
-      <Panel title="Its history and its life">
+      <Panel title={editing ? "Its history and its life" : "Purchase and installation"}>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Installed on" help="Leave empty if you do not know. Never guess a day.">
-            {({ id, describedBy }) => (
-              <Input
-                id={id}
-                type="date"
-                aria-describedby={describedBy}
-                value={form.installedOn}
-                onChange={(event) => set("installedOn", event.target.value)}
-              />
-            )}
-          </Field>
-
           <Field
-            label="How exact is that date"
-            help="“Some time in 2019” is real information and is not the same as a made-up day."
+            label="Installation date"
+            help={savedInstallation.installedOn && installationDate.value?.installedOn === null
+              ? "Saving will clear the existing installation date."
+              : "Record as much as you know."}
+            error={fieldError("installedOnPrecision")}
           >
-            {({ id, describedBy }) => (
+            {({ id, describedBy, invalid }) => (
               <Select
                 id={id}
                 describedBy={describedBy}
-                value={form.installedOnPrecision === "" ? NONE : form.installedOnPrecision}
-                onValueChange={(value) =>
-                  set("installedOnPrecision", value === NONE ? "" : (value as DatePrecision))
-                }
+                invalid={invalid}
+                value={installation.mode || NONE}
+                onValueChange={(value) => setInstallation((current) =>
+                  switchInstallationDate(current, value === NONE ? "" : value as DatePrecision),
+                )}
                 options={[
-                  { value: NONE, label: "Not stated" },
+                  { value: NONE, label: "Not recorded" },
                   ...DATE_PRECISIONS.map((precision) => ({
                     value: precision,
                     label: DATE_PRECISION_LABEL[precision],
@@ -376,10 +436,67 @@ export function EquipmentForm({
             )}
           </Field>
 
+          {installation.mode === "exact" ? (
+            <Field label="Installed on" error={installationDate.error ?? fieldError("installedOn")}>
+              {({ id, describedBy, invalid }) => (
+                <Input
+                  id={id}
+                  type="date"
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid || undefined}
+                  value={installation.exact ?? ""}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setInstallation((current) => ({ ...current, exact: value }));
+                  }}
+                />
+              )}
+            </Field>
+          ) : null}
+          {installation.mode === "month" ? (
+            <Field label="Installation month">
+              {({ id }) => (
+                <Select
+                  id={id}
+                  value={installation.month?.month ?? ""}
+                  placeholder="Choose a month…"
+                  onValueChange={(month) => setInstallation((current) => ({
+                    ...current,
+                    month: { year: current.month?.year ?? "", month },
+                  }))}
+                  options={INSTALLATION_MONTHS.map((label, index) => ({
+                    label,
+                    value: String(index + 1).padStart(2, "0"),
+                  }))}
+                />
+              )}
+            </Field>
+          ) : null}
+          {installation.mode === "month" || installation.mode === "year" ? (
+            <Field label="Installation year" error={installationDate.error ?? fieldError("installedOn")}>
+              {({ id, describedBy, invalid }) => (
+                <Input
+                  id={id}
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid || undefined}
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={(installation.mode === "month" ? installation.month?.year : installation.year) ?? ""}
+                  onChange={(event) => {
+                    const year = event.target.value;
+                    setInstallation((current) => current.mode === "month"
+                      ? { ...current, month: { year, month: current.month?.month ?? "" } }
+                      : { ...current, year });
+                  }}
+                />
+              )}
+            </Field>
+          ) : null}
+
           <Field
             label="Purchase price"
             help="Per unit, at purchase."
-            error={price.error ?? undefined}
+            error={price.error ?? fieldError("purchasePriceCents")}
           >
             {({ id, describedBy, invalid, errorId }) => (
               <Input
@@ -395,10 +512,12 @@ export function EquipmentForm({
             )}
           </Field>
 
-          <Field label="Currency">
-            {({ id }) => (
+          <Field label="Currency" error={fieldError("currency")}>
+            {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
+                aria-describedby={describedBy}
+                aria-invalid={invalid || undefined}
                 maxLength={3}
                 className="font-mono uppercase"
                 value={form.currency}
@@ -406,6 +525,27 @@ export function EquipmentForm({
               />
             )}
           </Field>
+
+          {installationConflict ? (
+            <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
+              <p className="text-sm text-overdue">
+                Latest installation date: {installationDateLabel(installationConflict)}
+              </p>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setSavedInstallation(installationConflict);
+                  setInstallation(startInstallationDate(installationConflict));
+                  setInstallationConflict(null);
+                  update.reset();
+                }}
+              >
+                Use latest date
+              </Button>
+            </div>
+          ) : null}
 
           <Field label="Warranty until">
             {({ id }) => (
@@ -418,11 +558,16 @@ export function EquipmentForm({
             )}
           </Field>
 
-          <Field label="Expected life" help="Years. Used for planning, never to close a task.">
-            {({ id, describedBy }) => (
+          <Field
+            label="Expected life"
+            help="Years. Used for planning, never to close a task."
+            error={fieldError("expectedLifeYears")}
+          >
+            {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
                 aria-describedby={describedBy}
+                aria-invalid={invalid || undefined}
                 inputMode="numeric"
                 value={form.expectedLifeYears}
                 onChange={(event) => set("expectedLifeYears", event.target.value)}
@@ -524,12 +669,13 @@ export function EquipmentForm({
                   label="Remove this line"
                   variant="ghost"
                   icon={<Trash2 aria-hidden="true" />}
-                  onClick={() =>
+                  onClick={() => {
                     setForm((current) => ({
                       ...current,
                       consumables: current.consumables.filter((_, i) => i !== index),
-                    }))
-                  }
+                    }));
+                    if (formRef.current) markEditorDirty(formRef.current);
+                  }}
                 />
               </div>
             ))}
@@ -539,15 +685,16 @@ export function EquipmentForm({
                 variant="secondary"
                 size="sm"
                 icon={<Plus aria-hidden="true" />}
-                onClick={() =>
+                onClick={() => {
                   setForm((current) => ({
                     ...current,
                     consumables: [
                       ...current.consumables,
-                      { partId: "", role: "battery" as ConsumableRole, qty: "1" },
+                      { partId: "", role: "battery", qty: "1" },
                     ],
-                  }))
-                }
+                  }));
+                  if (formRef.current) markEditorDirty(formRef.current);
+                }}
               >
                 Add a consumable
               </Button>
@@ -583,24 +730,45 @@ export function EquipmentForm({
         </Panel>
       )}
 
-      <details open={editing || undefined}><summary className="cursor-pointer py-2 font-medium">Notes and how to find it (optional)</summary><Panel title="Notes and how to find it">
-        <Field
-          label="Notes"
-          hideLabel
-          help="Include how to reach it: “behind the sauna wall panel, second screw from the left”. Close-up photos go on the unit's own page."
-        >
-          {({ id, describedBy }) => (
-            <Textarea
-              id={id}
-              aria-label="Notes about this unit and how to find it"
-              aria-describedby={describedBy}
-              rows={5}
-              value={form.notes}
-              onChange={(event) => set("notes", event.target.value)}
-            />
-          )}
-        </Field>
-      </Panel></details>
+      {editing ? (
+        <details open>
+          <summary className="cursor-pointer py-2 font-medium">Notes and how to find it (optional)</summary>
+          {notes}
+        </details>
+      ) : notes}
+    </>
+  );
+
+  return (
+    <form ref={formRef} data-unsaved
+      className="flex flex-col gap-5"
+      onInvalidCapture={(event) => {
+        const details = additionalDetails.current;
+        if (event.target instanceof Node && details?.contains(event.target)) details.open = true;
+      }}
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+    >
+      {editing ? (
+        <div role="group" aria-label="Equipment form actions" className="sticky top-0 z-20 -mx-4 flex flex-wrap items-center gap-2 border-b border-line bg-surface/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6">
+          {actions}
+        </div>
+      ) : (
+        <Panel>
+          <div className="grid gap-4 sm:grid-cols-2">{basics}</div>
+        </Panel>
+      )}
+      {editing ? detailFields : (
+        <details ref={additionalDetails} className="rounded-lg border border-line">
+          <summary className="cursor-pointer rounded-lg px-4 py-3 font-medium focus-visible:outline-2 focus-visible:outline-offset-2">
+            Additional details <span className="font-normal text-ink-3">(optional)</span>
+            {additionalError ? <span className="ml-2 text-sm text-overdue">Needs attention</span> : null}
+          </summary>
+          <div className="flex flex-col gap-4 px-4 pb-4">{detailFields}</div>
+        </details>
+      )}
 
       {call.error === null ? null : (
         <p role="alert" className="text-sm font-medium text-overdue">
@@ -608,18 +776,24 @@ export function EquipmentForm({
         </p>
       )}
 
-      <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-line bg-surface/95 py-3 backdrop-blur">
-        <Button
-          type="submit"
-          loading={call.pending}
-          disabled={price.error !== null || consumablesIncomplete}
-        >
-          {editing ? "Save changes" : "Add the equipment"}
-        </Button>
-        <Button data-discard-editor={onDiscard ? undefined : true} type="button" variant="ghost" onClick={discard} disabled={call.pending}>
-          {editing ? "Discard changes" : "Cancel"}
-        </Button>
+      <div
+        role={editing ? undefined : "group"}
+        aria-label={editing ? undefined : "Equipment form actions"}
+        className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-line bg-surface/95 py-3 backdrop-blur"
+      >
+        {actions}
       </div>
     </form>
   );
+}
+
+function installationDateConflictDetails(details: unknown): StoredInstallationDate | null {
+  if (
+    !details || typeof details !== "object" ||
+    !("installedOn" in details) || !("installedOnPrecision" in details) ||
+    (details.installedOn !== null && typeof details.installedOn !== "string")
+  ) return null;
+  const precision = DATE_PRECISIONS.find((value) => value === details.installedOnPrecision);
+  if (!precision && details.installedOnPrecision !== null) return null;
+  return { installedOn: details.installedOn, installedOnPrecision: precision ?? null };
 }

@@ -21,6 +21,7 @@ import {
   SYSTEM_KIND_LABEL,
   locateInHouseHref,
 } from "@/features/assets/labels";
+import { installationDateLabel } from "@/features/assets/installationDate";
 import { formatQuantity } from "@/features/inventory/units";
 import { EquipmentHaControls } from "@/features/assets/EquipmentHaControls";
 import { AssetCloseUpPhotos } from "@/features/assets/AssetCloseUpPhotos";
@@ -200,11 +201,7 @@ export default async function EquipmentDetailPage({
               <Detail term="Status" value={ASSET_STATUS_LABEL[asset.status]} />
               <Detail
                 term="Installed"
-                value={
-                  asset.installedOn === null
-                    ? "Not recorded"
-                    : `${asset.installedOn}${asset.installedOnPrecision === "exact" || asset.installedOnPrecision === null ? "" : ` (${asset.installedOnPrecision} only)`}`
-                }
+                value={installationDateLabel(asset)}
               >
                 {asset.installedOn === null
                   ? "Nothing is inferred from when Home Assistant first saw it — that is when we noticed the device, not when it was installed."

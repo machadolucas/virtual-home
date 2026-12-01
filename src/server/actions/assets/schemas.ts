@@ -80,6 +80,10 @@ export const createAssetInput = assetFields.extend({
 
 export const updateAssetInput = assetFields.extend({
   assetId: z.string().min(1),
+  expectedInstallationDate: z.object({
+    installedOn: localDate.nullable(),
+    installedOnPrecision: z.enum(DATE_PRECISIONS).nullable(),
+  }).optional(),
 });
 
 export const setConsumablesInput = z.object({

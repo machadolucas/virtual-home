@@ -243,6 +243,43 @@ describe("updateEquipment", () => {
       world.handle.db.select().from(asset).where(eq(asset.id, assetId)).get()?.name,
     ).toBe("Parmair MAC 120");
   });
+
+  it("preserves a newer installation date on an unrelated guarded edit", async () => {
+    const original = { installedOn: "2021-06-15", installedOnPrecision: "month" as const };
+    const latest = { installedOn: "2024-02-29", installedOnPrecision: "exact" as const };
+    const { assetId } = unwrap(await createEquipment({ name: "Heat pump", category: "hvac", ...original }));
+    unwrap(await updateEquipment({ assetId, name: "Heat pump", category: "hvac", ...latest }));
+    unwrap(await updateEquipment({
+      assetId, name: "Downstairs heat pump", category: "hvac", expectedInstallationDate: original,
+    }));
+    expect(world.handle.db.select().from(asset).where(eq(asset.id, assetId)).get()).toMatchObject({
+      name: "Downstairs heat pump",
+      ...latest,
+    });
+  });
+
+  it("refuses a stale explicit clear and accepts it after checking the newer date", async () => {
+    const original = { installedOn: "2021-06-15", installedOnPrecision: null };
+    const latest = { installedOn: "2024-02-29", installedOnPrecision: "exact" as const };
+    const cleared = { installedOn: null, installedOnPrecision: null };
+    const { assetId } = unwrap(await createEquipment({ name: "Heat pump", category: "hvac", ...original }));
+    unwrap(await updateEquipment({ assetId, name: "Heat pump", category: "hvac", ...latest }));
+    const change = { assetId, name: "Downstairs heat pump", category: "hvac" as const, ...cleared };
+    expect(await updateEquipment({ ...change, expectedInstallationDate: original })).toMatchObject({
+      ok: false,
+      error: "installation_date_changed",
+      details: latest,
+    });
+    expect(world.handle.db.select().from(asset).where(eq(asset.id, assetId)).get()).toMatchObject({
+      name: "Heat pump",
+      ...latest,
+    });
+    unwrap(await updateEquipment({ ...change, expectedInstallationDate: latest }));
+    expect(world.handle.db.select().from(asset).where(eq(asset.id, assetId)).get()).toMatchObject({
+      name: "Downstairs heat pump",
+      ...cleared,
+    });
+  });
 });
 
 describe("replaceEquipment", () => {

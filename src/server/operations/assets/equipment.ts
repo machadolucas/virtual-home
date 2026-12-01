@@ -5,7 +5,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb, writeTx } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
 import { asset, assetConsumable, assetHaLink, systemAsset } from "@/db/schema";
-import { NotFoundError, ValidationError } from "@/domain/errors";
+import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { replaceAsset as replaceAssetDomain } from "@/domain/assets";
 import { writeAudit } from "@/domain/inventory";
 import { defineOperation as action } from "@/server/operations/core";
@@ -155,6 +155,21 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
       if (input.parentAssetId === input.assetId) {
         throw new ValidationError("self_parent", "a unit cannot be its own parent");
       }
+      const expected = input.expectedInstallationDate;
+      // Guarded edits send only a changed date pair. Explicit null still clears a field.
+      const requestedDate = expected && input.installedOn === undefined ? before.installedOn : input.installedOn ?? null;
+      const requestedPrecision = expected && input.installedOnPrecision === undefined
+        ? before.installedOnPrecision
+        : input.installedOnPrecision ?? null;
+      const changedSinceOpening = expected !== undefined &&
+        (before.installedOn !== expected.installedOn || before.installedOnPrecision !== expected.installedOnPrecision);
+      if (changedSinceOpening &&
+          (before.installedOn !== requestedDate || before.installedOnPrecision !== requestedPrecision)) {
+        throw new ConflictError("installation_date_changed", "The installation date changed while this form was open.", {
+          installedOn: before.installedOn,
+          installedOnPrecision: before.installedOnPrecision,
+        });
+      }
       const next = {
         name: input.name,
         category: input.category,
@@ -166,8 +181,8 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
         parentAssetId: input.parentAssetId ?? null,
         isVirtual: input.isVirtual,
         status: input.status,
-        installedOn: input.installedOn ?? null,
-        installedOnPrecision: input.installedOnPrecision ?? null,
+        installedOn: requestedDate,
+        installedOnPrecision: requestedPrecision,
         purchasePriceCents: input.purchasePriceCents ?? null,
         currency: input.currency ?? "EUR",
         warrantyUntil: input.warrantyUntil ?? null,
