@@ -1,6 +1,6 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNull, lte, or } from "drizzle-orm";
-import type { Db } from "@/db/client";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
+import { readTx, type Db } from "@/db/client";
 import { conditionEpisode, conditionRule, conditionSignal, haEntity } from "@/db/schema/ha";
 import {
   maintenanceOccurrence,
@@ -10,6 +10,7 @@ import {
 } from "@/db/schema/maintenance";
 import { notificationRecipientState } from "@/db/schema/notifications";
 import { addDaysLocal, type LocalDate } from "@/domain/time";
+import type { TodayQueue } from "@/features/maintenance/todayFilters";
 import type { GroupableTask } from "@/features/maintenance/grouping";
 import { UPCOMING_HORIZON_DAYS } from "@/features/maintenance/grouping";
 import { resolveTargets, targetOf, type TaskTarget } from "./targets";
@@ -66,15 +67,34 @@ export interface ConditionInfo {
   thresholdPct: number | null;
 }
 
-/**
- * Every open occurrence up to 30 days out, with everything a row needs.
- *
- * A handful of set-based queries rather than a per-row lookup: Today is the most-loaded page in
- * the app and it renders on every navigation.
- */
-export function loadOpenTasks(db: Db, today: LocalDate, viewerId: string): TaskRow[] {
+/** Count the scope in one aggregate. Load targets, readings, reminders and bookings only for the selected queue. */
+export function loadTodayWork(db: Db, today: LocalDate, viewerId: string, queue: TodayQueue, mine: boolean) {
+  const t = maintenanceOccurrence;
   const horizon = addDaysLocal(today, UPCOMING_HORIZON_DAYS);
+  const scope = and(inArray(t.status, ["pending", "due"]), mine
+    ? or(eq(t.assignmentMode, "shared"), isNull(t.assigneeUserId), eq(t.assigneeUserId, viewerId)) : undefined);
+  const calendar = ne(t.source, "condition");
+  const available = and(calendar, isNull(t.blockedReason), isNull(t.serviceBookingId));
+  const condition = eq(t.source, "condition");
+  const queues = {
+    all: or(lte(t.dueDate, horizon), condition),
+    attention: or(condition, and(available, lte(t.dueDate, today))),
+    upcoming: and(available, gt(t.dueDate, today), lte(t.dueDate, horizon)),
+    waiting: and(calendar, or(isNotNull(t.blockedReason), isNotNull(t.serviceBookingId))),
+    later: and(available, gt(t.dueDate, horizon)),
+  };
+  const counted = (predicate: SQL | undefined) => sql<number>`count(*) filter (where ${predicate})`;
+  return readTx(db, tx => {
+    const counts = tx.select({
+      all: counted(queues.all), attention: counted(queues.attention), upcoming: counted(queues.upcoming),
+      waiting: counted(queues.waiting), later: counted(queues.later),
+    }).from(t).where(scope).get()!;
+    const tasks = counts[queue] > 0 ? loadTaskRows(tx, viewerId, and(scope, queues[queue])) : [];
+    return { counts, tasks, horizon };
+  });
+}
 
+function loadTaskRows(db: Db, viewerId: string, where: SQL | undefined): TaskRow[] {
   const rows = db
     .select({
       id: maintenanceOccurrence.id,
@@ -102,17 +122,7 @@ export function loadOpenTasks(db: Db, today: LocalDate, viewerId: string): TaskR
     })
     .from(maintenanceOccurrence)
     .leftJoin(maintenancePlan, eq(maintenanceOccurrence.planId, maintenancePlan.id))
-    .where(
-      and(
-        inArray(maintenanceOccurrence.status, ["pending", "due"]),
-        // Condition work has no calendar horizon: it is here because a reading crossed a
-        // threshold, and hiding it because its due date is 40 days out would be wrong.
-        or(
-          lte(maintenanceOccurrence.dueDate, horizon),
-          eq(maintenanceOccurrence.source, "condition"),
-        ),
-      ),
-    )
+    .where(where)
     .orderBy(asc(maintenanceOccurrence.dueDate))
     .all();
 

@@ -1,20 +1,20 @@
-import type { Route } from "next";
 import { Relationships } from "./Relationships";
-import { belongsToScope, inTodayQueue, TODAY_QUEUES, type TodayQueue } from "@/features/maintenance/todayFilters";
+import { TODAY_QUEUES, type TodayQueue } from "@/features/maintenance/todayFilters";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { CalendarCheck, ClipboardList, ListChecks } from "lucide-react";
+import { ClipboardList, ListChecks } from "lucide-react";
 import { requireSessionPage } from "@/server/auth/session";
-import { EmptyState, Panel, buttonClasses } from "@/ui";
+import { Panel, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { groupToday, ownerBucketLabel } from "@/features/maintenance/grouping";
 import { formatDate } from "@/features/maintenance/dueDate";
 import { loadMembers, maintenanceContext, partnerOf } from "@/server/queries/maintenance/context";
 import { countOpenAlerts } from "@/server/queries/notifications";
 import { loadMaintenanceHealth } from "@/server/queries/maintenance/status";
-import { loadOpenTasks, loadPlansNeedingSetup } from "@/server/queries/maintenance/today";
+import { loadPlansNeedingSetup, loadTodayWork } from "@/server/queries/maintenance/today";
 import { HealthBanner } from "./HealthBanner";
 import { TaskRow } from "./TaskRow";
+import { WorkFilters } from "./WorkFilters";
 
 export const metadata: Metadata = { title: "Today" };
 
@@ -33,15 +33,12 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
   const { db, settings, today, tz, nowMs } = maintenanceContext(viewerId);
   const members = loadMembers(db);
   const partner = partnerOf(members, viewerId);
-  const tasks = loadOpenTasks(db, today, viewerId);
   const params = await searchParams ?? {};
   const rawQueue = typeof params.queue === "string" ? params.queue : "all";
   const queue: TodayQueue = TODAY_QUEUES.includes(rawQueue as TodayQueue) ? rawQueue as TodayQueue : "all";
   const mine = params.scope === "mine";
-  const scoped = tasks.filter(task => belongsToScope(task, viewerId, mine));
-  const groups = groupToday(scoped.filter(task => inTodayQueue(task, today, queue)), today, viewerId);
-  const queueLabels = { all: "All work", attention: "Needs action", upcoming: "Upcoming", waiting: "Waiting" };
-  const href = (nextQueue: TodayQueue, nextMine: boolean) => `/today?queue=${nextQueue}&scope=${nextMine ? "mine" : "all"}` as Route;
+  const { counts, tasks, horizon } = loadTodayWork(db, today, viewerId, queue, mine);
+  const groups = groupToday(tasks, today, viewerId);
   const health = loadMaintenanceHealth(db, nowMs);
   const openAlerts = countOpenAlerts(db);
   const needsSetup = loadPlansNeedingSetup(db);
@@ -87,21 +84,7 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
           </Link>
         </section>
       ) : null}
-      <section aria-label="Work filters" id="work" className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2"><h2 id="work-queue" className="text-lg font-semibold">Work queue</h2><nav aria-label="Whose work" className="flex gap-2">{[{ label: "Everyone", mine: false }, { label: "Mine and shared", mine: true }].map(item => <Link key={item.label} href={href(queue, item.mine)} aria-current={mine === item.mine ? "page" : undefined} className={buttonClasses({ variant: mine === item.mine ? "secondary" : "ghost", size: "sm" })}>{item.label}</Link>)}</nav></div>
-        <nav aria-label="Work status" className="flex flex-wrap gap-2">{TODAY_QUEUES.map(item => <Link key={item} href={href(item, mine)} aria-current={queue === item ? "page" : undefined} className={buttonClasses({ variant: queue === item ? "secondary" : "ghost", size: "sm" })}>{queueLabels[item]} <span className="text-ink-3">{scoped.filter(task => inTodayQueue(task, today, item)).length}</span></Link>)}</nav>
-      </section>
-
-      {groups.total === 0 && (
-        <EmptyState
-          icon={<CalendarCheck />}
-          title={tasks.length === 0 ? "Nothing due in the next 30 days" : "No work matches these filters"}
-          description={tasks.length > 0 ? "Try another status or include everyone." : undefined}
-          actions={tasks.length > 0 && (
-            <Link href="/today" className={buttonClasses({ variant: "secondary" })}>Show all work</Link>
-          )}
-        />
-      )}
+      <WorkFilters queue={queue} mine={mine} counts={counts} horizon={horizon} />
 
       {attentionBuckets.length > 0 ? (
         <Panel
@@ -176,6 +159,14 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
           </ul>
         </Panel>
       ) : null}
+
+      {groups.later.length > 0 && (
+        <Panel title="Later work" subtitle={`Due after ${formatDate(horizon)}.`} flush>
+          <ul>
+            {groups.later.map(task => <TaskRow key={task.id} task={task} {...rowProps} compact />)}
+          </ul>
+        </Panel>
+      )}
 
       {needsSetup.length > 0 ? (
         <Panel

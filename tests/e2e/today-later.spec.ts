@@ -1,0 +1,46 @@
+import { expect, test } from "@playwright/test";
+import { addDaysLocal, localDateOf } from "@/domain/time";
+import { formatDate } from "@/features/maintenance/dueDate";
+import { login, nextClientIp } from "./fixtures";
+
+test("postpone beyond a month, reopen the exact task from Later and complete it", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/tasks/new" });
+  const title = `Window seals ${info.project.name} ${Date.now()}`;
+  const due = localDateOf(Date.now(), "Europe/Helsinki");
+  const laterDate = addDaysLocal(due, 31);
+  const create = page.getByRole("dialog", { name: "Add work", exact: true });
+  await create.getByLabel(/^What needs doing/).fill(title);
+  await create.getByRole("combobox", { name: /^What it is attached to/ }).click();
+  await page.getByRole("option", { name: /Yard lamp/ }).click();
+  await create.getByLabel(/^Due date/).fill(due);
+  await create.getByRole("button", { name: "Create task", exact: true }).press("Enter");
+  await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]+$/);
+  const taskPath = new URL(page.url()).pathname;
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  await task.getByRole("button", { name: "Postpone", exact: true }).press("Enter");
+  const move = page.getByRole("dialog", { name: "Postpone this task" });
+  await move.getByLabel(/^New due date/).fill(laterDate);
+  await move.getByRole("button", { name: "Postpone", exact: true }).press("Enter");
+  await expect(move).toBeHidden();
+
+  await page.goto("/today?queue=all&scope=mine");
+  const row = page.getByRole("link", { name: title, exact: true });
+  await expect(row).toHaveCount(0);
+  const filters = page.getByRole("navigation", { name: "Work status" });
+  await filters.getByRole("link", { name: /^Later \d+$/ }).press("Enter");
+  await expect(page).toHaveURL(/queue=later&scope=mine/);
+  await expect(row).toHaveAttribute("href", taskPath);
+  const item = page.getByRole("listitem").filter({ has: row });
+  await expect(item.getByText(formatDate(laterDate), { exact: false })).toHaveCount(1);
+  await expect(item).toContainText(`originally ${formatDate(due)}`);
+  await row.press("Enter");
+  await expect(task.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  await task.getByRole("button", { name: "Complete…", exact: true }).press("Enter");
+  const record = page.getByRole("dialog", { name: "Record work", exact: true });
+  await record.getByRole("button", { name: "Record completion", exact: true }).press("Enter");
+  await expect(task.getByRole("heading", { name: "Recorded work", exact: true })).toBeVisible();
+  await task.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(page).toHaveURL(/queue=later&scope=mine/);
+  await expect(row).toHaveCount(0);
+});

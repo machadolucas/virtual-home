@@ -44,8 +44,8 @@ describe("sectionFor", () => {
     expect(sectionFor(task({ id: "e", dueDate: "2026-10-08" }), TODAY)).toBe("upcoming");
   });
 
-  it("drops anything further out than 30 days", () => {
-    expect(sectionFor(task({ id: "f", dueDate: "2026-12-01" }), TODAY)).toBeNull();
+  it("places work beyond day 30 in Later", () => {
+    expect(sectionFor(task({ id: "f", dueDate: "2026-10-09" }), TODAY)).toBe("later");
   });
 
   it("drops closed occurrences entirely", () => {
@@ -144,39 +144,18 @@ describe("groupToday", () => {
 
   const groups = groupToday(tasks, TODAY, LUCAS);
 
-  it("routes every open row inside the horizon into exactly one section", () => {
+  it("routes every open row into exactly one section", () => {
     expect(groups.needsAttention.mine.map((t) => t.id)).toEqual(["overdue-mine"]);
     expect(groups.needsAttention.shared.map((t) => t.id)).toEqual(["today-shared"]);
     expect(groups.needsAttention.partner.map((t) => t.id)).toEqual(["today-theirs"]);
     expect(groups.ready.map((t) => t.id)).toEqual(["soon"]);
     expect(groups.upcoming.map((t) => t.id)).toEqual(["later"]);
+    expect(groups.later.map((t) => t.id)).toEqual(["far"]);
     expect(groups.blocked.map((t) => t.id)).toEqual(["waiting"]);
     expect(groups.condition.map((t) => t.id)).toEqual(["battery"]);
   });
 
   it("counts only what it actually placed", () => {
-    // The 30-day-out row and the completed row are excluded, so the count is 7, not 9.
-    expect(groups.total).toBe(7);
-  });
-});
-
-describe("Today queue filters", () => {
-  it("keeps shared work in mine and supports more than two distinct assignees", async () => {
-    const { belongsToScope } = await import("@/features/maintenance/todayFilters");
-    expect(belongsToScope(task({ id: "shared", dueDate: TODAY }), LUCAS, true)).toBe(true);
-    expect(belongsToScope(task({ id: "mine", dueDate: TODAY, assignmentMode: "user", assigneeUserId: LUCAS }), LUCAS, true)).toBe(true);
-    for (const member of [MARJA, "third-member"]) {
-      const assigned = task({ id: member, dueDate: TODAY, assignmentMode: "user", assigneeUserId: member });
-      expect(belongsToScope(assigned, LUCAS, true)).toBe(false);
-      expect(belongsToScope(assigned, LUCAS, false)).toBe(true);
-    }
-  });
-  it("filters by effective section so blocked due work remains Waiting", async () => {
-    const { inTodayQueue } = await import("@/features/maintenance/todayFilters");
-    const blocked = task({ id: "blocked", dueDate: TODAY, blockedReason: "needs_parts" });
-    expect(inTodayQueue(blocked, TODAY, "waiting")).toBe(true);
-    expect(inTodayQueue(blocked, TODAY, "attention")).toBe(false);
-    expect(inTodayQueue(task({ id: "due", dueDate: TODAY }), TODAY, "attention")).toBe(true);
-    expect(inTodayQueue(task({ id: "done", dueDate: TODAY, status: "completed" }), TODAY, "all")).toBe(false);
+    expect(groups.total).toBe(8);
   });
 });

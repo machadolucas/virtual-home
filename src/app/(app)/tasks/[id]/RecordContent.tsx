@@ -10,7 +10,7 @@ import { PageHeader, PageScroll } from "@/ui/shell";
 import { requireSessionPage } from "@/server/auth/session";
 import { addDaysLocal, instantOf, localTimeOf } from "@/domain/time";
 import {
-  describeDue,
+  relativeDue,
   describeWindow,
   formatDate,
   formatInstant,
@@ -58,6 +58,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
   const historicalMembers = loadMembers(db, { includeInactive: true });
   const providers = loadProviders(db);
   const kind = occurrenceStatusKind(task, today);
+  const timing = relativeDue(task.dueDate, today, { approximate: task.approximateAnchor });
   const open = task.status === "pending" || task.status === "due";
   const window = describeWindow(task.windowStartDate, task.windowEndDate, today);
   const assignees =
@@ -108,10 +109,8 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
           <div>
             <dt className="text-xs uppercase tracking-[0.06em] text-ink-3">Due</dt>
             <dd className="vh-tnum mt-0.5 text-ink">
-              {formatDate(task.dueDate)}
-              <span className={kind === "overdue" ? "ml-2 text-overdue" : "ml-2 text-ink-3"}>
-                {describeDue(task.dueDate, today, { approximate: task.approximateAnchor })}
-              </span>
+              <time dateTime={task.dueDate}>{formatDate(task.dueDate)}</time>
+              {timing && <span className={kind === "overdue" ? "ml-2 text-overdue" : "ml-2 text-ink-3"}>{timing}</span>}
             </dd>
             {task.originalDueDate !== task.dueDate ? (
               <dd className="vh-tnum text-xs text-ink-3">

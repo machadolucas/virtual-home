@@ -2,7 +2,7 @@
  * How `/today` is divided up. Pure, so the whole "which section does this row belong to" decision
  * is unit-tested rather than tangled into JSX.
  *
- * The five sections come straight from what the household actually asks:
+ * The sections come straight from what the household actually asks:
  *  - **Needs attention** — overdue or due today, and not blocked. Split by who owns it.
  *  - **Ready to do** — due inside the next 7 days, not blocked.
  *  - **Blocked / waiting** — a supply is missing, or a professional is booked. Blocking wins over
@@ -11,6 +11,7 @@
  *  - **Condition alerts** — condition-sourced occurrences; they carry a battery reading, so they
  *    get their own section rather than being buried among calendar work.
  *  - **Upcoming 30 days** — everything else that is open and lands inside a month.
+ *  - **Later** — scheduled work beyond the next 30 days, opened explicitly from Today.
  *
  * A closed occurrence never appears in any of them; `sectionFor` returns `null`.
  */
@@ -27,7 +28,8 @@ export type TodaySection =
   | "ready"
   | "blocked"
   | "condition"
-  | "upcoming";
+  | "upcoming"
+  | "later";
 
 /** The fields the grouping reads. Deliberately structural, so queries can widen freely. */
 export interface GroupableTask {
@@ -56,7 +58,7 @@ export function compareTasks(a: GroupableTask, b: GroupableTask): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
-/** Which section owns a task, or `null` when it is closed or further out than 30 days. */
+/** Which section owns a task, or `null` when it is closed. */
 export function sectionFor(task: GroupableTask, today: LocalDate): TodaySection | null {
   if (task.status !== "pending" && task.status !== "due") return null;
 
@@ -69,8 +71,7 @@ export function sectionFor(task: GroupableTask, today: LocalDate): TodaySection 
   if (blocked) return "blocked";
   if (offset <= 0) return "needs_attention";
   if (offset <= READY_HORIZON_DAYS) return "ready";
-  if (offset <= UPCOMING_HORIZON_DAYS) return "upcoming";
-  return null;
+  return offset <= UPCOMING_HORIZON_DAYS ? "upcoming" : "later";
 }
 
 export type OwnerBucket = "mine" | "shared" | "partner";
@@ -96,12 +97,13 @@ export interface TodayGroups<T> {
   blocked: T[];
   condition: T[];
   upcoming: T[];
+  later: T[];
   /** Total open rows placed in any section — for honest "nothing to do" copy. */
   total: number;
 }
 
 /**
- * Split `tasks` into the five sections, each sorted by urgency. "Needs attention" is further split
+ * Split `tasks` into the sections, each sorted by urgency. "Needs attention" is further split
  * into mine / shared / partner's, in that order.
  */
 export function groupToday<T extends GroupableTask>(
@@ -115,6 +117,7 @@ export function groupToday<T extends GroupableTask>(
     blocked: [],
     condition: [],
     upcoming: [],
+    later: [],
     total: 0,
   };
 
@@ -138,6 +141,9 @@ export function groupToday<T extends GroupableTask>(
       case "upcoming":
         groups.upcoming.push(task);
         break;
+      case "later":
+        groups.later.push(task);
+        break;
     }
   }
 
@@ -148,6 +154,7 @@ export function groupToday<T extends GroupableTask>(
   groups.blocked.sort(compareTasks);
   groups.condition.sort(compareTasks);
   groups.upcoming.sort(compareTasks);
+  groups.later.sort((a, b) => compareLocalDate(a.dueDate, b.dueDate) || compareTasks(a, b));
   return groups;
 }
 

@@ -74,14 +74,13 @@ export interface DueWordingOptions {
 /**
  * Short relative wording for a due date, e.g. `Due today`, `Overdue by 3 days`, `Due in 12 days`.
  *
- * Beyond a month the relative phrasing stops being useful, so it falls back to the date itself —
- * callers show the absolute date alongside anyway.
+ * Beyond a month, callers can show just the calendar date.
  */
-export function describeDue(
+export function relativeDue(
   dueDate: LocalDate,
   today: LocalDate,
   options: DueWordingOptions = {},
-): string {
+): string | null {
   const offset = dayOffset(dueDate, today);
   if (offset < 0) {
     const late = -offset;
@@ -94,7 +93,11 @@ export function describeDue(
   if (offset === 0) return "Due today";
   if (offset === 1) return "Due tomorrow";
   if (offset <= 30) return `Due in ${offset} days`;
-  return `Due ${formatDate(dueDate)}`;
+  return null;
+}
+
+export function describeDue(dueDate: LocalDate, today: LocalDate, options: DueWordingOptions = {}): string {
+  return relativeDue(dueDate, today, options) ?? `Due ${formatDate(dueDate)}`;
 }
 
 /** How long ago something happened, in the same voice: `Today`, `Yesterday`, `12 days ago`. */

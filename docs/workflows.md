@@ -134,8 +134,8 @@ restore apply to explicit selections. Removed cache entries remain restorable in
 
 ## Today and supplies
 
-Today opens with household health and the work queue. Choose everyone or mine/shared, then all
-work, needs action, upcoming or waiting. The optional guide below the queue and recent work
+Today opens with household health and a 30-day work overview. Choose **Everyone** or **Mine and shared**
+to see that scope across the work filters. The optional guide below the queue and recent work
 explains how the records fit together and remembers whether it was open on this device.
 
 **Add work** opens a one-time task with today's household date and shared, normal priority.

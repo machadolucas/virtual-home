@@ -4,7 +4,7 @@ import { BatteryLow, HardHat, MapPin } from "lucide-react";
 import { Avatar, Badge, StatusDot } from "@/ui";
 import { addDaysLocal, type LocalDate } from "@/domain/time";
 import {
-  describeDue,
+  relativeDue,
   describeWindow,
   formatDate,
   formatInstant,
@@ -50,6 +50,7 @@ export function TaskRow({
   compact = false,
 }: TaskRowProps) {
   const kind = occurrenceStatusKind(task, today);
+  const timing = relativeDue(task.dueDate, today, { approximate: task.approximateAnchor });
   const assignees =
     task.assignmentMode === "shared"
       ? members
@@ -109,10 +110,8 @@ export function TaskRow({
           </p>
 
           <p className="vh-tnum mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-            <span className={kind === "overdue" ? "font-medium text-overdue" : "text-ink-2"}>
-              {describeDue(task.dueDate, today, { approximate: task.approximateAnchor })}
-            </span>
-            <span className="text-ink-3">{formatDate(task.dueDate)}</span>
+            {timing && <span className={kind === "overdue" ? "font-medium text-overdue" : "text-ink-2"}>{timing}</span>}
+            <time className="text-ink-3" dateTime={task.dueDate}>{!timing && "Due "}{formatDate(task.dueDate)}</time>
             {task.originalDueDate !== task.dueDate ? (
               <span className="text-ink-3">originally {formatDate(task.originalDueDate)}</span>
             ) : null}
