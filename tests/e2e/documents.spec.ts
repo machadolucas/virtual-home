@@ -1,6 +1,34 @@
 import { expect, test, type Page } from "@playwright/test";
 import { login, nextClientIp } from "./fixtures";
 import { syntheticPdf } from "../helpers/pdf";
+
+test("a phrase inside a manual opens its matching page from Documents and the house search", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja", { next: "/documents?category=manuals" });
+  const phrase = "Reseat the amber indicator";
+  const search = page.getByRole("textbox", { name: "Search documents", exact: true });
+  const rootTime = await page.evaluate(() => performance.timeOrigin);
+  await search.fill(phrase);
+  await search.press("Enter");
+  const match = page.getByRole("link", { name: /Indicator reference\.pdf.*Match on page 2/ });
+  await expect(match).toBeVisible();
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(rootTime);
+  const origin = page.url();
+  await match.click();
+  const record = page.getByRole("dialog", { name: "Document", exact: true });
+  await expect(record.getByLabel("PDF page 2")).toBeVisible();
+  await expect(record.getByText("Page 2 / 3", { exact: true })).toBeVisible();
+  await record.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page).toHaveURL(origin);
+  await expect(search).toHaveValue(phrase);
+
+  await page.getByRole("combobox", { name: "Search the house", exact: true }).fill(phrase);
+  const hit = page.getByRole("option", { name: /Indicator reference\.pdf/ });
+  await expect(hit).toContainText("PDF · Page 2");
+  await hit.click();
+  await expect(record.getByText("Page 2 / 3", { exact: true })).toBeVisible();
+});
+
 async function chooseServiceEquipment(page: Page) {
   const picker = page.getByRole("combobox", { name: /^Equipment, booking or completed work/ });
   await picker.focus();
@@ -240,13 +268,16 @@ test("direct equipment editor opens over hub, closes with its draft and reopens"
   await expect(page.getByRole("dialog",{name:"Equipment",exact:true})).toBeVisible();
   const created=page.url();
   await page.goBack();
-  await expect(page).toHaveURL(/\/equipment\/new$/);
-  await expect(record.getByRole("textbox",{name:/^Name/}).first()).toHaveValue("");
+  await expect(page).toHaveURL(/\/equipment$/);
+  await expect(record).toBeHidden();
+  await expect(page.getByText("1 unsaved draft", { exact: true })).toHaveCount(0);
   await page.goForward();await expect(page).toHaveURL(created);
   await page.reload();
   await expect(page.getByRole("dialog",{name:"Equipment",exact:true})).toBeVisible();
   await page.getByRole("dialog",{name:"Equipment",exact:true}).getByRole("button",{name:"Close",exact:true}).click();
   await expect(page).toHaveURL(/\/equipment$/);
+  await page.getByRole("link", { name: "Add equipment", exact: true }).click();
+  await expect(name).toHaveValue("");
 });
 
 test("phone sheets retain unfinished route text and release focus on close",async({page,isMobile})=>{

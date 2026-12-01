@@ -1,4 +1,5 @@
 import type { Route } from "next";
+import Form from "next/form";
 import Link from "next/link";
 import { getDb } from "@/db/client";
 import { DocumentThumbnail } from "@/features/documents/DocumentViewer";
@@ -50,7 +51,7 @@ export default async function DocumentsPage({ searchParams }: {
         ))}
       </nav>
       <LibraryControls key={manualsOnly ? "manuals" : "all"} manualsOnly={manualsOnly} />
-      <form action="/documents" className="flex flex-wrap gap-2">
+      <Form action="/documents" scroll={false} className="flex flex-wrap gap-2">
         {manualsOnly ? <input type="hidden" name="category" value="manuals" /> : null}
         <input
           key={query}
@@ -62,18 +63,18 @@ export default async function DocumentsPage({ searchParams }: {
           className="min-h-11 min-w-0 flex-1 rounded-md border border-line bg-surface px-3"
         />
         <Button type="submit" variant="secondary">Search</Button>
-      </form>
+      </Form>
       {rows.length ? (
         <ul className="divide-y divide-line rounded-lg border border-line">
           {rows.map((row) => (
             <li key={row.id}>
-              <Link href={`/documents/${row.id}`} className="flow-root p-3 hover:bg-surface-2">
+              <Link href={row.matchPage ? `/documents/${row.id}?page=${row.matchPage}` : `/documents/${row.id}`} className="flow-root p-3 hover:bg-surface-2">
                 {row.file ? (
                   <span className="float-left mr-3 block w-24"><DocumentThumbnail document={row.file} /></span>
                 ) : null}
                 <span className="font-medium">{row.name}</span>
                 {row.manual ? <Badge tone="neutral" size="sm" className="ml-2">Manual</Badge> : null}
-                <p className="truncate text-sm text-ink-3">{row.info}</p>
+                <p className="truncate text-sm text-ink-3">{row.info}{row.matchPage ? ` · Match on page ${row.matchPage}` : ""}</p>
                 {row.equipmentNames?.length ? (
                   <p className="text-sm text-ink-3">Equipment: {row.equipmentNames.join(", ")}</p>
                 ) : null}

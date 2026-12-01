@@ -177,7 +177,11 @@ describe("document library discovery", () => {
       db.update(attachment).set({ kind: "manual" }).where(eq(attachment.id, "manual")).run();
       db.insert(documentText).values({
         attachmentId: "manual", sha256: "abc", extractorVersion: EXTRACTOR_VERSION,
-        status: "ready", pagesJson: JSON.stringify([{ page: 1, text: "Fridge defrost procedure" }]), updatedAtMs: 2,
+        status: "truncated", pagesJson: JSON.stringify([
+          { page: 1, text: "Cover" },
+          { page: 2, text: 'Fridge defrost procedure. Read "50%_load".' },
+          { page: 3, text: "Fridge defrost procedure continued." },
+        ]), updatedAtMs: 2,
       }).run();
       db.insert(attachment).values(Array.from({ length: 41 }, (_, idx) => ({
         id: `library-page-${idx}`, kind: "manual" as const, mime: "application/pdf",
@@ -191,8 +195,16 @@ describe("document library discovery", () => {
     expect(library("Guide", 200)).toMatchObject({
       total: 41, page: 2, lastPage: 2, rows: [{ id: "library-page-0" }],
     });
-    expect(library("Fridge defrost").rows).toMatchObject([{ id: "manual" }]);
-    expect(searchRecords(handle.db, "Fridge defrost", { kind: "documents" })).toHaveLength(1);
+    for (const phrase of ["Fridge defrost", '"50%_load"']) {
+      expect(library(phrase).rows).toMatchObject([{ id: "manual", matchPage: 2 }]);
+      expect(searchRecords(handle.db, phrase, { kind: "documents" })).toMatchObject([
+        { hits: [{ id: "manual", href: "/documents/manual?page=2", secondary: "PDF · Page 2" }] },
+      ]);
+    }
+    for (const absent of ['"page"', "50%Xload"]) {
+      expect(library(absent).rows).toHaveLength(0);
+      expect(searchRecords(handle.db, absent, { kind: "documents" })).toEqual([]);
+    }
     writeTx(handle.db, (db) => db.update(documentText).set({ extractorVersion: "obsolete" })
       .where(eq(documentText.attachmentId, "manual")).run());
     expect(library("Fridge defrost").rows).toHaveLength(0);

@@ -889,7 +889,8 @@ Move mode keeps fixture clicks available but never selects or highlights propert
 ## Documents and protected edits
 
 `/documents` lists attachment files and service-document records together. Search includes
-titles, filenames, linked equipment model details, and available PDF text. The Manuals view lists
+titles, filenames, linked equipment model details, and available PDF text. Library and header
+search results show the first matching PDF page and open the document there. The Manuals view lists
 files explicitly marked as manuals or attached to equipment as manuals. Uploading in Manuals
 classifies the file even when the library already has the same bytes. In Equipment → Documents,
 File type defaults to Document and offers Manual and Nameplate. Linking an existing library file

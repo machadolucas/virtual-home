@@ -3,7 +3,6 @@ import "server-only";
 import { asc, eq, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset, attachment, attachmentLink, serviceDocument } from "@/db/schema";
-import { documentText } from "@/db/schema/documentText";
 import { EXTRACTOR_VERSION } from "@/server/documents/text";
 
 const PAGE_SIZE = 40;
@@ -11,6 +10,23 @@ const PAGE_SIZE = 40;
 export function documentFormat(mime: string) {
   if (mime === "application/pdf") return "PDF";
   return mime.startsWith("image/") ? "Image" : "File";
+}
+
+/** Search extracted page text and retain the first page that actually contains the phrase. */
+export function matchingPdfPages(query: string) {
+  const like = (value: string) => `%${value.replace(/[\\%_]/g, char => `\\${char}`)}%`;
+  // The cheap whole-cache check runs before SQLite expands the pages. A JSON-encoded
+  // quote or backslash in the cache still corresponds to a literal character on a page.
+  const encoded = JSON.stringify(query).slice(1, -1);
+  return sql`
+    SELECT dt.attachment_id AS id, MIN(p.value ->> '$.page') AS matchPage
+    FROM document_text dt JOIN attachment a ON a.id = dt.attachment_id AND a.sha256 = dt.sha256
+    CROSS JOIN json_each(dt.pages_json) p
+    WHERE dt.extractor_version = ${EXTRACTOR_VERSION} AND dt.status IN ('ready','truncated')
+      AND dt.pages_json LIKE ${like(encoded)} ESCAPE '\\'
+      AND (p.value ->> '$.text') LIKE ${like(query)} ESCAPE '\\'
+    GROUP BY dt.attachment_id
+  `;
 }
 
 type EquipmentReference = {
@@ -27,6 +43,7 @@ type LibraryRow = {
   timestamp: number;
   file?: LibraryFile;
   manual?: boolean;
+  matchPage?: number;
   equipmentNames?: string[];
 };
 
@@ -58,13 +75,8 @@ function equipmentByFile(db: Db) {
 export function readDocumentLibrary(db: Db, options: { query: string; manualsOnly: boolean; page: number }) {
   const { query, manualsOnly } = options;
   const byFile = equipmentByFile(db);
-  const pattern = `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
-  const textMatches = new Set(query ? db.select({ id: documentText.attachmentId }).from(documentText)
-    .innerJoin(attachment, eq(attachment.id, documentText.attachmentId))
-    .where(sql`${documentText.sha256} = ${attachment.sha256}
-      AND ${documentText.extractorVersion} = ${EXTRACTOR_VERSION}
-      AND ${documentText.status} IN ('ready','truncated') AND ${documentText.pagesJson} LIKE ${pattern} ESCAPE '\\'`)
-    .all().map(({ id }) => id) : []);
+  const pageHits = query ? db.all<{ id: string; matchPage: number }>(matchingPdfPages(query)) : [];
+  const textMatches = new Map(pageHits.map(hit => [hit.id, hit.matchPage]));
   const needle = query.toLocaleLowerCase();
   const matches = (text: string) => text.toLocaleLowerCase().includes(needle);
   const rows: LibraryRow[] = [];
@@ -93,6 +105,7 @@ export function readDocumentLibrary(db: Db, options: { query: string; manualsOnl
       timestamp: createdAtMs,
       file,
       manual,
+      matchPage: textMatches.get(file.id),
       equipmentNames: equipment.map((item) => item.name),
     });
   }

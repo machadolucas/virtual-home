@@ -19,8 +19,7 @@ import { and, asc, desc, eq, like, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { findSectionDestination } from "@/ui/shell/sectionDestinations";
 import type { Db } from "@/db/client";
-import { EXTRACTOR_VERSION } from "@/server/documents/text";
-import { documentFormat } from "./documents";
+import { documentFormat, matchingPdfPages } from "./documents";
 import { locationRecordHref, mappedHouseLocations } from "./houseLocations";
 import { loadMembers } from "@/server/queries/maintenance/context";
 import { householdTimezone } from "@/server/queries/settings/household";
@@ -288,14 +287,14 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
     })));
   collect("documents", () => {
     const pattern = `%${query.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
-    const docs = db.all<{ id: string; label: string; mime: string | null; recordType: string | null }>(sql`
-      SELECT id, label, mime, recordType FROM (
-        SELECT a.id, COALESCE(NULLIF(a.caption,''),a.original_filename) AS label, a.mime AS mime, NULL AS recordType
+    const docs = db.all<{ id: string; label: string; mime: string | null; recordType: string | null; matchPage: number | null }>(sql`
+      WITH pageHits AS (${matchingPdfPages(query)})
+      SELECT id, label, mime, recordType, matchPage FROM (
+        SELECT a.id, COALESCE(NULLIF(a.caption,''),a.original_filename) AS label, a.mime AS mime, NULL AS recordType, pageHits.matchPage
         FROM attachment a
-        LEFT JOIN document_text dt ON dt.attachment_id=a.id AND dt.sha256=a.sha256
-          AND dt.extractor_version=${EXTRACTOR_VERSION}
+        LEFT JOIN pageHits ON pageHits.id=a.id
         WHERE a.caption LIKE ${pattern} ESCAPE '\\' OR a.original_filename LIKE ${pattern} ESCAPE '\\'
-          OR (dt.status IN ('ready','truncated') AND dt.pages_json LIKE ${pattern} ESCAPE '\\')
+          OR pageHits.id IS NOT NULL
           OR EXISTS (
             SELECT 1 FROM attachment_link al JOIN asset e ON e.id=al.entity_id
             WHERE al.attachment_id=a.id AND al.entity_kind='asset'
@@ -304,13 +303,13 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
                 OR (COALESCE(e.manufacturer,'') || ' ' || COALESCE(e.model_name,'')) LIKE ${pattern} ESCAPE '\\')
           )
         UNION ALL
-        SELECT s.id, COALESCE(NULLIF(s.document_no,''),replace(s.kind,'_',' ')) AS label, NULL AS mime, replace(s.kind,'_',' ') AS recordType
+        SELECT s.id, COALESCE(NULLIF(s.document_no,''),replace(s.kind,'_',' ')) AS label, NULL AS mime, replace(s.kind,'_',' ') AS recordType, NULL AS matchPage
         FROM service_document s WHERE s.document_no LIKE ${pattern} ESCAPE '\\' OR s.kind LIKE ${pattern} ESCAPE '\\' OR s.notes LIKE ${pattern} ESCAPE '\\'
       ) ORDER BY label, id LIMIT ${limit + 1} OFFSET ${offset}
     `);
     return docs.map(row => ({
-      id: row.id, label: row.label, href: `/documents/${row.id}`,
-      secondary: row.mime ? documentFormat(row.mime) : row.recordType,
+      id: row.id, label: row.label, href: row.matchPage ? `/documents/${row.id}?page=${row.matchPage}` : `/documents/${row.id}`,
+      secondary: row.matchPage ? `PDF · Page ${row.matchPage}` : row.mime ? documentFormat(row.mime) : row.recordType,
     }));
   });
 

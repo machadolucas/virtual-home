@@ -33,6 +33,7 @@ import os from "node:os";
 import path from "node:path";
 import { E2E_HA_FIXTURE_KEYS, E2E_PLACEABLE_NAMES, E2E_RECEIPT_SHELVES, E2E_USERS } from "./fixtures";
 import type { DbHandle } from "@/db/client";
+import { syntheticPdf } from "../helpers/pdf";
 
 process.env.VH_DIST_DIR = process.env.VH_DIST_DIR ?? ".next-e2e";
 
@@ -173,8 +174,23 @@ async function seed(env: NodeJS.ProcessEnv): Promise<void> {
 
     const { bootstrapOwner } = await import("@/server/services/members");
     const { writeTx } = await import("@/db/client");
-    writeTx(handle.db, (tx) => bootstrapOwner(tx, E2E_USERS.lucas.username));
+    const ownerId = writeTx(handle.db, (tx) => bootstrapOwner(tx, E2E_USERS.lucas.username));
     log("seeded household owner");
+
+    // The test server runs without a worker. Seed the same page cache the PDF job writes.
+    const { storeUpload } = await import("@/server/files/store");
+    const { documentText } = await import("@/db/schema");
+    const { EXTRACTOR_VERSION } = await import("@/server/documents/text");
+    const pages = ["Quick start", "Reseat the amber indicator", "Parts list"];
+    await storeUpload({
+      buffer: syntheticPdf(pages), origName: "Indicator reference.pdf", uploadedBy: ownerId, kind: "manual",
+      onRegistered(tx, file) {
+        tx.insert(documentText).values({
+          attachmentId: file.id, sha256: file.sha256, extractorVersion: EXTRACTOR_VERSION, status: "ready",
+          pagesJson: JSON.stringify(pages.map((text, i) => ({ page: i + 1, text }))), updatedAtMs: file.createdAtMs,
+        }).run();
+      },
+    });
 
     await installFixtureModel(handle);
     const { eq } = await import("drizzle-orm");
