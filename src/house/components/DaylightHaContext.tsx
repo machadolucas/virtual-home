@@ -3,7 +3,7 @@
 import { createContext, useContext, useEffect, type ReactNode } from "react";
 import type { DaylightHaEntity } from "@/house/model/daylight";
 import { useHouseStore } from "@/house/hooks/useHouseStore";
-import { haStore } from "@/house/store/haStore";
+import { haStore, readEntityState, registryStateKey } from "@/house/store/haStore";
 
 const DaylightHaContext = createContext<readonly DaylightHaEntity[]>([]);
 
@@ -53,14 +53,18 @@ export function DaylightHaProvider({
 /** Never let a server-rendered snapshot replace a newer state already received over SSE. */
 export function seedDaylightEntity(entity: DaylightHaEntity | null): void {
   if (!entity || entity.state === null || entity.lastUpdatedMs === null) return;
-  const current = haStore.getState().entities[entity.entityId];
+  const current = readEntityState(haStore.getState().entities, entity);
   if (current && current.lastUpdated >= entity.lastUpdatedMs) return;
   haStore.getState().applyBatch([{
-    entityId: entity.entityId,
-    state: entity.state,
-    lastUpdated: entity.lastUpdatedMs,
-    deviceClass: entity.deviceClass,
-    unit: entity.unit,
+    key: registryStateKey(entity.registryId),
+    reading: {
+      entityId: entity.entityId,
+      registryId: entity.registryId,
+      state: entity.state,
+      lastUpdated: entity.lastUpdatedMs,
+      deviceClass: entity.deviceClass,
+      unit: entity.unit,
+    },
   }]);
 }
 

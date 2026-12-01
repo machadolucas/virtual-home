@@ -98,6 +98,8 @@ export type PlacementEntityRole =
 /** Current HA identity and display metadata for one entity linked to placed equipment. */
 export interface PlacementLinkedEntity {
   entityId: string;
+  /** Stable HA identity. Older placement responses only carried the current entity ID. */
+  registryId?: string;
   role: PlacementEntityRole;
   /** Whether this was linked directly or merely discovered through a whole-device link. */
   source?: "entity" | "device";

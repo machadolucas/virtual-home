@@ -119,6 +119,7 @@ function linkedEntitiesByAsset(
       role: assetHaLink.role,
       source: assetHaLink.linkKind,
       entityId: haEntity.entityId,
+      registryId: haEntity.registryId,
       name: haEntity.name,
       originalName: haEntity.originalName,
       deviceClass: haEntity.deviceClass,
@@ -142,6 +143,7 @@ function linkedEntitiesByAsset(
       role: assetHaLink.role,
       source: assetHaLink.linkKind,
       entityId: haEntity.entityId,
+      registryId: haEntity.registryId,
       name: haEntity.name,
       originalName: haEntity.originalName,
       deviceClass: haEntity.deviceClass,
@@ -191,6 +193,7 @@ function linkedEntitiesByAsset(
     const linked = out.get(row.assetId) ?? [];
     linked.push({
       entityId: row.entityId,
+      registryId: row.registryId,
       role: row.role,
       source: row.source,
       name: row.name ?? row.originalName ?? null,

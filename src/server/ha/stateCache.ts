@@ -79,6 +79,7 @@ export interface StateChangeOutcome {
   /** Null when the entity was removed (`new_state === null`) or the change was skipped. */
   record: HaStateRecord | null;
   removed: boolean;
+  removedRegistryId?: string | null;
 }
 
 /* --------------------------------------------------------------- selections */
@@ -385,13 +386,18 @@ export function applyStateChangedTx(
   const normalized = next === null ? null : normalizeState(next);
   const interesting = (wanted ?? interestingEntityIdsForStates(tx, normalized ? [normalized] : []))
     .has(entityId);
-  if (!interesting) return { entityId, interesting: false, record: null, removed: false };
-
   if (normalized === null) {
-    // The entity was removed from HA. Drop the cached row rather than inventing 'unavailable'.
-    tx.delete(haEntityState).where(eq(haEntityState.entityId, entityId)).run();
-    return { entityId, interesting: true, record: null, removed: true };
+    // The registry link may already have disappeared. A previously shared reading still needs
+    // to be withdrawn from open viewers, using the identity stored with that reading.
+    const old = event.old_state ? normalizeState(event.old_state) : null;
+    const through = old?.lastReportedMs ?? old?.lastUpdatedMs;
+    const removed = tx.delete(haEntityState).where(and(
+      eq(haEntityState.entityId, entityId),
+      through == null ? undefined : sql`coalesce(${haEntityState.lastReportedMs}, ${haEntityState.lastUpdatedMs}) <= ${through}`,
+    )).returning({ registryId: haEntityState.registryId }).get();
+    return { entityId, interesting: interesting || Boolean(removed), record: null, removed: Boolean(removed), removedRegistryId: removed?.registryId };
   }
+  if (!interesting) return { entityId, interesting: false, record: null, removed: false };
 
   const registryId =
     tx

@@ -1,7 +1,7 @@
 "use client";
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { captureEditorInteraction, confirmDiscardEdits, editorScope, hasUnsavedEdits, markEditorDirty, subscribeUnsaved } from "./unsaved";
+import { captureEditorInteraction, confirmDiscardEdits, confirmEditorNavigation, editorScope, hasUnsavedEdits, markEditorDirty, subscribeUnsaved } from "./unsaved";
 import { isRecordPath } from "@/features/records/navigation";
 import { subscribeHouseholdActivity } from "@/features/events/householdActivity";
 /** Protect marked editors and defer remote refreshes until locally typed work has been saved. */
@@ -39,11 +39,7 @@ export function EditorGuard() {
       const target = event.target instanceof Element ? event.target : null;
       const link = target?.closest<HTMLAnchorElement>("a[href]");
       if(link && !link.download && (!link.target || link.target === "_self")) {
-        const url = new URL(link.href,location.href);
-        if(url.pathname === location.pathname && url.search === location.search) return;
-        // An intercepted record keeps this editor mounted in the originating screen.
-        if(url.origin===location.origin && isRecordPath(url.pathname))return;
-        if(!confirmDiscardEdits()){event.preventDefault();event.stopPropagation();}
+        if(!confirmEditorNavigation(new URL(link.href,location.href))){event.preventDefault();event.stopPropagation();}
       }
       const cancel = target?.closest<HTMLButtonElement>("button[data-discard-editor]");
       if(cancel) {

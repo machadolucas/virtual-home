@@ -153,7 +153,7 @@ cost for an occasional export; no screenshot service or household-data upload is
 
 ## D-027 The PWA caches only a public shell; household data stays network-only
 The service worker pre-caches a household-neutral connection-required page, the web manifest and
-app icons, and may runtime-cache hashed `/_next/static/` build assets. Every navigation goes to the
+app icons. The browser manages hashed `/_next/static/` assets in its HTTP cache. Every navigation goes to the
 server first. Authenticated HTML, RSC payloads, APIs, model assets and Home Assistant data are never
 put in a service-worker cache, so an offline tablet cannot expose a previous user's household data.
 

@@ -221,6 +221,7 @@ export type HaStateChangedData = z.infer<typeof HaStateChangedDataSchema>;
 export const HaRegistryUpdatedDataSchema = z.looseObject({
   action: z.string().nullish(),
   entity_id: z.string().nullish(),
+  old_entity_id: z.string().nullish(),
   device_id: z.string().nullish(),
   area_id: z.string().nullish(),
   floor_id: z.string().nullish(),

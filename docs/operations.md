@@ -157,8 +157,7 @@ On iPad, open the HTTPS app in Safari, sign in, use Share → Add to Home Screen
 icon. On Android, open the HTTPS app in Chrome and choose Install app from the browser menu. The
 installed app starts at Today in a standalone window.
 
-The service worker caches only the public offline document, app icons, manifest and hashed Next.js
-build assets. Signed-in pages, RSC payloads, APIs, house-model files and Home Assistant data always
+The service worker caches the public offline document, app icons and manifest. The browser manages hashed Next.js build assets in its HTTP cache. Signed-in pages, RSC payloads, APIs, house-model files and Home Assistant data always
 come from the server. When it cannot reach the server, a fresh navigation therefore shows only a
 connection-required screen and never household data. Push notifications are not part of the PWA;
 household reminders continue to use Home Assistant.

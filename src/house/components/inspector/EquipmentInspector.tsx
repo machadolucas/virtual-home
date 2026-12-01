@@ -19,6 +19,9 @@ import {
   classifyBattery,
   classifyState,
   haStore,
+  placementEntityReference,
+  readEntityState,
+  readingConnection,
   type EntityState,
 } from "@/house/store/haStore";
 import { useHouseRuntime, useHouseStore, useShallow } from "../../hooks/useHouseStore";
@@ -36,9 +39,9 @@ export function EquipmentInspector({ placementId }: { placementId: PlacementId }
 
   // One selector per entity, so a temperature change re-renders only this card.
   const entity = useStore(haStore, (s) =>
-    placement?.entityId ? s.entities[placement.entityId] : undefined,
+    readEntityState(s.entities, placementEntityReference(placement?.entityId, placement?.linkedEntities)),
   );
-  const connection = useStore(haStore, (s) => s.connection);
+  const connection = useStore(haStore, readingConnection);
 
   if (!index || !placement) return null;
   const readings = explicitUsefulLinks(placement.linkedEntities ?? []);
@@ -62,7 +65,7 @@ export function EquipmentInspector({ placementId }: { placementId: PlacementId }
         <section aria-label="Sensor readings" className="rounded-md border border-line p-2">
           <h3 className="mb-2 text-xs font-medium text-ink-2">Sensor readings</h3>
           <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 text-xs">
-            {readings.map((link) => <LinkedReading key={link.entityId} link={link} connected={connection === "open"} />)}
+            {readings.map((link) => <LinkedReading key={link.registryId ?? link.entityId} link={link} connected={connection === "open"} />)}
           </dl>
         </section>
       ) : null}
@@ -229,7 +232,7 @@ function mountLabel(mount: { kind: string; surfaceId?: string }): string {
 
 
 function LinkedReading({ link, connected }: { link: PlacementLinkedEntity; connected: boolean }) {
-  const entity = useStore(haStore, (state) => state.entities[link.entityId]);
+  const entity = useStore(haStore, (state) => readEntityState(state.entities, link));
   const value = !connected || !entity || entity.state === "unknown" ? "—" : entity.state === "unavailable" ? "Unavailable" : `${entity.state}${entity.unit ?? link.unit ? ` ${entity.unit ?? link.unit}` : ""}`;
   return <><dt className="min-w-0 break-words text-ink-3">{link.name ?? link.entityId}</dt><dd className="m-0 font-medium text-ink">{value}</dd></>;
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import sharp from "sharp";
-import { emitHaBatch, installSyntheticHa, openSyntheticHa } from "./helpers/liveHa";
+import { emitHaBatch, installSyntheticHa, openSyntheticHa, type SyntheticHaItem } from "./helpers/liveHa";
 import { openHouse, openRenderingCategory, waitForStableFrames } from "./helpers/house";
 
 test.use({ serviceWorkers: "block" });
@@ -89,30 +89,34 @@ test("outdoor lux and weather tune Live time, fall back safely, and survive relo
   await page.getByRole("option", { name: /E2E desktop weather/ }).click();
   await openSyntheticHa(page);
 
-  const emitConditions = (lux: string, weather: string) => emitHaBatch(page, [
-    { topic: "ha.state", key: "sensor.e2e_desktop_illuminance", payload: { state: lux, attributes: { device_class: "illuminance", unit_of_measurement: "lx" }, lastUpdated: Date.now() } },
-    { topic: "ha.state", key: "weather.e2e_desktop_home", payload: { state: weather, lastUpdated: Date.now() } },
-  ]);
-  await emitConditions("100000", "sunny");
+  const conditions = (lux: string, weather: string, renamed = false): SyntheticHaItem[] => [
+    { topic: "ha.state", key: renamed ? "sensor.renamed_illuminance" : "sensor.e2e_desktop_illuminance", payload: { registryId: "e2e-desktop-motion-illuminance", state: lux, attributes: { device_class: "illuminance", unit_of_measurement: "lx" }, lastUpdated: Date.now() } },
+    { topic: "ha.state", key: renamed ? "weather.renamed_home" : "weather.e2e_desktop_home", payload: { registryId: "e2e-desktop-weather-entity", state: weather, lastUpdated: Date.now() } },
+  ];
+  await emitHaBatch(page, conditions("100000", "sunny"));
   await expect.poll(() => page.evaluate(() => window.__vh!.daylight()?.intensity ?? 0)).toBeGreaterThan(calculated);
   const bright = (await page.evaluate(() => window.__vh!.daylight()))!.intensity;
-  await emitConditions("1", "rainy");
+  await emitHaBatch(page, conditions("1", "rainy", true));
+  await emitHaBatch(page, [
+    { topic: "ha.state", key: "sensor.e2e_desktop_illuminance", payload: { registryId: "other-illuminance", state: "100000", attributes: { device_class: "illuminance", unit_of_measurement: "lx" }, lastUpdated: Date.now() } },
+    { topic: "ha.state", key: "weather.e2e_desktop_home", payload: { registryId: "other-weather", state: "sunny", lastUpdated: Date.now() } },
+  ]);
   await expect.poll(() => page.evaluate(() => window.__vh!.daylight()?.intensity ?? Infinity)).toBeLessThan(bright / 2);
 
   await controls.getByRole("radio", { name: "Studio", exact: true }).click();
   const studio = (await page.evaluate(() => window.__vh!.daylight()))!.intensity;
-  await emitConditions("100000", "sunny");
+  await emitHaBatch(page, conditions("100000", "sunny", true));
   await expect.poll(() => page.evaluate(() => window.__vh!.daylight()?.intensity ?? 0)).toBeCloseTo(studio);
   await controls.getByRole("radio", { name: "Live time", exact: true }).click();
 
-  await emitConditions("unavailable", "unavailable");
+  await emitHaBatch(page, conditions("unavailable", "unavailable", true));
   await expect.poll(() => page.evaluate(() => window.__vh!.daylight()?.intensity ?? 0)).toBeCloseTo(calculated);
   expect(await page.evaluate(() => localStorage.getItem("vh-daylight-lux-registry-id"))).toBe("e2e-desktop-motion-illuminance");
   expect(await page.evaluate(() => localStorage.getItem("vh-daylight-weather-registry-id"))).toBe("e2e-desktop-weather-entity");
 
   await page.reload();
   await page.waitForFunction(() => window.__vh?.status().phase === "ready");
-  await openSyntheticHa(page);
+  await openSyntheticHa(page, { items: conditions("100", "cloudy") });
   await expect.poll(() => page.evaluate(() => window.__vh!.daylight()?.intensity ?? Infinity)).toBeLessThan(calculated * 0.8);
   await openRenderingCategory(page, "Environment");
   await page.getByRole("group", { name: "Daylight and shadows", exact: true }).getByText("Outdoor conditions", { exact: true }).click();

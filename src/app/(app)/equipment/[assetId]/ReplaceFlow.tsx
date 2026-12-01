@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { isRedirectError } from "next/dist/client/components/redirect-error";
 import { useState } from "react";
 import { ArrowRightLeft, PackageX } from "lucide-react";
 import {
@@ -11,13 +12,24 @@ import {
 } from "@/db/schema";
 import { Button, Checkbox, Dialog, Field, Input, RadioGroup, Select, Textarea } from "@/ui";
 import { CATEGORY_LABEL, REPLACEMENT_REASON_LABEL } from "@/features/assets/labels";
-import { useAction } from "@/features/settings/actionClient";
-import { replaceEquipment, retireEquipment } from "@/server/actions/assets/equipment";
+import { useAction, type ActionResult } from "@/features/settings/actionClient";
+import { replaceEquipmentAndOpen, retireEquipment } from "@/server/actions/assets/equipment";
 
 export interface SpareOption {
   value: string;
   label: string;
   hint?: string;
+}
+
+async function submitReplacement(input: unknown): Promise<ActionResult<void>> {
+  try {
+    return await replaceEquipmentAndOpen(input);
+  } catch (error) {
+    // The App Router already queued this action's redirect. Acknowledging it here closes the
+    // nested dialog without letting the redirect boundary remount retained record drafts.
+    if (isRedirectError(error) && "handled" in error) return { ok: true, data: undefined };
+    throw error;
+  }
 }
 
 /**
@@ -48,7 +60,6 @@ export function ReplaceFlow({
   spares: readonly SpareOption[];
   alreadyReplaced: boolean;
 }) {
-  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<"new" | "existing">("new");
   const [existingAssetId, setExistingAssetId] = useState(spares[0]?.value ?? "");
@@ -63,17 +74,9 @@ export function ReplaceFlow({
   const [newModel, setNewModel] = useState("");
   const [newSerial, setNewSerial] = useState("");
 
-  const call = useAction(replaceEquipment, {
+  const call = useAction(submitReplacement, {
     successTitle: "Replacement recorded",
-    successDescription: (data) =>
-      `${data.newAssetName} is now the unit in service.` +
-      (data.repointedPlanIds.length > 0
-        ? ` ${data.repointedPlanIds.length} plan(s) moved across.`
-        : ""),
-    onSuccess: (data) => {
-      setOpen(false);
-      router.push(`/equipment/${data.newAssetId}`);
-    },
+    onSuccess: () => setOpen(false),
   });
 
   if (alreadyReplaced) {

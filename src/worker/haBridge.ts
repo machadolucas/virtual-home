@@ -16,6 +16,7 @@
  * every state change on the instance (~3300 entities), and without it the outbox would grow at
  * HA's event rate instead of at the household's.
  */
+import { and, inArray, isNull } from "drizzle-orm";
 import { writeTx, type DbHandle } from "@/db/client";
 import { VENTILATION_FANS, VENTILATION_POLL_MS } from "@/domain/ventilationFeedback";
 import { EVENT_TOPICS, publish, type OutboxItem } from "@/server/events/outbox";
@@ -36,7 +37,7 @@ import {
 import { writeIntegrationStatus } from "@/server/ha/status";
 import { readVentilationFeedback, ventilationEntities } from "@/server/ha/ventilationFeedback";
 import { log } from "@/server/log";
-import type { IntegrationState } from "@/db/schema/ha";
+import { haEntity, type IntegrationState } from "@/db/schema/ha";
 import type {
   HaRegistryRefresh,
   HaSnapshot,
@@ -82,6 +83,8 @@ export interface HaBridge {
   stop(): void;
   /** Flush the coalescing buffer now. Exposed for tests and for a clean shutdown. */
   flush(): void;
+  /** Whether HA has confirmed the owner of this address since its last registry change. */
+  isEntityIdentityCurrent(entityId: string): boolean;
   /** Rows currently waiting in the coalescing buffer. */
   readonly pending: number;
 }
@@ -126,6 +129,15 @@ function stateItem(record: HaStateRecord, atMs: number): OutboxItem {
   };
 }
 
+function removedStateItem(entityId: string, registryId: string | null | undefined, at: number): OutboxItem {
+  return {
+    topic: EVENT_TOPICS.haState,
+    entityKey: entityId,
+    payload: { state: "unavailable", removed: true, registryId, lastUpdated: at, observedAt: at },
+    atMs: at,
+  };
+}
+
 export function startHaBridge(options: HaBridgeOptions): HaBridge {
   const { handle, socket } = options;
   const clock = options.clock ?? realClock;
@@ -136,6 +148,12 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
 
   /** Stage-1 buffer: last write wins per entity. A dimmer sweep collapses to one row. */
   const buffer = new Map<string, HaStateChangedData>();
+  const invalidEntityIds = new Set<string>();
+  let registryEpoch = 0;
+  let socketEpoch = 0;
+  let pendingRecovery: Set<string> | null = null;
+  /** At most the two configured fan reads are in flight. */
+  const fanReads = new Set<{ entityId: string; invalidated: boolean }>();
   let flushTimer: unknown = null;
   let relistTimer: unknown = null;
   let ventilationTimer: unknown = null;
@@ -183,16 +201,17 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
           events.flatMap((event) => event.new_state ? [event.new_state] : []),
         );
         const records: HaStateRecord[] = [];
+        const items: OutboxItem[] = [];
         for (const event of events) {
           const outcome = applyStateChangedTx(tx, event, at, wanted);
-          if (outcome.record) records.push(outcome.record);
+          if (outcome.record) {
+            records.push(outcome.record);
+            items.push(stateItem(outcome.record, at));
+          } else if (outcome.removed) {
+            items.push(removedStateItem(outcome.entityId, outcome.removedRegistryId, at));
+          }
         }
-        if (records.length > 0) {
-          publish(
-            tx,
-            records.map((record) => stateItem(record, at)),
-          );
-        }
+        if (items.length) publish(tx, items);
         return records;
       });
     } catch (err) {
@@ -214,7 +233,9 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
   /* --------------------------------------------------------------- handlers */
 
   const onState = (status: HaStatus): void => {
+    if (status.state !== "subscribed") socketEpoch += 1;
     if (status.state === "connecting") {
+      buffer.clear();
       if (sawConnecting) reconnectCount += 1;
       sawConnecting = true;
     }
@@ -255,6 +276,8 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
         return records;
       });
 
+      invalidEntityIds.clear();
+      pendingRecovery = null;
       emitBatterySignals(written);
       suggestLocationMappings(handle, at);
 
@@ -289,9 +312,98 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
     }
   };
 
+  const onRegistryUpdated = ({ entityIds }: { entityIds?: readonly string[] }): void => {
+    if (!entityIds?.length) return;
+    registryEpoch += 1;
+    for (const entityId of entityIds) {
+      invalidEntityIds.add(entityId);
+      pendingRecovery?.delete(entityId);
+      buffer.delete(entityId);
+      for (const read of fanReads) {
+        if (read.entityId === entityId) read.invalidated = true;
+      }
+    }
+  };
+
+  function readInvalidBeforeSync(): HaStateRecord[] {
+    return invalidEntityIds.size ? readSnapshot(handle.db, invalidEntityIds) : [];
+  }
+
+  /** Withdraw old ownership before resuming the live stream, even if the new owner is unlinked. */
+  function withdrawReusedReadings(previous: readonly HaStateRecord[]): void {
+    if (!invalidEntityIds.size) return;
+    const ids = [...invalidEntityIds];
+    const at = clock.now();
+    writeTx(handle.db, (tx) => {
+      const bindings = tx.select({ entityId: haEntity.entityId, registryId: haEntity.registryId })
+        .from(haEntity).where(and(inArray(haEntity.entityId, ids), isNull(haEntity.removedAtMs))).all();
+      const confirmed = new Map(bindings.map(({ entityId, registryId }) => [entityId, registryId]));
+      const previousOwners = previous.flatMap(({ registryId }) => registryId === null ? [] : [registryId]);
+      const surviving = new Set(previousOwners.length ? tx.select({ registryId: haEntity.registryId }).from(haEntity)
+        .where(and(inArray(haEntity.registryId, previousOwners), isNull(haEntity.removedAtMs))).all()
+        .map(({ registryId }) => registryId) : []);
+      // The registry transaction may already have moved or deleted a reading. Its old ownership
+      // still needs to be withdrawn from clients before a fresh snapshot is sent.
+      const withdrawn = new Map<string, string | null>();
+      for (const { entityId, registryId } of previous) {
+        const owner = confirmed.get(entityId);
+        if (registryId === (owner ?? null)) continue;
+        // A simple rename still follows its stable identity. Withdraw when the address was
+        // reassigned or the former owner was removed.
+        if (owner === undefined && registryId !== null && surviving.has(registryId)) continue;
+        withdrawn.set(entityId, registryId);
+      }
+      for (const cached of readSnapshot(tx, ids)) {
+        if (cached.registryId === (confirmed.get(cached.entityId) ?? null)) continue;
+        const removed = applyStateChangedTx(tx, { entity_id: cached.entityId, new_state: null }, at);
+        if (removed.removed) withdrawn.set(cached.entityId, removed.removedRegistryId ?? null);
+      }
+      const items = [...withdrawn].map(([entityId, registryId]) => removedStateItem(entityId, registryId, at));
+      if (items.length) publish(tx, items);
+    });
+  }
+
+  /** A reading observed before the new owner was confirmed cannot be replayed. */
+  async function restoreEntityReadings(): Promise<void> {
+    if (!invalidEntityIds.size) return;
+    const affected = new Set([...(pendingRecovery ?? []), ...invalidEntityIds]);
+    invalidEntityIds.clear();
+    pendingRecovery = affected;
+    const session = socketEpoch;
+    const current = () => !stopped && pendingRecovery === affected && session === socketEpoch;
+    try {
+      const states = await socket.getStates();
+      if (!current() || !affected.size) return;
+      const at = clock.now();
+      const fresh = new Map(states.filter((state) => affected.has(state.entity_id)).map((state) => [state.entity_id, state]));
+      const records = writeTx(handle.db, (tx) => {
+        const written = applyStatesTx(tx, [...fresh.values()], at);
+        const items = written.map((record) => stateItem(record, at));
+        for (const entityId of affected) {
+          if (fresh.has(entityId)) continue;
+          const removed = applyStateChangedTx(tx, { entity_id: entityId, new_state: null }, at);
+          if (removed.removed) items.push(removedStateItem(entityId, removed.removedRegistryId, at));
+        }
+        if (items.length) publish(tx, items);
+        return written;
+      });
+      emitBatterySignals(records);
+    } catch (err) {
+      if (current()) log.warn({ err }, "ha bridge: refreshed entity state read failed");
+    } finally {
+      if (pendingRecovery === affected) pendingRecovery = null;
+    }
+  }
+
   const onRegistry = (refresh: HaRegistryRefresh): void => {
     try {
+      const previous = refresh.registry === "entity" ? readInvalidBeforeSync() : [];
       applyRegistryList(handle, refresh.registry, refresh.records, refresh.at);
+      if (refresh.registry === "entity") {
+        registryEpoch += 1;
+        withdrawReusedReadings(previous);
+        void restoreEntityReadings();
+      }
       // A new or renamed area/floor may now match a location by name.
       if (refresh.registry === "area" || refresh.registry === "floor") {
         suggestLocationMappings(handle, refresh.at);
@@ -302,7 +414,9 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
   };
 
   const onStateChanged = (data: HaStateChangedData): void => {
-    if (stopped) return;
+    if (stopped || invalidEntityIds.has(data.entity_id)) return;
+    // The address is confirmed. This event (including a deletion) supersedes a pending snapshot.
+    pendingRecovery?.delete(data.entity_id);
     buffer.set(data.entity_id, data);
     scheduleFlush();
   };
@@ -310,6 +424,7 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
   socket.on("state", onState);
   socket.on("snapshot", onSnapshot);
   socket.on("registry", onRegistry);
+  socket.on("registry_updated", onRegistryUpdated);
   socket.on("state_changed", onStateChanged);
 
   function scheduleVentilationPoll(): void {
@@ -323,6 +438,7 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
   async function refreshVentilation(): Promise<void> {
     const fetchState = options.fetchVentilationState;
     if (!fetchState || socket.state !== "subscribed") return;
+    const session = socketEpoch;
     try {
       const config = readVentilationFeedback(handle.db);
       const ids = VENTILATION_FANS.map((fan) => config[fan]).filter((id) => id !== null);
@@ -330,23 +446,30 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
       const entities = ventilationEntities(handle.db, config);
       const startedAt = clock.now();
       const results = await Promise.allSettled(ids.map(async (registryId) => {
-        const binding = entities.find((entity) => entity.registryId === registryId);
-        const state = binding ? await fetchState(binding.entityId) : null;
-        return { registryId, entityId: binding?.entityId ?? null, state };
+        const entityId = entities.find((entity) => entity.registryId === registryId)?.entityId ?? null;
+        if (!entityId) return { registryId, entityId, state: null };
+        if (invalidEntityIds.has(entityId)) return null;
+        const read = { entityId, invalidated: false };
+        fanReads.add(read);
+        const state = await fetchState(entityId);
+        return { registryId, entityId, state, read };
       }));
-      if (stopped || socket.state !== "subscribed") return;
+      if (stopped || session !== socketEpoch || socket.state !== "subscribed") return;
       const at = clock.now();
       writeTx(handle.db, (tx) => {
         const currentConfig = readVentilationFeedback(tx);
         const currentBindings = ventilationEntities(tx, currentConfig);
         const items: OutboxItem[] = [];
         for (const result of results) {
-          if (result.status !== "fulfilled") continue;
-          const { registryId, entityId, state } = result.value;
+          if (result.status !== "fulfilled" || !result.value) continue;
+          const { registryId, entityId, state, read } = result.value;
+          if (read?.invalidated || (entityId && invalidEntityIds.has(entityId))) continue;
+          if (state && state.entity_id !== entityId) continue;
           if (!VENTILATION_FANS.some((fan) => currentConfig[fan] === registryId)) continue;
           const current = currentBindings.find((entity) => entity.registryId === registryId);
           if ((current?.entityId ?? null) !== entityId) continue;
           if (entityId && (readSnapshot(tx, [entityId])[0]?.observedAtMs ?? 0) > startedAt) continue;
+          if (entityId) pendingRecovery?.delete(entityId);
           if (state) {
             items.push(...applyStatesTx(tx, [state], at, { onlyInteresting: false })
               .map((record) => stateItem(record, at)));
@@ -365,6 +488,8 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
       });
     } catch (err) {
       log.warn({ err }, "ha bridge: configured ventilation feedback refresh failed");
+    } finally {
+      fanReads.clear();
     }
   }
 
@@ -380,9 +505,15 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
 
   async function relistNow(): Promise<void> {
     if (stopped) return;
+    const revision = registryEpoch;
+    const session = socketEpoch;
     try {
       const lists = await socket.listRegistries();
+      if (stopped || revision !== registryEpoch || session !== socketEpoch) return;
+      const previous = readInvalidBeforeSync();
       applyRegistryLists(handle, lists, clock.now());
+      withdrawReusedReadings(previous);
+      void restoreEntityReadings();
       suggestLocationMappings(handle, clock.now());
     } catch (err) {
       // A failed safety net is not an incident: the next signal or reconnect re-syncs anyway.
@@ -400,6 +531,7 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
       socket.off("state", onState);
       socket.off("snapshot", onSnapshot);
       socket.off("registry", onRegistry);
+      socket.off("registry_updated", onRegistryUpdated);
       socket.off("state_changed", onStateChanged);
       if (flushTimer !== null) {
         clock.clearTimeout(flushTimer);
@@ -416,6 +548,7 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
       buffer.clear();
     },
     flush,
+    isEntityIdentityCurrent: (entityId) => !invalidEntityIds.has(entityId),
     get pending() {
       return buffer.size;
     },

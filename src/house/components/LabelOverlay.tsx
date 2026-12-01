@@ -18,7 +18,7 @@ import type { LabelAnchor } from "../hooks/useLabelProjection";
 import { DESKTOP_POOL, LABEL_DETAILS_EVENT, PHONE_POOL, useLabelProjection } from "../hooks/useLabelProjection";
 import { useHouseRuntime, useHouseStore, useShallow } from "../hooks/useHouseStore";
 import { useIsPhone } from "../hooks/useReducedMotion";
-import { haStore } from "@/house/store/haStore";
+import { haStore, readingConnection } from "@/house/store/haStore";
 import { equipmentLabelReading, explicitUsefulLinks } from "@/house/model/equipmentLabel";
 import { displayNameForNode, labelVisibleForNode } from "@/house/model/labelPreferences";
 import { focusContextFor } from "@/house/model/focusContext";
@@ -254,7 +254,7 @@ export function LabelProjector({ hostRef, anchors }: LabelProjectorProps) {
     sizes: phone ? PHONE_POOL : DESKTOP_POOL,
     subscribeBadgeChanges: (refresh) => {
       const entities = haStore.subscribe((state) => state.entities, refresh);
-      const connection = haStore.subscribe((state) => state.connection, refresh);
+      const connection = haStore.subscribe(readingConnection, refresh);
       return () => {
         entities();
         connection();
@@ -266,7 +266,7 @@ export function LabelProjector({ hostRef, anchors }: LabelProjectorProps) {
         anchor.entityId,
         anchor.linkedEntities ?? [],
         ha.entities,
-        ha.connection,
+        readingConnection(ha),
         Date.now(),
         expanded,
       );

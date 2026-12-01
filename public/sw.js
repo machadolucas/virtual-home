@@ -1,8 +1,5 @@
 const PUBLIC_CACHE = "vh-public-shell-v1";
 const OFFLINE_URL = "/offline.html";
-
-// This list is deliberately limited to public, household-neutral files. Authenticated HTML, RSC
-// payloads, APIs, model assets and Home Assistant data must never enter the service-worker cache.
 const PUBLIC_SHELL = [
   OFFLINE_URL,
   "/manifest.webmanifest",
@@ -14,75 +11,59 @@ const PUBLIC_SHELL = [
 ];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches
-      .open(PUBLIC_CACHE)
-      .then((cache) => cache.addAll(PUBLIC_SHELL))
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((names) =>
-        Promise.all(
-          names
-            .filter((name) => name.startsWith("vh-public-shell-") && name !== PUBLIC_CACHE)
-            .map((name) => caches.delete(name)),
-        ),
-      )
-      .then(() => self.clients.claim()),
-  );
+  event.waitUntil((async () => {
+    try {
+      // Earlier versions stored every deployed JS bundle here. The browser's HTTP cache
+      // already handles immutable build files and evicts them when space is needed.
+      const names = await caches.keys();
+      await Promise.all(names.filter(name => name.startsWith("vh-public-shell-") && name !== PUBLIC_CACHE)
+        .map(name => caches.delete(name)));
+      const cache = await caches.open(PUBLIC_CACHE);
+      for (const request of await cache.keys()) {
+        const url = new URL(request.url);
+        if (url.origin !== self.location.origin || url.search || !PUBLIC_SHELL.includes(url.pathname)) {
+          await cache.delete(request);
+        }
+      }
+      // addAll is atomic. An interrupted update keeps the existing offline page and icons.
+      await cache.addAll(PUBLIC_SHELL);
+    } catch {
+      // The app can still start online, and the text fallback works without Cache Storage.
+    }
+    await self.clients.claim();
+  })());
 });
 
-function isPublicStaticPath(pathname) {
-  return (
-    pathname.startsWith("/_next/static/") ||
-    pathname.startsWith("/icons/") ||
-    pathname === "/manifest.webmanifest" ||
-    pathname === OFFLINE_URL
-  );
+async function readShell(request) {
+  try {
+    const cache = await caches.open(PUBLIC_CACHE);
+    return await cache.match(request);
+  } catch {
+    return undefined;
+  }
 }
 
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   if (request.method !== "GET") return;
-
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Navigations always go to the server so sessions and per-user HTML remain authoritative. The
-  // neutral offline document is used only when there is no response at all.
   if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request).catch(async () => {
-        const offline = await caches.match(OFFLINE_URL);
-        return (
-          offline ??
-          new Response("Connection required. Reconnect to the home server and try again.", {
-            status: 503,
-            headers: { "Content-Type": "text/plain; charset=utf-8" },
-          })
-        );
-      }),
-    );
+    event.respondWith(fetch(request).catch(async () => {
+      const offline = await readShell(OFFLINE_URL);
+      return offline ?? new Response("Connection required. Reconnect to the home server and try again.", {
+        status: 503,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }));
     return;
   }
 
-  // Hashed Next build assets and public app artwork contain no household data. All other requests
-  // stay network-only, including APIs, RSC payloads, model files and writes.
-  if (!isPublicStaticPath(url.pathname)) return;
-
-  event.respondWith(
-    caches.open(PUBLIC_CACHE).then(async (cache) => {
-      const cached = await cache.match(request);
-      if (cached) return cached;
-
-      const response = await fetch(request);
-      if (response.ok && response.type === "basic") await cache.put(request, response.clone());
-      return response;
-    }),
-  );
+  if (url.search || !PUBLIC_SHELL.includes(url.pathname)) return;
+  event.respondWith(readShell(request).then(cached => cached ?? fetch(request)));
 });

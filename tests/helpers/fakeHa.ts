@@ -575,6 +575,7 @@ export class FakeHa {
   #clients = new Set<FakeClient>();
   #commandCounts = new Map<string, number>();
   #stalled = new Set<string>();
+  #heldReads = new Map<string, (reply: (success: boolean) => void) => void>();
   #pongEnabled = true;
   #callServiceError: { code: string; message: string } | null = null;
   #connectionCount = 0;
@@ -646,6 +647,11 @@ export class FakeHa {
   setStalled(commandType: string, stalled: boolean): void {
     if (stalled) this.#stalled.add(commandType);
     else this.#stalled.delete(commandType);
+  }
+
+  /** Hold a snapshot reply as it looked at request time, or answer with a protocol error. */
+  holdNextRead(type: "config/entity_registry/list" | "get_states"): Promise<(success: boolean) => void> {
+    return new Promise((resolve) => { this.#heldReads.set(type, resolve); });
   }
 
   /** Deliver one event to every matching subscription of every authenticated client. */
@@ -724,7 +730,8 @@ export class FakeHa {
     }
     this.emitEvent("entity_registry_updated", {
       action: "update",
-      entity_id: oldEntityId,
+      entity_id: newEntityId,
+      old_entity_id: oldEntityId,
       changes: { entity_id: oldEntityId, original_name: entry.original_name },
     });
   }
@@ -813,11 +820,11 @@ export class FakeHa {
         return;
       }
       case "get_states": {
-        this.#ok(client, id, [...this.registry.states.values()]);
+        this.#replyToRead(client, id, type, [...this.registry.states.values()]);
         return;
       }
       case "config/entity_registry/list": {
-        this.#ok(client, id, this.registry.entities);
+        this.#replyToRead(client, id, type, this.registry.entities);
         return;
       }
       case "config/device_registry/list": {
@@ -856,6 +863,17 @@ export class FakeHa {
         return;
       }
     }
+  }
+
+  #replyToRead(client: FakeClient, id: number, type: string, result: unknown): void {
+    const held = this.#heldReads.get(type);
+    if (!held) {
+      this.#ok(client, id, result);
+      return;
+    }
+    this.#heldReads.delete(type);
+    const captured = structuredClone(result);
+    held((success) => success ? this.#ok(client, id, captured) : this.#error(client, id, "fixture_error", "Read failed"));
   }
 
   #ok(client: FakeClient, id: number, result: unknown): void {

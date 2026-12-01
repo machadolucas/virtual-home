@@ -1,4 +1,7 @@
 "use client";
+
+import { isRecordPath } from "@/features/records/navigation";
+
 /** Explicit editor scopes only: searches and filters never become unsaved work. */
 const dirty = new Map<HTMLElement, number>();
 const listeners = new Set<() => void>();
@@ -34,6 +37,14 @@ export function confirmDiscardEdits(owner?: HTMLElement | null) {
   if (!window.confirm("You have unsaved changes. Discard them and leave?")) return false;
   scopes.forEach(scope => dirty.delete(scope)); listeners.forEach(fn=>fn()); return true;
 }
+export function confirmEditorNavigation(destination: URL) {
+  const current = window.location;
+  if (destination.pathname === current.pathname && destination.search === current.search) return true;
+  // An intercepted record keeps the transient editor mounted in the originating screen.
+  if (destination.origin === current.origin && isRecordPath(destination.pathname)) return true;
+  return confirmDiscardEdits();
+}
+
 export function markActiveEditorDirty() {
   const scope = editorScope(document.activeElement);
   if (scope) markEditorDirty(scope);

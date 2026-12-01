@@ -236,7 +236,12 @@ export function startWorker(options: StartWorkerOptions): WorkerRuntime {
 
   const jobs: Job[] = [
     startDocumentTextJob({ handle }),
-    startHaControlJob({ handle, socket: () => socket, now: clock.now }),
+    startHaControlJob({
+      handle,
+      socket: () => socket,
+      isEntityIdentityCurrent: (entityId) => bridge?.isEntityIdentityCurrent(entityId) ?? false,
+      now: clock.now,
+    }),
     startHeartbeatJob({
       handle,
       clock,

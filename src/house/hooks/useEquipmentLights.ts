@@ -26,7 +26,7 @@ import {
   createEquipmentLightProjectionCache,
   projectOverflowLight,
 } from "../scene/equipmentLightProjection";
-import { classifyState, haStore } from "../store/haStore";
+import { classifyState, haStore, placementEntityReference, readEntityState, readingConnection } from "../store/haStore";
 import { useHouseRuntime } from "./useHouseStore";
 
 export function useEquipmentLights() {
@@ -142,8 +142,10 @@ export function useEquipmentLights() {
         for (const saved of state.placements) {
           const draft = state.editing?.placementId === saved.id ? state.editing : null;
           const p = draft ? { ...saved, position: draft.physical, rotationYDeg: draft.rotationYDeg, ledLengthM: draft.ledLengthM, lightAim: draft.lightAim, symbol: draft.symbol, floorId: draft.floorId, roomId: draft.roomId, surfaceId: draft.surfaceId, mount: draft.mount } : saved;
-          const entityId = [p.entityId, ...(p.linkedEntities ?? []).map((e) => e.entityId)].find(isLightEntity);
-          if (!entityId) continue;
+          const light = isLightEntity(p.entityId)
+            ? placementEntityReference(p.entityId, p.linkedEntities)
+            : p.linkedEntities?.find((link) => isLightEntity(link.entityId));
+          if (!light) continue;
           const group = p.surfaceId ? clipGroupOf(manifest, p.surfaceId) : p.floorId;
           if (index.hiddenGroups.has(group)) continue;
           const nodes = index.floorNodes.get(group);
@@ -152,9 +154,9 @@ export function useEquipmentLights() {
           if (runtime.clip && !runtime.clip.keeps(group, new THREE.Vector3(...position))) continue;
           const symbol = isPlacementSymbol(p.symbol) ? p.symbol : defaultSymbol({ category: p.category, entityId: p.entityId, mountKind: p.mount.kind, isOutdoor: !p.roomId });
           if (isSpotlightSymbol(symbol)) spotCount++; else pointCount++;
-          const entity = ha.entities[entityId];
+          const entity = readEntityState(ha.entities, light);
           if (!entity) continue;
-          const appearance = lightAppearance({ ...entity, live: classifyState(entity, ha.connection, now) === "live" });
+          const appearance = lightAppearance({ ...entity, live: classifyState(entity, readingConnection(ha), now) === "live" });
           if (!appearance || appearance.intensity <= 0) continue;
           const direction = lightDirection(symbol, p.lightAim, p.rotationYDeg);
           // Source follows the visible emitter, while the persisted coordinate remains its mount.
@@ -234,7 +236,9 @@ export function useEquipmentLights() {
         budgetTimer = setTimeout(() => { budgetTimer = null; requestedLimit = runtime.store.getState().detailedLightLimit; update(); }, 180);
       } else update();
     });
-    const offHa = haStore.subscribe((s) => [s.entities, s.connection] as const, () => update());
+    const offHa = haStore.subscribe((next, previous) => {
+      if (next.entities !== previous.entities || readingConnection(next) !== readingConnection(previous)) update();
+    });
     // Expire readings even when no HA message arrives, without rendering unchanged frames.
     const timer = setInterval(update, 30_000);
     return () => {

@@ -4,6 +4,7 @@ import type { Route } from "next";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Search, X } from "lucide-react";
+import { confirmEditorNavigation } from "@/features/forms/unsaved";
 import { cn } from "../cn";
 import { IconButton } from "../IconButton";
 import { Kbd } from "../Kbd";
@@ -147,6 +148,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
 
   const go = useCallback(
     (hit: SearchHit) => {
+      if (!confirmEditorNavigation(new URL(hit.href, window.location.href))) return;
       close();
       inputRef.current?.blur();
       router.push((hit.href) as Route);

@@ -30,6 +30,7 @@ import {
   HaDeviceRegistryEntrySchema,
   HaEntityRegistryEntrySchema,
   HaFloorRegistryEntrySchema,
+  HaRegistryUpdatedDataSchema,
   HaStateChangedDataSchema,
   HaStateSchema,
   authCommand,
@@ -55,6 +56,17 @@ import {
   type HaStateChangedData,
 } from "./protocol";
 import { errorText, redactSecrets } from "./redact";
+
+/** These addresses identify readings to discard, never how to resolve their new owner. */
+function invalidatedEntityIds(data: unknown): readonly string[] {
+  const parsed = HaRegistryUpdatedDataSchema.safeParse(data);
+  if (!parsed.success) return [];
+  const { action, entity_id, old_entity_id, changes } = parsed.data;
+  const changedAddress = changes && typeof changes === "object" && "entity_id" in changes
+    && typeof changes.entity_id === "string" ? changes.entity_id : null;
+  if (action !== "create" && action !== "remove" && !(action === "update" && (old_entity_id || changedAddress))) return [];
+  return [...new Set([entity_id, old_entity_id, changedAddress].filter((id): id is string => Boolean(id)))];
+}
 
 /* ------------------------------------------------------------------ errors */
 
@@ -202,7 +214,7 @@ export interface HaSocketEventMap {
   /** Every event from every active subscription. */
   event: [HaEvent];
   /** A `*_registry_updated` signal arrived. Cache-invalidation only — the payload is NOT applied. */
-  registry_updated: [{ registry: HaRegistryName; at: number }];
+  registry_updated: [{ registry: HaRegistryName; at: number; entityIds?: readonly string[] }];
   /** The debounced re-list that follows a `registry_updated` signal. */
   registry: [HaRegistryRefresh];
   /** Only emitted when a listener exists, so an unhandled 'error' can never kill the worker. */
@@ -309,6 +321,7 @@ export class HaSocket extends EventEmitter<HaSocketEventMap> {
   readonly #subscriptions = new Map<string, SubscriptionEntry>();
   readonly #subscriptionType = new Map<number, string>();
   readonly #registryTimers = new Map<HaRegistryName, HaTimerHandle>();
+  readonly #registryRevisions = new Map<HaRegistryName, number>();
 
   #handshakeTimer: HaTimerHandle = null;
   #pingTimer: HaTimerHandle = null;
@@ -735,12 +748,15 @@ export class HaSocket extends EventEmitter<HaSocketEventMap> {
       // Cache-invalidation signal ONLY. `event.data.changes` reports the *old* values
       // (HA core #134613, #152288), so applying it would corrupt the cache. The HA frontend
       // itself responds with a full list refresh; we do the same, debounced (§8.4).
-      this.emit("registry_updated", { registry, at: this.#deps.now() });
-      this.#scheduleRegistryRefresh(registry);
+      const revision = (this.#registryRevisions.get(registry) ?? 0) + 1;
+      this.#registryRevisions.set(registry, revision);
+      const entityIds = registry === "entity" ? invalidatedEntityIds(event.data) : undefined;
+      this.emit("registry_updated", { registry, at: this.#deps.now(), entityIds });
+      this.#scheduleRegistryRefresh(registry, revision);
     }
   }
 
-  #scheduleRegistryRefresh(registry: HaRegistryName): void {
+  #scheduleRegistryRefresh(registry: HaRegistryName, revision: number, retry = true): void {
     const existing = this.#registryTimers.get(registry);
     if (existing !== undefined) this.#deps.clearTimeout(existing);
     const generation = this.#generation;
@@ -748,16 +764,17 @@ export class HaSocket extends EventEmitter<HaSocketEventMap> {
       registry,
       this.#deps.setTimeout(() => {
         this.#registryTimers.delete(registry);
-        void this.#refreshRegistry(registry, generation);
+        void this.#refreshRegistry(registry, generation, revision, retry);
       }, this.#registryDebounceMs),
     );
   }
 
-  async #refreshRegistry(registry: HaRegistryName, generation: number): Promise<void> {
-    if (generation !== this.#generation || !this.#authenticated) return;
+  async #refreshRegistry(registry: HaRegistryName, generation: number, revision: number, retry: boolean): Promise<void> {
+    const current = () => generation === this.#generation && this.#registryRevisions.get(registry) === revision;
+    if (!current() || !this.#authenticated) return;
     try {
       const raw = await this.send(registryListCommand(registry));
-      if (generation !== this.#generation) return;
+      if (!current()) return;
       const at = this.#deps.now();
       switch (registry) {
         case "entity": {
@@ -787,11 +804,14 @@ export class HaSocket extends EventEmitter<HaSocketEventMap> {
         }
       }
     } catch (err) {
+      if (!current()) return;
       this.#log.warn(
         { registry, error: this.#redact(errorText(err)) },
         "ha registry re-list failed",
       );
       this.#emitError(err instanceof Error ? err : new Error(this.#redact(errorText(err))));
+      // A missed reply must not keep an affected reading fenced until the hourly refresh.
+      if (registry === "entity" && retry && current()) this.#scheduleRegistryRefresh(registry, revision, false);
     }
   }
 
@@ -941,6 +961,7 @@ export class HaSocket extends EventEmitter<HaSocketEventMap> {
 
     for (const timer of this.#registryTimers.values()) this.#deps.clearTimeout(timer);
     this.#registryTimers.clear();
+    this.#registryRevisions.clear();
 
     const pending = [...this.#pending.values()];
     this.#pending.clear();

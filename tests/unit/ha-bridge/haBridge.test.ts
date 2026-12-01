@@ -7,7 +7,9 @@
  * collapse. Get those wrong and the outbox grows at Home Assistant's event rate.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DbHandle } from "@/db/client";
+import { writeTx, type DbHandle } from "@/db/client";
+import { newId } from "@/db/ids";
+import { haControlCommand } from "@/db/schema";
 import { readCursorSeq, readOutboxAfter } from "@/server/events/outbox";
 import { readIntegrationStatus } from "@/server/ha/status";
 import { readSnapshot } from "@/server/ha/stateCache";
@@ -15,9 +17,10 @@ import { configureVentilationFeedback } from "@/server/ha/ventilationFeedback";
 import { VENTILATION_POLL_MS } from "@/domain/ventilationFeedback";
 import type { HaState } from "@/worker/ha/protocol";
 import { startHaBridge, type HaBridge } from "@/worker/haBridge";
+import { drainOneHaControlCommand } from "@/worker/haControls";
 import { HaSocket, type HaSnapshot, type HaSocketOptions, type HaStatus } from "@/worker/ha/socket";
 import { FakeHa, ManualClock, flush, waitFor } from "../../helpers/fakeHa";
-import { testDb } from "../../helpers/db";
+import { seedUser, testDb } from "../../helpers/db";
 import { linkEntity, one, rows, seedAsset, seedLocations } from "./fixtures";
 
 const DOOR_CONTACT_ENTITY = "binary_sensor.bedroom_door_sensor_contact";
@@ -218,6 +221,31 @@ describe("ha bridge", { retry: 2 }, () => {
     ).toBe(0);
   });
 
+  it("withdraws a removed linked reading from connected viewers exactly once", async () => {
+    const { socket } = start();
+    const snapshotSeen = nextSnapshot(socket);
+    socket.start();
+    await snapshotSeen;
+    await subscribed(socket);
+    const assetId = seedAsset(handle, { name: "Fixture door contact" });
+    linkEntity(handle, { assetId, registryId: "reg_door_contact", entityIdSnapshot: DOOR_CONTACT_ENTITY });
+    server.emitStateChanged(DOOR_CONTACT_ENTITY, "on");
+    await flush();
+    clock.advance(250);
+    expect(readSnapshot(handle.db, [DOOR_CONTACT_ENTITY])[0]?.state).toBe("on");
+    const cursor = readCursorSeq(handle.db);
+    for (let i = 0; i < 2; i++) {
+      server.emitStateChanged(DOOR_CONTACT_ENTITY, null);
+      await flush();
+      clock.advance(250);
+    }
+    expect(readSnapshot(handle.db, [DOOR_CONTACT_ENTITY])).toEqual([]);
+    expect(readOutboxAfter(handle.db, cursor)).toMatchObject([{
+      topic: "ha.state", key: DOOR_CONTACT_ENTITY,
+      payload: { state: "unavailable", removed: true, registryId: "reg_door_contact" },
+    }]);
+  });
+
   it("collapses a burst on one entity into a single row carrying the last value", async () => {
     const { socket } = start();
     const snapshotSeen = nextSnapshot(socket);
@@ -321,6 +349,107 @@ describe("ha bridge", { retry: 2 }, () => {
       link_state: "active",
       entity_id_snapshot: "binary_sensor.bedroom_door_contact",
     });
+  });
+
+  it("drops ambiguous readings while a slug is reassigned and ignores an obsolete registry reply", async () => {
+    const { socket, bridge } = start();
+    socket.start();
+    await subscribed(socket);
+    const assetId = seedAsset(handle, { name: "Fixture door contact" });
+    linkEntity(handle, { assetId, registryId: "reg_door_contact", entityIdSnapshot: DOOR_CONTACT_ENTITY });
+    server.emitStateChanged(DOOR_CONTACT_ENTITY, "on");
+    await settle(() => expect(bridge.pending).toBe(1));
+    clock.advance(250);
+    expect(readSnapshot(handle.db, [DOOR_CONTACT_ENTITY])[0]?.state).toBe("on");
+    const cursor = readCursorSeq(handle.db);
+
+    server.emitStateChanged(DOOR_CONTACT_ENTITY, "unavailable");
+    await settle(() => expect(bridge.pending).toBe(1));
+    const firstRename = "binary_sensor.fixture_door_first";
+    const finalSlug = "binary_sensor.fixture_door_final";
+    const holdList = server.holdNextRead("config/entity_registry/list");
+    server.renameEntity("reg_door_contact", firstRename);
+    await settle(() => expect(bridge.isEntityIdentityCurrent(DOOR_CONTACT_ENTITY)).toBe(false));
+    clock.advance(2_000);
+    const staleReply = await holdList;
+
+    server.renameEntity("reg_door_contact", finalSlug);
+    const contact = server.registry.entities.find((entity) => entity.id === "reg_door_contact")!;
+    server.registry.entities.push({ ...contact, entity_id: DOOR_CONTACT_ENTITY, id: "reg_fixture_replacement", unique_id: "fixture_replacement" });
+    server.emitEvent("entity_registry_updated", { action: "create", entity_id: DOOR_CONTACT_ENTITY });
+    server.emitStateChanged(DOOR_CONTACT_ENTITY, "on");
+    server.emitStateChanged(finalSlug, "off");
+    const battery = "sensor.bedroom_door_sensor_battery";
+    server.emitStateChanged(battery, "50");
+    await settle(() => expect(bridge.pending).toBe(1));
+    clock.advance(250);
+    expect(readOutboxAfter(handle.db, cursor)).toMatchObject([{ key: battery, payload: { state: "50" } }]);
+
+    staleReply(true);
+    await flush();
+    expect(bridge.isEntityIdentityCurrent(DOOR_CONTACT_ENTITY)).toBe(false);
+    expect(one<{ entity_id: string }>(handle, "SELECT entity_id FROM ha_entity WHERE registry_id = 'reg_door_contact'")?.entity_id)
+      .toBe(DOOR_CONTACT_ENTITY);
+
+    clock.advance(2_000);
+    await settle(() => expect(readSnapshot(handle.db, [DOOR_CONTACT_ENTITY, firstRename, finalSlug])).toMatchObject([
+      { entityId: finalSlug, registryId: "reg_door_contact", state: "off" },
+    ]));
+    expect(bridge.isEntityIdentityCurrent(DOOR_CONTACT_ENTITY)).toBe(true);
+    const readings = readOutboxAfter(handle.db, cursor).filter((entry) => entry.topic === "ha.state" && entry.key !== battery);
+    expect(readings).toMatchObject([
+      { key: DOOR_CONTACT_ENTITY, payload: { registryId: "reg_door_contact", removed: true } },
+      { key: finalSlug, payload: { registryId: "reg_door_contact", state: "off" } },
+    ]);
+  });
+
+  it("withdraws a replaced reading and accepts newer state and deletion while recovery is outstanding", async () => {
+    const { socket, bridge } = start();
+    socket.start();
+    await subscribed(socket);
+    const assetId = seedAsset(handle, { name: "Fixture door contact" });
+    linkEntity(handle, { assetId, registryId: "reg_door_contact", entityIdSnapshot: DOOR_CONTACT_ENTITY });
+    server.emitStateChanged(DOOR_CONTACT_ENTITY, "off");
+    await settle(() => expect(bridge.pending).toBe(1));
+    clock.advance(250);
+    const cursor = readCursorSeq(handle.db);
+
+    const battery = "sensor.bedroom_door_sensor_battery";
+    const renamedBattery = "sensor.fixture_renamed_battery";
+    const heldStates = server.holdNextRead("get_states");
+    server.renameEntity("reg_door_battery", renamedBattery);
+    const index = server.registry.entities.findIndex((entity) => entity.id === "reg_door_contact");
+    const original = server.registry.entities[index]!;
+    server.registry.entities.splice(index, 1, { ...original, id: "reg_new_contact", unique_id: "new_contact" });
+    server.emitEvent("entity_registry_updated", { action: "remove", entity_id: DOOR_CONTACT_ENTITY });
+    server.emitEvent("entity_registry_updated", { action: "create", entity_id: DOOR_CONTACT_ENTITY });
+    server.emitStateChanged(DOOR_CONTACT_ENTITY, "on");
+    await settle(() => expect(bridge.isEntityIdentityCurrent(DOOR_CONTACT_ENTITY)).toBe(false));
+    clock.advance(2_000);
+    const respond = await heldStates;
+    expect(bridge.isEntityIdentityCurrent(renamedBattery)).toBe(true);
+    expect(readSnapshot(handle.db, [DOOR_CONTACT_ENTITY, battery])).toEqual([]);
+    expect(readOutboxAfter(handle.db, cursor).filter((entry) => entry.topic === "ha.state")).toMatchObject([
+      { key: DOOR_CONTACT_ENTITY, payload: { registryId: "reg_door_contact", removed: true } },
+    ]);
+
+    server.emitStateChanged(renamedBattery, "44");
+    await settle(() => expect(bridge.pending).toBe(1));
+    clock.advance(250);
+    expect(readSnapshot(handle.db, [renamedBattery])[0]?.state).toBe("44");
+    server.emitStateChanged(renamedBattery, null);
+    await settle(() => expect(bridge.pending).toBe(1));
+    clock.advance(250);
+    expect(readSnapshot(handle.db, [renamedBattery])).toEqual([]);
+    respond(true);
+    await socket.getStates(); // Read round-trip after the held reply, so recovery has observed it.
+    expect(readSnapshot(handle.db, [DOOR_CONTACT_ENTITY, renamedBattery])).toEqual([]);
+    const readings = readOutboxAfter(handle.db, cursor).filter((entry) => entry.topic === "ha.state");
+    expect(readings).toMatchObject([
+      { key: DOOR_CONTACT_ENTITY, payload: { registryId: "reg_door_contact", removed: true } },
+      { key: renamedBattery, payload: { registryId: "reg_door_battery", state: "44" } },
+      { key: renamedBattery, payload: { registryId: "reg_door_battery", removed: true } },
+    ]);
   });
 
   it("re-snapshots after the connection is dropped, and reports the outage in between", async () => {
@@ -521,4 +650,111 @@ it("polls only the configured fan sensors and publishes a fresh unchanged report
   expect(readOutboxAfter(handle.db, cursorAfterRead)).toContainEqual(expect.objectContaining({
     topic: "ha.state", key: bindings[0]!.entityId, payload: expect.objectContaining({ state: "unavailable" }),
   }));
+});
+
+it("keeps the unaffected fan live when a registry refresh fails during a focused read", async () => {
+  const deviceId = server.registry.devices[0]!.id;
+  const oldSupply = "sensor.fixture_supply";
+  const newSupply = "sensor.fixture_supply_renamed";
+  const extract = "sensor.fixture_extract";
+  const supplyId = "fixture-supply";
+  const extractId = "fixture-extract";
+  for (const [entityId, registryId] of [[oldSupply, supplyId], [extract, extractId]] as const) {
+    server.registry.entities.push({ entity_id: entityId, id: registryId, unique_id: registryId, platform: "fixture", device_id: deviceId });
+    server.registry.states.set(entityId, {
+      entity_id: entityId, state: "40", attributes: { unit_of_measurement: "%" },
+      last_updated: new Date(clock.now()).toISOString(),
+    });
+  }
+  let finishSupply!: (state: HaState) => void;
+  const heldSupply = new Promise<HaState>((resolve) => { finishSupply = resolve; });
+  const fetchVentilationState = vi.fn(async (entityId: string) => {
+    if (entityId === oldSupply) return heldSupply;
+    return server.registry.states.get(entityId) ?? null;
+  });
+  const { socket, bridge } = start({ fetchVentilationState });
+  socket.start();
+  await subscribed(socket);
+  configureVentilationFeedback(handle, { supply: supplyId, extract: extractId, staleAfterSeconds: 180 });
+  const cursor = readCursorSeq(handle.db);
+  clock.advance(VENTILATION_POLL_MS);
+  await settle(() => expect(fetchVentilationState).toHaveBeenCalledWith(oldSupply));
+
+  const heldList = server.holdNextRead("config/entity_registry/list");
+  server.renameEntity(supplyId, newSupply);
+  await settle(() => expect(bridge.isEntityIdentityCurrent(oldSupply)).toBe(false));
+  clock.advance(2_000);
+  const respond = await heldList;
+  const failureSeen = waitFor<Error>((resolve) => {
+    socket.on("error", resolve);
+    return () => socket.off("error", resolve);
+  }, "the failed registry listing");
+  respond(false);
+  await failureSeen;
+  finishSupply({ entity_id: oldSupply, state: "99", attributes: { unit_of_measurement: "%" } });
+  await settle(() => expect(readSnapshot(handle.db, [extract])[0]?.registryId).toBe(extractId));
+  expect(bridge.isEntityIdentityCurrent(oldSupply)).toBe(false);
+  expect(bridge.isEntityIdentityCurrent(extract)).toBe(true);
+  expect(readSnapshot(handle.db, [oldSupply])).toEqual([]);
+  expect(readOutboxAfter(handle.db, cursor).filter((entry) => entry.topic === "ha.state"))
+    .toMatchObject([{ key: extract, payload: { registryId: extractId, state: "40" } }]);
+
+  clock.advance(2_000);
+  await settle(() => expect(readSnapshot(handle.db, [newSupply])[0]).toMatchObject({ registryId: supplyId, state: "40" }));
+  expect(bridge.isEntityIdentityCurrent(oldSupply)).toBe(true);
+});
+
+it("declines a queued control for a reassigned slug while an unrelated control still runs", async () => {
+  const oldSlug = "light.fixture_original";
+  const renamedSlug = "light.fixture_renamed";
+  const otherSlug = "light.fixture_other";
+  const originalId = "fixture-control-original";
+  const otherId = "fixture-control-other";
+  for (const [entityId, registryId] of [[oldSlug, originalId], [otherSlug, otherId]] as const) {
+    server.registry.entities.push({ entity_id: entityId, id: registryId, unique_id: registryId, platform: "fixture" });
+  }
+  const { socket, bridge } = start();
+  socket.start();
+  await subscribed(socket);
+  const member = seedUser(handle, { username: "fixture-user", name: "Fixture user" });
+  const assetId = seedAsset(handle, { name: "Fixture lights" });
+  linkEntity(handle, { assetId, registryId: originalId, entityIdSnapshot: oldSlug, role: "control" });
+  linkEntity(handle, { assetId, registryId: otherId, entityIdSnapshot: otherSlug, role: "control" });
+  server.emitStateChanged(oldSlug, "off");
+  server.emitStateChanged(otherSlug, "off");
+  await settle(() => expect(bridge.pending).toBe(2));
+  clock.advance(250);
+
+  function queue(registryId: string, slug: string, offset = 0): string {
+    const id = newId();
+    writeTx(handle.db, (tx) => tx.insert(haControlCommand).values({
+      id, requestId: newId(), assetId, entityRegistryId: registryId, entityIdSnapshot: slug,
+      domain: "light", commandJson: JSON.stringify({ type: "turn_on" }), requestedBy: member.id,
+      createdAtMs: clock.now() + offset, expiresAtMs: clock.now() + 15_000,
+    }).run());
+    return id;
+  }
+  const stale = queue(originalId, oldSlug);
+  const unaffected = queue(otherId, otherSlug, 1);
+  server.renameEntity(originalId, renamedSlug);
+  server.registry.entities.push({ entity_id: oldSlug, id: "fixture-control-replacement", unique_id: "replacement", platform: "fixture" });
+  server.emitEvent("entity_registry_updated", { action: "create", entity_id: oldSlug });
+  await settle(() => expect(bridge.isEntityIdentityCurrent(oldSlug)).toBe(false));
+
+  const drain = () => drainOneHaControlCommand({ handle, socket, isEntityIdentityCurrent: bridge.isEntityIdentityCurrent, now: clock.now });
+  const status = (id: string) => one(handle, "SELECT state, last_error FROM ha_control_command WHERE id = ?", id);
+  expect(await drain()).toBe(true);
+  expect(status(stale)).toEqual({ state: "failed", last_error: "control_entity_changed" });
+  expect(server.serviceCalls).toEqual([]);
+  expect(await drain()).toBe(true);
+  expect(status(unaffected)).toEqual({ state: "sent", last_error: null });
+  expect(server.serviceCalls.map((call) => call.target)).toEqual([{ entity_id: otherSlug }]);
+
+  clock.advance(2_000);
+  await settle(() => expect(bridge.isEntityIdentityCurrent(oldSlug)).toBe(true));
+  expect(await drain()).toBe(false);
+  const newRequest = queue(originalId, renamedSlug);
+  expect(await drain()).toBe(true);
+  expect(status(newRequest)).toEqual({ state: "sent", last_error: null });
+  expect(server.serviceCalls.map((call) => call.target)).toEqual([{ entity_id: otherSlug }, { entity_id: renamedSlug }]);
 });

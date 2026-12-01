@@ -22,7 +22,7 @@
  *
  * HA credentials never reach the browser: the server holds the token and we only see frames.
  */
-import { haStore, type EntityState } from "./haStore";
+import { haStore, registryStateKey, type EntityState, type EntityUpdate } from "./haStore";
 
 export const EVENTS_URL = "/api/events";
 
@@ -39,6 +39,7 @@ interface BatchItem {
     lastReported?: unknown;
     observedAt?: unknown;
     registryId?: unknown;
+    removed?: unknown;
   };
 }
 
@@ -49,8 +50,10 @@ interface BatchFrame {
 
 export interface HaSseOptions {
   url?: string;
-  /** Only these entity ids are of interest; everything else in a frame is ignored. */
+  /** Legacy slug-only subscriptions. Omit to receive raw readings for every slug. */
   entityIds?: readonly string[];
+  /** Stable subscriptions require an actual matching identity on the frame. */
+  registryIds?: readonly string[];
   /** Feedback follows registry identity even while an open workspace sees an HA entity rename. */
   ventilationRegistryIds?: readonly string[];
   onUnavailable?: (reason: "not_found" | "unauthorized" | "unsupported") => void;
@@ -78,8 +81,13 @@ export const ventilationStateKey = (registryId: string): string => `ventilation:
 export function connectHaSse(opts: HaSseOptions = {}): HaSseHandle {
   const url = opts.url ?? EVENTS_URL;
   const wanted = opts.entityIds ? new Set(opts.entityIds) : null;
+  const stable = new Set(opts.registryIds);
   const ventilation = new Set(opts.ventilationRegistryIds);
-  const ventilationKeys = [...ventilation].map(ventilationStateKey);
+  const trackedKeys = [
+    ...(wanted ?? []),
+    ...[...stable].map(registryStateKey),
+    ...[...ventilation].map(ventilationStateKey),
+  ];
   let source: EventSource | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let probeRequest: AbortController | null = null;
@@ -110,7 +118,7 @@ export function connectHaSse(opts: HaSseOptions = {}): HaSseHandle {
     } catch {
       return;
     }
-    const events: EntityState[] = [];
+    const events: EntityUpdate[] = [];
     let haConnected = hello ? false : haStore.getState().haConnected;
     for (const item of frame.items ?? []) {
       const payload = item.payload ?? {};
@@ -120,13 +128,17 @@ export function connectHaSse(opts: HaSseOptions = {}): HaSseHandle {
       if (item.topic !== "ha.state" || typeof item.key !== "string") continue;
       const includeEntity = !wanted || wanted.has(item.key);
       const registryId = typeof payload.registryId === "string" ? payload.registryId : null;
+      const includeStable = registryId !== null && stable.has(registryId);
       const includeFeedback = registryId !== null && ventilation.has(registryId);
-      if (!includeEntity && !includeFeedback) continue;
+      if (!includeEntity && !includeStable && !includeFeedback) continue;
+      const removed = payload.removed === true;
       const attributes = payload.attributes ?? {};
       const state: EntityState = {
         entityId: item.key,
-        state: typeof payload.state === "string" ? payload.state : String(payload.state ?? "unknown"),
+        registryId,
+        state: removed ? "unavailable" : typeof payload.state === "string" ? payload.state : String(payload.state ?? "unknown"),
         lastUpdated: toMs(payload.lastUpdated),
+        observedAt: numberOrNull(payload.observedAt),
         battery: numberOrNull(attributes.battery_level ?? attributes.battery),
         batteryType: stringOrNull(attributes.battery_type),
         unit: stringOrNull(attributes.unit_of_measurement),
@@ -144,25 +156,31 @@ export function connectHaSse(opts: HaSseOptions = {}): HaSseHandle {
         colorTempKelvin: numberOrNull(attributes.color_temp_kelvin),
         colorTempMireds: numberOrNull(attributes.color_temp_mireds ?? attributes.color_temp),
       };
-      if (includeEntity) events.push(state);
-      if (includeFeedback && registryId !== null) {
+      if (includeEntity) events.push({ key: item.key, reading: state, removed });
+      if (includeStable) events.push({ key: registryStateKey(registryId), reading: state, removed });
+      if (includeFeedback) {
         events.push({
-          entityId: ventilationStateKey(registryId),
-          state: attributes.restored === true ? "unavailable" : state.state,
-          unit: state.unit ?? null,
-          lastUpdated: state.lastUpdated,
-          lastReported: numberOrNull(payload.lastReported),
-          observedAt: numberOrNull(payload.observedAt),
+          key: ventilationStateKey(registryId),
+          removed,
+          reading: {
+            entityId: item.key,
+            registryId,
+            state: attributes.restored === true ? "unavailable" : state.state,
+            unit: state.unit ?? null,
+            lastUpdated: state.lastUpdated,
+            lastReported: numberOrNull(payload.lastReported),
+            observedAt: state.observedAt,
+          },
         });
       }
     }
+    const store = haStore.getState();
     if (hello) {
-      const seen = new Set(events.map((event) => event.entityId));
-      const tracked = wanted ? [...wanted, ...ventilationKeys] : Object.keys(haStore.getState().entities);
-      haStore.getState().removeEntities(tracked.filter((key) => !seen.has(key)));
-    }
-    if (typeof frame.seq === "number") haStore.getState().setSeq(frame.seq);
-    if (events.length) haStore.getState().applyBatch(events);
+      const seen = new Set(events.map((event) => event.key));
+      const tracked = wanted ? trackedKeys : Object.keys(store.entities);
+      store.applyBatch(events, tracked.filter((key) => !seen.has(key)));
+    } else if (events.length) store.applyBatch(events);
+    if (typeof frame.seq === "number") store.setSeq(frame.seq);
     haStore.getState().setHaConnected(haConnected);
   };
 

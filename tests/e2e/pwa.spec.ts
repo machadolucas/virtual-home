@@ -56,7 +56,7 @@ test("the tablet PWA installs a public shell without caching household pages", a
       .toContain("/sw.js");
 
     // Exercise a second authenticated document navigation, then inspect the real Cache Storage
-    // contents. Only public artwork/shell files and hashed Next build assets are allowed there.
+    // contents. Only the public offline shell belongs there.
     await page.goto("/settings/system");
     await expect(page.getByRole("heading", { name: "System", level: 1 })).toBeVisible();
     const cachedBeforeOffline = await page.evaluate(async () => {
@@ -81,8 +81,7 @@ test("the tablet PWA installs a public shell without caching household pages", a
       expect(
         pathname === "/offline.html" ||
           pathname === "/manifest.webmanifest" ||
-          pathname.startsWith("/icons/") ||
-          pathname.startsWith("/_next/static/"),
+          pathname.startsWith("/icons/"),
         `unexpected service-worker cache entry: ${value}`,
       ).toBe(true);
     }
@@ -114,13 +113,14 @@ test("offline, a household page falls back to the public offline document", asyn
     await expect
       .poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL ?? null))
       .toContain("/sw.js");
-    // The install step precaches the offline document; wait for it rather than racing it.
+    // Activation prepares the offline document; wait for it rather than racing it.
     await expect.poll(() => page.evaluate(() => caches.match("/offline.html").then(Boolean))).toBe(true);
 
     await context.setOffline(true);
     // The navigation is its own capability probe: only the known WebKit-harness failure is skipped,
     // so a Playwright release that fixes it starts asserting again without a code change.
-    const failed = await page.goto("/house", { waitUntil: "domcontentloaded" }).then(() => null, (error: Error) => error);
+    const destination = "/house?sel=room%3Ar-l-a";
+    const failed = await page.goto(destination, { waitUntil: "domcontentloaded" }).then(() => null, (error: Error) => error);
     if (failed) {
       test.skip(
         browserName === "webkit" && /internal error/i.test(failed.message) && process.env["VH_E2E_WEBKIT_OFFLINE"] !== "1",
@@ -131,6 +131,13 @@ test("offline, a household page falls back to the public offline document", asyn
     await expect(page.getByRole("heading", { name: "Connection required", level: 1 })).toBeVisible();
     await expect(page.getByText(/keeps household information on the home server/)).toBeVisible();
     expect(await page.evaluate(() => caches.match("/house").then(Boolean))).toBe(false);
+    await context.setOffline(false);
+    const reply = page.waitForResponse(response => response.request().isNavigationRequest() && new URL(response.url()).pathname === "/house");
+    await page.getByRole("link", { name: "Try again", exact: true }).click();
+    const retried = await reply;
+    expect(retried.status()).toBe(200);
+    expect(new URL(retried.url()).searchParams.get("sel")).toBe("room:r-l-a");
+    await expect(page.getByRole("heading", { name: "Connection required" })).toBeHidden();
   } finally {
     await context.setOffline(false);
     await context.close();

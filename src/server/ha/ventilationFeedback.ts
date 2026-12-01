@@ -55,7 +55,7 @@ export function configureVentilationFeedback(handle: DbHandle, input: unknown): 
         throw new Error(`Choose an enabled HA sensor by its stable registry ID for ${fan}.`);
       }
       const cached = tx.select({ attributes: haEntityState.attributesJson })
-        .from(haEntityState).where(eq(haEntityState.entityId, row.entityId)).get();
+        .from(haEntityState).where(and(eq(haEntityState.entityId, row.entityId), eq(haEntityState.registryId, row.registryId))).get();
       const cachedUnit = cached?.attributes ? JSON.parse(cached.attributes).unit_of_measurement : undefined;
       const unit: unknown = cachedUnit ?? row.unit;
       if (unit != null && unit !== "%") throw new Error(`The ${fan} sensor must report percent.`);

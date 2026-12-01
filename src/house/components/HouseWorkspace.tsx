@@ -31,6 +31,7 @@ import {
   type ColorOverrideWrite,
 } from "@/house/store/dataApi";
 import { connectHaSse } from "@/house/store/haSse";
+import { placementEntityReference, type HaEntityReference } from "@/house/store/haStore";
 import { readUrlState, syncUrl } from "@/house/store/urlSync";
 import {
   floorIdByIndex,
@@ -443,27 +444,33 @@ function useColorPersistence(runtime: HouseRuntime): void {
  * unavailable" and never breaks the workspace.
  */
 function useHaStream(runtime: HouseRuntime, { supply, extract }: VentilationFeedbackConfig): void {
-  const daylightEntityKey = useHouseStore((s) =>
-    [s.illumination.outdoorLuxEntityId, s.illumination.weatherEntityId]
-      .filter((id): id is string => typeof id === "string" && id.length > 0)
-      .sort()
-      .join(","),
-  );
-  const entityKey = useHouseStore((s) =>
-    s.placements
-      .flatMap((p) => [p.entityId, ...(p.linkedEntities ?? []).map((entity) => entity.entityId)])
-      .filter((id): id is string => typeof id === "string" && id.length > 0)
-      .sort()
-      .join(","),
-  );
+  const bindings = useHouseStore(({ placements, illumination }) => {
+    const entityIds = new Set<string>();
+    const registryIds = new Set<string>();
+    const add = (reference: HaEntityReference | undefined) => {
+      if (reference?.registryId) registryIds.add(reference.registryId);
+      else if (reference?.entityId) entityIds.add(reference.entityId);
+    };
+    for (const { entityId, linkedEntities } of placements) {
+      for (const link of linkedEntities ?? []) add(link);
+      add(placementEntityReference(entityId, linkedEntities));
+    }
+    if (illumination.outdoorLuxEntityId) {
+      add({ entityId: illumination.outdoorLuxEntityId, registryId: illumination.outdoorLuxRegistryId });
+    }
+    if (illumination.weatherEntityId) {
+      add({ entityId: illumination.weatherEntityId, registryId: illumination.weatherRegistryId });
+    }
+    return JSON.stringify([[...entityIds].sort(), [...registryIds].sort()]);
+  });
 
   useEffect(() => {
-    const entityIds = [...new Set([entityKey, daylightEntityKey].filter(Boolean).join(",").split(",").filter(Boolean))];
+    const [entityIds, registryIds] = JSON.parse(bindings) as [string[], string[]];
     const ventilationRegistryIds = [supply, extract].filter((id) => id !== null);
-    if (entityIds.length === 0 && ventilationRegistryIds.length === 0) return;
-    const handle = connectHaSse({ entityIds, ventilationRegistryIds });
+    if (entityIds.length === 0 && registryIds.length === 0 && ventilationRegistryIds.length === 0) return;
+    const handle = connectHaSse({ entityIds, registryIds, ventilationRegistryIds });
     return () => handle.close();
-  }, [daylightEntityKey, entityKey, runtime, supply, extract]);
+  }, [bindings, runtime, supply, extract]);
 }
 
 /**

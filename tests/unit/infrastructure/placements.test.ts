@@ -514,6 +514,10 @@ describe("the HA entity link on a placement", () => {
 
     const listed = await bodyOf<{ placements: PersistedPlacement[] }>(await list());
     expect(listed.placements[0]?.entityId).toBe("sensor.new_name");
+    expect(listed.placements[0]?.linkedEntities?.[0]).toMatchObject({
+      entityId: "sensor.new_name",
+      registryId: "reg-2",
+    });
   });
 
   it("treats a renamed link as live, because renaming is what produces that state", async () => {
@@ -537,6 +541,7 @@ describe("the HA entity link on a placement", () => {
     expect(listed.placements[0]?.linkedEntities).toEqual([
       {
         entityId: "sensor.the_primary",
+        registryId: "reg-5",
         role: "primary",
         source: "entity",
         name: "Room humidity",
@@ -545,6 +550,7 @@ describe("the HA entity link on a placement", () => {
       },
       {
         entityId: "sensor.secondary",
+        registryId: "reg-4",
         role: "status",
         source: "entity",
         name: null,
@@ -568,6 +574,10 @@ describe("the HA entity link on a placement", () => {
         VALUES ('reg-signal', 'dev-meter', 'sensor.meter_signal', 'sensor', 'user', ?, ?)`)
       .run(at, at);
     h.handle.sqlite
+      .prepare(`INSERT INTO ha_entity (registry_id, device_id, entity_id, domain, first_seen_ms, last_seen_ms)
+        VALUES ('reg-power', 'dev-meter', 'sensor.meter_power', 'sensor', ?, ?)`)
+      .run(at, at);
+    h.handle.sqlite
       .prepare(`INSERT INTO asset_ha_link
         (id, asset_id, link_kind, ha_device_id, role, link_state, created_at_ms, created_by, updated_at_ms, updated_by)
         VALUES ('link-device-meter', ?, 'device', 'dev-meter', 'primary', 'active', ?, ?, ?, ?)`)
@@ -576,7 +586,8 @@ describe("the HA entity link on a placement", () => {
 
     const listed = await bodyOf<{ placements: PersistedPlacement[] }>(await list());
     expect(listed.placements[0]?.linkedEntities).toEqual([
-      expect.objectContaining({ entityId: "sensor.meter_battery", role: "battery_level", source: "entity" }),
+      expect.objectContaining({ entityId: "sensor.meter_battery", registryId: "reg-battery", role: "battery_level", source: "entity" }),
+      expect.objectContaining({ entityId: "sensor.meter_power", registryId: "reg-power", role: "primary", source: "device" }),
     ]);
     expect(listed.placements[0]?.entityId).toBe("sensor.meter_battery");
   });

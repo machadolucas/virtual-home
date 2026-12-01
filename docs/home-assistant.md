@@ -122,16 +122,19 @@ third option but its payload format is less stable.
 
 ## Registry refresh policy
 
-On any `*_registry_updated` event: **debounce 2 s, then re-run the corresponding
-`config/*_registry/list` and replace the local table wholesale.** No polling.
+The socket coalesces registry change signals for two seconds, then requests the affected registry
+from Home Assistant. A newer signal supersedes an outstanding list request. The worker also
+refreshes the registries hourly and takes a current snapshot on reconnect.
 
-**The event payload is never applied.** `entity_registry_updated` reports the *old* values under
-`changes` (HA core issues #134613, #152288), so applying it writes stale data into the cache — for a
-rename it would write back the pre-rename `entity_id`. The HA frontend itself responds to these
-events with a full list refresh, and matching that behaviour is the only correct approach. These
-events are strictly invalidation signals. This is worth stating loudly because the payload looks
-temptingly usable; `tests/unit/ha/socket.test.ts` asserts the stale payload is ignored and that N
-signals inside the debounce window coalesce into exactly one re-list.
+For an entity rename, creation or removal, addresses in the notification tell the worker which
+readings and controls to suspend until the list confirms ownership. HA reports previous field
+values under `changes` (HA core issues #134613 and #152288). Only the authoritative list establishes
+the new binding. Unrelated devices continue updating. After confirmation the worker reads fresh
+states for affected addresses. A newer live event takes precedence over that recovery read.
+
+Open House and Quest viewers follow registry IDs across renames. A removed reading becomes
+unavailable in the open view, and loss of the worker’s HA connection marks cached readings as
+disconnected even when the browser can still reach Virtual Home.
 
 Registry parsing is deliberately lenient (`z.looseObject`, everything but the primary key optional
 and nullable, unknown keys preserved). An HA upgrade that adds or removes fields must never crash the

@@ -8,8 +8,32 @@
 import { createStore } from "zustand/vanilla";
 import { subscribeWithSelector } from "zustand/middleware";
 
-export interface EntityState {
+export interface HaEntityReference {
   entityId: string;
+  registryId?: string | null;
+}
+
+/** A stable reading and a legacy slug can coexist without impersonating each other. */
+export const registryStateKey = (registryId: string): string => `registry:${registryId}`;
+export const entityStateKey = ({ entityId, registryId }: HaEntityReference): string =>
+  registryId ? registryStateKey(registryId) : entityId;
+
+export function readEntityState(
+  entities: Readonly<Record<string, EntityState>>,
+  reference: HaEntityReference | null | undefined,
+): EntityState | undefined {
+  return reference ? entities[entityStateKey(reference)] : undefined;
+}
+
+/** Only use the identity belonging to this placement's chosen entity. */
+export function placementEntityReference(
+  entityId: string | null | undefined,
+  linkedEntities?: readonly HaEntityReference[],
+): HaEntityReference | undefined {
+  return entityId ? linkedEntities?.find((entity) => entity.entityId === entityId) ?? { entityId } : undefined;
+}
+
+export interface EntityState extends HaEntityReference {
   /** `'on' | 'off' | '23.4' | 'unavailable' | 'unknown'` — never coerced to a number here. */
   state: string;
   lastUpdated: number;
@@ -34,6 +58,12 @@ export interface EntityState {
   colorTempMireds?: number | null;
 }
 
+export interface EntityUpdate {
+  key: string;
+  reading: EntityState;
+  removed?: boolean;
+}
+
 export type ConnectionState = "idle" | "connecting" | "open" | "retrying" | "closed";
 
 export interface HaStore {
@@ -42,12 +72,16 @@ export interface HaStore {
   lastEventAt: number | null;
   lastSeq: number | null;
   entities: Record<string, EntityState>;
-  applyBatch(events: readonly EntityState[]): void;
+  applyBatch(events: readonly EntityUpdate[], removeIds?: readonly string[]): void;
   setConnection(c: ConnectionState): void;
   setHaConnected(connected: boolean): void;
-  removeEntities(ids: readonly string[]): void;
   setSeq(seq: number): void;
   reset(): void;
+}
+
+/** Equipment is live only while both the household stream and the worker's HA connection are up. */
+export function readingConnection(state: Pick<HaStore, "connection" | "haConnected">): ConnectionState {
+  return state.connection === "open" && !state.haConnected ? "closed" : state.connection;
 }
 
 export const haStore = createStore<HaStore>()(
@@ -62,29 +96,33 @@ export const haStore = createStore<HaStore>()(
      * Replaces only the changed keys. The `{}` early-out matters: a duplicate event must not
      * notify subscribers, or a chatty sensor would wake the label layer for nothing.
      */
-    applyBatch: (events) =>
+    applyBatch: (events, removeIds) =>
       set((s) => {
         let next: Record<string, EntityState> | null = null;
-        for (const e of events) {
-          const prev = s.entities[e.entityId];
-          if (prev && sameEntityState(prev, e)) continue;
-          (next ??= { ...s.entities })[e.entityId] = e;
+        for (const { key, reading, removed } of events) {
+          const prev = (next ?? s.entities)[key];
+          if (prev && removed && !matchesRemoval(prev, reading)) continue;
+          if (prev && sameEntityState(prev, reading)) continue;
+          (next ??= { ...s.entities })[key] = reading;
+        }
+        for (const key of removeIds ?? []) {
+          if ((next ?? s.entities)[key]) delete (next ??= { ...s.entities })[key];
         }
         return next ? { entities: next, lastEventAt: Date.now() } : {};
       }),
 
     setConnection: (connection) => set((s) => (s.connection === connection ? {} : { connection })),
     setHaConnected: (haConnected) => set((s) => s.haConnected === haConnected ? {} : { haConnected }),
-    removeEntities: (ids) => set((s) => {
-      if (!ids.some((id) => s.entities[id])) return {};
-      const entities = { ...s.entities };
-      for (const id of ids) delete entities[id];
-      return { entities };
-    }),
     setSeq: (lastSeq) => set({ lastSeq }),
     reset: () => set({ entities: {}, lastEventAt: null, lastSeq: null, connection: "idle", haConnected: false }),
   })),
 );
+
+function matchesRemoval(previous: EntityState, removal: EntityState): boolean {
+  if (previous.entityId !== removal.entityId) return false;
+  if (previous.registryId && removal.registryId && previous.registryId !== removal.registryId) return false;
+  return (previous.observedAt ?? previous.lastUpdated) <= (removal.observedAt ?? removal.lastUpdated);
+}
 
 function sameTuple(a: readonly number[] | null | undefined, b: readonly number[] | null | undefined) {
   if (a == null || b == null) return a === b;
@@ -93,6 +131,8 @@ function sameTuple(a: readonly number[] | null | undefined, b: readonly number[]
 
 function sameEntityState(a: EntityState, b: EntityState): boolean {
   return (
+    a.entityId === b.entityId &&
+    a.registryId === b.registryId &&
     a.state === b.state &&
     a.lastUpdated === b.lastUpdated &&
     a.lastReported === b.lastReported &&

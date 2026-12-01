@@ -38,7 +38,7 @@ import { defaultSymbol, isPlacementSymbol } from "@/house/scene/symbols";
 import { highlightTargets } from "@/house/scene/highlight";
 import { inventoryOf, type SceneIndex } from "@/house/scene/SceneIndex";
 import { WallSectionCaps } from "@/house/scene/wallSectionCaps";
-import { classifyState, haStore, markerStateKey } from "@/house/store/haStore";
+import { classifyState, haStore, markerStateKey, placementEntityReference, readEntityState, readingConnection } from "@/house/store/haStore";
 import type { HouseStore } from "@/house/store/createHouseStore";
 import { useHouseRuntime } from "./useHouseStore";
 import { isRouteVisible } from "@/house/model/routeVisibility";
@@ -339,7 +339,7 @@ export function useSceneSync(): void {
       const groupOf = (p: Placement) =>
         p.surfaceId ? clipGroupOf(runtime.manifest!, p.surfaceId) : p.floorId;
       const stateOf = (p: Placement) =>
-        p.entityId ? markerStateKey(ha.entities[p.entityId], ha.connection, now) : "unlinked";
+        markerStateKey(readEntityState(ha.entities, placementEntityReference(p.entityId, p.linkedEntities)), readingConnection(ha), now);
       const symbolOf = (p: Placement) =>
         isPlacementSymbol(p.symbol)
           ? p.symbol
@@ -463,13 +463,13 @@ export function useSceneSync(): void {
       let changed = false;
       for (const p of runtime.store.getState().placements) {
         if (!p.entityId) continue;
-        const key = markerStateKey(ha.entities[p.entityId], ha.connection, now);
+        const key = markerStateKey(readEntityState(ha.entities, placementEntityReference(p.entityId, p.linkedEntities)), readingConnection(ha), now);
         if (markers.setStateColor(p.id, key)) changed = true;
       }
       if (changed) runtime.invalidate();
     };
     const unsubEntities = haStore.subscribe((s) => s.entities, apply);
-    const unsubConnection = haStore.subscribe((s) => s.connection, apply);
+    const unsubConnection = haStore.subscribe(readingConnection, apply);
     // Staleness is time-based, so one 30 s interval reclassifies; it touches no store and
     // re-renders no React.
     const interval = setInterval(apply, 30_000);

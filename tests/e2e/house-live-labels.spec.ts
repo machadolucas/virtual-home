@@ -8,7 +8,7 @@ import {
 } from "./helpers/house";
 import { emitHaBatch, installSyntheticHa, openSyntheticHa } from "./helpers/liveHa";
 
-test("equipment label stays live, expands linked readings, and preserves its saved symbol", async ({ browser }, testInfo) => {
+test("equipment label follows a renamed sensor, expands linked readings, and preserves its saved symbol", async ({ browser }, testInfo) => {
   test.skip(testInfo.project.name.includes("phone"), "The 3D label overlay is desktop-only.");
   const context = await browser.newContext({
     ...deviceOptionsOfProject(),
@@ -34,7 +34,7 @@ test("equipment label stays live, expands linked readings, and preserves its sav
     photoId: null,
     entityId: "sensor.live_temperature",
     linkedEntities: [
-      { entityId: "sensor.live_temperature", role: "primary", source: "entity", name: "Temperature", deviceClass: "temperature", unit: "°C" },
+      { entityId: "sensor.live_temperature", registryId: "fixture-temperature", role: "primary", source: "entity", name: "Temperature", deviceClass: "temperature", unit: "°C" },
       { entityId: "sensor.live_humidity", role: "status", source: "entity", name: "Humidity", deviceClass: "humidity", unit: "%" },
       { entityId: "binary_sensor.live_occupancy", role: "status", source: "entity", name: "Occupancy", deviceClass: "occupancy", unit: null },
       { entityId: "binary_sensor.live_contact", role: "status", source: "entity", name: "Contact", deviceClass: "door", unit: null },
@@ -65,7 +65,7 @@ test("equipment label stays live, expands linked readings, and preserves its sav
     await openHouse(page);
     await openSyntheticHa(page);
     await emitHaBatch(page, [
-      { topic: "ha.state", key: "sensor.live_temperature", payload: { state: "21.4", attributes: { unit_of_measurement: "°C", device_class: "temperature" }, lastUpdated: Date.now() } },
+      { topic: "ha.state", key: "sensor.live_temperature", payload: { registryId: "fixture-temperature", state: "21.4", attributes: { unit_of_measurement: "°C", device_class: "temperature" }, lastUpdated: Date.now() } },
       { topic: "ha.state", key: "sensor.live_humidity", payload: { state: "45", attributes: { unit_of_measurement: "%", device_class: "humidity" }, lastUpdated: Date.now() } },
       { topic: "ha.state", key: "sensor.live_battery", payload: { state: "68", attributes: { unit_of_measurement: "%", device_class: "battery" }, lastUpdated: Date.now() } },
       { topic: "ha.state", key: "binary_sensor.live_occupancy", payload: { state: "off", attributes: { device_class: "occupancy" }, lastUpdated: Date.now() } },
@@ -83,9 +83,12 @@ test("equipment label stays live, expands linked readings, and preserves its sav
     await expect(label.locator(".vh-battery-icon span span")).toHaveCSS("width", /[1-9]/);
 
     await emitHaBatch(page, [
-      { topic: "ha.state", key: "sensor.live_temperature", payload: { state: "22.1", attributes: { unit_of_measurement: "°C", device_class: "temperature" }, lastUpdated: Date.now() + 1 } },
+      { topic: "ha.state", key: "sensor.renamed_temperature", payload: { registryId: "fixture-temperature", state: "22.1", attributes: { unit_of_measurement: "°C", device_class: "temperature" }, lastUpdated: Date.now() + 1 } },
+      { topic: "ha.state", key: "sensor.live_temperature", payload: { registryId: "fixture-different-temperature", state: "99.9", attributes: { unit_of_measurement: "°C", device_class: "temperature" }, lastUpdated: Date.now() + 1 } },
     ], 2);
     await expect(label).toContainText(/22\.1 °C.*68%/);
+    await expect(label).not.toContainText("99.9");
+    await expect(page.locator(`[data-placement="${placement.id}"]`)).toHaveAttribute("aria-label", /22\.1 °C/);
     await label.click();
     await expect(label.locator(".vh-label-reading")).toHaveCount(4);
     await expect(label.locator("svg[data-label-icon]")).toHaveCount(4);

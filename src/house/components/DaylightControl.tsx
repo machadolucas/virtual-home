@@ -6,7 +6,7 @@ import { useStore } from "zustand";
 import { instantOf, localDateOf, localDateTimeOf } from "@/domain/time";
 import { SegmentedControl, Select, Switch } from "@/ui";
 import { useHouseStore } from "../hooks/useHouseStore";
-import { classifyState, haStore } from "../store/haStore";
+import { classifyState, haStore, readEntityState, readingConnection } from "../store/haStore";
 import {
   LUX_STORAGE_KEY,
   seedDaylightEntity,
@@ -21,7 +21,7 @@ export function DaylightControl({ section = "all" }: { section?: "all" | "enviro
   const set = useHouseStore((s) => s.setIllumination);
   const coordinate = useHouseStore((s) => s.index?.manifest.coordinateSystem);
   const entities = useDaylightHaEntities();
-  const connection = useStore(haStore, (s) => s.connection);
+  const connection = useStore(haStore, readingConnection);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
@@ -38,8 +38,10 @@ export function DaylightControl({ section = "all" }: { section?: "all" | "enviro
   const weatherEntities = entities.filter((entity) => entity.kind === "weather");
   const luxEntity = entities.find((entity) => entity.registryId === settings.outdoorLuxRegistryId);
   const weatherEntity = entities.find((entity) => entity.registryId === settings.weatherRegistryId);
-  const luxState = useStore(haStore, (s) => settings.outdoorLuxEntityId ? s.entities[settings.outdoorLuxEntityId] : undefined);
-  const weatherState = useStore(haStore, (s) => settings.weatherEntityId ? s.entities[settings.weatherEntityId] : undefined);
+  const luxState = useStore(haStore, (s) => readEntityState(s.entities, settings.outdoorLuxEntityId
+      ? { entityId: settings.outdoorLuxEntityId, registryId: settings.outdoorLuxRegistryId } : null));
+  const weatherState = useStore(haStore, (s) => readEntityState(s.entities, settings.weatherEntityId
+      ? { entityId: settings.weatherEntityId, registryId: settings.weatherRegistryId } : null));
 
   const selectEntity = (kind: "illuminance" | "weather", registryId: string) => {
     const entity = entities.find((candidate) => candidate.kind === kind && candidate.registryId === registryId) ?? null;

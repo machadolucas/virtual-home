@@ -28,6 +28,7 @@ export interface HaControlSocket {
 export async function drainOneHaControlCommand(options: {
   handle: DbHandle;
   socket: HaControlSocket | null;
+  isEntityIdentityCurrent?: (entityId: string) => boolean;
   now?: () => number;
   logger?: Pick<typeof log, "warn">;
 }): Promise<boolean> {
@@ -40,6 +41,14 @@ export async function drainOneHaControlCommand(options: {
     finishHaControlCommand(options.handle, command.id, now(), {
       sent: false,
       error: "ha_disconnected",
+    });
+    return true;
+  }
+
+  if (options.isEntityIdentityCurrent?.(command.entityId) === false) {
+    finishHaControlCommand(options.handle, command.id, now(), {
+      sent: false,
+      error: "control_entity_changed",
     });
     return true;
   }
@@ -70,6 +79,7 @@ export async function drainOneHaControlCommand(options: {
 export function startHaControlJob(options: {
   handle: DbHandle;
   socket: () => HaSocket | null;
+  isEntityIdentityCurrent: (entityId: string) => boolean;
   intervalMs?: number;
   now?: () => number;
 }): Job {
@@ -84,6 +94,7 @@ export function startHaControlJob(options: {
       void drainOneHaControlCommand({
         handle: options.handle,
         socket: options.socket(),
+        isEntityIdentityCurrent: options.isEntityIdentityCurrent,
         now: options.now,
         logger: log,
       })

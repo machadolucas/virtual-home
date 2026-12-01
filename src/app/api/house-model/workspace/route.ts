@@ -19,7 +19,7 @@ export const GET = authed(async (session) => {
   const connected = isHaConnected(db, now);
   function channel(fan: VentilationFan) {
     const sensor = sensors.find((item) => item.registryId === config[fan]);
-    const row = sensor && states.find((state) => state.entityId === sensor.entityId);
+    const row = sensor && states.find((state) => state.entityId === sensor.entityId && state.registryId === sensor.registryId);
     const unit = row?.attributes.unit_of_measurement;
     const feedback = classifyVentilationFeedback(config, fan, row && {
       state: row.state, unit: typeof unit === "string" ? unit : sensor?.unit,
@@ -30,6 +30,7 @@ export const GET = authed(async (session) => {
   }
   return Response.json({
     accountId: session.user.id,
+    accountLabel: session.user.name,
     modelId: pkg?.modelId ?? null,
     fingerprint: pkg?.fingerprint ?? null,
     fans: { supply: channel("supply"), extract: channel("extract") },

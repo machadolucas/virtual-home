@@ -17,6 +17,7 @@ import "server-only";
  */
 import { asc, like, or, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@/db/client";
+import { ASSET_STATUS_LABEL } from "@/features/assets/labels";
 import { asset, location, maintenancePlan, maintenanceOccurrence, completion, part, procedure, project, serviceProvider } from "@/db/schema";
 
 /** Per-group cap. Eight is what the header surface can show without becoming a page of its own. */
@@ -81,6 +82,8 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
         manufacturer: asset.manufacturer,
         modelName: asset.modelName,
         locationName: location.name,
+        status: asset.status,
+        replacedByAssetId: asset.replacedByAssetId,
       })
       .from(asset)
       .leftJoin(location, sql`${location.id} = ${asset.locationId}`)
@@ -93,15 +96,22 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
           contains(asset.productCode, query),
         ),
       )
-      .orderBy(asc(asset.name))
+      .orderBy(
+        asc(asset.name),
+        // Prefer the unit in service when a replacement inherits the old name.
+        sql`case when ${asset.replacedByAssetId} is null and ${asset.status} = 'installed' then 0 else 1 end`,
+        asc(asset.id),
+      )
       .limit(limit + 1)
       .offset(offset)
       .all()
       .map((row) => ({
         id: row.id,
         label: row.name,
-        secondary:
-          [row.manufacturer, row.modelName].filter(Boolean).join(" ") || row.locationName || null,
+        secondary: [
+          row.replacedByAssetId ? "Replaced" : ASSET_STATUS_LABEL[row.status],
+          [row.manufacturer, row.modelName].filter(Boolean).join(" ") || row.locationName,
+        ].filter(Boolean).join(" · "),
         href: `/equipment/${row.id}`,
       })),
   );

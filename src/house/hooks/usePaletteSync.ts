@@ -19,7 +19,7 @@ import { clipGroupOf } from "@/house/model/explodeGroups";
 import type { Placement } from "@/house/model/types";
 import { highlightTargets } from "@/house/scene/highlight";
 import { refreshViewerPalette, subscribeToPalette } from "@/house/scene/palette";
-import { haStore, markerStateKey } from "@/house/store/haStore";
+import { haStore, markerStateKey, placementEntityReference, readEntityState, readingConnection } from "@/house/store/haStore";
 import { isRouteVisible } from "@/house/model/routeVisibility";
 import type { HouseRuntime } from "@/house/runtime";
 import { useHouseRuntime } from "./useHouseStore";
@@ -70,7 +70,7 @@ function reapply(runtime: HouseRuntime): void {
     const groupOf = (p: Placement) =>
       p.surfaceId ? clipGroupOf(manifest, p.surfaceId) : p.floorId;
     const stateOf = (p: Placement) =>
-      p.entityId ? markerStateKey(ha.entities[p.entityId], ha.connection, now) : "unlinked";
+      markerStateKey(readEntityState(ha.entities, placementEntityReference(p.entityId, p.linkedEntities)), readingConnection(ha), now);
     runtime.markers.set(s.placements, stateOf, groupOf);
   }
 

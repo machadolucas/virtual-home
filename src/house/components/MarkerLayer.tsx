@@ -10,14 +10,14 @@
  * State is never conveyed by hue alone: the dot's fill style (filled / hollow / dotted ring)
  * carries it too.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { useFrame, useThree } from "@react-three/fiber";
 import { useStore } from "zustand";
 import { isVisibleUp } from "@/house/scene/applyVisibility";
 import { clipGroupOf } from "@/house/model/explodeGroups";
 import type { Placement } from "@/house/model/types";
-import { classifyBattery, classifyState, haStore, type StateClass } from "@/house/store/haStore";
+import { classifyBattery, classifyState, haStore, placementEntityReference, readEntityState, readingConnection, type EntityState, type StateClass } from "@/house/store/haStore";
 import { useHouseRuntime, useHouseStore } from "../hooks/useHouseStore";
 import { useIsTouch, useNow } from "../hooks/useReducedMotion";
 
@@ -80,65 +80,41 @@ export function MarkerDomLayer({ hostRef }: { hostRef: React.RefObject<HTMLDivEl
 }
 
 export function MarkerButtons({ hostRef }: { hostRef: React.RefObject<HTMLDivElement | null> }) {
-  const runtime = useHouseRuntime();
   const placements = useHouseStore((s) => s.placements);
   const equipmentVisible = useHouseStore((s) => s.layers.equipment);
   const treesVisible = useHouseStore((s) => s.layers.trees);
   const placing = useHouseStore((s) => s.tool === "place");
   const selection = useHouseStore((s) => s.selection);
   const touch = useIsTouch();
-  const [, forceBadgeTick] = useState(0);
-
-  // Badge classes come from the HA store; a re-render here is per-anchor-set, not per event.
-  useEffect(() => {
-    const unsub = haStore.subscribe((s) => s.connection, () => forceBadgeTick((n) => n + 1));
-    const interval = setInterval(() => forceBadgeTick((n) => n + 1), 30_000);
-    return () => {
-      unsub();
-      clearInterval(interval);
-    };
-  }, []);
-
   const size = touch ? "h-11 w-11" : "h-6 w-6";
 
   return (
     <div ref={hostRef} className="pointer-events-none absolute inset-0 overflow-hidden">
-      {placements.filter(p => p.symbol === "tree" ? treesVisible : equipmentVisible).map((p) => {
-        const selected = selection?.kind === "equipment" && selection.id === p.id;
-        return (
-          <button
-            key={p.id}
-            type="button"
-            data-placement={p.id}
-            style={{ pointerEvents: placing ? "none" : "auto" }}
-            disabled={placing}
-            hidden
-            aria-pressed={selected}
-            aria-label={markerLabel(p)}
-            onClick={() => runtime.select({ kind: "equipment", id: p.id }, { frame: false })}
-            onDoubleClick={() => void runtime.camera?.frameEquipment(p.id)}
-            // A chip floating over the render: the background behind it is a household
-            // choice (a token, a solid colour or a gradient), so it carries its own token
-            // surface and blur rather than borrowing whatever is behind it.
-            className={`pointer-events-auto absolute left-0 top-0 -translate-x-1/2 -translate-y-1/2 ${size} rounded-full border-2 backdrop-blur-sm ${
-              selected ? "border-accent bg-accent-soft" : "border-line-strong bg-surface/85"
-            } shadow-pop`}
-          >
-            <span className="sr-only">{markerLabel(p)}</span>
-            <MarkerDot placement={p} />
-          </button>
-        );
-      })}
+      {placements.filter(p => p.symbol === "tree" ? treesVisible : equipmentVisible).map((placement) => (
+        <MarkerButton
+          key={placement.id}
+          placement={placement}
+          placing={placing}
+          selected={selection?.kind === "equipment" && selection.id === placement.id}
+          size={size}
+        />
+      ))}
     </div>
   );
 }
 
-function MarkerDot({ placement }: { placement: Placement }) {
-  // One selector per entity (§9.3): a temperature change re-renders this dot and nothing else.
+function MarkerButton({ placement, placing, selected, size }: {
+  placement: Placement;
+  placing: boolean;
+  selected: boolean;
+  size: string;
+}) {
+  const runtime = useHouseRuntime();
+  // Only this button's dot and accessible name update when its reading changes.
   const entity = useStore(haStore, (s) =>
-    placement.entityId ? s.entities[placement.entityId] : undefined,
+    readEntityState(s.entities, placementEntityReference(placement.entityId, placement.linkedEntities)),
   );
-  const connection = useStore(haStore, (s) => s.connection);
+  const connection = useStore(haStore, readingConnection);
   const now = useNow();
   const cls: StateClass = classifyState(entity, connection, now);
   const battery = classifyBattery(entity?.battery);
@@ -152,13 +128,27 @@ function MarkerDot({ placement }: { placement: Placement }) {
       : cls === "stale"
         ? "border-2 border-dotted border-stale bg-transparent"
         : "border border-line-strong bg-transparent";
-  return <span className={`mx-auto block h-2 w-2 rounded-full ${shape}`} aria-hidden="true" />;
+  return (
+    <button
+      type="button"
+      data-placement={placement.id}
+      style={{ pointerEvents: placing ? "none" : "auto" }}
+      disabled={placing}
+      hidden
+      aria-pressed={selected}
+      aria-label={markerLabel(placement.name, entity, cls)}
+      onClick={() => runtime.select({ kind: "equipment", id: placement.id }, { frame: false })}
+      onDoubleClick={() => void runtime.camera?.frameEquipment(placement.id)}
+      className={`pointer-events-auto absolute left-0 top-0 -translate-x-1/2 -translate-y-1/2 ${size} rounded-full border-2 backdrop-blur-sm ${
+        selected ? "border-accent bg-accent-soft" : "border-line-strong bg-surface/85"
+      } shadow-pop`}
+    >
+      <span className={`mx-auto block h-2 w-2 rounded-full ${shape}`} aria-hidden="true" />
+    </button>
+  );
 }
 
-function markerLabel(p: Placement): string {
-  const ha = haStore.getState();
-  const entity = p.entityId ? ha.entities[p.entityId] : undefined;
-  const cls = classifyState(entity, ha.connection, Date.now());
+function markerLabel(name: string, entity: EntityState | undefined, cls: StateClass): string {
   const state =
     cls === "unlinked"
       ? "not linked to Home Assistant"
@@ -173,5 +163,5 @@ function markerLabel(p: Placement): string {
     entity?.battery === null || entity?.battery === undefined
       ? "battery unknown"
       : `battery ${entity.battery} percent`;
-  return `${p.name} — ${state}, ${battery}`;
+  return `${name} — ${state}, ${battery}`;
 }

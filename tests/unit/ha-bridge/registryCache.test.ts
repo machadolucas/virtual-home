@@ -6,7 +6,9 @@
  * canonical battery entity must be the `%` one and not the `AAA` battery-type sensor.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { DbHandle } from "@/db/client";
+import { eq } from "drizzle-orm";
+import { writeTx, type DbHandle } from "@/db/client";
+import { haEntityState } from "@/db/schema/ha";
 import {
   applyRegistryList,
   applyRegistryLists,
@@ -30,6 +32,15 @@ import {
 
 const DOOR_BATTERY = "reg_door_battery";
 const DOOR_CONTACT = "reg_door_contact";
+
+function fixtureEntity(id: string, address: string) {
+  return { id, entity_id: address, unique_id: `${id}-unique`, platform: "fixture" };
+}
+
+function fixtureState(address: string, state: string) {
+  const timestamp = new Date(T0).toISOString();
+  return { entity_id: address, state, last_changed: timestamp, last_updated: timestamp, attributes: {} };
+}
 
 describe("registry cache", () => {
   let handle: DbHandle;
@@ -251,6 +262,67 @@ describe("registry cache", () => {
     );
     expect(alert?.severity).toBe("warning");
     expect(alert?.title).toContain("Bedroom door sensor");
+  });
+
+  it.each([false, true])("atomically swaps two live addresses and independently removes another entity (reversed: %s)", (reverse) => {
+    const first = fixtureEntity("fixture-a", "sensor.first");
+    const second = fixtureEntity("fixture-b", "sensor.second");
+    const retired = fixtureEntity("fixture-retired", "sensor.retired");
+    const unchanged = fixtureEntity("fixture-unchanged", "sensor.unchanged");
+    applyRegistryList(handle, "entity", [first, second, retired, unchanged], T0);
+    for (const entity of [first, second, retired]) {
+      linkEntity(handle, {
+        assetId: seedAsset(handle, { name: entity.id }),
+        registryId: entity.id,
+        entityIdSnapshot: entity.entity_id,
+      });
+    }
+    applyStates(handle, [fixtureState(first.entity_id, "31"), fixtureState(second.entity_id, "74"),
+      fixtureState(retired.entity_id, "51"), fixtureState(unchanged.entity_id, "89")], T0, { onlyInteresting: false });
+
+    const next = [{ ...first, entity_id: second.entity_id }, { ...second, entity_id: first.entity_id }, unchanged];
+    const sync = applyRegistryList(handle, "entity", reverse ? next.reverse() : next, T0 + 1_000);
+
+    expect(sync).toMatchObject({ renamesDetected: 2, removalsDetected: 1, resurrectionsDetected: 0, linksMarkedMissing: 1 });
+    expect(rows(handle, `SELECT registry_id, entity_id, state, observed_at_ms FROM ha_entity_state ORDER BY registry_id`)).toEqual([
+      { registry_id: first.id, entity_id: second.entity_id, state: "31", observed_at_ms: T0 },
+      { registry_id: second.id, entity_id: first.entity_id, state: "74", observed_at_ms: T0 },
+      { registry_id: unchanged.id, entity_id: unchanged.entity_id, state: "89", observed_at_ms: T0 },
+    ]);
+    expect(rows(handle, `SELECT ha_entity_registry_id, entity_id_snapshot, link_state FROM asset_ha_link ORDER BY ha_entity_registry_id`)).toEqual([
+      { ha_entity_registry_id: first.id, entity_id_snapshot: second.entity_id, link_state: "active" },
+      { ha_entity_registry_id: second.id, entity_id_snapshot: first.entity_id, link_state: "active" },
+      { ha_entity_registry_id: retired.id, entity_id_snapshot: retired.entity_id, link_state: "missing" },
+    ]);
+    expect(rows(handle, `SELECT registry_id, old_entity_id, new_entity_id FROM ha_entity_rename ORDER BY registry_id`)).toEqual([
+      { registry_id: first.id, old_entity_id: first.entity_id, new_entity_id: second.entity_id },
+      { registry_id: second.id, old_entity_id: second.entity_id, new_entity_id: first.entity_id },
+    ]);
+    expect(one(handle, `SELECT removed_at_ms FROM ha_entity WHERE registry_id = ?`, retired.id)).toEqual({ removed_at_ms: T0 + 1_000 });
+    expect(one(handle, `SELECT first_seen_ms FROM ha_entity WHERE registry_id = ?`, first.id)).toEqual({ first_seen_ms: T0 });
+  });
+
+  it("moves only proven readings through a rename chain when an insertion reuses the first old address", () => {
+    const first = fixtureEntity("fixture-a", "sensor.first");
+    const second = fixtureEntity("fixture-b", "sensor.second");
+    const reused = fixtureEntity("fixture-new", first.entity_id);
+    const end = "sensor.end";
+    applyRegistryList(handle, "entity", [first, second], T0);
+    applyStates(handle, [fixtureState(first.entity_id, "31"), fixtureState(second.entity_id, "74"),
+      fixtureState(end, "95")], T0, { onlyInteresting: false });
+    writeTx(handle.db, (tx) => {
+      tx.update(haEntityState).set({ registryId: null }).where(eq(haEntityState.entityId, second.entity_id)).run();
+    });
+
+    const result = applyRegistryList(handle, "entity", [
+      reused, { ...second, entity_id: end }, { ...first, entity_id: second.entity_id },
+    ], T0 + 1_000);
+
+    expect(result).toMatchObject({ additionsDetected: 1, renamesDetected: 2, removalsDetected: 0 });
+    expect(rows(handle, `SELECT registry_id, entity_id, state FROM ha_entity_state`)).toEqual([
+      { registry_id: first.id, entity_id: second.entity_id, state: "31" },
+    ]);
+    expect(one(handle, `SELECT registry_id FROM ha_entity WHERE entity_id = ? AND removed_at_ms IS NULL`, first.entity_id)).toEqual({ registry_id: reused.id });
   });
 
   it("re-raising a removal bumps seen_count instead of adding rows", () => {

@@ -236,3 +236,51 @@ test("Close exits a related-record chain while Back and Forward traverse records
  await expect(page).toHaveURL(origin);await expect(page.getByRole("dialog")).toBeHidden();
  await expect(page.locator(`a[href="${planPath}"]:visible`).first()).toBeFocused();
 });
+
+for (const origin of ["creation page", "equipment list"]) {
+  test(`replacement opens its successor from the ${origin} and keeps both records in history`, async ({ page }, info) => {
+    await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+    await login(page, "lucas", { next: "/equipment/new" });
+    const hub = new URL(origin === "equipment list" ? "/equipment?context=replace" : "/equipment", page.url()).href;
+    const name = `Replace fixture ${info.project.name} ${Date.now()}`;
+    const successor = `${name} successor`;
+    const creation = page.getByRole("dialog", { name: "New equipment", exact: true });
+    const equipment = page.getByRole("dialog", { name: "Equipment", exact: true });
+    await creation.getByRole("textbox", { name: /^Name/ }).first().fill(name);
+    await creation.getByRole("button", { name: "Add the equipment", exact: true }).first().click();
+    await expect(equipment.getByRole("heading", { name, exact: true })).toBeVisible();
+    const original = page.url();
+    if (origin === "equipment list") {
+      await page.goto(hub);
+      await page.locator(`a[href="${new URL(original).pathname}"]:visible`).first().click();
+      await expect(equipment.getByRole("heading", { name, exact: true })).toBeVisible();
+    }
+
+    const documentNavigations: string[] = [];
+    page.on("request", request => {
+      if (request.resourceType() === "document" && request.isNavigationRequest()) documentNavigations.push(request.url());
+    });
+    await equipment.getByRole("button", { name: "Replace equipment", exact: true }).click();
+    const replacement = page.getByRole("dialog", { name: `Replace ${name}`, exact: true });
+    await replacement.getByRole("textbox", { name: /^Name/ }).fill(successor);
+    await replacement.getByRole("button", { name: "Record the replacement", exact: true }).click();
+    await expect(equipment.getByRole("heading", { name: successor, exact: true })).toBeVisible();
+    await expect(replacement).toBeHidden();
+    const updated = page.url();
+    expect(updated).not.toBe(original);
+    expect(new URL(updated).pathname).toMatch(/^\/equipment\/[0-9a-f-]+$/);
+    expect(documentNavigations).toEqual([]);
+
+    await page.goBack();
+    await expect(page).toHaveURL(original);
+    await expect(equipment.getByRole("link", { name: successor, exact: true })).toBeVisible();
+    await page.goForward();
+    await expect(page).toHaveURL(updated);
+    await expect(equipment.getByRole("heading", { name: successor, exact: true })).toBeVisible();
+    await equipment.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(page).toHaveURL(hub);
+    await expect(creation).toBeHidden();
+    await expect(equipment).toBeHidden();
+    if (origin === "equipment list") expect(documentNavigations).toEqual([]);
+  });
+}

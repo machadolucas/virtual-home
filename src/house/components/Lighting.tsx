@@ -12,7 +12,7 @@ import {
   outdoorLuxValue,
   solarPosition,
 } from "../model/daylight";
-import { classifyState, haStore } from "../store/haStore";
+import { classifyState, haStore, readEntityState, readingConnection } from "../store/haStore";
 
 /** One bounded site shadow map, refreshed by the existing demand-driven occluder invalidations. */
 export function Lighting() {
@@ -23,12 +23,14 @@ export function Lighting() {
   const invalidate = useThree((s) => s.invalidate);
   const [now, setNow] = useState(() => Date.now());
   const luxEntity = useStore(haStore, (s) =>
-    settings.outdoorLuxEntityId ? s.entities[settings.outdoorLuxEntityId] : undefined,
+    readEntityState(s.entities, settings.outdoorLuxEntityId
+      ? { entityId: settings.outdoorLuxEntityId, registryId: settings.outdoorLuxRegistryId } : null),
   );
   const weatherEntity = useStore(haStore, (s) =>
-    settings.weatherEntityId ? s.entities[settings.weatherEntityId] : undefined,
+    readEntityState(s.entities, settings.weatherEntityId
+      ? { entityId: settings.weatherEntityId, registryId: settings.weatherRegistryId } : null),
   );
-  const haConnection = useStore(haStore, (s) => s.connection);
+  const haConnection = useStore(haStore, readingConnection);
   const sun = useMemo(() => new THREE.DirectionalLight(), []);
   const latitude = settings.latitude ?? manifest?.coordinateSystem.geoAnchor?.lat;
   const longitude = settings.longitude ?? manifest?.coordinateSystem.geoAnchor?.lon;

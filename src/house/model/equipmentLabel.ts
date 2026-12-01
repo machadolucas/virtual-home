@@ -2,6 +2,7 @@ import type { PlacementLinkedEntity } from "./types";
 import {
   classifyBattery,
   classifyState,
+  readEntityState,
   type ConnectionState,
   type EntityState,
 } from "../store/haStore";
@@ -112,7 +113,7 @@ function batteryPercent(
     (link) => link.role === "battery_level" || link.deviceClass === "battery",
   );
   if (batteryLink) {
-    const raw = entities[batteryLink.entityId]?.state;
+    const raw = readEntityState(entities, batteryLink)?.state;
     const value = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : Number.NaN;
     if (Number.isFinite(value)) return value;
     return null;
@@ -153,9 +154,8 @@ export function equipmentLabelReading(
   _expanded: boolean,
 ): EquipmentLabelReading | null {
   void _expanded;
-  const mainId = entityId ?? links[0]?.entityId;
-  if (!mainId) return null;
-  const main = entities[mainId];
+  const mainLink = entityId ? links.find((link) => link.entityId === entityId) : links[0];
+  const main = readEntityState(entities, mainLink ?? (entityId ? { entityId } : undefined));
   const stateClass = classifyState(main, connection, now);
   if (stateClass === "unlinked") return null;
 
@@ -163,7 +163,6 @@ export function equipmentLabelReading(
   const battery = batteryPercent(usefulLinks, entities, main);
   const batteryClass = classifyBattery(battery);
   const batteryPercentValue = battery == null ? undefined : Math.min(100, Math.max(0, battery));
-  const mainLink = links.find((link) => link.entityId === mainId);
   const text = stateClass === "disconnected"
     ? "HA offline"
     : mainLink?.role === "battery_level" && batteryPercentValue !== undefined
@@ -172,7 +171,7 @@ export function equipmentLabelReading(
   const details = usefulLinks
     .filter((link) => link.role !== "battery_level")
     .map((link) => {
-      const entity = entities[link.entityId];
+      const entity = readEntityState(entities, link);
       return {
         label: link.name ?? link.entityId,
         value: connection === "open" ? valueOf(entity, link) : "—",
@@ -181,7 +180,7 @@ export function equipmentLabelReading(
       } satisfies EquipmentLabelDetail;
     });
 
-  const climate = usefulLinks.map((link) => entities[link.entityId]).filter((entity): entity is EntityState => Boolean(entity?.entityId.startsWith("climate.")));
+  const climate = usefulLinks.map((link) => readEntityState(entities, link)).filter((entity): entity is EntityState => Boolean(entity?.entityId.startsWith("climate.")));
   if (main?.entityId.startsWith("climate.") && !climate.includes(main)) climate.push(main);
   for (const entity of climate) {
     if (entity.state === "unknown" || entity.state === "unavailable") continue;

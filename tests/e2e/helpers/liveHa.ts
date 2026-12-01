@@ -5,6 +5,7 @@ export interface SyntheticHaItem {
   key: string;
   payload: {
     state: string;
+    registryId?: string;
     attributes?: Record<string, unknown>;
     lastUpdated?: number;
   };
@@ -48,11 +49,18 @@ export async function installSyntheticHa(page: Page): Promise<void> {
   });
 }
 
-export async function openSyntheticHa(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    (window as unknown as { __vhSyntheticHa: { emit(type: string): void } })
-      .__vhSyntheticHa.emit("open");
-  });
+export async function openSyntheticHa(
+  page: Page,
+  { status = "subscribed", items = [] }: {
+    status?: "subscribed" | "degraded" | "disconnected";
+    items?: readonly SyntheticHaItem[];
+  } = {},
+): Promise<void> {
+  await page.evaluate(({ status, items }) => {
+    const source = (window as unknown as { __vhSyntheticHa: { emit(type: string, data?: unknown): void } }).__vhSyntheticHa;
+    source.emit("open");
+    source.emit("hello", { seq: 0, items: [...items, { topic: "integration.status", key: "ha", payload: { state: status } }] });
+  }, { status, items });
 }
 
 export async function emitHaBatch(page: Page, items: readonly SyntheticHaItem[], seq = 1): Promise<void> {

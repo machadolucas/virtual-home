@@ -55,6 +55,7 @@ import {
   type HaNormalizedRecord,
   type NormalizedEntity,
   type NormalizedState,
+  type RegistryRename,
 } from "@/worker/ha/registry";
 import type { HaRegistryName } from "@/worker/ha/protocol";
 
@@ -693,6 +694,37 @@ function liveness(
   };
 }
 
+/** Move readings from the old registry snapshot only when the stored owner is proven. */
+function remapCachedEntityStates(
+  tx: Db,
+  live: readonly EntityRecord[],
+  next: readonly EntityRecord[],
+  renames: readonly RegistryRename<EntityRecord>[],
+): void {
+  const previousOwners = new Map(live.map((record) => [record.entityId, record.registryId]));
+  const nextOwners = new Map(next.map((record) => [record.entityId, record.registryId]));
+  const bySource = new Map(renames.map((rename) => [rename.from, rename]));
+  const moves: (typeof haEntityState.$inferSelect)[] = [];
+
+  for (const reading of tx.select().from(haEntityState).all()) {
+    const newOwner = nextOwners.get(reading.entityId);
+    if (previousOwners.get(reading.entityId) === newOwner || reading.registryId === newOwner) continue;
+
+    const rename = bySource.get(reading.entityId);
+    if (rename && reading.registryId === rename.prev.registryId) {
+      moves.push({ ...reading, entityId: rename.to });
+    }
+    tx.delete(haEntityState).where(eq(haEntityState.entityId, reading.entityId)).run();
+  }
+
+  // All changed source keys are vacated before restoring any readings, so a cycle cannot
+  // overwrite a reading that has yet to move.
+  for (const reading of moves) {
+    tx.insert(haEntityState).values(reading)
+      .onConflictDoUpdate({ target: haEntityState.entityId, set: reading }).run();
+  }
+}
+
 function syncEntities(
   tx: Db,
   entries: readonly HaEntityRegistryEntry[],
@@ -711,10 +743,10 @@ function syncEntities(
   const { live, removed } = readEntityRecords(tx);
 
   const diff = diffRegistry(live, next, { renameKey: "entityId" });
+  const moving = [...diff.renamed, ...diff.changed].filter(({ prev, next }) => prev.entityId !== next.entityId);
 
-  // A rename must land before the row that used to own the new entity_id is soft-deleted, or the
-  // partial unique index on the live `entity_id` can collide. Soft-deleting first is the simplest
-  // ordering that satisfies it.
+  // Vacate genuine removals and every moving address before applying any final address. The
+  // partial live indexes then permit swaps and chains, while registry IDs and their FKs stay put.
   for (const record of diff.removed) {
     tx.update(haEntity)
       .set({ removedAtMs: nowMs })
@@ -727,6 +759,13 @@ function syncEntities(
       nowMs,
       counters,
     );
+  }
+  for (const { next: record } of moving) {
+    tx.update(haEntity).set({ removedAtMs: nowMs })
+      .where(eq(haEntity.registryId, record.registryId)).run();
+  }
+  if (moving.length || diff.added.length || diff.removed.length) {
+    remapCachedEntityStates(tx, live, next, diff.renamed);
   }
 
   for (const record of next) {
@@ -772,15 +811,6 @@ function syncEntities(
         detectedAtMs: nowMs,
         source: "registry_sync",
       })
-      .run();
-
-    // Move the cached state onto the new key. Without this the cache and the registry disagree
-    // until the entity next changes, `resolveEntityMeta` loses the state attributes it needs, and
-    // `canonical_battery_entity_id` flaps on every rename (with an audit row for each flap).
-    tx.delete(haEntityState).where(eq(haEntityState.entityId, rename.to)).run();
-    tx.update(haEntityState)
-      .set({ entityId: rename.to })
-      .where(eq(haEntityState.entityId, rename.from))
       .run();
 
     // Links are keyed on the registry id, so nothing breaks — only the informational snapshot

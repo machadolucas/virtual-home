@@ -1,6 +1,6 @@
 import type { EquipmentHaControlsResponse, HaControlCommand, HaControlEntity, HaRgbColor } from "@/domain/haControl";
 import { request, sendEquipmentCommand } from "@/features/assets/equipmentControlClient";
-import { classifyState, haStore } from "../store/haStore";
+import { classifyState, haStore, readEntityState, readingConnection } from "../store/haStore";
 import type { Placement } from "../model/types";
 import type { PanelPage, PanelRow } from "./panel";
 
@@ -72,11 +72,15 @@ export class HeadsetEquipment {
       rows.push({ label: "Back to equipment readings", act: () => { this.entityId = null; } });
       return { title: entity.name, lines: [`Reported: ${entity.state}`, !enabled && !this.pending ? "Control unavailable" : "", this.notice], rows };
     }
-    const links = new Map((this.placement.linkedEntities ?? []).map(e => [e.entityId, e.name ?? e.entityId]));
-    if (this.placement.entityId && !links.has(this.placement.entityId)) links.set(this.placement.entityId, this.placement.entityId);
-    for (const [id, name] of links) {
-      const reading = ha.entities[id];
-      const status = classifyState(reading, ha.haConnected ? ha.connection : "closed", Date.now());
+    const links = this.placement.linkedEntities ?? [];
+    const primaryId = this.placement.entityId;
+    const readings = primaryId && !links.some((link) => link.entityId === primaryId)
+      ? [...links, { entityId: primaryId, name: null }]
+      : links;
+    for (const link of readings) {
+      const name = link.name ?? link.entityId;
+      const reading = readEntityState(ha.entities, link);
+      const status = classifyState(reading, readingConnection(ha), Date.now());
       rows.push({ label: `${name} · ${status === "live" ? [reading?.state, reading?.unit].filter(Boolean).join(" ") : status}` });
     }
     const controls = (this.data?.entities ?? []).map(e => ({ label: `Control · ${e.name}`, act: () => {

@@ -46,6 +46,19 @@
         font-size: 0.9375rem;
         line-height: 1.6;
       }
+      a {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+        margin-top: 1rem;
+        padding: 0 1.125rem;
+        border-radius: 0.5rem;
+        background: #245746;
+        color: #fff;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      a:focus-visible { outline: 3px solid currentColor; outline-offset: -5px; }
       @media (prefers-color-scheme: dark) {
         :root {
           background: #161513;
@@ -67,9 +80,9 @@
       <img src="/icons/house.svg" alt="" />
       <h1>Connection required</h1>
       <p>
-        virtual-home keeps household information on the home server. Reconnect to its network, then
-        reopen or refresh the app.
+        virtual-home keeps household information on the home server. Reconnect to its network and try again.
       </p>
+      <a href="">Try again</a>
     </main>
   </body>
 </html>
