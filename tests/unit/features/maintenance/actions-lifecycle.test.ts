@@ -150,6 +150,30 @@ describe("postponeTask", () => {
     expect(failure.error).toBe("postpone_too_far");
   });
 
+  it("requires a fresh review after another member postpones the same task", async () => {
+    const occurrenceId = makeOccurrence(world, { dueDate: "2026-09-08", status: "due" });
+    expectOk(await snoozeUntilTomorrow({ occurrenceId }));
+    const firstView = { occurrenceId, expectedDueDate: "2026-09-08" };
+
+    signIn(world.marja.id);
+    expectOk(await postponeTask({ ...firstView, newDueDate: "2026-09-22" }));
+    signIn(world.lucas.id);
+    const stale = { ...firstView, newDueDate: "2026-09-15", idempotencyKey: "fixture-stale-postpone" };
+    expect(expectFail(await postponeTask(stale))).toMatchObject({
+      error: "occurrence_due_date_changed",
+      details: { currentDueDate: "2026-09-22" },
+    });
+
+    const events = world.handle.db.select().from(occurrenceEvent)
+      .where(and(eq(occurrenceEvent.occurrenceId, occurrenceId), eq(occurrenceEvent.kind, "postponed"))).all();
+    expect(events).toHaveLength(1);
+    const recipients = world.handle.db.select().from(notificationRecipientState)
+      .where(eq(notificationRecipientState.occurrenceId, occurrenceId)).all();
+    expect(recipients.map((row) => row.anchorDate)).toEqual(["2026-09-22", "2026-09-22"]);
+
+    expect(expectOk(await postponeTask({ ...stale, expectedDueDate: "2026-09-22" })).dueDate).toBe("2026-09-15");
+  });
+
   it("replays a repeated submit instead of moving the date twice", async () => {
     const occurrenceId = makeOccurrence(world, { dueDate: "2026-09-08", status: "due" });
     const key = "idem-postpone-0001";
@@ -214,13 +238,32 @@ describe("snoozeTask", () => {
   it("creates the recipient row when the worker has not made one yet", async () => {
     // Snoozing a task that has not become due yet is exactly when the button is wanted.
     const occurrenceId = makeOccurrence(world, { dueDate: "2026-09-20", status: "pending" });
-    expectOk(await snoozeUntilTomorrow({ occurrenceId }));
+    expectOk(await snoozeTask({ occurrenceId, preset: "pick", until: "2026-09-21" }));
     const state = world.handle.db
       .select()
       .from(notificationRecipientState)
       .where(eq(notificationRecipientState.occurrenceId, occurrenceId))
       .all();
     expect(state.length).toBeGreaterThan(0);
+  });
+
+  it("rejects a quick, preset, or picked date that would bring the first reminder forward in Helsinki", async () => {
+    // At 23:30 UTC it is already Sunday in Finland, and on this day daylight saving begins.
+    clock.set(Date.parse("2027-03-27T23:30:00Z"));
+    const occurrenceId = makeOccurrence(world, { dueDate: "2027-03-30", status: "pending" });
+    expect(expectFail(await snoozeUntilTomorrow({ occurrenceId })).error).toBe("snooze_before_due");
+    expect(expectFail(await snoozeTask({ occurrenceId, preset: "tomorrow" })).error).toBe("snooze_before_due");
+    expect(expectFail(await snoozeTask({ occurrenceId, preset: "pick", until: "2027-03-30" })).error).toBe("snooze_before_due");
+    expect(expectFail(await snoozeTask({ occurrenceId, preset: "pick", until: "2027-03-27" })).error).toBe("snooze_in_past");
+    expect(expectFail(await snoozeTask({ occurrenceId, preset: "pick" })).error).toBe("snooze_date_required");
+    expect(world.handle.db.select().from(reminderSlot).all()).toHaveLength(0);
+
+    const scheduled = expectOk(await snoozeTask({ occurrenceId, preset: "three_days" }));
+    expect(scheduled).toMatchObject({ untilDate: "2027-03-31", untilMs: Date.parse("2027-03-31T06:00:00Z") });
+
+    const overdue = makeOccurrence(world, { dueDate: "2027-03-27", status: "due" });
+    const sameDay = expectOk(await snoozeTask({ occurrenceId: overdue, preset: "pick", until: "2027-03-28" }));
+    expect(sameDay.untilMs).toBe(Date.parse("2027-03-28T06:00:00Z"));
   });
 
   it("refuses to snooze a task assigned to the other member", async () => {

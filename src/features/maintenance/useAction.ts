@@ -68,6 +68,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   successor_touched:
     "The follow-up task has already been worked on, so this cannot be undone automatically. Deal with that task first.",
   reopen_window_expired: "This was closed too long ago to reopen.",
+  occurrence_due_date_changed: "The due date changed. Review the current date before moving it.",
+  snooze_before_due: "Choose a date after the first scheduled reminder.",
+  snooze_in_past: "Choose a future reminder day.",
+  snooze_date_required: "Choose a reminder date.",
   postpone_in_past: "A postpone cannot move the due date backwards.",
   postpone_too_far: "That is further than a postpone may reach from the original due date.",
   not_a_recipient: "This task is assigned to someone else, so you have no reminder to snooze.",
@@ -103,8 +107,8 @@ export function useAction<I, O>(
         const result = await fn(input);
         if (!result.ok) {
           setFailure({ error: result.error, details: result.details });
-          // `insufficient_stock` is handled inline by the form, so it is not also shouted about.
-          if (result.error !== "insufficient_stock") {
+          // These recoverable conflicts have an inline review that must remain visible.
+          if (result.error !== "insufficient_stock" && result.error !== "occurrence_due_date_changed") {
             toast({ title: messageFor({ error: result.error }), tone: "error", duration: 0 });
           }
           return null;

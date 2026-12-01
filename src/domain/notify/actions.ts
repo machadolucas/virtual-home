@@ -287,12 +287,12 @@ function validateAndApply(
       settings.deliveryTime,
       settings.timezone,
     );
-    snooze(tx, ctx, occ.id, state.recipientUserId, until);
+    const effect = snooze(tx, ctx, occ.id, state.recipientUserId, until) ? "snoozed" : "noop";
     tx.update(notificationActionEvent)
-      .set({ appliedEffect: "snoozed" })
+      .set({ appliedEffect: effect })
       .where(eq(notificationActionEvent.id, eventId))
       .run();
-    return { validation: "accepted", effect: "snoozed" };
+    return { validation: "accepted", effect };
   }
 
   if (event.action === ACTION_DONE) {

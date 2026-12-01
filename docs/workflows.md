@@ -113,6 +113,10 @@ Today begins with a compact relationship guide explaining how the house, planned
 relate. Its collapsed state is remembered on the device; Trees, Tasks, Shopping and secondary
 notifications, search and settings links remain available through their normal navigation. The work queue can show everyone or mine/shared, then all work, needs action, upcoming or
 waiting. Counts and task grouping use the same underlying records; filters do not change tasks.
+A snooze delays only your reminder. Today offers a one-day snooze when tomorrow would delay the
+first notification. Open an upcoming task to choose a later reminder date. If another member
+postpones a task while your dialog is open, it shows you their new due date and keeps your proposal
+for review.
 Supplies opens with Everything, with low-stock and other narrower views available as filters.
 If a supplier save loses its response, the dialog keeps the original details for confirmation.
 A confirmed creation replays the original result even after the usual 24-hour retry window or

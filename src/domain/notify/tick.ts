@@ -14,7 +14,7 @@
  *   7. claim + enqueue one `ha_notify_command` per active device
  *   8. heartbeat, so the next start can tell an outage happened
  */
-import { and, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lte, notExists, or, sql } from "drizzle-orm";
 import { writeTx, type Db, type DbHandle } from "@/db/client";
 import { newId } from "@/db/ids";
 import {
@@ -127,11 +127,50 @@ function readySlots(tx: Db, now: number): ReadySlot[] {
         lte(reminderSlot.scheduledAtMs, now),
         or(isNull(reminderSlot.heldUntilMs), lte(reminderSlot.heldUntilMs, now)),
         inArray(notificationRecipientState.state, [...LIVE_RECIPIENT_STATES]),
-        inArray(maintenanceOccurrence.status, [...OCCURRENCE_OPEN_STATUSES]),
+        eq(maintenanceOccurrence.status, "due"),
       ),
     )
     .all();
   return rows;
+}
+
+/**
+ * Older ticks could claim an early snooze while the task was pending, leaving an abandoned
+ * command whose dedupe key prevents a later send. Retire only pre-due first slots with no
+ * delivery attempt and let normal due-date scheduling allocate a fresh slot ID.
+ */
+function repairEarlySnoozes(tx: Db, now: number, settings: HouseholdSettings): void {
+  const slots = tx.select({
+    id: reminderSlot.id,
+    recipientStateId: reminderSlot.recipientStateId,
+    scheduledAtMs: reminderSlot.scheduledAtMs,
+    dueDate: maintenanceOccurrence.dueDate,
+  }).from(reminderSlot)
+    .innerJoin(notificationRecipientState, eq(notificationRecipientState.id, reminderSlot.recipientStateId))
+    .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, notificationRecipientState.occurrenceId))
+    .where(and(
+      inArray(reminderSlot.state, ["pending", "claimed", "failed"]),
+      eq(reminderSlot.isSnooze, true),
+      eq(reminderSlot.slotIndex, 0),
+      eq(notificationRecipientState.state, "snoozed"),
+      eq(notificationRecipientState.nextSlotIndex, 0),
+      eq(notificationRecipientState.anchorDate, maintenanceOccurrence.dueDate),
+      eq(notificationRecipientState.snoozedUntilMs, reminderSlot.scheduledAtMs),
+      lte(reminderSlot.scheduledLocalDate, maintenanceOccurrence.dueDate),
+      inArray(maintenanceOccurrence.status, [...OCCURRENCE_OPEN_STATUSES]),
+      notExists(tx.select({ id: haNotifyCommand.id }).from(haNotifyCommand).where(and(
+        eq(haNotifyCommand.slotId, reminderSlot.id),
+        or(gt(haNotifyCommand.attemptCount, 0), eq(haNotifyCommand.state, "sent")),
+      ))),
+    )).all();
+  for (const slot of slots) {
+    if (slot.scheduledAtMs >= instantOf(slot.dueDate, settings.deliveryTime, settings.timezone)) continue;
+    tx.update(reminderSlot).set({ state: "cancelled", cancelReason: "snooze_before_due" })
+      .where(and(eq(reminderSlot.id, slot.id), inArray(reminderSlot.state, [...SLOT_OPEN_STATES]))).run();
+    tx.update(notificationRecipientState)
+      .set({ state: "active", snoozedUntilMs: null, updatedAtMs: now })
+      .where(eq(notificationRecipientState.id, slot.recipientStateId)).run();
+  }
 }
 
 /**
@@ -215,6 +254,8 @@ export function runNotificationTick(input: RunTickInput): TickResult {
       ensureRecipientStates(tx, ctx, fresh);
     });
   }
+
+  writeTx(db, (tx) => repairEarlySnoozes(tx, now, settings));
 
   // ---- PHASE 2: pending -> due, and slot 0 --------------------------------------------------
   const pending = db

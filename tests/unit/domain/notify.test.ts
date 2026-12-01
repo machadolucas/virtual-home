@@ -14,15 +14,16 @@
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { writeTx } from "@/db/client";
+import { newId } from "@/db/ids";
 import { completion, maintenanceOccurrence } from "@/db/schema/maintenance";
-import { haNotifyCommand, reminderSlot } from "@/db/schema/notifications";
+import { haNotifyCommand, notificationRecipientState, reminderSlot } from "@/db/schema/notifications";
 import { userNotifyDevice } from "@/db/schema/household";
 import { appAlert, stockTransaction } from "@/db/schema/inventory";
 import { CLAIM_TTL_MS } from "@/domain/notify/tick";
 import { BACKOFF_MS, SUPERSEDED_COMMAND } from "@/domain/notify/outbox";
 import { DEFAULT_LEASE_TTL_MS, LEASE_OUTBOX_DRAIN, acquireLease } from "@/domain/notify/lease";
 import { digestTagFor, ensureRecipientStates, tagFor } from "@/domain/notify/recipients";
-import { loadOccurrence, markCompleted, postpone } from "@/domain/occurrence";
+import { loadOccurrence, markCompleted, postpone, snooze } from "@/domain/occurrence";
 import { instantOf, localTimeOf } from "@/domain/time";
 import type { RecurrenceRule } from "@/domain/recurrence";
 import { DAY_MS, HOUR_MS, MINUTE_MS } from "../../helpers/clock";
@@ -197,6 +198,92 @@ describe("the due-date notification", () => {
     const soloCommands = notifyCommands(w).filter((c) => c.tag.includes(soloOccId));
     expect(soloCommands).toHaveLength(1);
     expect(payloadOf(soloCommands[0]!).data.action_data!.recipientUserId).toBe(w.lucas.id);
+  });
+});
+
+describe("snoozing before the due date", () => {
+  it("sends nothing before the first due date and preserves each Finnish household member's reminder", async () => {
+    const w = open("2027-03-26T07:00:00Z");
+    makeDevice(w, w.lucas.id);
+    makeDevice(w, w.marja.id);
+    const occId = makeOccurrence(w, { dueDate: "2027-03-28" });
+    const sender = fakeHaSender();
+    tick(w); // Materialize the recipients before the task is due.
+    const short = instantOf("2027-03-27", "09:00", TZ);
+    const later = instantOf("2027-03-29", "09:00", TZ);
+    expect(writeTx(w.handle.db, (tx) => snooze(tx, w.ctx, occId, w.lucas.id, short))).toBe(false);
+    expect(openSlot(w, stateOf(w, occId, w.lucas.id).id)).toBeUndefined();
+
+    w.clock.set(short);
+    await tickAndDrain(w, sender);
+    expect(sender.calls).toHaveLength(0);
+    expect(writeTx(w.handle.db, (tx) => snooze(tx, w.ctx, occId, w.lucas.id, later))).toBe(true);
+
+    const due = Date.parse("2027-03-28T06:00:00Z"); // 09:00 local after the DST change.
+    w.clock.set(due - MINUTE_MS);
+    await tickAndDrain(w, sender);
+    expect(loadOccurrence(w.handle.db, occId).status).toBe("pending");
+    expect(sender.calls).toHaveLength(0);
+
+    w.clock.set(due);
+    await tickAndDrain(w, sender);
+    expect(sender.calls.map((command) => command.tag)).toEqual([tagFor(occId, w.marja.id)]);
+    expect(stateOf(w, occId, w.lucas.id).snoozedUntilMs).toBe(later);
+
+    w.clock.set(later);
+    await tickAndDrain(w, sender);
+    expect(sender.calls.map((command) => command.tag)).toEqual([tagFor(occId, w.marja.id), tagFor(occId, w.lucas.id)]);
+    expect(stateOf(w, occId, w.lucas.id).snoozedUntilMs).toBeNull();
+    expect(notifiedEvents(w, occId).map((event) => event.slotIndex)).toEqual([0, 0]);
+  });
+
+  it.each(["claimed", "pending"] as const)("repairs a legacy %s slot and honors quiet hours during catch-up", async (slotState) => {
+    const w = open("2027-03-26T07:00:00Z");
+    const notifyService = "notify.mobile_app_legacy_fixture";
+    makeDevice(w, w.lucas.id, { notifyService });
+    makeDevice(w, w.marja.id);
+    const occId = makeOccurrence(w, { dueDate: "2027-03-28" });
+    tick(w);
+    const recipient = stateOf(w, occId, w.lucas.id);
+    const sibling = stateOf(w, occId, w.marja.id);
+    const oldSlot = newId();
+    const oldCommand = newId();
+    const early = instantOf("2027-03-27", "09:00", TZ);
+    const quiet = instantOf("2027-03-29", "03:00", TZ);
+    writeTx(w.handle.db, (tx) => {
+      tx.update(notificationRecipientState).set({ state: "snoozed", snoozedUntilMs: early })
+        .where(eq(notificationRecipientState.id, recipient.id)).run();
+      tx.insert(reminderSlot).values({
+        id: oldSlot, recipientStateId: recipient.id, slotIndex: 0, nonce: "legacy-fixture-nonce",
+        scheduledAtMs: early, scheduledLocalDate: "2027-03-27", state: slotState, isSnooze: true,
+        claimExpiresAtMs: slotState === "claimed" ? quiet + CLAIM_TTL_MS : null, createdAtMs: w.clock.now(),
+      }).run();
+      tx.insert(haNotifyCommand).values({
+        id: oldCommand, kind: "notify", notifyService, payloadJson: "{}", tag: recipient.tag, slotId: oldSlot,
+        recipientStateId: recipient.id, dedupeKey: `notify:${oldSlot}:${notifyService}`,
+        state: "abandoned", lastError: SUPERSEDED_COMMAND, createdAtMs: early,
+      }).run();
+    });
+
+    const sender = fakeHaSender();
+    w.clock.set(quiet);
+    const held = await tickAndDrain(w, sender);
+    expect(held.tick.inCatchUp).toBe(true);
+    expect(held.tick.slotsHeld).toBe(2);
+    expect(sender.calls).toHaveLength(0);
+    expect(stateOf(w, occId, w.lucas.id)).toMatchObject({ state: "active", snoozedUntilMs: null, nextSlotIndex: 0 });
+    expect(stateOf(w, occId, w.marja.id)).toEqual(sibling);
+    expect(slotsOf(w, recipient.id).find((slot) => slot.id === oldSlot)).toMatchObject({
+      state: "cancelled", cancelReason: "snooze_before_due",
+    });
+
+    w.clock.set(instantOf("2027-03-29", "08:00", TZ));
+    await tickAndDrain(w, sender);
+    await tickAndDrain(w, sender);
+    expect(sender.calls).toHaveLength(2);
+    expect(new Set(sender.calls.map((command) => command.tag))).toEqual(new Set([recipient.tag, sibling.tag]));
+    expect(sender.calls.every((command) => command.id !== oldCommand && command.slotId !== oldSlot)).toBe(true);
+    expect(notifiedEvents(w, occId).map((event) => event.slotIndex)).toEqual([0, 0]);
   });
 });
 

@@ -28,7 +28,7 @@ import {
   type CompleteFromActionInput,
   type NotificationActionEvent,
 } from "@/domain/notify/actions";
-import { loadOccurrence, markCompleted, type OccurrenceRow } from "@/domain/occurrence";
+import { loadOccurrence, markCompleted, postpone, type OccurrenceRow } from "@/domain/occurrence";
 import { instantOf } from "@/domain/time";
 import type { RecurrenceRule } from "@/domain/recurrence";
 import { DAY_MS } from "../../helpers/clock";
@@ -375,6 +375,18 @@ describe("inbound action validation", () => {
 });
 
 describe("snooze from a notification", () => {
+  it("does not bring forward the new first reminder from a stale notification tap", async () => {
+    const a = await armed();
+    const w = a.world;
+    writeTx(w.handle.db, (tx) => postpone(tx, w.ctx, a.occId, "2027-01-08"));
+
+    const result = send(a, { action: ACTION_SNOOZE });
+    expect(result).toMatchObject({ validation: "accepted", appliedEffect: "noop" });
+    const lucas = stateOf(w, a.occId, w.lucas.id);
+    expect(lucas).toMatchObject({ state: "active", snoozeCount: 0, anchorDate: "2027-01-08" });
+    expect(openSlot(w, lucas.id)).toBeUndefined();
+  });
+
   // 66
   it("moves only that recipient's next slot to tomorrow and then resumes the anchored series", async () => {
     const a = await armed();

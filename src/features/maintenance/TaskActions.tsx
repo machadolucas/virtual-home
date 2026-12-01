@@ -10,7 +10,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { AlarmClock, CalendarClock, RotateCcw, Undo2 } from "lucide-react";
 import { Button, Dialog, Field, Input, RadioGroup, Select, Textarea, buttonClasses } from "@/ui";
-import { addDaysLocal, compareLocalDate } from "@/domain/time";
+import { addDaysLocal, compareLocalDate, isValidLocalDate } from "@/domain/time";
 import {
   blockTask,
   postponeTask,
@@ -70,11 +70,18 @@ export function PostponeDialog({
   // month overdue must not open on a date in the past with the button already disabled.
   const [date, setDate] = useState(() => defaultPostponeDate(dueDate, today, limitDate));
   const [reason, setReason] = useState("");
+  const [reviewedDueDate, setReviewedDueDate] = useState(dueDate);
   const { run, pending, failure, requestKey } = useAction(postponeTask, {
     success: "Due date moved.",
     onDone: () => onOpenChange(false),
   });
 
+  const currentDueDate = failure?.error === "occurrence_due_date_changed"
+    ? (failure.details as { currentDueDate?: unknown } | undefined)?.currentDueDate
+    : undefined;
+  const changedDueDate = typeof currentDueDate === "string" && isValidLocalDate(currentDueDate)
+    ? currentDueDate
+    : null;
   const exhausted = postponeExhausted(today, limitDate);
   const tooEarly = compareLocalDate(date, today) < 0;
   const tooLate = compareLocalDate(date, limitDate) > 0;
@@ -93,25 +100,28 @@ export function PostponeDialog({
           <Button
             variant="primary"
             loading={pending}
-            disabled={exhausted || tooEarly || tooLate}
-            onClick={() =>
+            disabled={exhausted || tooEarly || tooLate || !isValidLocalDate(date)}
+            onClick={() => {
+              const expectedDueDate = changedDueDate ?? reviewedDueDate;
+              setReviewedDueDate(expectedDueDate);
               void run({
                 occurrenceId,
                 newDueDate: date,
+                expectedDueDate,
                 reason: reason.trim() === "" ? undefined : reason.trim(),
                 idempotencyKey: requestKey,
-              })
-            }
+              });
+            }}
           >
-            Postpone
+            {changedDueDate && isValidLocalDate(date) ? `Move to ${formatDate(date)}` : "Postpone"}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-4">
         <p className="text-sm text-ink-2">
-          Currently due {formatDate(dueDate)}
-          {originalDueDate !== dueDate ? ` · originally due ${formatDate(originalDueDate)}` : ""}.
+          Due date you reviewed {formatDate(reviewedDueDate)}
+          {originalDueDate !== reviewedDueDate ? ` · originally due ${formatDate(originalDueDate)}` : ""}.
         </p>
         {exhausted ? (
           <p className="rounded-md border border-blocked/45 bg-blocked-soft px-3 py-2 text-sm text-blocked">
@@ -161,7 +171,11 @@ export function PostponeDialog({
             />
           )}
         </Field>
-        <FailureNote failure={failure} />
+        {changedDueDate === null ? <FailureNote failure={failure} /> : (
+          <p role="alert" className="rounded-md border border-due/45 bg-due-soft p-3 text-sm">
+            Someone changed the due date to {formatDate(changedDueDate)}. Review your proposed date before moving it again.
+          </p>
+        )}
       </div>
     </Dialog>
   );
@@ -169,17 +183,31 @@ export function PostponeDialog({
 
 export interface SnoozeDialogProps extends DialogControl {
   occurrenceId: string;
+  dueDate: string;
   today: string;
+  canSnoozeToday: boolean;
 }
 
 /**
  * Snooze **your** reminders. Per person by design: the other member's series is untouched, and
  * nothing about the task itself changes.
  */
-export function SnoozeDialog({ occurrenceId, today, open, onOpenChange }: SnoozeDialogProps) {
-  const [preset, setPreset] = useState<"tomorrow" | "three_days" | "pick">("tomorrow");
-  const [date, setDate] = useState(() => addDaysLocal(today, 7));
-  const { run, pending, failure } = useAction(snoozeTask, {
+export function SnoozeDialog({ occurrenceId, dueDate, today, canSnoozeToday, open, onOpenChange }: SnoozeDialogProps) {
+  const tomorrow = addDaysLocal(today, 1);
+  const threeDays = addDaysLocal(today, 3);
+  const earliest = compareLocalDate(dueDate, today) >= 0
+    ? addDaysLocal(dueDate, 1)
+    : canSnoozeToday ? today : tomorrow;
+  const canSnoozeTomorrow = compareLocalDate(tomorrow, earliest) >= 0;
+  const canSnoozeThreeDays = compareLocalDate(threeDays, earliest) >= 0;
+  const [preset, setPreset] = useState<"tomorrow" | "three_days" | "pick">(
+    canSnoozeTomorrow ? "tomorrow" : canSnoozeThreeDays ? "three_days" : "pick",
+  );
+  const weekOut = addDaysLocal(today, 7);
+  const [date, setDate] = useState(compareLocalDate(earliest, weekOut) > 0 ? earliest : weekOut);
+  const tooEarly = preset === "pick" && compareLocalDate(date, earliest) < 0;
+  const unavailable = (preset === "tomorrow" && !canSnoozeTomorrow) || (preset === "three_days" && !canSnoozeThreeDays);
+  const { run, pending, failure, requestKey } = useAction(snoozeTask, {
     success: "Reminder snoozed.",
     onDone: () => onOpenChange(false),
   });
@@ -199,11 +227,13 @@ export function SnoozeDialog({ occurrenceId, today, open, onOpenChange }: Snooze
           <Button
             variant="primary"
             loading={pending}
+            disabled={tooEarly || unavailable}
             onClick={() =>
               void run({
                 occurrenceId,
                 preset,
                 until: preset === "pick" ? date : undefined,
+                idempotencyKey: requestKey,
               })
             }
           >
@@ -213,24 +243,29 @@ export function SnoozeDialog({ occurrenceId, today, open, onOpenChange }: Snooze
       }
     >
       <div className="flex flex-col gap-4">
+        {!canSnoozeTomorrow && <p className="text-sm text-ink-2">
+          Choose {formatDate(earliest)} or later to delay your first reminder.
+        </p>}
         <RadioGroup
           ariaLabel="Snooze until"
           value={preset}
           onValueChange={(value) => setPreset(value as typeof preset)}
           options={[
-            { value: "tomorrow", label: "Until tomorrow" },
-            { value: "three_days", label: "For three days" },
+            { value: "tomorrow", label: "Until tomorrow", disabled: !canSnoozeTomorrow },
+            { value: "three_days", label: "For three days", disabled: !canSnoozeThreeDays },
             { value: "pick", label: "Pick a date" },
           ]}
         />
         {preset === "pick" ? (
-          <Field label="Snooze until" required>
-            {({ id, describedBy }) => (
+          <Field label="Snooze until" required error={tooEarly ? `Choose ${formatDate(earliest)} or later.` : undefined}>
+            {({ id, describedBy, invalid, errorId }) => (
               <Input
                 id={id}
                 type="date"
                 value={date}
-                min={today}
+                min={earliest}
+                aria-invalid={invalid || undefined}
+                aria-errormessage={errorId}
                 aria-describedby={describedBy}
                 onChange={(event) => setDate(event.target.value)}
               />
@@ -429,6 +464,7 @@ export function TaskQuickActions({
 }: TaskQuickActionsProps) {
   const [postponeOpen, setPostponeOpen] = useState(false);
   const snooze = useAction(snoozeUntilTomorrow, { success: "Reminder snoozed until tomorrow." });
+  const canSnoozeTomorrow = canSnooze && compareLocalDate(addDaysLocal(today, 1), dueDate) > 0;
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -439,14 +475,14 @@ export function TaskQuickActions({
       >
         Open
       </Link>
-      {canSnooze ? (
+      {canSnoozeTomorrow ? (
         <Button
           variant="ghost"
           size="sm"
           loading={snooze.pending}
           aria-label={`Snooze the reminder for ${title} by one day`}
           icon={<AlarmClock aria-hidden="true" />}
-          onClick={() => void snooze.run({ occurrenceId })}
+          onClick={() => void snooze.run({ occurrenceId, idempotencyKey: snooze.requestKey })}
         >
           Snooze 1 day
         </Button>

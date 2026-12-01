@@ -43,6 +43,7 @@ export interface TaskActionBarProps {
   blocked: boolean;
   booked: boolean;
   canSnooze: boolean;
+  canSnoozeToday: boolean;
   defaultProviderId: string | null;
   /** Suggested by the plan: the primary action then leads with booking instead of completing. */
   requiresProfessional: boolean;
@@ -66,6 +67,7 @@ export function TaskActionBar({
   blocked,
   booked,
   canSnooze,
+  canSnoozeToday,
   defaultProviderId,
   requiresProfessional,
 }: TaskActionBarProps) {
@@ -170,7 +172,9 @@ export function TaskActionBar({
           open
           onOpenChange={(next) => setOpen(next ? "snooze" : null)}
           occurrenceId={occurrenceId}
+          dueDate={dueDate}
           today={today}
+          canSnoozeToday={canSnoozeToday}
         />
       ) : null}
 

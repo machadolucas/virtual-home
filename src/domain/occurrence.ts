@@ -863,9 +863,15 @@ export function postpone(
   occurrenceId: string,
   newDueDate: LocalDate,
   reason?: string,
+  expectedDueDate?: LocalDate,
 ): void {
   const occ = loadOccurrence(tx, occurrenceId);
   assertOpen(occ);
+  if (expectedDueDate !== undefined && occ.dueDate !== expectedDueDate) {
+    throw new ConflictError("occurrence_due_date_changed", "Someone already changed this due date.", {
+      currentDueDate: occ.dueDate,
+    });
+  }
   if (!isValidLocalDate(newDueDate)) {
     throw new ValidationError("invalid_local_date", `not a LocalDate: ${newDueDate}`);
   }
@@ -936,9 +942,14 @@ export function snooze(
   occurrenceId: string,
   recipientUserId: string,
   untilMs: number,
-): void {
+): boolean {
   const occ = loadOccurrence(tx, occurrenceId);
   assertOpen(occ);
+  const now = ctx.clock.now();
+  if (untilMs <= now) throw new ValidationError("snooze_in_past", "Choose a future reminder time.");
+  // A snooze must leave the first scheduled reminder until the due date or later.
+  const { deliveryTime } = loadHousehold(tx);
+  if (untilMs <= instantOf(occ.dueDate, deliveryTime, ctx.tz)) return false;
   const state = tx
     .select()
     .from(notificationRecipientState)
@@ -956,7 +967,6 @@ export function snooze(
     throw new ConflictError("recipient_not_active", `recipient state is ${state.state}`);
   }
 
-  const now = ctx.clock.now();
   const open = tx
     .select()
     .from(reminderSlot)
@@ -1005,6 +1015,7 @@ export function snooze(
     kind: "snoozed",
     detail: { recipientUserId, untilMs, slotIndex },
   });
+  return true;
 }
 
 /** 128-bit random hex, stable across retries of the same slot. */

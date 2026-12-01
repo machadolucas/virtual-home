@@ -8,7 +8,7 @@ import { ExternalLink, FileText, HardHat, MapPin } from "lucide-react";
 import { Avatar, Badge, Panel, StatusBadge, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { requireSessionPage } from "@/server/auth/session";
-import { addDaysLocal, localTimeOf } from "@/domain/time";
+import { addDaysLocal, instantOf, localTimeOf } from "@/domain/time";
 import {
   describeDue,
   describeWindow,
@@ -49,7 +49,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
   const session = await requireSessionPage(`/tasks/${id}`);
   const viewerId = session.user.id;
 
-  const { db, settings, today, tz } = maintenanceContext(viewerId);
+  const { db, settings, today, tz, nowMs } = maintenanceContext(viewerId);
   const task = loadTaskDetail(db, id);
   if (task === null) return <p role="status">This record is unavailable. It may have been removed. Close this view to continue.</p>;
 
@@ -556,6 +556,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
           blocked={task.blockedReason !== null}
           booked={task.serviceBookingId !== null}
           canSnooze={canSnooze}
+          canSnoozeToday={nowMs < instantOf(today, settings.deliveryTime, tz)}
           defaultProviderId={task.plan?.defaultProviderId ?? null}
           requiresProfessional={task.plan?.requiresProfessional ?? false}
         />

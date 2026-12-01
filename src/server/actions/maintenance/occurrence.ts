@@ -9,18 +9,19 @@
 import { isActiveMember } from "@/domain/memberAccess";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
-import { writeTx } from "@/db/client";
+import { writeTx, type Db } from "@/db/client";
 import { maintenanceOccurrence } from "@/db/schema/maintenance";
-import { block, loadOccurrence, postpone, reopen, skip, snooze, unblock } from "@/domain/occurrence";
+import { block, loadOccurrence, postpone, reopen, skip, snooze, unblock, type DomainCtx } from "@/domain/occurrence";
 import { ensureRecipientStates, recipientsFor } from "@/domain/notify/recipients";
-import { ConflictError } from "@/domain/errors";
-import { addDaysLocal, instantOf, localDateOf } from "@/domain/time";
+import { ConflictError, ValidationError } from "@/domain/errors";
+import { addDaysLocal, compareLocalDate, instantOf } from "@/domain/time";
 import { action } from "@/server/api/action";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
 import {
   domainCall,
   id,
   idempotencyKey,
+  invalid,
   localDate,
   optionalReason,
   reason,
@@ -32,6 +33,7 @@ export const postponeTask = action(
   z.object({
     occurrenceId: id,
     newDueDate: localDate,
+    expectedDueDate: localDate.optional(),
     reason: optionalReason,
     idempotencyKey: idempotencyKey.optional(),
   }),
@@ -39,7 +41,7 @@ export const postponeTask = action(
     const { handle, ctx } = maintenanceContext(session.user.id);
     const planId = domainCall("postpone", () =>
       writeTx(handle.db, (tx) => {
-        postpone(tx, ctx, input.occurrenceId, input.newDueDate, input.reason);
+        postpone(tx, ctx, input.occurrenceId, input.newDueDate, input.reason, input.expectedDueDate);
         return loadOccurrence(tx, input.occurrenceId).planId;
       }),
     );
@@ -47,6 +49,18 @@ export const postponeTask = action(
     return { occurrenceId: input.occurrenceId, dueDate: input.newDueDate };
   },
 );
+
+function snoozeForUser(tx: Db, ctx: DomainCtx, occurrenceId: string, userId: string, untilMs: number): void {
+  const occurrence = loadOccurrence(tx, occurrenceId);
+  if (!recipientsFor(tx, occurrence).includes(userId)) {
+    throw new ConflictError("not_a_recipient", "You have no reminder for this task.");
+  }
+  // The worker can create recipient states later. An advance snooze can create them now.
+  ensureRecipientStates(tx, ctx, occurrence);
+  if (!snooze(tx, ctx, occurrenceId, userId, untilMs)) {
+    throw new ValidationError("snooze_before_due", "Choose a date after the first scheduled reminder.");
+  }
+}
 
 const SNOOZE_PRESETS = ["tomorrow", "three_days", "pick"] as const;
 
@@ -71,23 +85,12 @@ export const snoozeTask = action(
         ? addDaysLocal(today, 1)
         : input.preset === "three_days"
           ? addDaysLocal(today, 3)
-          : (input.until ?? addDaysLocal(today, 1));
+          : input.until;
+    if (untilDate === undefined) throw invalid("snooze_date_required", "Choose a reminder date.");
+    if (compareLocalDate(untilDate, today) < 0) throw invalid("snooze_in_past", "Choose a future reminder day.");
     const untilMs = instantOf(untilDate, settings.deliveryTime, settings.timezone);
-
     domainCall("snooze", () =>
-      writeTx(handle.db, (tx) => {
-        const occ = loadOccurrence(tx, input.occurrenceId);
-        if (!recipientsFor(tx, occ).includes(session.user.id)) {
-          throw new ConflictError(
-            "not_a_recipient",
-            "this task is assigned to the other member, so there is no reminder of yours to snooze",
-          );
-        }
-        // The worker creates recipient states when a task becomes due; snoozing before that has to
-        // create the row rather than fail, or "snooze" is unavailable exactly when it is wanted.
-        ensureRecipientStates(tx, ctx, occ);
-        snooze(tx, ctx, input.occurrenceId, session.user.id, untilMs);
-      }),
+      writeTx(handle.db, (tx) => snoozeForUser(tx, ctx, input.occurrenceId, session.user.id, untilMs)),
     );
     revalidateMaintenance(input.occurrenceId);
     return { occurrenceId: input.occurrenceId, untilDate, untilMs };
@@ -221,23 +224,13 @@ export const reassignTask = action(
 
 /** Today's quick action: snooze until tomorrow, for the person clicking. */
 export const snoozeUntilTomorrow = action(
-  z.object({ occurrenceId: id }),
+  z.object({ occurrenceId: id, idempotencyKey: idempotencyKey.optional() }),
   async (input, session) => {
-    const { handle, ctx, settings } = maintenanceContext(session.user.id);
-    const untilDate = addDaysLocal(localDateOf(ctx.clock.now(), settings.timezone), 1);
+    const { handle, ctx, settings, today } = maintenanceContext(session.user.id);
+    const untilDate = addDaysLocal(today, 1);
     const untilMs = instantOf(untilDate, settings.deliveryTime, settings.timezone);
     domainCall("snooze", () =>
-      writeTx(handle.db, (tx) => {
-        const occ = loadOccurrence(tx, input.occurrenceId);
-        if (!recipientsFor(tx, occ).includes(session.user.id)) {
-          throw new ConflictError(
-            "not_a_recipient",
-            "this task is assigned to the other member, so there is no reminder of yours to snooze",
-          );
-        }
-        ensureRecipientStates(tx, ctx, occ);
-        snooze(tx, ctx, input.occurrenceId, session.user.id, untilMs);
-      }),
+      writeTx(handle.db, (tx) => snoozeForUser(tx, ctx, input.occurrenceId, session.user.id, untilMs)),
     );
     revalidateMaintenance(input.occurrenceId);
     return { occurrenceId: input.occurrenceId, untilDate };
