@@ -173,4 +173,5 @@ export const ASSET_ATTACHMENT_ROLE_LABEL: Record<AssetAttachmentRole, string> = 
 };
 
 /** Roles offered by the "Manuals & documents" upload control. */
-export const ASSET_DOCUMENT_ROLES = ["manual", "nameplate", "document"] as const satisfies readonly AssetAttachmentRole[];
+export const ASSET_DOCUMENT_ROLES = ["document", "manual", "nameplate"] as const satisfies readonly AssetAttachmentRole[];
+export type AssetDocumentRole = (typeof ASSET_DOCUMENT_ROLES)[number];

@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
 import { attachment, attachmentLink, asset, project, projectLink, serviceBooking, serviceDocument, serviceProvider, completion, SERVICE_DOCUMENT_KINDS } from "@/db/schema";
+import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
 import { newId } from "@/db/ids";
 import { HttpError } from "@/server/api/handler";
 import { publish, EVENT_TOPICS } from "@/server/events/outbox";
@@ -12,6 +13,13 @@ const id = z.string().min(1).max(200);
 const nullableText = z.string().trim().max(10000).nullable().optional();
 export const documentMetadataInput = z.strictObject({ id, expectedUpdatedAtMs: z.number().int(), caption: z.string().trim().max(500).nullable().optional(), originalFilename: z.string().trim().min(1).max(240).optional() });
 export const documentLinkInput = z.strictObject({ attachmentId: id, entityKind: z.enum(["asset", "project"]), entityId: id, role: z.string().trim().min(1).max(40).default("document") });
+export const equipmentFileTypeInput = z.strictObject({
+  linkId: id, attachmentId: id, equipmentId: id,
+  expectedRole: z.enum(ASSET_DOCUMENT_ROLES).nullable(),
+  role: z.enum(ASSET_DOCUMENT_ROLES),
+  idempotencyKey: z.string().min(8).max(200).optional(),
+});
+export type EquipmentFileTypeChange = z.infer<typeof equipmentFileTypeInput>;
 export const serviceDocumentInput = z.strictObject({ id: id.optional(), expectedUpdatedAtMs: z.number().int().optional(), kind: z.enum(SERVICE_DOCUMENT_KINDS), attachmentId: id.nullable(), providerId: id.nullable(), assetId: id.nullable(), bookingId: id.nullable(), completionId: id.nullable(), documentNo: nullableText, notes: nullableText, issuedOn: z.iso.date().nullable().optional(), validUntil: z.iso.date().nullable().optional(), amountCents: z.number().int().min(0).nullable().optional(), currency: z.string().regex(/^[A-Z]{3}$/).default("EUR") }).refine(v => v.assetId || v.bookingId || v.completionId, "Choose equipment, a booking or a completion for this service document.");
 export function auditDocument(db: Db, userId: string, table: string, entityId: string, action: string) {
   publish(db, [{topic:EVENT_TOPICS.documentChanged,entityKey:entityId,payload:{id:entityId,table,action}}]);
@@ -29,6 +37,17 @@ export function updateDocumentMetadata(db: Db, userId: string, raw: z.input<type
   auditDocument(db, userId, "attachment", documentId, "updated");
   return { id: documentId, updatedAtMs };
 }
+/** An explicit Manuals upload may reuse bytes already filed in the library. Keep its original metadata and links. */
+export function markDocumentManual(db: Db, userId: string, fileId: string) {
+  const row = db.select().from(attachment).where(eq(attachment.id, fileId)).get();
+  if (!row) throw new HttpError(404, "document_not_found");
+  if (row.kind === "manual") return row;
+  const manual = db.update(attachment)
+    .set({ kind: "manual", updatedAtMs: Math.max(Date.now(), row.updatedAtMs + 1), updatedBy: userId })
+    .where(eq(attachment.id, fileId)).returning().get();
+  auditDocument(db, userId, "attachment", fileId, "updated");
+  return manual;
+}
 export function linkDocument(db: Db, userId: string, raw: z.input<typeof documentLinkInput>) {
   const input = documentLinkInput.parse(raw);
   if (!db.select({ id: attachment.id }).from(attachment).where(eq(attachment.id, input.attachmentId)).get()) throw new HttpError(404, "document_not_found");
@@ -37,6 +56,29 @@ export function linkDocument(db: Db, userId: string, raw: z.input<typeof documen
   const old = db.select().from(attachmentLink).where(and(eq(attachmentLink.attachmentId, input.attachmentId), eq(attachmentLink.entityKind, input.entityKind), eq(attachmentLink.entityId, input.entityId), eq(attachmentLink.role, input.role))).get();
   if (old) return { id: old.id };
   const linkId = newId(); db.insert(attachmentLink).values({ id: linkId, ...input }).run(); auditDocument(db, userId, "attachment_link", linkId, "created"); return { id: linkId };
+}
+/** Caller holds writeTx. Refiling only changes the selected association with this equipment. */
+export function changeEquipmentFileType(db: Db, userId: string, raw: z.input<typeof equipmentFileTypeInput>) {
+  const input = equipmentFileTypeInput.parse(raw);
+  const scope = and(eq(attachmentLink.attachmentId, input.attachmentId),
+    eq(attachmentLink.entityKind, "asset"), eq(attachmentLink.entityId, input.equipmentId));
+  const source = db.select().from(attachmentLink).where(and(scope, eq(attachmentLink.id, input.linkId))).get();
+  const destination = db.select().from(attachmentLink).where(and(scope, eq(attachmentLink.role, input.role))).get();
+  if (!source) {
+    // A previous submission can already have merged the source into the surviving link.
+    if (destination) return { id: destination.id };
+    throw new HttpError(404, "document_link_not_found");
+  }
+  if (source.role === input.role) return { id: source.id };
+  if (source.role !== input.expectedRole) throw new HttpError(409, "equipment_file_type_changed");
+  if (destination) {
+    db.delete(attachmentLink).where(eq(attachmentLink.id, source.id)).run();
+    auditDocument(db, userId, "attachment_link", source.id, "merged");
+    return { id: destination.id };
+  }
+  db.update(attachmentLink).set({ role: input.role }).where(eq(attachmentLink.id, source.id)).run();
+  auditDocument(db, userId, "attachment_link", source.id, "updated");
+  return { id: source.id };
 }
 export function saveServiceDocument(db: Db, userId: string, raw: z.input<typeof serviceDocumentInput>) {
   const input = serviceDocumentInput.parse(raw);

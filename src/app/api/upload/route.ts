@@ -16,6 +16,8 @@ import { loadEnv } from "@/env";
 import { SniffError } from "@/server/files/sniff";
 import { storeUpload, UploadError } from "@/server/files/store";
 import { ImageError } from "@/server/files/images";
+import { getDb, writeTx } from "@/db/client";
+import { markDocumentManual } from "@/server/documents/service";
 import { ATTACHMENT_KINDS } from "@/db/schema";
 
 export const dynamic = "force-dynamic";
@@ -74,7 +76,9 @@ export const POST = authed(async (session, req) => {
       caption: parsed.caption,
       maxBytes,
     });
-    const { row } = stored;
+    const row = stored.deduped && parsed.kind === "manual" && stored.row.kind !== "manual"
+      ? writeTx(getDb().db, (tx) => markDocumentManual(tx, session.user.id, stored.row.id))
+      : stored.row;
     return Response.json(
       {
         id: row.id,

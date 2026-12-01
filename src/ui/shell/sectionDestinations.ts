@@ -1,0 +1,67 @@
+/** The names a member sees in navigation and can use to find these sections in search. */
+export const SECTION_DESTINATIONS = {
+  today: {
+    href: "/today", label: "Today", blurb: "What needs doing now, and what you finished recently.",
+    aliases: [],
+  },
+  house: {
+    href: "/house", label: "House", blurb: "Rooms, surfaces and equipment in the 3D house.",
+    aliases: ["3d house"],
+  },
+  equipment: {
+    href: "/equipment", label: "Equipment", blurb: "Equipment, Home Assistant links and service history.",
+    aliases: ["devices"],
+  },
+  supplies: {
+    href: "/supplies", label: "Supplies", blurb: "Filters, bulbs, salt and paint — what is in stock and what to buy.",
+    aliases: ["spare parts"],
+  },
+  shopping: {
+    href: "/supplies/shopping", label: "Shopping list", blurb: "Supplies to buy.",
+    aliases: ["shopping"],
+  },
+  providers: {
+    href: "/providers", label: "Providers", blurb: "Professionals, contact details and service records.",
+    aliases: ["contractors"],
+  },
+  documents: {
+    href: "/documents", label: "Documents", blurb: "Manuals, photos and service documentation.",
+    aliases: ["document library"],
+  },
+  history: {
+    href: "/history", label: "History", blurb: "Recorded household work and who did it.",
+    aliases: ["completed work"],
+  },
+  projects: {
+    href: "/projects",
+    label: "Projects",
+    blurb: "Home improvements and costs",
+    aliases: ["project", "home improvements", "home improvement"],
+  },
+  plans: {
+    href: "/plans",
+    label: "Maintenance plans",
+    blurb: "Schedules and due dates",
+    aliases: ["plan", "plans", "maintenance plan", "maintenance schedule", "maintenance schedules"],
+  },
+  procedures: {
+    href: "/procedures",
+    label: "Procedures",
+    blurb: "Instructions and checklists",
+    aliases: ["procedure", "instructions", "checklist", "checklists"],
+  },
+} as const;
+
+const manuals = {
+  href: "/documents?category=manuals",
+  label: "Manuals",
+  blurb: "Equipment manuals in your document library",
+  aliases: ["manual", "user manuals", "equipment manuals", "instruction manuals"],
+} as const;
+
+export function findSectionDestination(query: string) {
+  const term = query.trim().toLowerCase().replace(/\s+/g, " ");
+  return [...Object.values(SECTION_DESTINATIONS), manuals].find(item =>
+    term === item.label.toLowerCase() || item.aliases.some(alias => term === alias),
+  );
+}

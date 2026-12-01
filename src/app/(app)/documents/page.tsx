@@ -36,7 +36,6 @@ export default async function DocumentsPage({ searchParams }: {
   return (
     <PageScroll>
       <PageHeader title="Documents" description="Manuals, photos, invoices and service records." />
-      <LibraryControls targets={documentTargets(db)} />
       <nav aria-label="Document categories" className="flex flex-wrap gap-2 text-sm">
         {([false, true] as const).map((manuals) => (
           <Link
@@ -51,6 +50,7 @@ export default async function DocumentsPage({ searchParams }: {
           </Link>
         ))}
       </nav>
+      <LibraryControls key={manualsOnly ? "manuals" : "all"} serviceTargets={manualsOnly ? null : documentTargets(db)} />
       <form action="/documents" className="flex flex-wrap gap-2">
         {manualsOnly ? <input type="hidden" name="category" value="manuals" /> : null}
         <input
@@ -90,8 +90,7 @@ export default async function DocumentsPage({ searchParams }: {
       ) : manualsOnly ? (
         <EmptyState
           title="No manuals yet"
-          description="To add a manual for a device, open its Equipment record and use the Documents tab."
-          actions={<Link href="/equipment" className="text-accent-text underline">Open equipment</Link>}
+          description="Upload a PDF or a photo of the instructions. You can link it to equipment after uploading."
         />
       ) : (
         <EmptyState

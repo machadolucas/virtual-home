@@ -104,6 +104,7 @@ export function AssetUploader({
         accept={accept}
         capture={capture ? "environment" : undefined}
         className="sr-only"
+        tabIndex={-1}
         aria-label={inputLabel}
         disabled={disabled || uploading}
         onChange={(event) => {

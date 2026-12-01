@@ -1,7 +1,7 @@
 "use client";
 import type { Route } from "next";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useIsPhone } from "@/house/hooks/useReducedMotion";
 import { Search, X } from "lucide-react";
@@ -72,6 +72,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
   const [dismissed, setDismissed] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const previewRef = useRef<HTMLDivElement | null>(null);
   const hintId = useId();
   const listId = useId();
   const router = useRouter();
@@ -84,15 +85,38 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
   // than from a status the effect writes: a synchronous setState in an effect is both a lint error
   // and a real double render.
   const fresh = !tooShort && resultQuery === trimmed;
-  const pending = !tooShort && !fresh && failedQuery !== trimmed;
   const failed = failedQuery === trimmed;
+  const previewStatus = tooShort ? "Keep typing…"
+    : fresh ? "No preview matches."
+      : failed ? "Search preview unavailable."
+        : "Searching…";
 
-  // Memoised so the empty case is one stable array rather than a new one per render, which would
-  // make the flat list below recompute forever.
-  const visibleGroups = useMemo(() => (fresh ? groups : EMPTY_GROUPS), [fresh, groups]);
-  // Flat list in render order, so the arrow keys can walk across group boundaries.
-  const flat = useMemo(() => { const hits = visibleGroups.flatMap((group) => group.hits); return fresh ? [...hits, { id: "__all__", label: "View all results", secondary: null, href: `/search?q=${encodeURIComponent(trimmed)}` }] : hits; }, [visibleGroups, fresh, trimmed]);
-  const activeIndex = flat.length === 0 ? 0 : Math.min(active, flat.length - 1);
+  // The keyboard walks one sequence, while the list presents the hits in labelled groups.
+  const { visibleGroups, previews } = useMemo(() => {
+    const previews: SearchHit[] = [];
+    const visibleGroups = (fresh ? groups : EMPTY_GROUPS).map(group => {
+      const start = previews.length;
+      previews.push(...group.hits);
+      return { ...group, start };
+    });
+    return { visibleGroups, previews };
+  }, [fresh, groups]);
+  const allResultsHref = tooShort ? null : `/search?q=${encodeURIComponent(trimmed)}`;
+  const optionCount = previews.length + (allResultsHref === null ? 0 : 1);
+  // Stable per-position ids for the rows announced by the combobox.
+  const optionId = (position: number): string => `${listId}-option-${position}`;
+  const activeIndex = Math.min(active, Math.max(0, optionCount - 1));
+  const activeOptionId = open && optionCount > 0 ? optionId(activeIndex) : undefined;
+
+  useLayoutEffect(() => {
+    const viewport = previewRef.current;
+    const option = activeOptionId === undefined ? null : document.getElementById(activeOptionId);
+    if (!viewport || !option || !viewport.contains(option)) return;
+    const bounds = viewport.getBoundingClientRect();
+    const row = option.getBoundingClientRect();
+    if (row.top < bounds.top) viewport.scrollTop -= bounds.top - row.top;
+    else if (row.bottom > bounds.bottom) viewport.scrollTop += row.bottom - bounds.bottom;
+  }, [activeOptionId, previews]);
 
   useEffect(() => {
     if (trimmed.length < MIN_QUERY) return;
@@ -106,6 +130,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
           });
           if (!res.ok) throw new Error(`search failed: ${res.status}`);
           const body = (await res.json()) as { groups?: SearchGroup[] };
+          if (controller.signal.aborted) return;
           setGroups(body.groups ?? []);
           setResultQuery(trimmed);
           setFailedQuery(null);
@@ -113,7 +138,6 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
         } catch (err) {
           if (controller.signal.aborted) return;
           if (err instanceof DOMException && err.name === "AbortError") return;
-          setGroups([]);
           setFailedQuery(trimmed);
         }
       })();
@@ -149,53 +173,53 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
   }, [open]);
 
   const go = useCallback(
-    (hit: SearchHit) => {
-      if (!confirmEditorNavigation(new URL(hit.href, window.location.href))) return;
+    (href: string) => {
+      if (!confirmEditorNavigation(new URL(href, window.location.href))) return;
       close();
       inputRef.current?.blur();
-      router.push((hit.href) as Route);
+      router.push(href as Route);
     },
     [close, router],
   );
 
   const onKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLInputElement>) => {
+      if (event.nativeEvent.isComposing) return;
       if (event.key === "Escape") {
         close();
         event.currentTarget.blur();
         return;
       }
-      if (flat.length === 0) return;
+      if (!open || optionCount === 0) return;
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        setActive((i) => (i + 1) % flat.length);
+        setActive((activeIndex + 1) % optionCount);
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
-        setActive((i) => (i - 1 + flat.length) % flat.length);
+        setActive((activeIndex - 1 + optionCount) % optionCount);
         return;
       }
       if (event.key === "Enter") {
-        const hit = flat[activeIndex] ?? flat[0];
-        if (hit) {
+        const href = previews[activeIndex]?.href ?? allResultsHref;
+        if (href !== null) {
           event.preventDefault();
-          go(hit);
+          go(href);
         }
       }
     },
-    [flat, activeIndex, close, go],
+    [activeIndex, allResultsHref, close, go, open, optionCount, previews],
   );
 
-  /** Stable per-position ids, so `aria-activedescendant` has something to point at. */
-  const optionId = (position: number): string => `${listId}-option-${position}`;
-  const activeOptionId = open && flat.length > 0 ? optionId(activeIndex) : undefined;
-
-  // Walks with the render so a flat index can be compared against the active one.
-  let index = -1;
-
   return (
-    <div ref={rootRef} className={cn("relative min-w-0 flex-1 md:max-w-md", className)}>
+    <div
+      ref={rootRef}
+      className={cn("relative min-w-0 flex-1 md:max-w-md", className)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setDismissed(true);
+      }}
+    >
       <span
         aria-hidden="true"
         className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3"
@@ -207,21 +231,21 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
           inputRef.current = element;
           registerInput?.(element);
         }}
-        type="search"
+        type="text"
+        inputMode="search"
         role="combobox"
-        aria-expanded={open}
-        aria-controls={listId}
+        aria-expanded={activeOptionId !== undefined}
+        aria-controls={activeOptionId !== undefined ? listId : undefined}
         aria-autocomplete="list"
         aria-activedescendant={activeOptionId}
         value={query}
+        maxLength={200}
         onChange={(event) => {
           setQuery(event.target.value);
+          setActive(0);
           setDismissed(false);
         }}
         onFocus={() => setDismissed(false)}
-        // Options call `preventDefault` on mousedown, so choosing one does not blur — this only
-        // fires when focus really leaves the search.
-        onBlur={() => setDismissed(true)}
         onKeyDown={onKeyDown}
         placeholder={phone ? "Search" : "Search rooms, equipment, supplies…"}
         aria-label="Search the house"
@@ -248,94 +272,111 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
         )}
       </span>
       <p id={hintId} className="sr-only">
-        Press slash to focus search. Type at least two characters, then use the arrow keys and
-        Enter.
+        Press slash to focus search. Type at least two characters. Use the arrow keys and Enter,
+        or choose View all results.
       </p>
       {open ? (
         <div
-          id={listId}
-          role="listbox"
-          aria-label="Search results"
           className={cn(
-            "fixed inset-x-2 top-topbar z-50 mt-1.5 max-h-[70dvh] md:absolute md:inset-x-0 md:top-full overflow-y-auto rounded-md border border-line",
+            "fixed inset-x-2 top-topbar z-50 mt-1.5 rounded-md border border-line",
             "bg-surface p-1.5 text-sm leading-6 text-ink-2 shadow-pop",
-            "animate-[vh-pop-in_120ms_var(--vh-ease-out)]",
+            "animate-[vh-pop-in_120ms_var(--vh-ease-out)] md:absolute md:inset-x-0 md:top-full",
           )}
         >
-          {tooShort ? (
+          {visibleGroups.length === 0 && (
             <p role="status" className="px-1.5 py-1 text-xs text-ink-3">
-              Keep typing…
+              {previewStatus}
             </p>
-          ) : failed ? (
-            <p role="status" className="px-1.5 py-1 text-xs text-ink-3">
-              Search could not run just now.
-            </p>
-          ) : visibleGroups.length === 0 ? (
-            <p role="status" className="px-1.5 py-1 text-xs text-ink-3">
-              {pending ? "Searching…" : "No matches."}
-            </p>
-          ) : (
-            visibleGroups.map((group) => (
-              /*
-                A listbox may contain options and groups, nothing else — so the wrappers between
-                this element and each option are marked presentational and the visible headings are
-                hidden from the tree, with their text folded into the group's own name instead.
-              */
-              <div
-                key={group.kind}
-                role="group"
-                aria-label={
-                  group.hasMore
-                    ? `${group.label}, more match than are listed`
-                    : group.label
-                }
-                className="py-0.5"
-              >
-                <p
-                  aria-hidden="true"
-                  className="px-1.5 text-[10px] font-medium uppercase tracking-wide text-ink-3"
-                >
-                  {group.label}
-                </p>
-                <ul role="presentation">
-                  {group.hits.map((hit) => {
-                    index += 1;
-                    const isActive = index === activeIndex;
-                    return (
-                      <li key={`${group.kind}:${hit.id}`} role="presentation">
-                        <button
-                          type="button"
-                          id={optionId(index)}
-                          role="option"
-                          aria-selected={isActive}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => go(hit)}
-                          className={cn(
-                            // 44 px on a phone, where this is a finger target; the compact 32 px
-                            // row is for pointer-sized screens only.
-                            "flex min-h-11 w-full items-baseline gap-2 rounded px-1.5 text-left md:min-h-8",
-                            group.kind === "history" && "flex-col items-start justify-center gap-0 py-1.5",
-                            isActive ? "bg-surface-3 text-ink" : "text-ink hover:bg-surface-3",
-                          )}
-                        >
-                          <span className={group.kind === "history" ? "w-full whitespace-normal [overflow-wrap:anywhere]" : "min-w-0 flex-1 truncate"}>{hit.label}</span>
-                          {hit.secondary ? (
-                            <span className={cn("text-xs text-ink-3", group.kind === "history" ? "w-full whitespace-normal [overflow-wrap:anywhere]" : "max-w-[45%] truncate")}>{hit.secondary}</span>
-                          ) : null}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-                {group.hasMore ? (
-                  <p aria-hidden="true" className="px-1.5 text-[10px] text-ink-3">
-                    More available in all results.
-                  </p>
-                ) : null}
-              </div>
-            ))
           )}
-          {fresh && <button type="button" role="option" aria-selected={activeIndex === flat.length - 1} id={optionId(flat.length - 1)} onMouseDown={(event) => event.preventDefault()} onClick={() => go(flat[flat.length - 1]!)} className={cn("mt-1 min-h-11 w-full rounded px-2 text-left font-medium text-accent-text md:min-h-8", activeIndex === flat.length - 1 && "bg-surface-3")}>View all results</button>}
+          <div
+            id={listId}
+            role="listbox"
+            aria-label="Search results"
+            className="flex max-h-[55dvh] flex-col"
+            hidden={tooShort}
+          >
+            {previews.length > 0 && (
+              <div ref={previewRef} role="presentation" className="min-h-0 overflow-y-auto">
+                {visibleGroups.map((group) => (
+                  /*
+                    A listbox may contain options and groups, nothing else — so the wrappers between
+                    this element and each option are marked presentational and the visible headings are
+                    hidden from the tree, with their text folded into the group's own name instead.
+                  */
+                  <div
+                    key={group.kind}
+                    role="group"
+                    aria-label={
+                      group.hasMore
+                        ? `${group.label}, more match than are listed`
+                        : group.label
+                    }
+                    className="py-0.5"
+                  >
+                    <p
+                      aria-hidden="true"
+                      className="px-1.5 text-[10px] font-medium uppercase tracking-wide text-ink-3"
+                    >
+                      {group.label}
+                    </p>
+                    <ul role="presentation">
+                      {group.hits.map((hit, position) => {
+                        const index = group.start + position;
+                        const isActive = index === activeIndex;
+                        return (
+                          <li key={`${group.kind}:${hit.id}`} role="presentation">
+                            <button
+                              type="button"
+                              id={optionId(index)}
+                              role="option"
+                              aria-selected={isActive}
+                              onMouseDown={(event) => event.preventDefault()}
+                              tabIndex={-1}
+                              onClick={() => go(hit.href)}
+                              className={cn(
+                                // 44 px on a phone, where this is a finger target; the compact 32 px
+                                // row is for pointer-sized screens only.
+                                "flex min-h-11 w-full items-baseline gap-2 rounded px-1.5 text-left md:min-h-8",
+                                group.kind === "history" && "flex-col items-start justify-center gap-0 py-1.5",
+                                isActive ? "bg-surface-3 text-ink" : "text-ink hover:bg-surface-3",
+                              )}
+                            >
+                              <span className={group.kind === "history" ? "w-full whitespace-normal [overflow-wrap:anywhere]" : "min-w-0 flex-1 truncate"}>{hit.label}</span>
+                              {hit.secondary ? (
+                                <span className={cn("text-xs text-ink-3", group.kind === "history" ? "w-full whitespace-normal [overflow-wrap:anywhere]" : "max-w-[45%] truncate")}>{hit.secondary}</span>
+                              ) : null}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {group.hasMore ? (
+                      <p aria-hidden="true" className="px-1.5 text-[10px] text-ink-3">
+                        More in full results.
+                      </p>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            )}
+            {allResultsHref !== null && (
+              <button
+                type="button"
+                role="option"
+                aria-selected={activeIndex === previews.length}
+                id={optionId(previews.length)}
+                tabIndex={-1}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => go(allResultsHref)}
+                className={cn(
+                  "mt-1 min-h-11 w-full shrink-0 rounded px-2 text-left font-medium text-accent-text md:min-h-8",
+                  activeIndex === previews.length && "bg-surface-3",
+                )}
+              >
+                View all results
+              </button>
+            )}
+          </div>
         </div>
       ) : null}
     </div>

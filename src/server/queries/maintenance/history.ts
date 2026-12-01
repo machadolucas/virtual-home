@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { attachment, attachmentLink } from "@/db/schema/attachments";
 import { part } from "@/db/schema/inventory";
@@ -409,7 +409,7 @@ function loadPhotos(
       and(
         eq(attachmentLink.entityKind, entityKind),
         inArray(attachmentLink.entityId, [...entityIds]),
-        eq(attachment.kind, "photo"),
+        like(attachment.mime, "image/%"),
       ),
     )
     .orderBy(asc(attachmentLink.seq), asc(attachmentLink.id))

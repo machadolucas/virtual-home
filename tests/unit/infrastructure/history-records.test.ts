@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
-import { completion, householdSetting, maintenanceOccurrence, projectLink, serviceProvider, user } from "@/db/schema";
+import { attachment, attachmentLink, completion, householdSetting, maintenanceOccurrence, projectLink, serviceProvider, user } from "@/db/schema";
 import { searchRecords } from "@/server/queries/search";
 import { readProject } from "@/server/queries/infrastructure/projects";
 import { readAssetDetail } from "@/server/queries/assets/detail";
@@ -52,12 +52,19 @@ it("reports recorded precision, outcome and performer across History and newest-
         }).where(eq(maintenanceOccurrence.id, row.id)).run();
       }
     }
+    for (const [id, mime] of [["manual-image", "image/png"], ["manual-pdf", "application/pdf"]] as const) {
+      tx.insert(attachment).values({
+        id, kind: "manual", mime, byteSize: 10, sha256: id, storagePath: id, originalFilename: id, ...audit,
+      }).run();
+      tx.insert(attachmentLink).values({ id, attachmentId: id, entityKind: "completion", entityId: "day", role: "after" }).run();
+    }
     tx.update(completion).set({ voidedAtMs: Date.parse("2026-09-26T19:00Z"), voidReason: "Fixture correction" })
       .where(eq(completion.id, "void")).run();
   });
 
   const live = loadHistory(h.handle.db, parseHistoryFilters(new URLSearchParams("type=completions&from=2026-09-08&to=2026-09-12")));
   expect(live.map((row) => [row.id, row.precision, row.outcome])).toEqual([["day", "day", "done"], ["month", "month", "partial"]]);
+  expect(live[0]?.photoIds).toEqual(["manual-image"]);
   expect(live[1]).toMatchObject({ actorProviderName: "Fixture service", recordedByUserId: SESSION_USER });
   const corrected = loadHistory(h.handle.db, parseHistoryFilters(new URLSearchParams("completion=void")));
   expect(corrected).toMatchObject([{ id: "void", type: "voided", outcome: "partial", precision: "month", voidReason: "Fixture correction" }]);

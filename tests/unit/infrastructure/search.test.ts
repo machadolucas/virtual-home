@@ -21,6 +21,10 @@ vi.mock("@/server/auth/session", () => ({
   },
 }));
 
+import { eq } from "drizzle-orm";
+import { writeTx } from "@/db/client";
+import { asset, location, part, storagePlace } from "@/db/schema";
+import { searchRecords } from "@/server/queries/search";
 import { GET } from "@/app/api/search/route";
 import { bodyOf, jsonRequest, seedAsset, setupHarness, teardownHarness, type Harness } from "./harness";
 
@@ -49,6 +53,9 @@ describe("global search", () => {
     for (const [q, label, href] of [
       ["  MAINTENANCE  PLANS  ", "Maintenance plans", "/plans"],
       ["instructions", "Procedures", "/procedures"],
+      ["shopping list", "Shopping list", "/supplies/shopping"],
+      ["manuals", "Manuals", "/documents?category=manuals"],
+      ["document library", "Documents", "/documents"],
       ["home improvements", "Projects", "/projects"],
     ] as const) {
       const body = await bodyOf<SearchBody>(await search(q));
@@ -79,6 +86,35 @@ describe("global search", () => {
     const equipment = body.groups.find((group) => group.kind === "equipment");
     expect(equipment?.hits.map((hit) => hit.label)).toContain("Kitchen extractor fan");
     expect(equipment?.hits[0]?.href).toBe(`/equipment/${assetId}`);
+  });
+
+  it("finds equipment and supplies from words split across the name, room, shelf and model", async () => {
+    const fan = seedAsset(h.handle, "Ceiling fan");
+    const direct = seedAsset(h.handle, "Studio");
+    const stamps = { createdAtMs: 1, updatedAtMs: 1 };
+    writeTx(h.handle.db, tx => {
+      tx.insert(location).values({ id: "property", name: "Test property", slug: "property", kind: "property", ...stamps }).run();
+      tx.insert(location).values({ id: "studio", name: "Studio", slug: "studio", kind: "room", parentId: "property", ...stamps }).run();
+      tx.update(asset).set({ locationId: "studio", modelName: "Air 42" }).where(eq(asset.id, fan)).run();
+      tx.insert(storagePlace).values({ id: "cabinet", name: "Tall cabinet", locationId: "studio", ...stamps }).run();
+      tx.insert(part).values({ id: "lamp", name: "Spare lamp", trackingMode: "discrete", unit: "pcs", defaultStoragePlaceId: "cabinet", ...stamps }).run();
+    });
+    const matches = (q: string, kind: string) => searchRecords(h.handle.db, q, { kind })[0]?.hits ?? [];
+    expect(matches("42  studio fan", "equipment")).toMatchObject([{ id: fan, secondary: "In service · Studio · Air 42" }]);
+    expect(matches("studio", "equipment").map(row => row.id)).toEqual([direct, fan]);
+    expect(matches("cabinet lamp studio", "supplies")).toMatchObject([{ id: "lamp", secondary: "Tall cabinet · Studio" }]);
+    expect(matches("fan missing", "equipment")).toEqual([]);
+  });
+
+  it("skips document text search when browsing another category", () => {
+    seedAsset(h.handle, "Fan");
+    const documentQuery = vi.spyOn(h.handle.db, "all");
+    try {
+      expect(searchRecords(h.handle.db, "fan", { kind: "equipment" })[0]?.hits).toHaveLength(1);
+      expect(documentQuery).not.toHaveBeenCalled();
+    } finally {
+      documentQuery.mockRestore();
+    }
   });
 
   it("says nothing at all for a query too short to mean anything", async () => {

@@ -9,15 +9,16 @@ import { DocumentLink, DocumentThumbnail } from "@/features/documents/DocumentVi
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { FileText, Trash2, Upload } from "lucide-react";
-import { Button, Dialog, IconButton, Select } from "@/ui";
+import { Button, Dialog, IconButton } from "@/ui";
 import { useAction } from "@/features/settings/actionClient";
 import { linkAssetAttachment, unlinkAssetAttachment } from "@/server/actions/assets/attachments";
 import { formatBytes } from "@/features/settings/format";
 import {
   ASSET_ATTACHMENT_ROLE_LABEL,
   ASSET_DOCUMENT_ROLES,
-  type AssetAttachmentRole,
+  type AssetDocumentRole,
 } from "./labels";
+import { EquipmentFileType } from "./EquipmentFileType";
 import { AssetUploader } from "./AssetUploader";
 
 export interface AssetDocument {
@@ -40,7 +41,8 @@ export function AssetDocuments({
   documents: readonly AssetDocument[];
 }) {
   const router = useRouter();
-  const [role, setRole] = useState<AssetAttachmentRole>("manual");
+  const [role, setRole] = useState<AssetDocumentRole>("document");
+  const [uploading, setUploading] = useState(false);
   const [removing, setRemoving] = useState<AssetDocument | null>(null);
 
   const link = useAction(linkAssetAttachment, {
@@ -92,23 +94,14 @@ export function AssetDocuments({
       )}
 
       <div className="flex flex-wrap items-end gap-2">
-        <Select
-          ariaLabel="What kind of file this is"
-          value={role}
-          onValueChange={(value) => setRole(value as AssetAttachmentRole)}
-          options={ASSET_DOCUMENT_ROLES.map((entry) => ({
-            value: entry,
-            label: ASSET_ATTACHMENT_ROLE_LABEL[entry],
-          }))}
-          selectSize="sm"
-          className="w-40"
-        />
+        <EquipmentFileType value={role} onChange={setRole} disabled={uploading || link.pending} />
         <AssetUploader
           accept="application/pdf,image/*"
-          label="Add a file"
+          label={role === "manual" ? "Add manual" : role === "nameplate" ? "Add nameplate" : "Add a file"}
           icon={<Upload aria-hidden="true" />}
           inputLabel="Choose a manual, nameplate photo or other document"
           disabled={link.pending}
+          onUploadStateChange={setUploading}
           onUploaded={(file) => link.run({ assetId, attachmentId: file.id, role })}
         />
       </div>

@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { getDb, writeTx } from "@/db/client";
 import { documentText } from "@/db/schema/documentText";
 import { action, freshAction } from "@/server/api/action";
-import { documentMetadataInput, documentLinkInput, serviceDocumentInput, updateDocumentMetadata, linkDocument, saveServiceDocument,detachDocumentRecord,removeServiceDocumentRecord } from "@/server/documents/service";
+import { equipmentFileTypeInput, changeEquipmentFileType, documentMetadataInput, documentLinkInput, serviceDocumentInput, updateDocumentMetadata, linkDocument, saveServiceDocument,detachDocumentRecord,removeServiceDocumentRecord } from "@/server/documents/service";
 export const editDocument = action(documentMetadataInput, (input, session) => {
   const result = writeTx(getDb().db, db => updateDocumentMetadata(db, session.user.id, input));
   revalidatePath("/documents", "layout"); revalidatePath(`/documents/${input.id}`); return result;
@@ -13,6 +13,12 @@ export const editDocument = action(documentMetadataInput, (input, session) => {
 export const attachDocument = action(documentLinkInput, (input, session) => {
   const result = writeTx(getDb().db, db => linkDocument(db, session.user.id, input));
   revalidatePath("/documents", "layout"); revalidatePath(input.entityKind === "asset" ? `/equipment/${input.entityId}` : `/projects/${input.entityId}`); return result;
+});
+export const setEquipmentFileType = action(equipmentFileTypeInput, (input, session) => {
+  const result = writeTx(getDb().db, tx => changeEquipmentFileType(tx, session.user.id, input));
+  revalidatePath("/documents", "layout");
+  revalidatePath(`/equipment/${input.equipmentId}`);
+  return { ...result, role: input.role };
 });
 export const editServiceDocument = action(serviceDocumentInput, (input, session) => {
   const result = writeTx(getDb().db, db => saveServiceDocument(db, session.user.id, input));

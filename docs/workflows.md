@@ -40,10 +40,11 @@ booking before clearing it; it cannot clear another task's appointment.
 
 ## Links and finding records
 
-`/search` provides paginated results across equipment, supplies, rooms, projects, procedures, plans,
-tasks, recorded work, providers and documents. The header's keyboard-accessible **View all results**
-opens that page. Matching and pagination are server-side; a capped group explicitly offers more
-results. Search accepts literal text, so `%` and `_` are not database wildcards.
+`/search` shows up to four matches per record type. Choose **View all** in a group to browse
+that type in pages of 25. Refining the words keeps the selected type. A search such as a room
+and equipment model, or a shelf and supply name, can match across fields in either order.
+The header’s **View all results** stays available while previews load. Section shortcuts can open
+the Manuals list or another household workspace directly. Percent signs and underscores match literally.
 
 Project relationship fields use the authenticated `/api/project-link-candidates` endpoint and a
 paginated picker for every supported record kind, including tasks, completions and service

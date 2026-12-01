@@ -39,8 +39,9 @@ settings sub-navigation and the settings index. `isActive(href, pathname)` decid
 longest prefix, so `/house/room/kitchen` still highlights House.
 
 Projects, Maintenance plans and Procedures show their purpose when a desktop sidebar link is
-focused or hovered. The header and full search page accept their names and terms such as
-“instructions” and “maintenance schedules” under **Go to section**.
+focused or hovered. The header and full search page also offer **Go to section** shortcuts.
+Searching for “manuals” opens the filtered document library from that group. “Instructions” and
+“maintenance schedules” lead to Procedures and Maintenance plans.
 
 ## 2. Layout rules
 
@@ -889,7 +890,10 @@ Move mode keeps fixture clicks available but never selects or highlights propert
 
 `/documents` lists attachment files and service-document records together. Search includes
 titles, filenames, linked equipment model details, and available PDF text. The Manuals view lists
-files explicitly marked as manuals or attached to equipment as manuals. A service record must
+files explicitly marked as manuals or attached to equipment as manuals. Uploading in Manuals
+classifies the file even when the library already has the same bytes. In Equipment → Documents,
+File type defaults to Document and offers Manual and Nameplate. Linking an existing library file
+to equipment offers the same choices. Under Linked records, the file type next to each unit can be changed independently. A service record must
 reference equipment, a booking or a completion; a report may contain authored notes without a file.
 The detail page previews private PDF/image bytes inline, edits metadata, and links/unlinks equipment
 and projects. Unlinking retains the original. Service-record deletion removes its polymorphic links,

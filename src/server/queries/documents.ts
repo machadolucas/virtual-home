@@ -8,6 +8,11 @@ import { EXTRACTOR_VERSION } from "@/server/documents/text";
 
 const PAGE_SIZE = 40;
 
+export function documentFormat(mime: string) {
+  if (mime === "application/pdf") return "PDF";
+  return mime.startsWith("image/") ? "Image" : "File";
+}
+
 type EquipmentReference = {
   id: string;
   name: string;
@@ -75,7 +80,7 @@ export function readDocumentLibrary(db: Db, options: { query: string; manualsOnl
     if (manualsOnly && !manual) continue;
 
     const name = file.caption || file.originalFilename;
-    const info = file.mime === "application/pdf" ? "PDF" : file.mime.startsWith("image/") ? "Image" : "File";
+    const info = documentFormat(file.mime);
     const equipment = [...(links?.equipment.values() ?? [])];
     if (!textMatches.has(file.id) &&
         !matches([file.caption, file.originalFilename, info, manual ? "Manual" : ""].join(" ")) &&

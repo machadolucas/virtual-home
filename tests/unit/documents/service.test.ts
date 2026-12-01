@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { writeTx, type DbHandle } from "@/db/client";
 import { asset, attachment, attachmentLink, serviceDocument } from "@/db/schema";
 import { documentText } from "@/db/schema/documentText";
-import { documentMetadataInput, linkDocument, saveServiceDocument, updateDocumentMetadata } from "@/server/documents/service";
+import { documentMetadataInput, changeEquipmentFileType, linkDocument, markDocumentManual, saveServiceDocument, updateDocumentMetadata } from "@/server/documents/service";
 import { EXTRACTOR_VERSION, readDocumentText } from "@/server/documents/text";
 import { readDocumentLibrary } from "@/server/queries/documents";
 import { searchRecords } from "@/server/queries/search";
@@ -26,12 +26,51 @@ describe("document authoring", () => {
     expect(() => writeTx(handle.db,db => updateDocumentMetadata(db,actor,{id:"manual",expectedUpdatedAtMs:1,caption:"Lost edit"}))).toThrow();
     expect(documentMetadataInput.safeParse({id:"manual",expectedUpdatedAtMs:1,originalFilename:""}).success).toBe(false);
   });
+  it("files an existing document as a manual without replacing metadata or its earlier equipment link", () => {
+    const link = writeTx(handle.db, db => linkDocument(db, actor, { attachmentId: "manual", entityKind: "asset", entityId: "unit" }));
+    const manuals = () => readDocumentLibrary(handle.db, { manualsOnly: true, query: "", page: 1 }).rows;
+    expect(manuals()).toHaveLength(0);
+    const mark = () => writeTx(handle.db, db => markDocumentManual(db, actor, "manual"));
+    const first = mark();
+    expect(mark()).toEqual(first);
+    expect(first).toMatchObject({ id: "manual", kind: "manual", caption: "Old title", originalFilename: "Manual.pdf", mime: "application/pdf" });
+    expect(manuals().map(row => row.id)).toEqual(["manual"]);
+    expect(handle.db.select().from(attachmentLink).all()).toMatchObject([{ id: link.id, role: "document" }]);
+  });
   it("validates link targets and deduplicates repeated linking", () => {
     const input = {attachmentId:"manual",entityKind:"asset" as const,entityId:"unit"};
     const first = writeTx(handle.db,db=>linkDocument(db,actor,input));
     const second = writeTx(handle.db,db=>linkDocument(db,actor,input));
     expect(second).toEqual(first); expect(handle.db.select().from(attachmentLink).all()).toHaveLength(1);
     expect(() => writeTx(handle.db,db=>linkDocument(db,actor,{...input,entityId:"missing"}))).toThrow();
+  });
+  it("changes the equipment link in place, guards stale edits, and preserves a pre-existing destination on retry", () => {
+    const base = { attachmentId: "manual", entityKind: "asset" as const, entityId: "unit" };
+    const source = writeTx(handle.db, db => linkDocument(db, actor, base));
+    const input = { linkId: source.id, attachmentId: "manual", equipmentId: "unit", expectedRole: "document" as const, role: "manual" as const };
+    const change = (params: Parameters<typeof changeEquipmentFileType>[2]) =>
+      writeTx(handle.db, db => changeEquipmentFileType(db, actor, params));
+    const links = () => handle.db.select().from(attachmentLink).all();
+    const manuals = () => readDocumentLibrary(handle.db, { manualsOnly: true, query: "", page: 1 }).rows.map(row => row.id);
+    expect(manuals()).toEqual([]);
+    expect(change(input)).toEqual(source);
+    expect(change(input)).toEqual(source);
+    expect(manuals()).toEqual(["manual"]);
+    expect(() => change({ ...input, role: "nameplate" })).toThrow("equipment_file_type_changed");
+
+    const destination = writeTx(handle.db, db => {
+      db.insert(asset).values({ id: "other", name: "Other unit", category: "appliance", status: "planned", createdAtMs: 1, updatedAtMs: 1 }).run();
+      linkDocument(db, actor, { ...base, entityId: "other", role: "document" });
+      linkDocument(db, actor, { ...base, role: "close_up" });
+      return linkDocument(db, actor, { ...base, role: "nameplate" });
+    });
+    const retained = links().filter(link => link.id !== source.id);
+    const merge = { ...input, expectedRole: "manual" as const, role: "nameplate" as const };
+    expect(change(merge)).toEqual(destination);
+    expect(change(merge)).toEqual(destination);
+    expect(links()).toEqual(retained);
+    expect(manuals()).toEqual([]);
+    expect(handle.db.select().from(attachment).all()).toMatchObject([{ id: "manual", kind: "pdf", originalFilename: "Manual.pdf" }]);
   });
   it("requires a real service association and never creates completion", () => {
     const input = {kind:"invoice" as const,attachmentId:"manual",providerId:null,assetId:null,bookingId:null,completionId:null};

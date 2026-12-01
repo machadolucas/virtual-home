@@ -20,7 +20,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-import { WORK_DESTINATIONS } from "./workDestinations";
+import { SECTION_DESTINATIONS } from "./sectionDestinations";
 
 export interface NavItem {
   href: string;
@@ -40,39 +40,17 @@ export interface NavItem {
  * Flat navigation, shared by the sidebar and the scrollable phone navigation.
  */
 export const MAIN_NAV: readonly NavItem[] = [
-  { href: "/providers", label: "Providers", icon: ContactRound, blurb: "Professionals, contact details and service records." },
-  { href: "/documents", label: "Documents", icon: FileText, blurb: "Manuals, photos and service documentation." },
-  {
-    href: "/today",
-    label: "Today",
-    icon: CalendarCheck,
-    blurb: "What needs doing now, and what you finished recently.",
-    owns: ["/tasks"],
-  },
-  {
-    href: "/house",
-    label: "House",
-    icon: House,
-    blurb: "The 3D house: rooms, surfaces, equipment and their history.",
-
-  },
-  { href: "/equipment", label: "Equipment", icon: Wrench, blurb: "Equipment, Home Assistant links and service history." },
-  { ...WORK_DESTINATIONS.projects, icon: FolderKanban },
-  { ...WORK_DESTINATIONS.plans, icon: ClipboardList },
-  { ...WORK_DESTINATIONS.procedures, icon: BookOpen },
-  { href: "/supplies/shopping", label: "Shopping list", short: "Shopping", icon: ShoppingCart, blurb: "Supplies to buy." },
-  {
-    href: "/supplies",
-    label: "Supplies",
-    icon: Package,
-    blurb: "Filters, bulbs, salt and paint — what is in stock and what to buy.",
-  },
-  {
-    href: "/history",
-    label: "History",
-    icon: ScrollText,
-    blurb: "Everything that was actually done, with who, when and proof.",
-  },
+  { ...SECTION_DESTINATIONS.providers, icon: ContactRound },
+  { ...SECTION_DESTINATIONS.documents, icon: FileText },
+  { ...SECTION_DESTINATIONS.today, icon: CalendarCheck, owns: ["/tasks"] },
+  { ...SECTION_DESTINATIONS.house, icon: House },
+  { ...SECTION_DESTINATIONS.equipment, icon: Wrench },
+  { ...SECTION_DESTINATIONS.projects, icon: FolderKanban },
+  { ...SECTION_DESTINATIONS.plans, icon: ClipboardList },
+  { ...SECTION_DESTINATIONS.procedures, icon: BookOpen },
+  { ...SECTION_DESTINATIONS.shopping, icon: ShoppingCart, short: "Shopping" },
+  { ...SECTION_DESTINATIONS.supplies, icon: Package },
+  { ...SECTION_DESTINATIONS.history, icon: ScrollText },
 ];
 
 export const NAV_GROUPS = [
