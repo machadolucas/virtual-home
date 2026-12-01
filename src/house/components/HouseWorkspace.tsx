@@ -42,6 +42,7 @@ import {
 } from "../hooks/useKeyboardShortcuts";
 import { HouseRuntimeContext, useHouseStore, useShallow } from "../hooks/useHouseStore";
 import { useModelPackage } from "../hooks/useModelPackage";
+import { installSurveyFixture } from "../test/surveyFixture";
 import { useIsPhone } from "../hooks/useReducedMotion";
 import { setPanelCollapsed, usePanelLayout } from "../hooks/usePanelLayout";
 import { HouseCanvasLazy } from "./HouseCanvasLazy";
@@ -168,6 +169,9 @@ function WorkspaceBody({
   }, [runtime]);
 
   const { reload } = useModelPackage(runtime);
+  useEffect(() => {
+    if (process.env.NEXT_PUBLIC_VH_TEST_HOOK === "1") return installSurveyFixture(runtime);
+  }, [runtime]);
   useDataHydration(runtime);
   useColorPersistence(runtime);
   useHaStream(runtime, ventilationFeedback);

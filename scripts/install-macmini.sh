@@ -83,7 +83,7 @@ fi
 
 if [ "$PLISTS_ONLY" = 0 ]; then
   say "installing dependencies"; cd "$APP_DIR"; pnpm install --frozen-lockfile
-  say "building web + worker"; pnpm run build
+  say "building web + worker"; NEXT_PUBLIC_VH_TEST_HOOK=0 pnpm run build
   if [ -f "$DATA_DIR/db/app.db" ]; then say "pre-migration backup"; "$APP_DIR/scripts/backup.sh" --label pre-migration --keep-forever; fi
   say "applying migrations"; VH_ROLE=cli pnpm run db:migrate
 fi

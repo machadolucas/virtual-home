@@ -23,8 +23,10 @@ import {
   type ModelFixViewScreenshot,
 } from "../modelFixTypes";
 import { requestEditSwitch } from "./edit/confirmSwitch";
+import { useFurnishings } from "./furnishings/FurnishingsProvider";
 import { OPEN_ROOM_SURVEY } from "../roomSurveyApi";
 import type { HouseRuntime } from "../runtime";
+import { capturedVent, currentFittingPoint, currentFittingRoute, sameMeasuredVent } from "../modelFixVent";
 
 // The View popover unmounts. Retain unsaved notes only for the lifetime of this
 // signed-in house workspace, including when moving between two fixes.
@@ -40,10 +42,13 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message : "Could not complete the model fix request.";
 }
 
-export function HouseFixes() {
+export function HouseFixes({ onFollowRoute }: { onFollowRoute: () => void }) {
   const runtime = useHouseRuntime();
+  const furnishings = useFurnishings();
   const ready = useHouseStore((s) => ["interactive", "enriching", "ready", "degraded"].includes(s.phase));
   const fingerprint = useHouseStore((s) => s.fingerprint);
+  const routes = useHouseStore((s) => s.routes);
+  const editorSaving = useHouseStore((s) => s.editorSaving);
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<ModelFixStatus>("pending");
   const [list, setList] = useState<{ items: ModelFixSummary[]; nextCursor: string | null } | null>(null);
@@ -216,6 +221,23 @@ export function HouseFixes() {
       }
     });
   };
+  const inspectCurrentDuct = (routeId: string) => {
+    close();
+    void requestEditSwitch(runtime, () => {
+      const state = runtime.store.getState();
+      const route = currentFittingRoute(state.routes, routeId);
+      if (!route) return;
+      runtime.store.setState({
+        layers: { ...state.layers, routes: true },
+        visibleRouteKinds: { ...state.visibleRouteKinds, [route.kind]: true },
+        visibleSystems: { ...state.visibleSystems, [route.system]: true },
+        renovationDate: null,
+      });
+      furnishings.select(null);
+      runtime.select({ kind: "route", id: route.id }, { frame: true });
+      onFollowRoute();
+    });
+  };
   const resolutionInput = resolutionText.trim();
   const resolutionValid = resolutionKind === "model_revision" ? modelFixFingerprint.safeParse(resolutionInput).success : resolutionInput.length > 0;
 
@@ -323,6 +345,17 @@ export function HouseFixes() {
               const overlay = viewer?.viewpoint.overlay;
               const mark = viewer?.viewpoint.routeMeasurement;
               const sight = viewer?.viewpoint.fittingObservation;
+              const original = sight && fix.screenshots.find((entry) => {
+                const mark = capturedVent(entry.viewpoint);
+                return mark && sameMeasuredVent(mark, sight);
+              });
+              const latest = sight && fix.screenshots.findLast((entry) => {
+                const mark = entry.viewpoint?.fittingObservation;
+                return mark && sameMeasuredVent(mark, sight);
+              });
+              const currentRoute = sight && latest?.id === screenshot.id ? currentFittingRoute(routes, sight.routeId) : undefined;
+              const comparable = sameRevision && original?.fingerprint === fingerprint;
+              const currentPoint = sight && currentRoute ? currentFittingPoint(currentRoute, sight, comparable) : undefined;
               return (
                 <section key={screenshot.id} className="rounded-lg border border-line p-3">
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -331,8 +364,11 @@ export function HouseFixes() {
                       {overlay && <p className="text-xs text-ink-3">{overlay === "both" ? "Pipes and ducts" : overlay === "pipes" ? "Pipes" : "Ducts"}</p>}
                       <time className="text-xs text-ink-3" dateTime={new Date(screenshot.capturedAtMs).toISOString()}>{new Date(screenshot.capturedAtMs).toLocaleString()}</time>
                     </div>
-                    {viewer && <Button size="sm" disabled={!sameRevision || !ready || busy || capturing} onClick={() => void reopen(viewer)}>
+                    {viewer && <Button size="sm" disabled={!sameRevision || !ready || !runtime.controls || busy || capturing} onClick={() => void reopen(viewer)}>
                       Open saved view
+                    </Button>}
+                    {currentRoute && <Button size="sm" disabled={busy || capturing || editorSaving} onClick={() => inspectCurrentDuct(currentRoute.id)}>
+                      {currentRoute.kind === "duct" ? "Inspect current duct" : "Inspect current route"}
                     </Button>}
                   </div>
                   {viewer && !sameRevision && <p className="mb-2 text-xs text-ink-3">Captured on an earlier model revision.</p>}
@@ -341,8 +377,11 @@ export function HouseFixes() {
                   </p>}
                   {viewer?.viewpoint.grilleCentre && <p className="mb-2 text-xs text-ink-3">Confirmed grille centre in photo · {viewer.viewpoint.grilleCentre.map(v => Math.round(v * 100) + "%").join(", ")} from top left</p>}
                   {sight && <div className="mb-3 rounded-md bg-surface-2 p-3 text-sm">
-                    <p className="font-medium text-ink">Observed fitting · {distanceCm(sight.position, sight.modeledPosition)} cm from model</p>
-                    <p>Observed {sight.position.map(v => v.toFixed(3)).join(", ")} m · Modeled {sight.modeledPosition.map(v => v.toFixed(3)).join(", ")} m</p>
+                    <p className="font-medium text-ink">{original?.id === screenshot.id ? "Original offset" : "Offset at rebinding"} · {distanceCm(sight.position, sight.modeledPosition)} cm</p>
+                    <p>Observed {sight.position.map(v => v.toFixed(3)).join(", ")} m · Modeled at capture {sight.modeledPosition.map(v => v.toFixed(3)).join(", ")} m</p>
+                    {currentPoint && <p className="font-medium">Current modeled point · {distanceCm(sight.position, currentPoint)} cm from the measured centre</p>}
+                    {currentRoute && !currentPoint && <p className="text-xs text-ink-3">{comparable ? "Current fitting identity needs verification." : "Repeat the measurement to compare with this model revision."}</p>}
+                    {latest?.id === screenshot.id && !currentRoute && <p className="text-xs text-ink-3">The recorded route is unavailable in the current model.</p>}
                     <p className="text-xs text-ink-3">{sight.method === "two_aims" ? "Two controller sights" : "Mapped room surface"}{sight.roomScan && ` · Room outline median ${(100 * sight.roomScan.medianM).toFixed(1)} cm`}{sight.check
                       ? ` · Independent corner difference ${distanceCm(sight.check.position, sight.check.modeledPosition)} cm`
                       : " · No independent corner check"}</p>

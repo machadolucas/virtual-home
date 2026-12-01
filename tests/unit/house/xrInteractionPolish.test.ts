@@ -664,6 +664,29 @@ describe("Quest motion and pointing", () => {
     expect(initial.z - active.rig.position.z).toBeGreaterThan(0.5);
     active.dispose();
   });
+  it("cancels a held pinch when the release ray becomes blocked before the next XR frame", () => {
+    const { active, render, source, frame, inputs, scene } = sessionFixture(({ index, box }) => {
+      index.manifest.rooms.clear();
+      box("side-wall", new T.Vector3(0.1, 2.5, 1), new T.Vector3(0.75, 1.25, -0.1), "exterior");
+    });
+    Object.assign(source, { hand: new Map(), gamepad: undefined });
+    const event = (type: string) => inputs.dispatchEvent(Object.assign(new Event(type), { inputSource: source, frame }));
+    render();
+    const start = active.rig.position.clone();
+    event("selectstart");
+    render(0.26);
+    const landing = scene.getObjectByName("vh-teleport-landing")!;
+    expect(landing.parent?.visible && landing.visible).toBe(true);
+    const blocked = new T.Matrix4().makeRotationY(-Math.PI / 2).setPosition(0, 1.25, -0.1).toArray();
+    frame.getPose = () => ({ transform: { matrix: blocked } });
+    event("select");
+    event("selectend");
+    render(0.11);
+    render(0.14);
+    expect(active.rig.position.toArray()).toEqual(start.toArray());
+    active.dispose();
+  });
+
   it("previews from the left ray, steers the arrival arrow during a trigger hold, and lands facing that heading", () => {
     const { active, render, source, frame, inputs, axes, scene } = sessionFixture();
     source.handedness = "left";

@@ -2,6 +2,8 @@ import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import manifest from "../fixtures/model/house-model/model.json";
 import { login, nextClientIp } from "./fixtures";
+import { disableServiceWorkerRegistration } from "./helpers/house";
+import type { RoomSurveyCapture } from "@/house/roomSurveyTypes";
 
 test("survey entry follows AR capability and saved room evidence opens on desktop and phone", async ({
   page,
@@ -69,4 +71,46 @@ test("survey entry follows AR capability and saved room evidence opens on deskto
   await expect(page.getByText(/Distance · 60.0 cm/)).toBeVisible();
   await page.getByRole("button", { name: "New object observation", exact: true }).click();
   await expect(page.getByText(note, { exact: false }).first()).toBeVisible();
+});
+
+test("the House toolbar retries the exact survey request after its response is lost", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await disableServiceWorkerRegistration(page);
+  await login(page, "marja", { next: "/house" });
+  await page.waitForFunction(() => window.__vhSurveyFixture?.ready());
+  const base = `/api/house-model/${manifest.modelId}`;
+  const { fingerprint } = await (await page.request.get(`${base}/status`)).json();
+  const room = manifest.rooms.find((entry) => entry.id === "r-l-a")!;
+  const capture: RoomSurveyCapture = {
+    requestId: randomUUID(), fingerprint, floorId: room.floorId, roomId: room.id, registrationErrorM: 0.023,
+    geometry: { surfaces: [{ source: "manual", points: [[1, 0.8, 1]] }], measurements: [] },
+  };
+  const requests: { body: string | null; account: string | undefined }[] = [];
+  let savedId: string | undefined;
+  await page.route((url) => url.pathname === `${base}/surveys`, async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.continue();
+    requests.push({ body: request.postData(), account: request.headers()["x-vh-room-survey-account"] });
+    if (requests.length > 1) return route.continue();
+    const response = await route.fetch();
+    expect(response.ok(), await response.text()).toBe(true);
+    savedId = (await response.json()).id;
+    await route.abort();
+  });
+  // Use the fixture hook for the sampled geometry; the survey pilot's disposal is covered in its unit fixture.
+  const staged = await page.evaluate(async (input) => {
+    try { await window.__vhSurveyFixture!.submit(input); return true; }
+    catch { return false; }
+  }, capture);
+  expect(staged).toBe(false);
+  expect(savedId).toBeTruthy();
+  const retry = page.getByRole("button", { name: "Retry room reference", exact: true });
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(page.getByText("Room reference saved to Room surveys.", { exact: true })).toBeVisible();
+  await expect(retry).toBeHidden();
+  expect(requests).toHaveLength(2);
+  expect(requests[0]?.account).toBeTruthy();
+  expect(requests[1]).toEqual(requests[0]);
+  expect(await (await page.request.get(`${base}/surveys/${savedId}/geometry`)).json()).toEqual(capture.geometry);
 });

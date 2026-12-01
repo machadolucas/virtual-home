@@ -1,6 +1,6 @@
 import { getDb } from "@/db/client";
 import { MAX_ROOM_SURVEY_BODY_BYTES, roomSurveyCapture, roomSurveyListInput } from "@/house/roomSurveyTypes";
-import { authed } from "@/server/api/handler";
+import { authed, HttpError } from "@/server/api/handler";
 import { currentPackageForRequest, NO_STORE } from "@/server/house-model/http";
 import { readSurveyJson } from "@/server/room-surveys/http";
 import { listRoomSurveys, storeRoomSurvey } from "@/server/room-surveys/registry";
@@ -18,6 +18,8 @@ export const GET = authed<Ctx>(async (_session, req, ctx) => {
 });
 
 export const POST = authed<Ctx>(async (session, req, ctx) => {
+  const expectedUserId = req.headers.get("x-vh-room-survey-account");
+  if (expectedUserId !== null && expectedUserId !== session.user.id) throw new HttpError(403, "survey_account_changed");
   const { modelId } = await ctx.params;
   const pkg = await currentPackageForRequest(modelId);
   const input = roomSurveyCapture.parse(await readSurveyJson(req, MAX_ROOM_SURVEY_BODY_BYTES));

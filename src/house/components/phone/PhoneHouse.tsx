@@ -47,7 +47,7 @@ export function PhoneHouse({workspaceRef}:{workspaceRef:RefObject<HTMLDivElement
    <RecordActivityProvider active={active&&panel==="details"}><SelectionDetails/></RecordActivityProvider>
    {!editing&&(state.selection||furnishings.selectedId)?<Button variant="ghost" onClick={()=>{runtime.select(null);furnishings.select(null);setPanel(null);}}>Deselect</Button>:null}
   </Sheet>
-  <Sheet keepMounted returnFocusRef={viewButton} open={panel==="view"} onOpenChange={open=>{if(!open)setPanel(null);}} title="View settings" description="Change how the house is shown."><FloorControls inline/><ViewSettings phone/><DownloadImageButton/></Sheet>
+  <Sheet keepMounted returnFocusRef={viewButton} open={panel==="view"} onOpenChange={open=>{if(!open)setPanel(null);}} title="View settings" description="Change how the house is shown."><FloorControls inline/><ViewSettings phone onFollowRoute={()=>setPanel("details")}/><DownloadImageButton/></Sheet>
   <p aria-live="polite" className="sr-only">{state.announcement}</p>
  </div>;
 }

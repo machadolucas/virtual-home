@@ -974,7 +974,8 @@ move** or **Undo measured move**. Conflicting edits require a new review. Wall a
 mounts with unverified support stay pending. Choose **Record structure or a new object**
 to link a measured point to a pending model fix. A survey never overwrites the model package.
 Review the same evidence and moves in **Room surveys** on desktop or **View → Room
-surveys** on the phone.
+surveys** on the phone. If a room reference upload is interrupted, retry it in the survey menu or
+from the House toolbar after exiting immersive mode. Keep the same House tab open to retain it.
 
 ### Reporting a model fix
 

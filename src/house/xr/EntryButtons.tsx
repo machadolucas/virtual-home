@@ -6,6 +6,7 @@ import { downloadHouseImage } from "../capture";
 import { Button } from "@/ui";
 import { useHouseRuntime, useHouseStore } from "../hooks/useHouseStore";
 import { probeModes, type ImmersiveMode } from "./presentation";
+import { discardPendingRoomSurvey, getPendingRoomSurvey, retryPendingRoomSurvey, subscribePendingRoomSurvey } from "./pendingRoomSurvey";
 import {
   discardPendingHeadsetCapture, getPendingHeadsetCapture, getPendingHeadsetImage,
   retryHeadsetCapture, subscribeHeadsetCapture,
@@ -14,15 +15,28 @@ import {
 export function EntryButtons() {
   const runtime = useHouseRuntime();
   const phase = useHouseStore(s => s.phase);
+  const immersive = useHouseStore(s => s.immersiveMode);
   const [supported, setSupported] = useState({ vr: false, mr: false });
   const [error, setError] = useState("");
   const [starting, setStarting] = useState(false);
   const [captureNotice, setCaptureNotice] = useState("");
+  const [surveyNotice, setSurveyNotice] = useState("");
   const pendingCapture = useSyncExternalStore(
     useCallback(listener => subscribeHeadsetCapture(runtime, listener), [runtime]),
     useCallback(() => getPendingHeadsetCapture(runtime), [runtime]),
     () => null,
   );
+  const pendingSurvey = useSyncExternalStore(
+    useCallback(listener => subscribePendingRoomSurvey(runtime, listener), [runtime]),
+    useCallback(() => getPendingRoomSurvey(runtime), [runtime]),
+    () => null,
+  );
+  const retrySurvey = async () => {
+    setSurveyNotice("");
+    try {
+      if (await retryPendingRoomSurvey(runtime)) setSurveyNotice("Room reference saved to Room surveys.");
+    } catch { /* The failed request remains available to retry. */ }
+  };
   const retryCapture = async () => {
     setCaptureNotice("");
     try {
@@ -45,7 +59,7 @@ export function EntryButtons() {
     return () => window.removeEventListener("online", retry);
   }, [runtime.base, runtime.userId]);
   const enter = async (mode: ImmersiveMode) => {
-    setError(""); setCaptureNotice(""); setStarting(true);
+    setError(""); setCaptureNotice(""); setSurveyNotice(""); setStarting(true);
     try {
       if (!runtime.enterImmersive) throw new Error("The 3D scene is still loading.");
       await runtime.enterImmersive(mode);
@@ -53,7 +67,7 @@ export function EntryButtons() {
     finally { setStarting(false); }
   };
   const loading = starting || !["interactive", "enriching", "ready", "degraded"].includes(phase);
-  if (!supported.vr && !supported.mr && !error && !pendingCapture && !captureNotice) return null;
+  if (!supported.vr && !supported.mr && !error && !pendingCapture && !captureNotice && !pendingSurvey && !surveyNotice) return null;
   return <div className="flex min-w-0 flex-wrap items-center gap-1" aria-label="Headset modes">{supported.vr && <Button size="sm" disabled={loading} onClick={() => void enter("vr")}>Enter VR</Button>}
     {supported.mr && <Button size="sm" disabled={loading} onClick={() => void enter("mr")}>Enter mixed reality</Button>}
     {supported.mr && <Button size="sm" disabled={loading} onClick={() => void enter("survey")}>Survey room</Button>}
@@ -79,6 +93,18 @@ export function EntryButtons() {
           }}>Discard capture</Button>
         </div>
       </details>
+    </>}
+    {!immersive && (pendingSurvey || surveyNotice) && <p role="status" className="text-xs text-ink-2">
+      {pendingSurvey?.status === "retry" ? `Room reference not confirmed. ${pendingSurvey.message}` : pendingSurvey?.message ?? surveyNotice}
+    </p>}
+    {!immersive && pendingSurvey?.status === "retry" && <>
+      <Button size="sm" onClick={() => void retrySurvey()}>Retry room reference</Button>
+      <Button size="sm" variant="ghost" onClick={() => {
+        if (window.confirm("Discard the pending room reference? Any copy already saved on the server will remain in Room surveys.")) {
+          discardPendingRoomSurvey(runtime);
+          setSurveyNotice("");
+        }
+      }}>Discard pending reference</Button>
     </>}
     {error && <p role="alert" className="text-xs text-overdue">{error}</p>}</div>;
 }

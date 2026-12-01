@@ -982,9 +982,12 @@ export class HouseSession {
         this.world.openDoor(press.id);
         this.haptics.play(source, "select");
       }
-    } else if (press.kind === "travel" && hasRay && performance.now() - press.since >= HAND_AIM_MS) {
-      const p = this.arc.landing;
-      if (p && this.arc.group.visible) this.blink(p, undefined, false, undefined, () => this.haptics.play(source, "land"));
+    } else if (press.kind === "travel" && hasRay && this.world && performance.now() - press.since >= HAND_AIM_MS) {
+      if (this.arc.group.visible && this.arc.landing) {
+        // The release pose can have moved since the last drawn preview.
+        this.arc.aim(this.world, this.ray.ray, this.head.y, viewHeading(this.rig, this.orientation));
+        if (this.arc.landing) this.blink(this.arc.landing, undefined, false, undefined, () => this.haptics.play(source, "land"));
+      }
       this.arc.clear();
     } else if (
       press.kind === "equipment" &&

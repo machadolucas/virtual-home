@@ -10,6 +10,7 @@ import * as api from "@/house/roomSurveyApi";
 import { reviewRoomSurveyMove } from "@/house/roomSurveyReview";
 import { requestHouseSession } from "@/house/xr/presentation";
 import { RoomSurveyPilot } from "@/house/xr/roomSurvey";
+import { discardPendingRoomSurvey, getPendingRoomSurvey, retryPendingRoomSurvey, stageRoomSurveyReference } from "@/house/xr/pendingRoomSurvey";
 import { measurementLength, readFullRoomSurfaces, readRoomSurfaces, surveyBounds, surveyExtent } from "@/house/xr/surveyGeometry";
 import { HandConfirmation, trackedIndexTip } from "@/house/xr/surveyInput";
 import { FIXTURE_DIR, loadManifest } from "./glb";
@@ -25,6 +26,7 @@ vi.mock("@/house/roomSurveyApi", () => ({
 vi.mock("@/house/roomSurveyReview", () => ({ reviewRoomSurveyMove: vi.fn() }));
 
 const fingerprint = "97abcdef";
+const userId = "fixture-account";
 const room: Room = {
   ...loadManifest(FIXTURE_DIR).rooms[0]!,
   floorElevation: 5,
@@ -45,18 +47,18 @@ const summary: RoomSurveySummary = {
 };
 
 function buildSurvey(initiateRoomCapture?: XRSession["initiateRoomCapture"]) {
-  const state = { fingerprint, placements: [] };
-  const runtime = { base: "/house", store: { getState: () => state } } as unknown as HouseRuntime;
+  const state = { modelId: "model", fingerprint, placements: [] };
+  const runtime = { base: "/house", userId, store: { getState: () => state } } as unknown as HouseRuntime;
   const session = { visibilityState: "visible", initiateRoomCapture } as unknown as XRSession;
   const frame = { session } as XRFrame;
   const survey = new RoomSurveyPilot(runtime, session, reference, room);
   survey.frame(frame, localFromModel, 0.025);
-  return { survey, frame };
+  return { survey, frame, runtime, state };
 }
 
 function buildAimedSurvey(kind: "native" | "mesh") {
-  const state = { fingerprint, placements: [] };
-  const runtime = { base: "/house", store: { getState: () => state } } as unknown as HouseRuntime;
+  const state = { modelId: "model", fingerprint, placements: [] };
+  const runtime = { base: "/house", userId, store: { getState: () => state } } as unknown as HouseRuntime;
   const source = { targetRayMode: "tracked-pointer", targetRaySpace: {}, handedness: "right" } as XRInputSource;
   const hitSource = { cancel: vi.fn() };
   const requestHitTestSource = kind === "native" ? vi.fn().mockResolvedValue(hitSource) : undefined;
@@ -236,7 +238,7 @@ describe("survey room WebXR", () => {
     click(survey, "Save the preview as a room reference");
     await vi.waitFor(() => expect(api.saveRoomSurvey).toHaveBeenCalledWith("/house", expect.objectContaining({
       geometry: expect.objectContaining({ scope: "bounded" }),
-    })));
+    }), userId));
     survey.dispose();
   });
 
@@ -278,7 +280,7 @@ describe("survey room WebXR", () => {
     click(survey, "Save the preview as a room reference");
     await vi.waitFor(() => expect(api.saveRoomSurvey).toHaveBeenCalledWith("/house", expect.objectContaining({
       geometry: { scope: "manual", surfaces: [], measurements: [{ kind: "ceiling_height", a: [1, 5, 1], b: [1, 7.5, 1] }] },
-    })));
+    }), userId));
     survey.dispose();
   });
 
@@ -316,7 +318,7 @@ describe("survey room WebXR", () => {
     click(survey, "Save the preview as a room reference");
     await vi.waitFor(() => expect(api.saveRoomSurvey).toHaveBeenCalledWith("/house", expect.objectContaining({
       geometry: { scope: "manual", measurements: [], surfaces: [{ source: "hit-test", points: [[2, 5, 2]] }] },
-    })));
+    }), userId));
     survey.dispose();
   });
 
@@ -347,13 +349,76 @@ describe("survey room WebXR", () => {
     expect(api.saveRoomSurvey).toHaveBeenCalledWith("/house", expect.objectContaining({
       fingerprint, roomId: room.id, floorId: room.floorId, registrationErrorM: 0.025,
       geometry: { scope: "manual", surfaces: [], measurements: [measured] },
-    }));
+    }), userId);
     click(survey, "Saved room references");
     await vi.waitFor(() => expect(survey.menu().title).toBe("Saved room references"));
     click(survey, /points/);
     await vi.waitFor(() => expect(survey.menu().title).toBe("Saved survey preview"));
     expect(survey.display.group.getObjectsByProperty("isPoints", true)).toHaveLength(1);
     survey.dispose();
+  });
+
+  it("keeps a failed staged reference after session disposal and retries within the original workspace", async () => {
+    const { survey, runtime, state } = buildSurvey();
+    const sent = vi.mocked(api.saveRoomSurvey);
+    const response = Promise.withResolvers<RoomSurveySummary>();
+    sent.mockReturnValueOnce(response.promise).mockResolvedValueOnce(summary);
+    click(survey, "Measure or mark points");
+    click(survey, "Mark a physical point");
+    survey.capture(tracked(1, 5, 1));
+    expect(getPendingRoomSurvey(runtime)).toBeNull();
+    click(survey, "Survey tools");
+    click(survey, "Save the preview as a room reference");
+    const original = sent.mock.calls[0]![1];
+    expect(getPendingRoomSurvey(runtime)).toMatchObject({ status: "saving", requestId: original.requestId });
+    await expect(retryPendingRoomSurvey(runtime)).resolves.toBeNull();
+    expect(discardPendingRoomSurvey(runtime)).toBe(false);
+    survey.dispose();
+    response.reject(new Error("Fixture Wi-Fi interrupted"));
+    await vi.waitFor(() => expect(getPendingRoomSurvey(runtime)).toMatchObject({ status: "retry" }));
+
+    runtime.userId = "another-account";
+    await expect(retryPendingRoomSurvey(runtime)).resolves.toBeNull();
+    expect(getPendingRoomSurvey(runtime)).toBeNull();
+    runtime.userId = userId;
+    state.modelId = "another-model";
+    await expect(retryPendingRoomSurvey(runtime)).resolves.toBeNull();
+    state.modelId = "model";
+    state.fingerprint = "another-revision";
+    await expect(retryPendingRoomSurvey(runtime)).resolves.toBeNull();
+    state.fingerprint = fingerprint;
+    expect(sent).toHaveBeenCalledTimes(1);
+    await expect(stageRoomSurveyReference(runtime, { ...original, requestId: crypto.randomUUID() })).rejects.toThrow("Retry or discard");
+    await expect(retryPendingRoomSurvey(runtime)).resolves.toEqual(summary);
+    expect(sent.mock.calls).toEqual([["/house", original, userId], ["/house", original, userId]]);
+    expect(getPendingRoomSurvey(runtime)).toBeNull();
+  });
+
+  it("leaves unsubmitted previews session-local and confirms before discarding a failed save", async () => {
+    const preview = buildSurvey();
+    click(preview.survey, "Measure or mark points");
+    click(preview.survey, "Mark a physical point");
+    preview.survey.capture(tracked(1, 5, 1));
+    preview.survey.dispose();
+    expect(getPendingRoomSurvey(preview.runtime)).toBeNull();
+    expect(api.saveRoomSurvey).not.toHaveBeenCalled();
+
+    const { survey, runtime } = buildSurvey();
+    vi.mocked(api.saveRoomSurvey).mockRejectedValueOnce(new Error("Fixture save interruption"));
+    click(survey, "Measure or mark points");
+    click(survey, "Mark a physical point");
+    survey.capture(tracked(1, 5, 1));
+    click(survey, "Survey tools");
+    click(survey, "Save the preview as a room reference");
+    await vi.waitFor(() => expect(getPendingRoomSurvey(runtime)?.status).toBe("retry"));
+    click(survey, "Discard pending room reference…");
+    click(survey, "Keep the reference");
+    expect(getPendingRoomSurvey(runtime)?.status).toBe("retry");
+    click(survey, "Discard pending room reference…");
+    click(survey, "Discard pending reference");
+    survey.dispose();
+    expect(getPendingRoomSurvey(runtime)).toBeNull();
+    expect(api.saveRoomSurvey).toHaveBeenCalledTimes(1);
   });
 
   it.each(["touch", "aim"] as const)("keeps a %s furniture correction pending until explicit Apply and supports Undo", async (mode) => {
@@ -443,8 +508,8 @@ describe("survey room WebXR", () => {
     modelFloor.rotation.x = -Math.PI / 2;
     modelFloor.position.set(2, 5, 1.5);
     index.surfaceMesh.set(floorId, modelFloor);
-    const state = { fingerprint, placements: [], explode: { enabled: false, gap: 0 } };
-    const runtime = { base: "/house", index, store: { getState: () => state } } as unknown as HouseRuntime;
+    const state = { modelId: "model", fingerprint, placements: [], explode: { enabled: false, gap: 0 } };
+    const runtime = { base: "/house", userId, index, store: { getState: () => state } } as unknown as HouseRuntime;
     const session = { visibilityState: "visible" } as XRSession;
     const plane = { planeSpace: {}, orientation: "horizontal", semanticLabel: "floor",
       polygon: [[0, 5.18, 0], [4, 5.18, 0], [4, 5.18, 3], [0, 5.18, 3]]
@@ -471,7 +536,7 @@ describe("survey room WebXR", () => {
     click(survey, "Save as pending model fix");
     await vi.waitFor(() => expect(api.recordRoomSurveyObservation).toHaveBeenCalledWith("/house", summary.id,
       expect.objectContaining({ kind: "discrepancy", comparison: expect.objectContaining({ target: { kind: "surface", id: floorId } }) })));
-    expect(api.saveRoomSurvey).toHaveBeenCalledWith("/house", expect.objectContaining({ registrationErrorM: 0.025 }));
+    expect(api.saveRoomSurvey).toHaveBeenCalledWith("/house", expect.objectContaining({ registrationErrorM: 0.025 }), userId);
     expect(api.proposeRoomSurveyMove).not.toHaveBeenCalled();
     survey.dispose();
     modelFloor.geometry.dispose();

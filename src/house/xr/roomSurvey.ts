@@ -5,7 +5,7 @@ import { equipmentPreviewShape } from "@/house/scene/equipmentPlacement";
 import { furnishingGeometry } from "@/house/scene/furnishingGeometry";
 import type { HouseRuntime } from "../runtime";
 import { getRoomSurvey, getRoomSurveyGeometry, listRoomSurveys, proposeRoomSurveyMove,
-  recordRoomSurveyObservation, saveRoomSurvey } from "../roomSurveyApi";
+  recordRoomSurveyObservation } from "../roomSurveyApi";
 import { reviewRoomSurveyMove } from "../roomSurveyReview";
 import {
   MAX_ROOM_SURVEY_BODY_BYTES, MAX_ROOM_SURVEY_RESIDUAL_M,
@@ -17,6 +17,7 @@ import type { PanelPage, PanelRow } from "./panel";
 import { canOpenHeadsetRoomSetup, openHeadsetRoomSetup, QUEST_ROOM_SETUP_GUIDE } from "./headsetRoomSetup";
 import { modelSurveyFaces, suggestSurveyDiscrepancies, type SurveyDiscrepancy } from "./surveyDiscrepancies";
 import { SurveyDisplay } from "./surveyDisplay";
+import { discardPendingRoomSurvey, getPendingRoomSurvey, retryPendingRoomSurvey, stageRoomSurveyReference } from "./pendingRoomSurvey";
 import { SurveyAimInput } from "./surveyInput";
 import {
   fitsSurveyUpload, localToSurveyPoint, measurementLength, readFullRoomSurfaces, readRoomSurfaces, surveyBounds,
@@ -72,6 +73,7 @@ export class RoomSurveyPilot {
   private readonly fingerprint: string;
   private saved: RoomSurveySummary | null = null;
   private saveCapture: RoomSurveyCapture | null = null;
+  private confirmingDiscard = false;
   private references: RoomSurveySummary[] = [];
   private referencesCursor: string | null = null;
   private targets: Target[] = [];
@@ -363,7 +365,7 @@ export class RoomSurveyPilot {
     };
     if (new TextEncoder().encode(JSON.stringify(this.saveCapture)).byteLength > MAX_ROOM_SURVEY_BODY_BYTES)
       throw new Error("This preview exceeds the upload limit. Choose the bounded preview.");
-    const result = await saveRoomSurvey(this.runtime.base, this.saveCapture);
+    const result = await stageRoomSurveyReference(this.runtime, this.saveCapture);
     if (this.alive) this.saved = result;
     return result;
   }
@@ -556,6 +558,34 @@ export class RoomSurveyPilot {
   }
 
   menu(): PanelPage {
+    const pending = getPendingRoomSurvey(this.runtime);
+    if (pending?.status === "retry" && this.confirmingDiscard) {
+      const cancel = () => { this.confirmingDiscard = false; };
+      return { title: "Discard pending room reference?", lines: ["If the server already saved a copy, it will remain in Room surveys."], rows: [
+        { label: "Keep the reference", act: cancel },
+        { label: "Discard pending reference", act: () => {
+          if (discardPendingRoomSurvey(this.runtime) && this.saveCapture?.requestId === pending.requestId) this.saveCapture = null;
+          this.notice = "Pending room reference discarded.";
+          cancel();
+        } },
+      ], back: cancel };
+    }
+    const page = this.contentMenu();
+    if (!pending || this.sample || this.busy || this.openingRoomSetup) return page;
+    if (!page.lines.includes(pending.message)) page.lines.unshift(pending.message);
+    if (pending.status === "retry") page.rows.unshift(
+      { label: "Retry pending room reference", act: () => void this.task(async () => {
+        const saved = await retryPendingRoomSurvey(this.runtime);
+        if (!saved || !this.alive) return;
+        if (this.saveCapture?.requestId === pending.requestId) this.saved = saved;
+        this.notice = "Room reference saved.";
+      }) },
+      { label: "Discard pending room reference…", act: () => { this.confirmingDiscard = true; } },
+    );
+    return page;
+  }
+
+  private contentMenu(): PanelPage {
     const { room, notice, sample } = this;
     const registration = this.errorM === null ? "" : `Registration ${(this.errorM * 100).toFixed(1)} cm`;
     const lines = [notice, registration].filter(Boolean);
@@ -664,6 +694,7 @@ export class RoomSurveyPilot {
   home() {
     if (this.busy) return;
     this.page = "main";
+    this.confirmingDiscard = false;
     this.clearSample();
     this.display.compare(null);
     this.notice = "";

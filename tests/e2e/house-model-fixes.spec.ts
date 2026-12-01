@@ -80,3 +80,81 @@ test("a household member can review a captured fix and attach a headset screensh
   await picker.setInputFiles({name:"synthetic-headset.png",mimeType:"image/png",buffer:png});
   await expect.poll(async () => (await (await page.request.get(base + "/fixes/" + fix.id)).json()).screenshots.length).toBe(2);
 });
+
+test("follow a saved Quest fitting to its current duct without WebGL", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+      value(this: HTMLCanvasElement, type: string, ...args: unknown[]) {
+        return /webgl/i.test(type) ? null : Reflect.apply(getContext, this, [type, ...args]);
+      },
+    });
+  });
+  await login(page, "marja");
+  const base = `/api/house-model/${manifest.modelId}`;
+  const status = await page.request.get(`${base}/status`);
+  expect(status.ok(), await status.text()).toBe(true);
+  const { fingerprint } = await status.json();
+  const room = manifest.rooms[0]!;
+  const context = { floorId: room.floorId, roomId: room.id };
+  const start = [1.9, 1.9, 2];
+  const modeledPosition = [2.3, 1.9, 2];
+  const updatedPosition = [2.4, 1.9, 2];
+  const name = `Fixture vent ${info.project.name} ${randomUUID().slice(0, 8)}`;
+  const duct = {
+    name, system: "ventilation", medium: "supply_air", lifecycle: "installed", flowState: "active", certainty: "inferred",
+    points: [{ position: start, ...context }, { position: modeledPosition, pointKind: "outlet", ...context }],
+  };
+  const created = await page.request.put(`${base}/routes`, { data: { fingerprint, viewMode: "normal", route: duct } });
+  expect(created.ok(), await created.text()).toBe(true);
+  const { route } = await created.json();
+  const targetPointId = route.pointIds[1];
+  expect(targetPointId).toBeTruthy();
+
+  const screenshot = await sharp({ create: { width: 24, height: 24, channels: 4, background: "#559967" } }).png().toBuffer();
+  const captured = await page.request.post(`${base}/fixes`, {
+    headers: { "x-vh-model-fix": "1" },
+    multipart: {
+      metadata: JSON.stringify({ requestId: randomUUID(), fingerprint, viewpoint: {
+        mode: "mr", overlay: "ducts", context,
+        camera: { position: [1, 1.65, 2], target: [1, 1.65, 1], projection: "perspective" },
+        view: { selection: { kind: "route", id: route.id } },
+        fittingObservation: {
+          routeId: route.id, targetPointId, selectedSpan: [start, modeledPosition], ...context,
+          position: [2.42, 1.9, 2], modeledPosition, method: "two_aims", wallInward: [-1, 0, 0],
+        },
+      } }),
+      image: { name: "synthetic-quest-overlay.png", mimeType: "image/png", buffer: screenshot },
+    },
+  });
+  expect(captured.ok(), await captured.text()).toBe(true);
+
+  const edited = await page.request.put(`${base}/routes`, { data: { fingerprint, viewMode: "normal", route: {
+    ...duct, id: route.id, points: [
+      { ...duct.points[0], id: route.pointIds[0] },
+      { ...duct.points[1], id: targetPointId, position: updatedPosition },
+    ],
+  } } });
+  expect(edited.ok(), await edited.text()).toBe(true);
+  const { route: updated } = await edited.json();
+  expect(updated.pointIds).toEqual(route.pointIds);
+  expect(updated.points[1]).toEqual(updatedPosition);
+
+  await page.goto("/house");
+  await expect(page.getByText("The 3D view could not start.", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "View", exact: true }).click();
+  await page.getByRole("button", { name: "Model fixes", exact: true }).click();
+  await page.getByRole("button", { name: new RegExp(name) }).click();
+  const fix = page.getByRole("dialog", { name: "Model fix", exact: true });
+  await expect(fix.getByText("Original offset · 12.0 cm")).toBeVisible();
+  await expect(fix.getByText("Current modeled point · 2.0 cm from the measured centre")).toBeVisible();
+  await expect(fix.getByRole("button", { name: "Open saved view" })).toBeDisabled();
+  await fix.getByRole("button", { name: "Inspect current duct" }).click();
+  await expect(fix).toBeHidden();
+  await expect(page.getByRole("dialog", { name: "View settings" })).toBeHidden();
+  const inspector = info.project.name.startsWith("phone")
+    ? page.getByRole("dialog", { name: "Selected item" })
+    : page.getByRole("region", { name: "Selected item details" });
+  await expect(inspector.getByRole("heading", { name, exact: true })).toBeVisible();
+});

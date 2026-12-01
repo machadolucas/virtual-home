@@ -6,6 +6,7 @@ import type {
 export const ROOM_SURVEY_PLACEMENT_CHANGED = "virtual-home:room-survey-placement-changed";
 export const OPEN_ROOM_SURVEY = "virtual-home:open-room-survey";
 const messages: Record<string, string> = {
+  survey_account_changed: "The signed-in account changed. Sign back in to the original account to retry.",
   survey_model_changed: "The survey belongs to a previous model revision. Capture new evidence before moving anything.",
   survey_target_changed: "This object's placement changed after review. Make a new measurement.",
   survey_target_not_movable: "Use a model fix for a wall, ceiling, surface-mounted or unavailable object.",
@@ -19,11 +20,14 @@ function surveyUrl(base: string, id: string) {
   return `${base}/surveys/${encodeURIComponent(id)}`;
 }
 
-async function request<T>(url: string, method = "GET", value?: unknown): Promise<T> {
+async function request<T>(url: string, method = "GET", value?: unknown, expectedUserId?: string): Promise<T> {
   const response = await fetch(url, {
     method, cache: "no-store",
     ...(value === undefined ? {} : {
-      headers: { "content-type": "application/json", "x-vh-room-survey": "1" },
+      headers: {
+        "content-type": "application/json", "x-vh-room-survey": "1",
+        ...(expectedUserId ? { "x-vh-room-survey-account": expectedUserId } : {}),
+      },
       body: JSON.stringify(value),
     }),
   });
@@ -35,8 +39,8 @@ async function request<T>(url: string, method = "GET", value?: unknown): Promise
   return response.json() as Promise<T>;
 }
 
-export function saveRoomSurvey(base: string, input: RoomSurveyCapture) {
-  return request<RoomSurveySummary>(`${base}/surveys`, "POST", input);
+export function saveRoomSurvey(base: string, input: RoomSurveyCapture, expectedUserId?: string) {
+  return request<RoomSurveySummary>(`${base}/surveys`, "POST", input, expectedUserId);
 }
 
 export function listRoomSurveys(base: string, roomId?: string, cursor?: string) {

@@ -151,6 +151,26 @@ describe("private room survey evidence", () => {
     expect(await (await LIST(request, context)).json()).toMatchObject({ items: [{ id: record!.id }] });
   });
 
+  it("rejects a staged upload after another browser tab changes the account", async () => {
+    const original = actor;
+    const other = seedUser(handle, { username: "survey-other", name: "Other fixture account" }).id;
+    const input = sample();
+    const expectedAccount = () => {
+      const request = json(input);
+      request.headers.set("x-vh-room-survey-account", original);
+      return request;
+    };
+    vi.mocked(requireSession).mockResolvedValueOnce({ user: { id: other } } as Awaited<ReturnType<typeof requireSession>>);
+    const refused = await CREATE(expectedAccount(), context);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ error: "survey_account_changed" });
+    expect(handle.db.select().from(roomSurvey).all()).toEqual([]);
+    const accepted = await CREATE(expectedAccount(), context);
+    expect(accepted.status).toBe(200);
+    expect(await (await CREATE(expectedAccount(), context)).json()).toEqual(await accepted.json());
+    expect(handle.db.select().from(roomSurvey).all()).toMatchObject([{ createdBy: original, requestId: input.requestId }]);
+  });
+
   it("preserves untrimmed full geometry and exact triangle indices across database chunks", async () => {
     const points = Array.from({ length: 2002 }, (_, i): [number, number, number] => [7 + i / 10_000, (i % 4) / 10, 1 + (i % 3) / 10]);
     const indices = Array.from({ length: 6006 }, (_, i) => (i * 3 + 5) % points.length);
