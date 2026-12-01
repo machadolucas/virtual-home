@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Hammer } from "lucide-react";
+import { ChevronRight, Hammer } from "lucide-react";
 import { getDb } from "@/db/client";
 import {
   PROJECT_KIND_LABEL,
@@ -11,7 +11,7 @@ import {
 } from "@/features/projects/labels";
 import { requireSessionPage } from "@/server/auth/session";
 import { listProjects } from "@/server/queries/infrastructure/projects";
-import { Badge, EmptyState, Panel, buttonClasses } from "@/ui";
+import { Badge, EmptyState, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 
 export const metadata: Metadata = { title: "Projects" };
@@ -33,7 +33,7 @@ export default async function ProjectsPage() {
       <PageHeader
         eyebrow="House"
         title="Projects"
-        description="Renovations, repairs and installations, each holding the photos, documents and links that explain why the house is the way it is."
+        description="Track home improvements, repairs and installations."
         actions={
           <Link href="/projects/new" className={buttonClasses({ variant: "primary" })}>
             New project
@@ -45,74 +45,39 @@ export default async function ProjectsPage() {
         <EmptyState
           icon={<Hammer />}
           title="No projects yet"
-          description="A project ties together the work of one renovation: what was planned, what it cost, the before and after photos, and every pipe, cable and appliance it touched."
-          bullets={[
-            "Budget and actual cost side by side, in euros, so an overrun is a number and not a feeling.",
-            "Before and after photos, plus receipts and inspection reports as documents.",
-            "Links to the equipment, rooms and infrastructure routes the project changed.",
-            "A timeline built only from completions someone linked here — never inferred from dates.",
-          ]}
-          actions={
-            <Link href="/projects/new" className={buttonClasses({ variant: "primary" })}>
-              New project
-            </Link>
-          }
+          description="Start with a project name. You can add costs, photos and the equipment involved as the work progresses."
         />
       ) : (
         <ul className="flex flex-col gap-3">
           {projects.map((p) => {
             const variance = costVariance(p.budgetCents, p.actualCostCents);
+            const details = [
+              p.startedOn && `Started ${p.startedOn}`,
+              p.endedOn && `Ended ${p.endedOn}`,
+              p.linkCount > 0 && `${p.linkCount} ${p.linkCount === 1 ? "link" : "links"}`,
+              p.photoCount > 0 && `${p.photoCount} ${p.photoCount === 1 ? "file" : "files"}`,
+            ].filter(Boolean);
+            const costs = [
+              p.budgetCents !== null && `Budget ${formatCents(p.budgetCents, p.currency ?? "EUR")}`,
+              p.actualCostCents !== null && `Actual ${formatCents(p.actualCostCents, p.currency ?? "EUR")}`,
+              variance && (variance.deltaCents === 0 ? "On budget" :
+                `${formatCents(variance.deltaCents, p.currency ?? "EUR")} ${variance.overspend ? "over" : "under"} budget`),
+            ].filter(Boolean);
             return (
               <li key={p.id}>
-                <Panel
-                  title={
-                    <Link href={`/projects/${p.id}`} className="hover:underline">
-                      {p.name}
-                    </Link>
-                  }
-                  subtitle={
-                    <span>
-                      {PROJECT_KIND_LABEL[p.kind]}
-                      {p.startedOn ? ` · from ${p.startedOn}` : ""}
-                      {p.endedOn ? ` to ${p.endedOn}` : ""}
-                    </span>
-                  }
-                  actions={
-                    <Badge tone={PROJECT_STATUS_TONE[p.status]}>
-                      {PROJECT_STATUS_LABEL[p.status]}
-                    </Badge>
-                  }
-                  footer={
-                    <span>
-                      {p.linkCount} {p.linkCount === 1 ? "link" : "links"} · {p.photoCount}{" "}
-                      {p.photoCount === 1 ? "file" : "files"}
-                    </span>
-                  }
-                >
-                  {p.summary ? <p className="text-sm leading-6 text-ink-2">{p.summary}</p> : null}
-                  <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1 text-sm sm:grid-cols-3">
-                    <div>
-                      <dt className="text-xs text-ink-3">Budget</dt>
-                      <dd className="tabular-nums">{formatCents(p.budgetCents, p.currency ?? "EUR")}</dd>
+                <Link href={`/projects/${p.id}`} aria-labelledby={`project-${p.id}`}
+                  className="group flex items-center gap-3 rounded-lg border border-line bg-surface px-4 py-3 shadow-panel hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <h2 id={`project-${p.id}`} className="break-words text-base font-semibold text-ink group-hover:underline">{p.name}</h2>
+                      <Badge tone={PROJECT_STATUS_TONE[p.status]}>{PROJECT_STATUS_LABEL[p.status]}</Badge>
                     </div>
-                    <div>
-                      <dt className="text-xs text-ink-3">Actual</dt>
-                      <dd className="tabular-nums">
-                        {formatCents(p.actualCostCents, p.currency ?? "EUR")}
-                      </dd>
-                    </div>
-                    {variance ? (
-                      <div>
-                        <dt className="text-xs text-ink-3">
-                          {variance.overspend ? "Over budget" : "Under budget"}
-                        </dt>
-                        <dd className="tabular-nums">
-                          {formatCents(variance.deltaCents, p.currency ?? "EUR")}
-                        </dd>
-                      </div>
-                    ) : null}
-                  </dl>
-                </Panel>
+                    <p className="mt-1 text-xs text-ink-2">{[PROJECT_KIND_LABEL[p.kind], ...details].join(" · ")}</p>
+                    {p.summary && <p className="mt-2 text-sm text-ink-2">{p.summary}</p>}
+                    {costs.length > 0 && <p className="mt-2 text-sm tabular-nums text-ink-2">{costs.join(" · ")}</p>}
+                  </div>
+                  <ChevronRight className="size-4 shrink-0 text-ink-3" aria-hidden="true" />
+                </Link>
               </li>
             );
           })}

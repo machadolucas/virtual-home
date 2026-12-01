@@ -8,7 +8,7 @@ import { RecordActivityProvider } from "./RecordActivity";
 import { deriveNavigation, matchingNavigation, type RecordNavigation } from "./navigation";
 import { Sheet } from "@/ui/Sheet";
 
-type Entry = { href: string; hub: string; title: string; children: ReactNode; intercepted: boolean; opener: HTMLElement | null; generation?: number; navigation?:RecordNavigation };
+type Entry = { href: string; hub: string; title: string; compact?: boolean; children: ReactNode; intercepted: boolean; opener: HTMLElement | null; generation?: number; navigation?:RecordNavigation };
 const Records = createContext<((entry: Omit<Entry,"opener">) => () => void) | null>(null);
 /** Retained editor bodies live above route slots; changing a URL never silently discards a draft. */
 export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
@@ -47,7 +47,7 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
     const token=Symbol();mounts.current.set(token,{href:entry.href,intercepted:entry.intercepted});
     setEntries(previous => {
       const existing = previous.get(entry.href);
-      if (existing && existing.children === entry.children && existing.intercepted === entry.intercepted && (!navigation || existing.navigation===navigation)) return previous;
+      if (existing && existing.compact === entry.compact && existing.children === entry.children && existing.intercepted === entry.intercepted && (!navigation || existing.navigation===navigation)) return previous;
       const next = new Map(previous);
       next.set(entry.href, {...entry, children: existing && recordHasUnsavedEdits(entry.href) ? existing.children : entry.children, generation: existing?.generation, navigation:navigation ?? existing?.navigation, opener: (navigation && originOpeners.current.get(navigation.origin)) ?? openers.current.get(entry.href) ?? existing?.opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)});
       for (const [key] of next) { if(next.size <= 6)break; if(key !== entry.href && !recordHasUnsavedEdits(key))next.delete(key); }
@@ -64,14 +64,18 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
 function RetainedRecord({entry,active,close}:{entry:Entry;active:boolean;close:()=>void}) {
   const returnFocusRef=useRef<HTMLElement|null>(entry.opener);
   useEffect(()=>{returnFocusRef.current=entry.opener;},[entry.opener]);
-  return <Sheet open={active} onOpenChange={open=>{if(!open)close();}} keepMounted scrollBody={false} returnFocusRef={returnFocusRef} title={entry.title} description="Close to return to your starting view. Unfinished edits are kept until you save or cancel." side="right" className="!inset-y-0 !right-0 !max-h-dvh !w-screen sm:!w-[min(76rem,calc(100vw-3rem))] !rounded-none" >
+  const width = entry.compact ? "sm:!w-[min(48rem,calc(100vw-3rem))]" : "sm:!w-[min(76rem,calc(100vw-3rem))]";
+  return <Sheet open={active} onOpenChange={open=>{if(!open)close();}} keepMounted scrollBody={false}
+    returnFocusRef={returnFocusRef} title={entry.title} side="right"
+    description={entry.compact ? "Close keeps your draft in this tab." : "Close to return to your starting view. Unfinished edits are kept until you save or cancel."}
+    className={`!inset-y-0 !right-0 !max-h-dvh !w-screen !rounded-none ${width}`}>
     <div data-record-scope={entry.href} className="record-content h-full min-h-0"><RecordActivityProvider active={active}>{entry.children}</RecordActivityProvider></div>
   </Sheet>;
 }
 /** Shared adapter for a direct URL (hub behind it) and an intercepted contextual navigation. */
-export function RecordSurface({href,hub,title,children,intercepted=false}:Omit<Entry,"opener"|"intercepted">&{intercepted?:boolean}) {
+export function RecordSurface({href,hub,title,children,compact,intercepted=false}:Omit<Entry,"opener"|"intercepted">&{intercepted?:boolean}) {
   const register=useContext(Records);
-  const entry=useMemo(()=>({href,hub,title,children,intercepted}),[href,hub,title,children,intercepted]);
+  const entry=useMemo(()=>({href,hub,title,children,compact,intercepted}),[href,hub,title,children,compact,intercepted]);
   useEffect(()=>register?.(entry),[register,entry]);
   return null;
 }
