@@ -54,6 +54,42 @@ describe("provider management and professional bookings", () => {
     expect(changed.scheduledEndMs).toBe(instantOf("2026-10-26", "11:00", ctx.tz));
     expect(h.handle.db.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.id, "first")).get()?.status).toBe("due");
   });
+  it("preserves a rescheduled appointment when a stale editor changes its reference", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(ctx.clock.now());
+    try {
+      const { providerId } = createProviderRecord(h.handle.db, ctx, { name: "Fixture electrician" });
+      seedTask("appointment");
+      const occurrenceId = "appointment";
+      const { bookingId } = ok(await bookProfessional({
+        occurrenceId, providerId, scheduledDate: "2026-10-23", startTime: "09:30",
+      }));
+      const load = () => h.handle.db.select().from(serviceBooking).where(eq(serviceBooking.id, bookingId)).get()!;
+      const expectedUpdatedAtMs = load().updatedAtMs;
+      const reschedule = {
+        bookingId, occurrenceId, expectedUpdatedAtMs, status: "rescheduled",
+        scheduledDate: "2026-10-26", startTime: "10:00", idempotencyKey: "fixture-reschedule",
+      };
+      const saved = ok(await updateBooking(reschedule));
+      expect(ok(await updateBooking(reschedule))).toEqual(saved);
+      const stale = {
+        bookingId, occurrenceId, expectedUpdatedAtMs, status: "requested",
+        scheduledDate: "2026-10-23", startTime: "09:30", reference: "Fixture reference",
+      };
+      expect(await updateBooking(stale)).toMatchObject({ ok: false, error: "booking_changed" });
+      expect(await updateBooking({ ...stale, status: "cancelled" })).toMatchObject({ ok: false, error: "booking_changed" });
+      expect(h.handle.db.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.id, occurrenceId)).get()?.serviceBookingId).toBe(bookingId);
+      const changed = load();
+      expect(changed).toMatchObject({ status: "rescheduled", scheduledLocalDate: "2026-10-26", reference: null });
+      expect(changed.updatedAtMs).toBeGreaterThan(expectedUpdatedAtMs);
+      expect(changed.scheduledStartMs).toBe(instantOf("2026-10-26", "10:00", ctx.tz));
+      ok(await updateBooking({
+        bookingId, occurrenceId, expectedUpdatedAtMs: changed.updatedAtMs, status: changed.status, reference: stale.reference,
+      }));
+      expect(load()).toMatchObject({ scheduledLocalDate: "2026-10-26", reference: stale.reference });
+    } finally {
+      now.mockRestore();
+    }
+  });
   it("filters booking history before its limit using the displayed target", () => {
     const { providerId } = createProviderRecord(h.handle.db, ctx, { name: "Fixture technician" });
     const assetId = seedAsset(h.handle, "Fixture pump");

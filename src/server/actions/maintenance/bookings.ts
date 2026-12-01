@@ -154,6 +154,7 @@ export const updateBooking = action(
   z.object({
     bookingId: id,
     occurrenceId: id,
+    expectedUpdatedAtMs: z.number().int().nonnegative().optional(),
     status: z.enum(BOOKING_STATUSES),
     scheduledDate: localDate.nullish(),
     startTime: timeOfDay.nullish(),
@@ -177,6 +178,8 @@ export const updateBooking = action(
         const occ = loadOccurrence(tx, input.occurrenceId);
         assertBookingAssociation(booking.occurrenceId, occ.id, occ.serviceBookingId, booking.id);
         if (occ.status !== "pending" && occ.status !== "due") throw new ConflictError("occurrence_not_open", "This task is already closed");
+        if (input.expectedUpdatedAtMs !== undefined && booking.updatedAtMs !== input.expectedUpdatedAtMs)
+          throw new ConflictError("booking_changed", "This booking changed after it was opened");
         if (input.providerId !== undefined && input.providerId !== booking.providerId) {
           const provider = tx.select().from(serviceProvider).where(eq(serviceProvider.id, input.providerId)).get();
           if (!provider) throw new NotFoundError("service_provider", input.providerId);
@@ -196,7 +199,7 @@ export const updateBooking = action(
               input.scheduledDate === undefined ? booking.scheduledLocalDate : input.scheduledDate,
             windowNote: input.windowNote === undefined ? booking.windowNote : input.windowNote,
             reference: input.reference === undefined ? booking.reference : input.reference,
-            updatedAtMs: now,
+            updatedAtMs: Math.max(now, booking.updatedAtMs + 1),
             updatedBy: ctx.actorUserId,
           })
           .where(eq(serviceBooking.id, booking.id))

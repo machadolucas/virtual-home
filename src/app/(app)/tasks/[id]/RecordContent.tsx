@@ -237,8 +237,10 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
             {open ? (
               <span className="ms-auto">
                 <BookingControls
+                  key={task.booking.id}
                   occurrenceId={task.id}
                   bookingId={task.booking.id}
+                  updatedAtMs={task.booking.updatedAtMs}
                   providerId={task.booking.providerId}
                   providers={[...providers.map((p) => ({ value: p.id, label: p.name, hint: p.trade ?? undefined })), ...(task.booking.providerId && !providers.some((p) => p.id === task.booking?.providerId) ? [{ value: task.booking.providerId, label: task.booking.providerName, hint: "Archived · existing booking" }] : [])]}
                   startTime={task.booking.scheduledStartMs == null ? "" : localTimeOf(task.booking.scheduledStartMs, tz)}

@@ -12,7 +12,8 @@
  * the work was done. Cancelling clears the decorator, so the task leaves the waiting group and
  * "Book a professional" comes back.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { CalendarCog } from "lucide-react";
 import { Button, Dialog, Field, Input, Select } from "@/ui";
 import type { BookingStatus } from "@/db/schema/maintenance";
@@ -40,6 +41,7 @@ const STATUS_OPTIONS: { value: BookingStatus; label: string; hint: string }[] = 
 export interface BookingControlsProps {
   occurrenceId: string;
   bookingId: string;
+  updatedAtMs: number;
   status: BookingStatus;
   scheduledLocalDate: string | null;
   windowNote: string | null;
@@ -54,12 +56,15 @@ export interface BookingControlsProps {
 export function BookingControls({
   occurrenceId,
   bookingId,
+  updatedAtMs,
   status,
   scheduledLocalDate,
   windowNote,
   reference, startTime = "", endTime = "", providerId = "", providers = [], contactNote,
 }: BookingControlsProps) {
+  const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [reviewedUpdatedAtMs, setReviewedUpdatedAtMs] = useState(updatedAtMs);
   const [nextStatus, setNextStatus] = useState<BookingStatus>(status);
   const [date, setDate] = useState(scheduledLocalDate ?? "");
   const [note, setNote] = useState(windowNote ?? "");
@@ -68,16 +73,61 @@ export function BookingControls({
   const [chosenProvider, setChosenProvider] = useState(providerId);
   const [contact, setContact] = useState(contactNote ?? "");
   const [ref, setRef] = useState(reference ?? "");
+  const [submitted, setSubmitted] = useState<ReturnType<typeof bookingInput> | null>(null);
 
-  const { run, pending, failure, requestKey } = useAction(updateBooking, {
+  const { run, pending, failure, clearFailure, requestKey } = useAction(updateBooking, {
     success: "Booking updated. The task still needs a recorded completion.",
-    onDone: () => setOpen(false),
+    onDone: () => {
+      setSubmitted(null);
+      setOpen(false);
+    },
   });
+  const changed = failure?.error === "booking_changed";
+  const retry = failure?.error === "connection_lost" || failure?.error === "internal" ? submitted : null;
+  useEffect(() => {
+    if (changed) router.refresh();
+  }, [changed, router]);
+
+  function bookingInput() {
+    return {
+      bookingId,
+      occurrenceId,
+      expectedUpdatedAtMs: reviewedUpdatedAtMs,
+      status: nextStatus,
+      // An emptied date means no date was agreed.
+      scheduledDate: date || null,
+      startTime: date && start ? start : null,
+      endTime: date && end ? end : null,
+      providerId: chosenProvider || undefined,
+      contactNote: contact || null,
+      windowNote: note.trim() || null,
+      reference: ref.trim() || null,
+      idempotencyKey: requestKey,
+    };
+  }
+
+  function loadSavedBooking() {
+    setReviewedUpdatedAtMs(updatedAtMs);
+    setNextStatus(status);
+    setDate(scheduledLocalDate ?? "");
+    setStart(startTime);
+    setEnd(endTime);
+    setChosenProvider(providerId);
+    setContact(contactNote ?? "");
+    setNote(windowNote ?? "");
+    setRef(reference ?? "");
+    setSubmitted(null);
+    clearFailure();
+  }
 
   return (
     <Dialog
       open={open}
-      onOpenChange={(next) => { if (!pending) { if (next) { setNextStatus(status); setDate(scheduledLocalDate ?? ""); setStart(startTime); setEnd(endTime); setChosenProvider(providerId); setContact(contactNote ?? ""); setNote(windowNote ?? ""); setRef(reference ?? ""); } setOpen(next); } }}
+      onOpenChange={(next) => {
+        if (pending) return;
+        if (next && !retry) loadSavedBooking();
+        setOpen(next);
+      }}
       size="sm"
       trigger={
         <Button variant="secondary" size="sm" icon={<CalendarCog aria-hidden="true" />}>
@@ -89,35 +139,24 @@ export function BookingControls({
       footer={
         <>
           <Button variant="ghost" onClick={() => setOpen(false)} disabled={pending}>
-            Leave it as it is
+            {retry ? "Close for now" : "Leave it as it is"}
           </Button>
           <Button
             variant={nextStatus === "cancelled" ? "danger" : "primary"}
             loading={pending}
-            onClick={() =>
-              void run({
-                bookingId,
-                occurrenceId,
-                status: nextStatus,
-                // `null` clears the field, so an emptied box means "no date agreed" rather than
-                // silently keeping the one that is being changed away from.
-                scheduledDate: date === "" ? null : date,
-                startTime: date && start ? start : null,
-                endTime: date && end ? end : null,
-                providerId: chosenProvider || undefined,
-                contactNote: contact || null,
-                windowNote: note.trim() === "" ? null : note.trim(),
-                reference: ref.trim() === "" ? null : ref.trim(),
-                idempotencyKey: requestKey,
-              })
-            }
+            disabled={changed}
+            onClick={() => {
+              const input = retry ?? bookingInput();
+              setSubmitted(input);
+              void run(input);
+            }}
           >
-            {nextStatus === "cancelled" ? "Cancel the booking" : "Save the booking"}
+            {retry ? "Retry booking update" : nextStatus === "cancelled" ? "Cancel the booking" : "Save the booking"}
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-4">
+      <fieldset disabled={pending || retry !== null} className="flex min-w-0 flex-col gap-4">
         <Field label="Where this booking stands" required>
           {({ id, describedBy }) => (
             <Select
@@ -171,13 +210,19 @@ export function BookingControls({
             out of the waiting group and can be booked again.
           </p>
         ) : null}
+      </fieldset>
 
-        {failure !== null ? (
-          <p className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
+      {failure !== null ? (
+        <div className="mt-4 grid gap-2">
+          <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
             {messageFor(failure)}
           </p>
-        ) : null}
-      </div>
+          {changed && <Button size="sm" className="w-fit" onClick={() => {
+            if (updatedAtMs === reviewedUpdatedAtMs) router.refresh();
+            else loadSavedBooking();
+          }}>{updatedAtMs === reviewedUpdatedAtMs ? "Refresh booking details" : "Load latest booking"}</Button>}
+        </div>
+      ) : null}
     </Dialog>
   );
 }

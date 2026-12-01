@@ -37,6 +37,7 @@ export interface TaskRow extends GroupableTask {
 
 export interface TaskBooking {
   id: string;
+  updatedAtMs: number;
   status: "requested" | "confirmed" | "rescheduled" | "cancelled" | "attended" | "no_show";
   providerName: string;
   providerId?: string;
@@ -180,6 +181,7 @@ export function loadBookings(db: Db, ids: readonly string[]): Map<string, TaskBo
   const rows = db
     .select({
       id: serviceBooking.id,
+      updatedAtMs: serviceBooking.updatedAtMs,
       status: serviceBooking.status,
       scheduledLocalDate: serviceBooking.scheduledLocalDate,
       windowNote: serviceBooking.windowNote,

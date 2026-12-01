@@ -51,6 +51,7 @@ export interface UseActionState<I, O> {
 /** Human wording for the error codes these screens can actually produce. */
 export const ERROR_MESSAGES: Record<string, string> = {
   booking_mismatch: "This booking no longer belongs to this task. Reload before trying again.",
+  booking_changed: "This booking changed while you were editing. Loading the latest booking replaces your draft fields.",
   provider_archived: "This provider is archived. Restore them in Providers or choose another.",
   booking_date_required: "Choose an appointment date before setting times.",
   booking_start_required: "Set the start time before the end time.",
@@ -108,7 +109,7 @@ export function useAction<I, O>(
         if (!result.ok) {
           setFailure({ error: result.error, details: result.details });
           // These recoverable conflicts have an inline review that must remain visible.
-          if (result.error !== "insufficient_stock" && result.error !== "occurrence_due_date_changed") {
+          if (result.error !== "insufficient_stock" && result.error !== "occurrence_due_date_changed" && result.error !== "booking_changed") {
             toast({ title: messageFor({ error: result.error }), tone: "error", duration: 0 });
           }
           return null;
