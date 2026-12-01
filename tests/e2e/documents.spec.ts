@@ -23,6 +23,16 @@ test("PDF documents stay inline with page search, zoom and fullscreen", async ({
   await record.getByLabel("Title",{exact:true}).fill("Synthetic searchable manual");
   await record.getByRole("button",{name:"Save changes",exact:true}).click();
   await expect(record.getByRole("heading",{name:"Synthetic searchable manual",exact:true})).toBeVisible();
+  const manual = new URL(page.url()).pathname;
+  await page.goto(`${manual}?page=2`);
+  await expect(record.getByText("Page 2 / 2", { exact: true })).toBeVisible();
+  await record.getByRole("button", { name: "Previous", exact: true }).click();
+  await expect(record.getByText("Page 1 / 2", { exact: true })).toBeVisible();
+  await page.goto(`${manual}?page=12`);
+  await expect(record.getByText("Page 2 / 2", { exact: true })).toBeVisible();
+  await expect(record.getByText("The reference points to page 12. This file has 2 pages.")).toBeVisible();
+  await page.goto(`${manual}?page=2&page=1`);
+  await expect(record.getByText("Page 1 / 2", { exact: true })).toBeVisible();
 });
 
 test("the documents library unloads offscreen PDF thumbnails and recreates them on return", async ({ page }) => {

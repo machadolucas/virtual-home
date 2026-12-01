@@ -31,7 +31,7 @@ export function ProcedureReferenceList({ references }: { references: readonly Fr
             {reference.attachmentId || url ? (
               <span className="flex flex-wrap items-center gap-2">
                 {reference.attachmentId ? (
-                  <DocumentLink document={{ id: reference.attachmentId }} className={buttonClasses({ variant: "ghost", size: "sm" })}>
+                  <DocumentLink document={{ id: reference.attachmentId }} page={reference.pageFrom} className={buttonClasses({ variant: "ghost", size: "sm" })}>
                     <FileText aria-hidden="true" className="size-3.5" />
                     Open file <span className="sr-only">for {reference.label}</span>
                   </DocumentLink>

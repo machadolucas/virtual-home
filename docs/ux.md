@@ -462,8 +462,9 @@ next one, and the page says that out loud.
 ### 10.5 `/procedures`
 
 A published procedure opens as instructions. **Edit procedure** opens the editor, and a new
-procedure opens in its first draft. Saving requires at least one step and makes the saved version
-current. Version history links to published versions via `?version=<id>`. Existing tasks and
+procedure opens in its first draft. Saving requires at least one step and opens the published
+instructions. A manual reference with a starting page opens the attached PDF on that page.
+Version history links to published versions via `?version=<id>`. Existing tasks and
 completions keep the version they started with. Open the task in Today to record checks and readings.
 
 ### 10.6 `/history`

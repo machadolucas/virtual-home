@@ -5,6 +5,7 @@ import { useRecordActivity } from "@/features/records/RecordActivity";
 import { FullscreenSurface, FullscreenButton } from "@/ui/FullscreenSurface";
 import { Button } from "@/ui";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import type { Route } from "next";
 import "pdfjs-dist/web/pdf_viewer.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
@@ -12,11 +13,19 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 export type PreviewDocument = { id: string; originalFilename?: string; caption?: string | null; mime?: string; hasWebCopy?: boolean };
 
 /** Private files stay behind the session-authenticated attachment endpoint. */
-export function DocumentPreview(props: { document: PreviewDocument; compact?: boolean }) {
+export function DocumentRecordPreview({ document }: { document: PreviewDocument }) {
+  // Read the active link even if this record already has a parked metadata draft.
+  const pages = useSearchParams().getAll("page");
+  const requested = pages.length === 1 && /^\d+$/.test(pages[0] ?? "") ? Number(pages[0]) : 1;
+  const initialPage = Number.isSafeInteger(requested) && requested > 0 ? requested : 1;
+  return <DocumentPreview key={`${document.id}:${initialPage}`} document={document} initialPage={initialPage} />;
+}
+
+export function DocumentPreview(props: { document: PreviewDocument; compact?: boolean; initialPage?: number }) {
   const active=useRecordActivity();
   return active ? <ActiveDocumentPreview {...props}/> : <div aria-hidden="true" className="h-20 rounded-lg bg-surface-2"/>;
 }
-function ActiveDocumentPreview({ document, compact = false }: { document: PreviewDocument; compact?: boolean }) {
+function ActiveDocumentPreview({ document, compact = false, initialPage = 1 }: { document: PreviewDocument; compact?: boolean; initialPage?: number }) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [mime, setMime] = useState(document.mime ?? "");
   const [error, setError] = useState("");
@@ -57,10 +66,13 @@ function ActiveDocumentPreview({ document, compact = false }: { document: Previe
       const task = lib.getDocument({ url });
       destroy = () => { void task.destroy(); };
       const doc = await task.promise;
-      if (!cancelled) setPdf(doc);
+      if (!cancelled) {
+        setPage(Math.min(initialPage, doc.numPages));
+        setPdf(doc);
+      }
     }).catch(e => { if (!cancelled) setError(e.name === "PasswordException" ? "This PDF is password-protected. Download it to open with its password." : "This PDF could not be displayed. You can still download the original."); });
     return () => { cancelled = true; destroy?.(); };
-  }, [mime, url]);
+  }, [mime, url, initialPage]);
   useEffect(() => {
     if (!pdf) return;
     let cancelled = false;
@@ -113,6 +125,7 @@ function ActiveDocumentPreview({ document, compact = false }: { document: Previe
       <a className="ml-auto text-sm underline" href={`${url}?download=1`} download={document.originalFilename}>Download</a>
       {pdf && <form className="flex w-full gap-2" onSubmit={e => { e.preventDefault(); void search(); }}><input aria-label="Find text in PDF" placeholder="Find in document" className="min-w-0 flex-1 rounded border border-line bg-surface px-2" value={query} onChange={e => setQuery(e.target.value)} /><Button size="sm" loading={searching} type="submit">Find next</Button><span role="status" className="text-xs">{searchStatus}</span></form>}
     </div>}
+    {pdf && initialPage > pdf.numPages && <p role="status" className="p-3 text-sm text-ink-2">The reference points to page {initialPage}. This file has {pdf.numPages} {pdf.numPages === 1 ? "page" : "pages"}.</p>}
     {error && <p role="alert" className="p-3 text-sm text-overdue">{error} <a href={url} download className="underline">Download original</a></p>}
     <div className={compact ? "pointer-events-none max-h-56 overflow-hidden p-2" : "min-h-0 max-h-[70dvh] flex-1 overflow-auto p-2"}
       onPointerDown={event=>{if(!compact && mime.startsWith("image/") && zoom>1 && event.pointerType==="mouse"){event.preventDefault();event.currentTarget.setPointerCapture(event.pointerId);pan.current={x:event.clientX,y:event.clientY,left:event.currentTarget.scrollLeft,top:event.currentTarget.scrollTop};}}}
@@ -126,9 +139,12 @@ function ActiveDocumentPreview({ document, compact = false }: { document: Previe
   return compact ? preview : <FullscreenSurface className="[&[data-fullscreen]]:z-[80]">{preview}</FullscreenSurface>;
 }
 
-export function DocumentLink({ document, children, className, gallery }: { document: PreviewDocument; children?: ReactNode; className?: string; gallery?: PreviewDocument[] }) {
+export function DocumentLink({ document, children, className, gallery, page }: { document: PreviewDocument; children?: ReactNode; className?: string; gallery?: PreviewDocument[]; page?: number | null }) {
   const ids = gallery?.slice(0,100).map(item=>item.id);
-  const suffix = ids && ids.length > 1 ? `?gallery=${encodeURIComponent(ids.join(","))}` : "";
+  const params = new URLSearchParams();
+  if (ids && ids.length > 1) params.set("gallery", ids.join(","));
+  if (page != null && Number.isSafeInteger(page) && page > 0) params.set("page", String(page));
+  const suffix = params.size ? `?${params}` : "";
   return <Link scroll={false} href={(`/documents/${encodeURIComponent(document.id)}${suffix}`) as Route} className={className ?? "text-left text-sm font-medium text-accent-text underline"}>{children ?? document.caption ?? document.originalFilename ?? "View document"}</Link>;
 }
 
