@@ -1,5 +1,7 @@
+import { ENDPOINT_KIND_SHORT } from "@/features/projects/infraEndpoint";
+import type { EndpointDto } from "@/features/projects/wire";
 import { searchTerms } from "@/features/search/terms";
-import type { PlaceableEquipment, RoomEquipmentAssignment } from "../store/dataApi";
+import type { PlaceableEquipment, RoomEquipmentAssignment, RouteSave } from "../store/dataApi";
 import type { ManifestIndex } from "./manifestIndex";
 import type { PropertyTreeNode } from "./propertyTree";
 
@@ -99,4 +101,44 @@ export function visiblePlaceableRows(rows: ReturnType<typeof placeableRows>, cur
   // Unassigned records remain discoverable property-wide. Only a confirmed room establishes scope.
   const scoped = terms.length || !current ? rows : rows.filter(({ room }) => room?.node === current || room?.places.includes(current));
   return ranked(scoped, terms).map(({ item, room }) => room ? { ...item, locationName: room.node.label } : item);
+}
+
+/** A recorded place establishes scope. A coordinate alone never assigns an endpoint to a room. */
+export function visibleEndpointRows(endpoints: readonly EndpointDto[], entries: PropertyRow[],
+  current: PropertyTreeNode | undefined, terms: string[]) {
+  const modelNodes = new Map<string, PropertyRow>();
+  for (const row of entries) {
+    const { selection } = row.node;
+    if (selection && ["building", "floor", "room", "surface", "element"].includes(selection.kind)) {
+      modelNodes.set(selection.id, row);
+    }
+  }
+  const rows = endpoints.flatMap(endpoint => {
+    const place = endpoint.modelNodeId ? modelNodes.get(endpoint.modelNodeId) : undefined;
+    if (!terms.length && current && place?.node !== current && !place?.places.includes(current)) return [];
+    return [{
+      endpoint,
+      location: place?.node.label,
+      ...searchFields([endpoint.name], [ENDPOINT_KIND_SHORT[endpoint.kind], place?.text].join(" ")),
+    }];
+  });
+  rows.sort((a, b) => a.endpoint.name.localeCompare(b.endpoint.name) || a.endpoint.id.localeCompare(b.endpoint.id));
+  return ranked(rows, terms);
+}
+
+/** A run may start and finish at the same endpoint, or share an end with several other runs. */
+export function runsByEndpoint(routes: readonly RouteSave[]) {
+  const result = new Map<string, RouteSave[]>();
+  for (const route of routes) {
+    for (const id of new Set([route.fromEndpointId, route.toEndpointId])) {
+      if (!id) continue;
+      const runs = result.get(id);
+      if (runs) runs.push(route);
+      else result.set(id, [route]);
+    }
+  }
+  for (const runs of result.values()) {
+    runs.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  }
+  return result;
 }

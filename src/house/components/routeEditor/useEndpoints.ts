@@ -1,128 +1,89 @@
 "use client";
-/**
- * Endpoint data for the two forms that need it: the endpoint editor and the route form's
- * from/to pickers.
- *
- * The workspace shell hydrates colours, placements, routes and annotations but not endpoints, so
- * this hook loads them on mount and keeps them in the store — one list, so the route form and the
- * endpoint form can never disagree about what exists. A second mount finds the list already there
- * and does not refetch.
- *
- * Everything here goes through `runtime.dataApi`, which means the in-memory implementation works
- * exactly the same: an endpoint created before the model package is imported degrades to the
- * session store with the UI saying so, rather than losing the user's typing.
- */
 import { useCallback, useEffect, useState } from "react";
 import type { EndpointDto, EndpointWrite } from "@/features/projects/wire";
-import { NotPersistedError } from "@/house/store/dataApi";
+import { NotPersistedError, type SavedEndpoint } from "@/house/store/dataApi";
 import { useHouseRuntime, useHouseStore, useShallow } from "../../hooks/useHouseStore";
-
-/**
- * Stores whose endpoint list has already been fetched. Three panels use this hook at once (the
- * route form's two pickers, the endpoint list and the inspector's details), and one list is one
- * request. Keyed by the store rather than by `modelId` so a remounted workspace — new store, empty
- * list — fetches again instead of showing nothing.
- */
-const fetched = new WeakSet<object>();
+import { loadHouseEndpoints, loadHouseRoutes } from "../../store/infraCatalog";
 
 export interface EndpointCatalog {
   endpoints: EndpointDto[];
   /** True until the first fetch has answered, so an empty list can say which empty it is. */
   loading: boolean;
+  loadError: string | null;
   /** A message to show the user, already written for them. `null` when nothing is wrong. */
   error: string | null;
-  save(endpoint: EndpointWrite): Promise<EndpointDto | null>;
+  retry(): void;
+  save(endpoint: EndpointWrite): Promise<SavedEndpoint | null>;
   remove(endpointId: string): Promise<boolean>;
 }
 
 export function useEndpoints(): EndpointCatalog {
   const runtime = useHouseRuntime();
-  const { endpoints, modelId, fingerprint } = useHouseStore(
+  const { endpoints, modelId, fingerprint, load } = useHouseStore(
     useShallow((s) => ({
       endpoints: s.endpoints,
+      load: s.endpointCatalogLoad,
       modelId: s.modelId,
       fingerprint: s.fingerprint,
     })),
   );
-  const setEndpoints = useHouseStore((s) => s.setEndpoints);
-  const upsertEndpoint = useHouseStore((s) => s.upsertEndpoint);
-  const removeEndpoint = useHouseStore((s) => s.removeEndpoint);
-  const setDataError = useHouseStore((s) => s.setDataError);
-  /**
-   * Settled rather than loading, and written only from the fetch's own callbacks: setting a flag
-   * in the effect body would be a cascading render (and the lint rule that says so is right).
-   * "Loading" is then derived, which also gets the "no model yet" case right for free.
-   */
-  const [settled, setSettled] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
+  const [writeError, setWriteError] = useState<{ fingerprint: string; message: string } | null>(null);
+  const retry = useCallback(() => { void loadHouseEndpoints(runtime, true); }, [runtime]);
   useEffect(() => {
-    if (!modelId) return;
-    // Already loaded, or in flight from a sibling panel — one fetch is enough.
-    if (fetched.has(runtime.store) || runtime.store.getState().endpoints.length > 0) return;
-    fetched.add(runtime.store);
-    let cancelled = false;
-    void runtime.dataApi
-      .listEndpoints(modelId)
-      .then((list) => {
-        if (!cancelled) setEndpoints(list);
-      })
-      .catch((err: unknown) => {
-        // A missing endpoints resource disables two pickers; it must never break the panel. The
-        // mark is dropped so a later mount retries rather than inheriting a failed fetch.
-        fetched.delete(runtime.store);
-        if (!cancelled && !(err instanceof NotPersistedError))
-          setError(err instanceof Error ? err.message : "The endpoint list did not load.");
-      })
-      .finally(() => {
-        if (!cancelled) setSettled(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [runtime, modelId, setEndpoints]);
+    void loadHouseEndpoints(runtime);
+  }, [runtime, modelId, fingerprint]);
 
   const save = useCallback(
-    async (endpoint: EndpointWrite): Promise<EndpointDto | null> => {
+    async (endpoint: EndpointWrite): Promise<SavedEndpoint | null> => {
       if (!modelId || !fingerprint) return null;
-      setError(null);
+      setWriteError(null);
       try {
         const stored = await runtime.dataApi.saveEndpoint(modelId, fingerprint, endpoint);
-        upsertEndpoint(stored);
+        const current = runtime.store.getState();
+        if (current.modelId !== modelId || current.fingerprint !== fingerprint) return null;
+        current.upsertEndpoint(stored);
         return stored;
       } catch (err) {
-        if (err instanceof NotPersistedError)
-          setDataError(
-            `Endpoints are not stored yet (${err.reason}) — this one lasts for the session only.`,
-          );
-        else setError(err instanceof Error ? err.message : "The endpoint was not saved.");
+        if (runtime.store.getState().fingerprint !== fingerprint) return null;
+        setWriteError({ fingerprint, message: err instanceof NotPersistedError ? err.reason :
+          err instanceof Error ? err.message : "The endpoint was not saved." });
         return null;
       }
     },
-    [runtime, modelId, fingerprint, upsertEndpoint, setDataError],
+    [runtime, modelId, fingerprint],
   );
 
   const remove = useCallback(
     async (endpointId: string): Promise<boolean> => {
-      if (!modelId) return false;
-      setError(null);
-      const previous = runtime.store.getState().endpoints.find((e) => e.id === endpointId);
-      // Optimistic, and put back exactly as it was when the server refuses.
-      removeEndpoint(endpointId);
+      if (!modelId || !fingerprint) return false;
+      setWriteError(null);
       try {
         await runtime.dataApi.deleteEndpoint(modelId, endpointId);
+        const current = runtime.store.getState();
+        if (current.modelId !== modelId || current.fingerprint !== fingerprint) return false;
+        current.removeEndpoint(endpointId);
+        // A list requested before the delete may still include the endpoint or its links.
+        if (current.endpointCatalogLoad?.status === "loading") {
+          runtime.store.setState({ endpointCatalogLoad: null });
+          void loadHouseEndpoints(runtime);
+        }
+        if (current.routeCatalogLoad?.status === "loading") {
+          runtime.store.setState({ routeCatalogLoad: null });
+          void loadHouseRoutes(runtime);
+        }
         return true;
       } catch (err) {
-        if (previous) upsertEndpoint(previous);
-        setError(err instanceof Error ? err.message : "The endpoint was not removed.");
+        setWriteError({ fingerprint, message: err instanceof Error ? err.message : "The endpoint was not removed." });
         return false;
       }
     },
-    [runtime, modelId, removeEndpoint, upsertEndpoint],
+    [runtime, modelId, fingerprint],
   );
 
-  const loading = modelId !== null && !settled && endpoints.length === 0 && error === null;
-  return { endpoints, loading, error, save, remove };
+  const loading = modelId !== null && (!load || load.status === "loading");
+  const loadError = load?.error ?? null;
+  const error = (writeError?.fingerprint === fingerprint ? writeError?.message : null) ?? loadError;
+  return { endpoints, loading, loadError, error, retry, save, remove };
 }
 
 export interface EquipmentHit {

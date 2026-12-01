@@ -10,6 +10,7 @@
  *  - every write carries `{ modelId, fingerprint }` so a package swap is detectable;
  *  - colouring writes a colour and nothing else — no geometry, ever.
  */
+import { unlinkRouteEndpoint } from "../model/routePlaces";
 import type { AnnotationDto, EndpointDto, EndpointWrite, RouteDto } from "@/features/projects/wire";
 import { mediumForSystem } from "@/features/projects/infraMedium";
 import type { Placement, RoomId, Route, SurfaceId } from "@/house/model/types";
@@ -22,6 +23,8 @@ export interface ColorOverrideWrite {
   /** `null` deletes the override, which restores the manifest's `defaultColor`. */
   colorHex: string | null;
 }
+
+export type SavedEndpoint = EndpointDto & { sessionOnly?: true };
 
 /**
  * A route on its way to the server. The workspace's own `Route` is enough — the server derives the
@@ -113,7 +116,7 @@ export interface HouseDataApi {
   deleteRoute(modelId: string, routeId: string, opts?: { hard?: boolean }): Promise<void>;
 
   listEndpoints(modelId: string): Promise<EndpointDto[]>;
-  saveEndpoint(modelId: string, fingerprint: string, endpoint: EndpointWrite): Promise<EndpointDto>;
+  saveEndpoint(modelId: string, fingerprint: string, endpoint: EndpointWrite): Promise<SavedEndpoint>;
   deleteEndpoint(modelId: string, endpointId: string): Promise<void>;
 
   /**
@@ -147,6 +150,12 @@ const REQUEST_ERRORS: Record<string, string> = {
   unknown_floor: "The model does not have that floor any more",
   room_floor_mismatch: "That room is not on this floor",
   unknown_attachment: "That photo is not in this household's files",
+  unknown_asset: "The linked equipment is no longer available. Choose another unit.",
+  unknown_endpoint: "This endpoint is no longer available. Refresh the house view to update the list.",
+  stale_fingerprint: "The model has changed. Reopen House and check the location before saving.",
+  unknown_model: "This model is no longer installed. Reopen House to load the current model.",
+  endpoint_already_saved: "The original endpoint was already saved. Reopen the endpoint list to see it.",
+  saved_endpoint_removed: "This endpoint was saved and later removed. Start a new record to add it again.",
   presentation_view_mode: "Leave the exploded or cutaway view before saving a position",
   fingerprint_mismatch: "The model package changed while this was open — reload the house view",
 };
@@ -259,7 +268,10 @@ export function createMemoryDataApi(
       return [...endpoints.values()];
     },
     async saveEndpoint(_modelId, _fingerprint, endpoint) {
-      const id = endpoint.id ?? localId("endpoint");
+      if (endpoint.newAsset) {
+        throw new NotPersistedError("Creating linked equipment requires a working server connection. Your draft has not been saved.");
+      }
+      const id = endpoint.id ?? endpoint.requestId ?? localId("endpoint");
       const stored: EndpointDto = {
         id,
         name: endpoint.name,
@@ -272,10 +284,11 @@ export function createMemoryDataApi(
         needsReconciliation: false,
       };
       endpoints.set(id, stored);
-      return stored;
+      return { ...stored, sessionOnly: true };
     },
     async deleteEndpoint(_modelId, endpointId) {
       endpoints.delete(endpointId);
+      for (const [id, route] of routes) routes.set(id, unlinkRouteEndpoint(route, endpointId));
     },
     async listProjectOptions() {
       return seed.projectOptions ?? [];
@@ -327,9 +340,8 @@ export interface RestDataApiOptions {
  * edit mode collapses and locks the exploded view, and the save path reads the draft's physical
  * triple.
  *
- * A `409` still becomes a `NotPersistedError`, which is how "the model package has not been
- * imported yet" (`model_revision_missing`) degrades to the session store with the UI saying so,
- * instead of losing the user's work.
+ * A missing persistence endpoint or an unimported model degrades to the session store.
+ * Domain errors such as a changed model must reach the editor and leave its draft open.
  */
 export function createRestDataApi(opts: RestDataApiOptions = {}): HouseDataApi {
   const base = opts.base ?? "/api";
@@ -342,18 +354,12 @@ export function createRestDataApi(opts: RestDataApiOptions = {}): HouseDataApi {
       ...init,
       headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     });
-    if (res.status === 404 || res.status === 501) throw new NotPersistedError(`endpoint ${path}`);
-    if (res.status === 409) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new NotPersistedError(body.error ?? "conflict");
-    }
     if (!res.ok) {
-      // The endpoint answers `{error, hint}` for every refusal it can explain (an unknown surface,
-      // a mount kind the surface cannot take, a coordinate outside the model). Throwing the status
-      // line instead put `PUT /house-model/…/placements → 400` in front of the household, which
-      // says nothing about what to change.
-      const body = (await res.json().catch(() => ({}))) as { error?: string; hint?: string };
-      const detail = [body.error && (REQUEST_ERRORS[body.error] ?? body.error), body.hint]
+      const body = (await res.json().catch(() => null)) as { error?: string; hint?: string; details?: {hint?: string} } | null;
+      const code = body?.error;
+      if (res.status === 501 || (res.status === 404 && !code)) throw new NotPersistedError(`endpoint ${path}`);
+      if (res.status === 409 && (code === "model_revision_missing" || code === "no_package")) throw new NotPersistedError(code);
+      const detail = [code && (REQUEST_ERRORS[code] ?? code), body?.hint ?? body?.details?.hint]
         .filter(Boolean)
         .join(" — ");
       throw new Error(detail || `${init?.method ?? "GET"} ${path} → ${res.status}`);

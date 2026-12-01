@@ -16,6 +16,7 @@ import type { Route, RouteId } from "@/house/model/types";
 import { CERTAINTY_LEGEND, RouteFields } from "../routeEditor/RouteFields";
 import { useHouseRuntime, useHouseStore, useShallow } from "../../hooks/useHouseStore";
 import { Row } from "./RoomInspector";
+import { RoutePathSummary } from "./RoutePathSummary";
 
 /**
  * A route's identity, its confidence and its lifecycle — with the confidence stated in words as
@@ -34,6 +35,7 @@ export function RouteInspector({ routeId }: { routeId: RouteId }) {
     useShallow((s) => ({
       routes: s.routes,
       index: s.index,
+      labels: s.labelPreferences,
       modelId: s.modelId,
       renovationDate: s.renovationDate,
       layers: s.layers,
@@ -105,6 +107,8 @@ export function RouteInspector({ routeId }: { routeId: RouteId }) {
           {route.medium ? ` · ${MEDIUM_LABELS[route.medium]}` : ""}
         </p>
       </header>
+
+      <RoutePathSummary route={route} index={index} labels={view.labels} />
 
       <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
         <Row label="Confidence" value={route.certainty} />

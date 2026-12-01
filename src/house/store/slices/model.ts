@@ -74,7 +74,7 @@ export const createModelSlice: StateCreator<HouseStore, Mutators, [], ModelSlice
       tier0AssetIds: p.tier0AssetIds,
       fatal: null,
       ...(state.modelId !== p.modelId || state.fingerprint !== p.fingerprint
-        ? { loadedAssetIds: [], failedAssetIds: [] }
+        ? { loadedAssetIds: [], failedAssetIds: [], routes: [], endpoints: [], routeCatalogLoad: null, endpointCatalogLoad: null }
         : {}),
     })),
 
@@ -91,5 +91,5 @@ export const createModelSlice: StateCreator<HouseStore, Mutators, [], ModelSlice
 
   setFatal: (code, message, details) => set({ phase: "failed", fatal: { code, message, details } }),
 
-  resetModel: () => set({ ...initialModel }),
+  resetModel: () => set({ ...initialModel, routes: [], endpoints: [], routeCatalogLoad: null, endpointCatalogLoad: null }),
 });

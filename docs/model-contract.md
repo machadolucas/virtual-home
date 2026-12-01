@@ -329,6 +329,15 @@ lose information:
 `partialFields` is `["kind", "endpoints", "segments.roomId"]`: `kind` is derived rather than stored,
 and the two endpoint descriptors above are coarser than what the workspace can express.
 
+The route inspector lists places in recorded point order, including floor changes and returns to a
+room. Consecutive points in the same place share one entry. First and last endpoint names come from
+the saved links. Flow direction and path confidence appear separately.
+
+House search includes named endpoints and all runs explicitly connected to each one. An endpoint
+can be recorded with a room alone. Measured physical coordinates are optional. A new endpoint
+draft keeps its `requestId` across retries. The server stores its receipt in the same transaction
+as the endpoint and any new equipment, so a dropped response cannot create two units.
+
 The House view renders installed pipes and ducts with medium colours and a schematic cross-section
 where dimensions are incomplete. Unknown paths, plans and removed paths use static dashes. Retained
 out-of-service pipes are muted. On an in-service run with a declared or inferred direction, air

@@ -2,7 +2,7 @@ import "server-only";
 import { z } from "zod";
 import { and, eq, gte } from "drizzle-orm";
 import { getDb, writeTx } from "@/db/client";
-import { idempotencyKey, PURCHASE_RECEIPT_PREFIX, SERVICE_RECORD_RECEIPT_PREFIX, SUPPLIER_CREATE_RECEIPT_PREFIX, SUPPLIER_EDIT_RECEIPT_PREFIX } from "@/db/schema";
+import { idempotencyKey, ENDPOINT_CREATE_RECEIPT_PREFIX, PURCHASE_RECEIPT_PREFIX, SERVICE_RECORD_RECEIPT_PREFIX, SUPPLIER_CREATE_RECEIPT_PREFIX, SUPPLIER_EDIT_RECEIPT_PREFIX } from "@/db/schema";
 import { log } from "@/server/log";
 import {
   requireFreshSession,
@@ -52,7 +52,7 @@ function actionWithSession<I extends z.ZodTypeAny, O>(
     const key = (parsed.data as { idempotencyKey?: string }).idempotencyKey;
     // These server-owned keys store operation receipts with a different response shape.
     const normalizedKey = key?.toLowerCase();
-    if (normalizedKey && [PURCHASE_RECEIPT_PREFIX, SERVICE_RECORD_RECEIPT_PREFIX, SUPPLIER_CREATE_RECEIPT_PREFIX, SUPPLIER_EDIT_RECEIPT_PREFIX]
+    if (normalizedKey && [ENDPOINT_CREATE_RECEIPT_PREFIX, PURCHASE_RECEIPT_PREFIX, SERVICE_RECORD_RECEIPT_PREFIX, SUPPLIER_CREATE_RECEIPT_PREFIX, SUPPLIER_EDIT_RECEIPT_PREFIX]
       .some((prefix) => normalizedKey.startsWith(prefix))) {
       return { ok: false, error: "invalid_request" };
     }

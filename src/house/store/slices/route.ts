@@ -2,11 +2,17 @@ import type { StateCreator } from "zustand";
 import type { EndpointDto } from "@/features/projects/wire";
 import type { EquipmentPlacementOptions, PlaceableEquipment, RoomEquipmentAssignment } from "@/house/store/dataApi";
 import type { FloorId, Placement, RoomId, Route, RouteId, RouteKind, RouteSystem, Vec3 } from "@/house/model/types";
-import { routePointPlace } from "@/house/model/routePlaces";
+import { routePointPlace, unlinkRouteEndpoint } from "@/house/model/routePlaces";
 import { canShowRouteInView, routeVisibilityBlockers } from "@/house/model/routeVisibility";
 import type { HouseStore, Mutators } from "../createHouseStore";
 
 export type RoomEquipmentStatus = "ready" | "partial";
+export interface InfraCatalogLoad {
+  modelId: string;
+  fingerprint: string;
+  status: "loading" | "ready" | "error";
+  error?: string;
+}
 
 export interface RouteSlice {
   placements: Placement[];
@@ -15,12 +21,14 @@ export interface RouteSlice {
   roomAssignments: RoomEquipmentAssignment[];
   roomEquipmentLoad: { fingerprint: string; status: RoomEquipmentStatus } | null;
   routes: Route[];
+  routeCatalogLoad: InfraCatalogLoad | null;
   /**
    * The fixed things routes run between — a manifold, a shutoff, a meter, a duct inlet. Loaded by
    * whoever needs them (the workspace shell does not hydrate them), kept here so the route form
    * and the endpoint form agree on one list.
    */
   endpoints: EndpointDto[];
+  endpointCatalogLoad: InfraCatalogLoad | null;
   /** Route being edited; `points` stay physical site coordinates at all times. */
   routeDraft: Route | null;
   /** True while the draft is a run that does not exist on the server yet. */
@@ -119,7 +127,9 @@ export const createRouteSlice: StateCreator<HouseStore, Mutators, [], RouteSlice
   roomAssignments: [],
   roomEquipmentLoad: null,
   routes: [],
+  routeCatalogLoad: null,
   endpoints: [],
+  endpointCatalogLoad: null,
   routeDraft: null,
   routeDraftIsNew: false,
   routeDraftOrigin: null,
@@ -194,7 +204,16 @@ export const createRouteSlice: StateCreator<HouseStore, Mutators, [], RouteSlice
       return { endpoints: next };
     }),
 
-  removeEndpoint: (id) => set((s) => ({ endpoints: s.endpoints.filter((e) => e.id !== id) })),
+  removeEndpoint: (id) => set((s) => {
+    // Mirror SQLite's ON DELETE SET NULL in both the current path and its discard snapshot.
+    const unlink = (route: Route) => unlinkRouteEndpoint(route, id);
+    return {
+      endpoints: s.endpoints.filter(endpoint => endpoint.id !== id),
+      routes: s.routes.map(unlink),
+      routeDraft: s.routeDraft && unlink(s.routeDraft),
+      routeDraftOrigin: s.routeDraftOrigin && unlink(s.routeDraftOrigin),
+    };
+  }),
 
   beginRouteDraft: (route, opts) =>
     set((s) => s.editorSaving || s.furnishingsEditing ? {} : ({

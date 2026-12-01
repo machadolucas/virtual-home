@@ -33,7 +33,7 @@ export function Inspector() {
     case "equipment":
       return <EquipmentInspector placementId={selection.id} />;
     case "route":
-      return <RouteInspector routeId={selection.id} />;
+      return <RouteInspector key={selection.id} routeId={selection.id} />;
     case "annotation":
       return <AnnotationInspector annotationId={selection.id} />;
     case "floor":

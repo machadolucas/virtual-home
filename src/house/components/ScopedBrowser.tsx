@@ -6,7 +6,7 @@ import { ArrowLeft, Armchair, Box, ChevronRight, Focus, House, Layers, MapPin, P
 import { Button, Input } from "@/ui";
 import { buildPropertyTree, type PropertyTreeNode } from "../model/propertyTree";
 import {
-  isPlace, placeableRows, propertyRows, propertyTerms, visiblePlaceableRows, visiblePropertyRows, type BrowseCategory,
+  isPlace, placeableRows, propertyRows, propertyTerms, visibleEndpointRows, visiblePlaceableRows, visiblePropertyRows, type BrowseCategory,
 } from "../model/propertySearch";
 import { useHouseRuntime, useHouseStore, useShallow } from "../hooks/useHouseStore";
 import { useFurnishings } from "./furnishings/FurnishingsProvider";
@@ -20,6 +20,9 @@ import { NewTreeForm } from "./edit/NewTreeForm";
 import { RouteCreateControl } from "./routeEditor/RouteCreateControl";
 import { RouteEditors } from "./routeEditor/RouteEditors";
 import { EndpointPanel } from "./routeEditor/EndpointPanel";
+import { EndpointResults } from "./routeEditor/EndpointResults";
+import { useEndpoints } from "./routeEditor/useEndpoints";
+import { loadHouseRoutes } from "../store/infraCatalog";
 import { NewAnnotation } from "./NewAnnotation";
 
 const categories = [{id:"places",label:"Rooms",icon:House},{id:"equipment",label:"Equipment",icon:Box},{id:"furniture",label:"Furniture",icon:Armchair},{id:"infrastructure",label:"Infrastructure",icon:Route},{id:"trees",label:"Trees",icon:Trees}] as const;
@@ -33,17 +36,21 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
     index: s.index, placements: s.placements, placeable: s.placeable, roomAssignments: s.roomAssignments,
     equipmentStatus: s.roomEquipmentLoad && s.roomEquipmentLoad.fingerprint === s.fingerprint
       ? s.roomEquipmentLoad.status : null,
+    routeStatus: s.routeCatalogLoad && s.routeCatalogLoad.modelId === s.modelId && s.routeCatalogLoad.fingerprint === s.fingerprint
+      ? s.routeCatalogLoad.status : null,
     routes: s.routes, labels: s.labelPreferences, selection: s.selection, editing: s.editing,
     routeDraft: s.routeDraft, routeNew: s.routeDraftIsNew,
   })));
   const furniture = useFurnishings();
   const editor = useFurnitureEditor();
+  const catalog = useEndpoints();
   const [scope,setScope] = useState<string|null>(()=>searchParams.get("scope")==="trees"?"outside":null);
   const [category,setCategory] = useState<BrowseCategory>(()=>searchParams.get("scope")==="trees"?"trees":"places");
   const [query,setQuery] = useState("");
   const [searchCategory,setSearchCategory] = useState<BrowseCategory | null>(null);
   const localSearchRef = useRef<HTMLInputElement>(null);
   const inputRef = searchRef ?? localSearchRef;
+  const resultStatus = useRef<HTMLParagraphElement>(null);
   function changeQuery(value: string) {
     setQuery(value);
     if (!value.trim()) setSearchCategory(null);
@@ -69,8 +76,17 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
   ) : [], [state.placeable, state.roomAssignments, state.equipmentStatus, entries]);
   const unplacedMatches = useMemo(() => includesEquipment ? visiblePlaceableRows(unplaced, current, terms) : [],
     [includesEquipment, unplaced, current, terms]);
-  const equipmentIncomplete = includesEquipment && state.equipmentStatus !== "ready";
-  const count = rows.length + unplacedMatches.length;
+  const equipmentIncomplete = (includesEquipment || activeCategory === "trees") && state.equipmentStatus !== "ready";
+  const includesInfrastructure = activeCategory === "infrastructure" || (searching && activeCategory === null);
+  const endpointMatches = useMemo(() => includesInfrastructure ? visibleEndpointRows(catalog.endpoints, entries, current, terms) : [],
+    [includesInfrastructure, catalog.endpoints, entries, current, terms]);
+  const endpointsIncomplete = includesInfrastructure && (catalog.loading || !!catalog.loadError);
+  const routesIncomplete = includesInfrastructure && state.routeStatus !== "ready";
+  const includesFurniture = activeCategory === null || activeCategory === "furniture";
+  const furnitureIncomplete = includesFurniture && (furniture.loading || !!furniture.error);
+  const incomplete = !state.index || routesIncomplete || endpointsIncomplete || equipmentIncomplete || furnitureIncomplete;
+  const count = rows.length + unplacedMatches.length + endpointMatches.length;
+  const noun = searching ? (count === 1 ? "match" : "matches") : (count === 1 ? "item" : "items");
   const inspect=(node:PropertyTreeNode)=>{void requestEditSwitch(runtime,()=>{furniture.select(null);if(node.furnishingId)furniture.select(node.furnishingId);else runtime.select(node.selection);onInspect?.();});};
   const browse=(node:PropertyTreeNode)=>{setScope(node.id);changeQuery("");if(node.kind==="outside")setCategory("trees");};
   const creatingPlacement=!!state.editing&&!state.editing.placementId;
@@ -108,8 +124,20 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
         ))}
       </div>
       {furniture.error ? <div role="alert" className="mb-2 flex items-center gap-2 rounded-md border border-line bg-surface-2 p-2 text-xs text-overdue"><span className="min-w-0 flex-1">{furniture.error}. Furniture is missing from this list and the model until it loads.</span><Button size="sm" variant="secondary" onClick={furniture.retry}>Retry</Button></div> : null}
-      <p role="status" className="mb-1 text-[11px] text-ink-3">
-        {count} {searching ? `${count === 1 ? "match" : "matches"} across the property` : count === 1 ? "item" : "items"}
+      {routesIncomplete && state.routeStatus === "error" && (
+        <div role="alert" className="mb-2 flex items-center gap-2 text-xs text-ink-2">
+          Infrastructure routes could not be loaded.
+          <Button size="sm" variant="secondary" onClick={() => {
+            resultStatus.current?.focus({ preventScroll: true });
+            void loadHouseRoutes(runtime, true);
+          }}>Retry runs</Button>
+        </div>
+      )}
+      <p ref={resultStatus} role="status" tabIndex={-1} className="mb-1 text-[11px] text-ink-3">
+        {incomplete && count === 0 ? "Results incomplete" : `${count} ${noun}${incomplete ? " so far" : searching ? " across the property" : ""}`}
+        {!state.index && " · Loading house…"}
+        {routesIncomplete && state.routeStatus !== "error" && " · Loading routes…"}
+        {includesFurniture && furniture.loading && !furniture.error && " · Loading furniture…"}
         {equipmentIncomplete && (state.equipmentStatus === "partial" ? " · Some equipment could not be loaded" : " · Loading equipment…")}
       </p>
       <ul className="flex flex-col gap-1" aria-label="House items">
@@ -141,9 +169,22 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
           );
         })}
       </ul>
-      {!count && !equipmentIncomplete?<div className="py-4 text-sm text-ink-3"><MapPin className="mb-2 size-5"/>{searching?"No matching items. Try another name or location.":"Nothing here yet. Use Add to record an item."}</div>:null}
+      {!count && !incomplete?<div className="py-4 text-sm text-ink-3"><MapPin className="mb-2 size-5"/>{searching?"No matching items. Try another name or location.":"Nothing here yet. Use Add to record an item."}</div>:null}
       {unplacedMatches.length > 0 && <PlaceableList items={unplacedMatches} searching={searching} />}
-      {!searching && category==="infrastructure" ? <EndpointPanel /> : null}
+      {includesInfrastructure && (endpointMatches.length > 0 || !searching || endpointsIncomplete) && (
+        <section aria-label="Inlets, outlets and shutoffs" className="space-y-2 border-t border-line pt-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-1">
+            <h3 className="text-xs font-medium text-ink-2">Inlets, outlets and shutoffs</h3>
+            {!searching && <Button size="sm" variant="ghost" onClick={() => begin("endpoint")}>Add or manage endpoints</Button>}
+          </div>
+          {catalog.loading && <p role="status" className="text-xs text-ink-3">Loading endpoints…</p>}
+          {catalog.loadError && <div role="alert" className="flex items-center gap-2 text-xs text-ink-2">
+            {catalog.loadError}<Button size="sm" variant="secondary" onClick={catalog.retry}>Retry endpoints</Button>
+          </div>}
+          {endpointMatches.length > 0 ? <EndpointResults rows={endpointMatches} routes={state.routeStatus === "ready" ? state.routes : undefined} onInspect={onInspect} />
+            : !endpointsIncomplete && !searching && <p className="text-xs text-ink-3">No endpoints recorded in this scope.</p>}
+        </section>
+      )}
     </div>
   </div>;
 }

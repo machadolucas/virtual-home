@@ -295,6 +295,8 @@ export interface Route {
   depthM?: number;
   offsetFrom?: { surfaceId: SurfaceId; kind: "wall" | "floor" | "ceiling"; offsetM: number };
   endpoints: RouteEndpoint[];
+  fromEndpointId?: string | null;
+  toEndpointId?: string | null;
   installedAt?: string;
   removedAt?: string;
   renovationId?: string;

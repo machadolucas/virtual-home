@@ -22,6 +22,7 @@ import { EMPTY_VENTILATION_FEEDBACK, type VentilationFeedbackConfig } from "@/do
 import { DEFAULT_HOUSE_BACKGROUND, type HouseBackground } from "@/house/model/background";
 import type { DaylightHaEntity } from "@/house/model/daylight";
 import type { Selection } from "@/house/model/types";
+import { loadHouseRoutes } from "../store/infraCatalog";
 import { createRuntime, type HouseRuntime } from "@/house/runtime";
 import type { CanvasTool } from "@/house/store/slices/view";
 import { createHouseStore } from "@/house/store/createHouseStore";
@@ -367,6 +368,7 @@ function useDataHydration(runtime: HouseRuntime) {
     if (!modelId || !fingerprint) return;
     let cancelled = false;
     const store = runtime.store;
+    void loadHouseRoutes(runtime);
 
     void (async () => {
       try {
@@ -407,16 +409,6 @@ function useDataHydration(runtime: HouseRuntime) {
       if (!cancelled) store.getState().setRoomEquipmentLoad({
         fingerprint, status: equipmentListsComplete ? "ready" : "partial",
       });
-      try {
-        const routes = await runtime.dataApi.listRoutes(modelId);
-        if (!cancelled) store.getState().setRoutes(routes);
-      } catch (err) {
-        if (!cancelled && err instanceof NotPersistedError)
-          store.getState().setDataError(
-            "Infrastructure routes are not stored yet — anything drawn here lasts for this session.",
-          );
-        else if (!cancelled) store.getState().setDataError(messageOf(err));
-      }
     })();
 
     return () => {

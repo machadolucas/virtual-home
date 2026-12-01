@@ -132,6 +132,26 @@ describe("PUT endpoints", () => {
 });
 
 describe("the equipment bridge", () => {
+  it("replays an interrupted creation without duplicating an endpoint or its new unit", async () => {
+    const request = { requestId: newId(), newAsset: { name: "Fixture grille", category: "hvac" } };
+    const count = () => h.handle.db.select().from(asset).all().length;
+    const before = count();
+    const [first, retry] = await Promise.all([putEndpoint(request), putEndpoint(request)]);
+    expect(retry).toEqual(first);
+    expect(h.handle.db.select().from(infraEndpoint).all()).toHaveLength(1);
+    expect(count()).toBe(before + 1);
+    const changed = await put(endpointBody({ ...request, name: "Another grille" }));
+    expect(changed.status).toBe(409);
+    expect(await changed.json()).toMatchObject({ error: "endpoint_already_saved" });
+    const removed = await DELETE(jsonRequest(`/api/house-model/${h.modelId}/endpoints?id=${first.id}`, "DELETE"), ctx({ modelId: h.modelId }));
+    expect(removed.status).toBe(204);
+    const late = await put(endpointBody(request));
+    expect(late.status).toBe(409);
+    expect(await late.json()).toMatchObject({ error: "saved_endpoint_removed" });
+    expect(h.handle.db.select().from(infraEndpoint).all()).toHaveLength(0);
+    expect(count()).toBe(before + 1);
+  });
+
   it("links an existing unit", async () => {
     const assetId = seedAsset(h.handle, "Extract vent grille");
     const stored = await putEndpoint({ assetId });

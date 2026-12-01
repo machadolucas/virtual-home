@@ -290,6 +290,8 @@ export const EndpointNewAssetSchema = z.object({
 
 export const EndpointWriteSchema = z.object({
   id: RowIdSchema.optional(),
+  /** One identity per new endpoint draft, retained when the response to a save is lost. */
+  requestId: z.uuid().optional(),
   name: z.string().trim().min(1).max(200),
   kind: z.enum(ENDPOINT_KINDS),
   locationId: RowIdSchema.nullish(),

@@ -19,10 +19,11 @@
  * vents" plan. Nothing about the maintenance schema changes; the endpoint simply gains something
  * a plan can already point at.
  */
+import { createHash } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb, writeTx } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
-import { asset, infraEndpoint, location } from "@/db/schema";
+import { asset, ENDPOINT_CREATE_RECEIPT_PREFIX, idempotencyKey, infraEndpoint, location } from "@/db/schema";
 import { writeAudit } from "@/domain/inventory";
 import { EndpointPutSchema } from "@/features/projects/wire";
 import { authed, badRequest, conflict, HttpError, notFound } from "@/server/api/handler";
@@ -60,6 +61,7 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
   assertPhysicalViewMode(body.viewMode);
 
   const e = body.endpoint;
+  if (e.requestId && e.id) throw badRequest("endpoint_create_requires_new_record");
   const db = getDb().db;
   const position = e.position ?? null;
   if (position) assertInBounds(pkg, position);
@@ -125,7 +127,10 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
 
   const actor = typeof session.user.id === "string" ? session.user.id : null;
   const at = nowMs();
-  const id = existing?.id ?? e.id ?? newId();
+  const receipt = e.requestId ? {
+    key: ENDPOINT_CREATE_RECEIPT_PREFIX + createHash("sha256").update(JSON.stringify([session.user.id, modelId, e.requestId])).digest("hex"),
+    payloadHash: createHash("sha256").update(JSON.stringify(body)).digest("hex"),
+  } : null;
   const shared = {
     name: e.name,
     kind: e.kind,
@@ -141,7 +146,17 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
     updatedBy: actor,
   };
 
-  writeTx(db, (tx) => {
+  const id = writeTx(db, (tx) => {
+    if (receipt) {
+      const previous = tx.select({ response: idempotencyKey.responseJson }).from(idempotencyKey)
+        .where(and(eq(idempotencyKey.key, receipt.key), eq(idempotencyKey.userId, session.user.id))).get();
+      if (previous) {
+        const saved = JSON.parse(previous.response) as { id: string; payloadHash: string };
+        if (saved.payloadHash !== receipt.payloadHash) throw conflict("endpoint_already_saved");
+        return saved.id;
+      }
+    }
+    const id = existing?.id ?? e.id ?? newId();
     let assetId = e.assetId ?? null;
     if (e.newAsset) {
       // In service, not planned: the endpoint is being recorded because it is there. Retiring it
@@ -179,10 +194,18 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
         .insert(infraEndpoint)
         .values({ id, createdAtMs: at, createdBy: actor, ...values })
         .run();
+    if (receipt) tx.insert(idempotencyKey).values({
+      key: receipt.key, userId: session.user.id, createdAtMs: at,
+      responseJson: JSON.stringify({ id, payloadHash: receipt.payloadHash }),
+    }).run();
+    return id;
   });
 
   const stored = listEndpoints(db, modelId, index).endpoints.find((row) => row.id === id);
-  if (!stored) throw new HttpError(500, "endpoint_not_stored");
+  if (!stored) {
+    if (receipt) throw conflict("saved_endpoint_removed");
+    throw new HttpError(500, "endpoint_not_stored");
+  }
   return Response.json({ endpoint: stored }, { headers: NO_STORE });
 });
 

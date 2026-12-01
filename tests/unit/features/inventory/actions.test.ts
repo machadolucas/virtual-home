@@ -809,7 +809,7 @@ describe("part definition edits", () => {
   it("isolates supplier replay from other users and actions using the same raw key", async () => {
     const requestId = "fixture-raw-key";
     const partData = { name: "Fixture part", trackingMode: "discrete", unit: "pcs", idempotencyKey: requestId };
-    for (const key of ["supplies.supplier-create:fixture", "SUPPLIES.SUPPLIER:fixture", "SUPPLIES.PURCHASE:fixture"]) {
+    for (const key of ["supplies.supplier-create:fixture", "SUPPLIES.SUPPLIER:fixture", "SUPPLIES.PURCHASE:fixture", "HOUSE.ENDPOINT-CREATE:fixture"]) {
       expect(expectRefusal(await createPart({ ...partData, idempotencyKey: key }))).toBe("invalid_request");
     }
     const item = unwrap(await createPart(partData));

@@ -185,13 +185,27 @@ describe("REST client", () => {
     expect(calls[1]?.url).toContain("hard=1");
   });
 
-  it("turns a 409 into NotPersistedError carrying the server's own code", async () => {
+  it("keeps a missing model revision available to the session fallback", async () => {
     const { impl } = fakeFetch(() => ({ status: 409, body: { error: "model_revision_missing" } }));
     const api = createRestDataApi({ fetchImpl: impl });
     await expect(api.saveRoute("m1", "fp", route())).rejects.toThrow(NotPersistedError);
     await api.saveRoute("m1", "fp", route()).catch((err: unknown) => {
       expect((err as NotPersistedError).reason).toBe("model_revision_missing");
     });
+  });
+
+  it.each([
+    [409, "stale_fingerprint", "The model has changed"],
+    [409, "unknown_asset", "linked equipment is no longer available"],
+    [404, "unknown_model", "model is no longer installed"],
+    [404, "unknown_endpoint", "endpoint is no longer available"],
+  ] as const)("keeps a refused %s %s write out of the session store", async (status, error, message) => {
+    const { impl } = fakeFetch(() => ({ status, body: { error } }));
+    const session = createMemoryDataApi();
+    const api = createResilientDataApi(createRestDataApi({ fetchImpl: impl }), session);
+    await expect(api.saveEndpoint("m1", "fp", { name: "Fixture inlet", kind: "terminal", modelNodeId: "room" }))
+      .rejects.toThrow(message);
+    expect(await session.listEndpoints("m1")).toEqual([]);
   });
 
   it("throws (rather than silently falling back) on a real server error", async () => {
@@ -227,6 +241,13 @@ describe("resilient wrapper", () => {
 });
 
 describe("in-memory data API", () => {
+  it("keeps a combined endpoint and equipment creation intact when equipment cannot be stored", async () => {
+    const api = createMemoryDataApi();
+    await expect(api.saveEndpoint("m1", "fp", {
+      name: "Fixture inlet", kind: "terminal", modelNodeId: "room", newAsset: { name: "Fixture unit", category: "other" },
+    })).rejects.toThrow("Your draft has not been saved.");
+    expect(await api.listEndpoints("m1")).toEqual([]);
+  });
   it("mirrors the server's soft-delete semantics so the UI behaves the same either way", async () => {
     const api = createMemoryDataApi({ routes: [route()] });
     await api.deleteRoute("m1", "route-1");
@@ -241,6 +262,7 @@ describe("in-memory data API", () => {
     const api = createMemoryDataApi();
     const endpoint = await api.saveEndpoint("m1", "fp", { name: "Valve", kind: "shutoff" });
     expect(endpoint.id).toContain("local");
+    expect(endpoint.sessionOnly).toBe(true);
     const pin = await api.saveAnnotation("m1", "fp", {
       targetKind: "node",
       targetId: null,
