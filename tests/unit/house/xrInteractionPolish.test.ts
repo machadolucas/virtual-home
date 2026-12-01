@@ -407,7 +407,7 @@ describe("Quest motion and pointing", () => {
     send("selectend");
     expect(cancel).toHaveBeenCalled();
     send("selectstart");
-    send("inputsourceschange");
+    inputs.dispatchEvent(Object.assign(new Event("inputsourceschange"), { removed: [source], added: [] }));
     send("select");
     expect(finish).toHaveBeenCalledTimes(1);
     expect(pulse).toHaveBeenCalledExactlyOnceWith(0.7, 38);
@@ -612,7 +612,7 @@ describe("Quest motion and pointing", () => {
   });
 
   it("repeats five stick teleports without panel or trigger, cancels on source change, and cleans up", () => {
-    const { active, render, axes, inputs } = sessionFixture();
+    const { active, render, axes, inputs, source } = sessionFixture();
     render();
     const start = active.rig.position.clone();
     for (let i = 0; i < 5; i++) {
@@ -630,11 +630,53 @@ describe("Quest motion and pointing", () => {
     const before = active.rig.position.clone();
     axes[3] = -1;
     render();
-    inputs.dispatchEvent(new Event("inputsourceschange"));
+    inputs.dispatchEvent(Object.assign(new Event("inputsourceschange"), { removed: [source], added: [] }));
     axes[3] = 0;
     render();
     render(0.24);
     expect(active.rig.position.toArray()).toEqual(before.toArray());
+    active.dispose();
+  });
+  it("uses the right stick release pose and cancels travel when the landing ray hits a wall", () => {
+    const { active, render, axes, frame, scene } = sessionFixture(({ index, box }) => {
+      index.manifest.rooms.clear();
+      box("side-wall", new T.Vector3(0.1, 2.5, 1), new T.Vector3(0.75, 1.25, -0.1), "exterior");
+    });
+    render();
+    const start = active.rig.position.clone();
+    axes[3] = -1;
+    render();
+    expect(scene.getObjectByName("vh-teleport-landing")!.visible).toBe(true);
+    const blocked = new T.Matrix4().makeRotationY(-Math.PI / 2).setPosition(0, 1.25, -0.1).toArray();
+    frame.getPose = () => ({ transform: { matrix: blocked } });
+    axes[3] = 0;
+    render();
+    render(.12);
+    render(.13);
+    expect(active.rig.position.toArray()).toEqual(start.toArray());
+    active.dispose();
+  });
+  it.each(["gaze", "screen", "transient-pointer"])("ignores %s input while a controller aims a teleport", (targetRayMode) => {
+    const { active, render, axes, source, inputs, frame } = sessionFixture();
+    render();
+    const start = active.rig.position.clone();
+    const other = { ...source, targetRayMode, gamepad: undefined };
+    Object.assign(inputs, { inputSources: [source, other] });
+    const send = (type: string) => inputs.dispatchEvent(Object.assign(new Event(type), { inputSource: other, frame }));
+    send("selectstart");
+    axes[3] = -1;
+    render();
+    expect(active["stickSource"]).toBe(source);
+    inputs.dispatchEvent(Object.assign(new Event("inputsourceschange"), { removed: [other], added: [] }));
+    send("select");
+    send("selectend");
+    send("squeeze");
+    expect(active["panel"].mesh.visible).toBe(false);
+    axes[3] = 0;
+    render();
+    render(.12);
+    render(.13);
+    expect(start.z - active.rig.position.z).toBeGreaterThan(.5);
     active.dispose();
   });
   it("previews travel on a held hand pinch, ignores a tap or cancelled pinch, and travels on release", () => {
@@ -715,7 +757,7 @@ describe("Quest motion and pointing", () => {
     expect(new T.Vector3(0, 0, -1).applyQuaternion(active.rig.quaternion).x).toBeCloseTo(1, 5);
     const landed = active.rig.position.clone();
     event("selectstart");
-    inputs.dispatchEvent(new Event("inputsourceschange"));
+    inputs.dispatchEvent(Object.assign(new Event("inputsourceschange"), { removed: [source], added: [] }));
     event("select");
     event("selectend");
     render(0.26);

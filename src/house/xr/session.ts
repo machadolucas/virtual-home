@@ -214,7 +214,7 @@ export class HouseSession {
     session.addEventListener("selectstart", this.start);
     session.addEventListener("select", this.select);
     session.addEventListener("selectend", this.end);
-    session.addEventListener("inputsourceschange", this.resetInput);
+    session.addEventListener("inputsourceschange", this.sourcesChanged);
     session.addEventListener("visibilitychange", this.visibilityChanged);
     space.addEventListener?.("reset", this.referenceReset);
     session.addEventListener("squeeze", this.toggleMenu);
@@ -792,6 +792,10 @@ export class HouseSession {
     this.reconcileOrigin = false;
     this.recall();
   }
+  private sourcesChanged = (event: XRInputSourcesChangeEvent) => {
+    const changed = [...event.added, ...event.removed];
+    if (changed.some(source => source.targetRayMode === "tracked-pointer")) this.resetInput();
+  };
   private resetInput = () => {
     this.map?.cancel();
     this.mixed?.cancelWallTrace();
@@ -815,6 +819,7 @@ export class HouseSession {
   };
   private toggleMenu = (event?: XRInputSourceEvent) => {
     if (this.session.visibilityState !== "visible") return;
+    if (event?.inputSource && event.inputSource.targetRayMode !== "tracked-pointer") return;
     this.resetInput();
     const toMenu = this.movement.subVectors(this.panel.mesh.position, this.head);
     const nearby = toMenu.lengthSq() < 2.25;
@@ -835,6 +840,7 @@ export class HouseSession {
     const source = e.inputSource;
     if (
       !this.alive ||
+      source.targetRayMode !== "tracked-pointer" ||
       this.session.visibilityState !== "visible" ||
       this.reconcileOrigin ||
       (this.needsFreshPanel && this.panel.mesh.visible) ||
@@ -1074,9 +1080,9 @@ export class HouseSession {
         this.stickSource = null;
         this.arc.clear();
       } else if (neutral) {
-        const p = this.arc.landing;
-        if (p) {
-          this.blink(p, undefined, false, undefined, () => this.haptics.play(right, "land"));
+        if (this.arc.landing) {
+          this.arc.aim(this.world, this.ray.ray, this.head.y, viewHeading(this.rig, this.orientation));
+          if (this.arc.landing) this.blink(this.arc.landing, undefined, false, undefined, () => this.haptics.play(right, "land"));
         }
         this.stickSource = null;
         this.arc.clear();
@@ -1685,7 +1691,7 @@ export class HouseSession {
     this.session.removeEventListener("selectstart", this.start);
     this.session.removeEventListener("selectend", this.end);
     this.session.removeEventListener("squeeze", this.toggleMenu);
-    this.session.removeEventListener("inputsourceschange", this.resetInput);
+    this.session.removeEventListener("inputsourceschange", this.sourcesChanged);
     this.session.removeEventListener("visibilitychange", this.visibilityChanged);
     this.space.removeEventListener?.("reset", this.referenceReset);
     this.tasks.dispose();
