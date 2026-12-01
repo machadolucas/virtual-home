@@ -53,10 +53,30 @@ export function EntryButtons() {
   useEffect(() => {
     if (!runtime.userId) return;
     const userId = runtime.userId;
-    const retry = () => { void retryAlignmentAttempts(runtime.base, userId); };
+    let active = true;
+    let replaying = false;
+    let requested = false;
+    const retry = async () => {
+      requested = true;
+      if (replaying) return;
+      replaying = true;
+      try {
+        while (active && requested) {
+          requested = false;
+          await retryAlignmentAttempts(runtime.base, userId);
+        }
+      } finally { replaying = false; }
+    };
+    // Taking off the headset can suspend House without changing the Wi-Fi link.
+    const onVisible = () => { if (document.visibilityState === "visible") retry(); };
     retry();
     window.addEventListener("online", retry);
-    return () => window.removeEventListener("online", retry);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      active = false;
+      window.removeEventListener("online", retry);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [runtime.base, runtime.userId]);
   const enter = async (mode: ImmersiveMode) => {
     setError(""); setCaptureNotice(""); setSurveyNotice(""); setStarting(true);

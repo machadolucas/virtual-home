@@ -43,6 +43,7 @@ export async function uploadAlignmentAttempt(base: string, report: AlignmentAtte
   const response = await fetch(base + "/alignment-attempts", {
     method: "POST", credentials: "same-origin", headers: {"Content-Type":"application/json", "X-VH-Alignment":"1"},
     body, keepalive: closing && new Blob([body]).size < 60 * 1024,
+    signal: AbortSignal.timeout(45_000),
   });
   if (!response.ok) throw new UploadError(response.status);
   const ack = await response.json() as {id: string; revision: number};

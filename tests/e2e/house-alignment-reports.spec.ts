@@ -2,6 +2,39 @@ import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import manifest from "../fixtures/model/house-model/model.json";
 import { login, nextClientIp } from "./fixtures";
+import { disableServiceWorkerRegistration } from "./helpers/house";
+
+test("returning to House on the same connection syncs the queued headset report once", async ({ page }) => {
+  const base = "/api/house-model/" + manifest.modelId;
+  const id = randomUUID();
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await disableServiceWorkerRegistration(page);
+  await login(page, "marja", { next: "/house" });
+  await page.waitForFunction(() => window.__vhSurveyFixture?.ready());
+  const key = await page.evaluate(async ({ base, id }) => {
+    const { user } = await (await fetch("/api/auth/get-session")).json();
+    const { fingerprint } = await (await fetch(base + "/status")).json();
+    const key = `vh:alignment:${encodeURIComponent(user.id)}:${encodeURIComponent(base)}:${id}`;
+    localStorage.setItem(key, JSON.stringify({
+      id, userId: user.id, fingerprint, startedAtMs: Date.now() - 1500, elapsedMs: 1500,
+      revision: 3, mode: "mr", status: "ended", roomId: null, features: [], snapshots: [], events: [],
+    }));
+    return key;
+  }, { base, id });
+  let posts = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === base + "/alignment-attempts" && request.method() === "POST") posts++;
+  });
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), key)).toBeNull();
+  expect(posts).toBe(1);
+  const record = await page.request.get(base + "/alignment-attempts/" + id);
+  expect(record.ok()).toBe(true);
+  expect(await record.json()).toMatchObject({ id, revision: 3, status: "ended" });
+});
 
 test("a native Quest checkpoint is readable in the signed-in House timeline", async ({ page }) => {
   const base = "/api/house-model/" + manifest.modelId;

@@ -89,3 +89,24 @@ it("persists the newest revision while a prior checkpoint awaits acknowledgement
   expect(saved.at(-1)?.revision).toBe(queued.revision);
   expect(Object.keys(store)).toHaveLength(0);
 });
+
+it("releases a stalled checkpoint and sends the newest revision after its deadline", async () => {
+  const timeout = new AbortController();
+  const deadlines = vi.spyOn(AbortSignal, "timeout").mockImplementationOnce(() => timeout.signal);
+  try {
+    const fetches = vi.fn(acknowledge).mockImplementationOnce((_url, init) => new Promise<Response>((_, reject) => {
+      init.signal!.addEventListener("abort", () => reject(new DOMException("Deadline expired", "TimeoutError")));
+    }));
+    vi.stubGlobal("fetch", fetches);
+    const recorder = new AlignmentRecorder(base, "owner", "abcdef12", "mr", []);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(deadlines).toHaveBeenCalledWith(45_000);
+    recorder.selectRoom("studio");
+    recorder.finish();
+    timeout.abort();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ roomId: "studio", status: "ended", revision: recorder.report.revision });
+    expect(Object.keys(store)).toHaveLength(0);
+  } finally { deadlines.mockRestore(); }
+});
