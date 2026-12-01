@@ -51,7 +51,7 @@ export default async function SuppliesPage({
       <PageHeader
         eyebrow="Household"
         title="Supplies"
-        description={`Consumables the house needs. Amounts are exact to a thousandth, so half a pack is a real number. “To buy” looks ${household.reorderHorizonDays} days ahead at the tasks that already exist — it is not a guess about tasks that do not.`}
+        description={`Check what’s on hand and what to buy for the next ${household.reorderHorizonDays} days.`}
         actions={
           <>
             <Link href="/supplies/shopping" className={buttonClasses({ variant: "secondary" })}>
@@ -72,19 +72,7 @@ export default async function SuppliesPage({
         <EmptyState
           icon={<Package />}
           title="No supplies tracked yet"
-          description="Add the first consumable — a filter, a bulb, softener salt, a paint tin — and this becomes the list of what is on hand and what to buy."
-          bullets={[
-            "On-hand amount per item, in the unit you buy it in, with the size that fits the equipment.",
-            "A “to buy” state derived from the tasks already scheduled, plus your own threshold and lead time.",
-            "Which equipment each item fits, so a filter in your hand traces back to a room.",
-            "Every movement in a ledger: bought, used by a task, counted, corrected — with who and when.",
-          ]}
-          actions={
-            <Link href="/supplies/new" className={buttonClasses({ variant: "primary" })}>
-              Add the first item
-            </Link>
-          }
-          note="Nothing appears here on its own. Stock changes only when a purchase, a stock take or a completed task says so."
+          description="Add something you replace or use up, such as a filter or a light bulb."
         />
       ) : rows.length === 0 ? (
         <Panel>
@@ -96,29 +84,28 @@ export default async function SuppliesPage({
                 : `No item matches “${query}”`
             }
             description={
-              filter === "low"
+              query !== "" ? "Try a different name or clear the search and filters." : filter === "low"
                 ? "No item is below its threshold, and the tasks in the horizon are covered by what is on the shelf."
                 : filter === "expiring"
                   ? `No lot expires within ${EXPIRY_HORIZON_DAYS} days.`
                   : "Try another filter, or clear the search."
             }
-            note={`${result.rows.length} item(s) tracked in total.`}
+            actions={<Link href="/supplies" className={buttonClasses({ variant: "secondary", size: "sm" })}>Show all supplies</Link>}
           />
         </Panel>
       ) : (
         <Panel
           flush
-          title={`${rows.length} of ${result.rows.length} item(s)`}
+          title={`${rows.length === result.rows.length ? rows.length : `${rows.length} of ${result.rows.length}`} ${result.rows.length === 1 ? "item" : "items"}`}
           subtitle={filter === "kits" ? KIT_RULE_TEXT : undefined}
         >
           <SuppliesList rows={rows} today={today} />
         </Panel>
       )}
 
-      <p className="text-xs leading-5 text-ink-3">
-        {KIT_RULE_TEXT} A negative amount is shown as it is, never clamped to zero: it means the
-        ledger and the shelf disagree, and a stock take is how that gets settled.
-      </p>
+      {rows.some(row => row.onHandMilli < 0) && (
+        <p className="text-xs leading-5 text-ink-3">A negative balance means the records and shelf disagree. Open the item and use Stock take to record what’s there.</p>
+      )}
     </PageScroll>
   );
 }
@@ -136,6 +123,7 @@ function SuppliesList({ rows, today }: { rows: readonly SupplyListRow[]; today: 
     <ul className="flex list-none flex-col">
       {rows.map((row) => {
         const stock = stockDisplay(row.onHandMilli, row.unit, row.isKit, row.reorderThresholdMilli);
+        const details = describe(row);
         const dot =
           stock.tone === "negative"
             ? { kind: "overdue" as const, label: "Ledger and shelf disagree" }
@@ -178,9 +166,7 @@ function SuppliesList({ rows, today }: { rows: readonly SupplyListRow[]; today: 
                     </Badge>
                   )}
                 </span>
-                <span className="text-xs leading-5 text-ink-3">
-                  {describe(row) ?? "No specification recorded."}
-                </span>
+                {details && <span className="text-xs leading-5 text-ink-3">{details}</span>}
                 {row.suggest && row.reason !== null ? (
                   <span className="text-xs leading-5 font-medium text-due">{row.reason}</span>
                 ) : null}

@@ -14,6 +14,8 @@ test("reopening uses the current lot estimate and an open stale draft cannot ove
   await page.getByRole("option", { name: /^Estimated remaining/ }).click();
   await create.getByRole("combobox", { name: "Unit" }).click();
   await page.getByRole("option", { name: "l", exact: true }).click();
+  // Estimates use open lots, so their setup stays visible while optional details are collapsed.
+  await expect(create.getByRole("textbox", { name: "Specification", exact: true })).toBeHidden();
   await create.getByRole("checkbox", { name: /^Track individual lots/ }).check();
   await create.getByRole("button", { name: "Add the item", exact: true }).click();
   await expect(page).toHaveURL(/\/supplies\/[0-9a-f-]+$/);

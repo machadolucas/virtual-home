@@ -1,13 +1,13 @@
 import type { Route } from "next";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowLeft, ExternalLink, Pencil, Wrench } from "lucide-react";
+import { ArrowLeft, ExternalLink, Wrench } from "lucide-react";
 import { requireSessionPage } from "@/server/auth/session";
 import { Badge, EmptyState, Panel, StatusBadge, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { pageContext } from "@/server/queries/settings/household";
 import { listPartOptions, listStoragePlaces } from "@/server/queries/inventory/list";
-import { listAssetOptions, readPartDetail } from "@/server/queries/inventory/detail";
+import { readPartDetail } from "@/server/queries/inventory/detail";
 import {
   KIT_RULE_DETAIL,
   KIT_RULE_TEXT,
@@ -22,7 +22,7 @@ import {
   stockDisplay,
 } from "@/features/inventory/units";
 import { locateInHouseHref } from "@/features/assets/labels";
-import { PartForm, type PartFormInitial } from "../PartForm";
+import type { PartFormInitial } from "../PartForm";
 import { CorrectRow } from "./CorrectRow";
 import {
   ArchiveToggle,
@@ -33,6 +33,7 @@ import {
 } from "./Editors";
 import { emptyLot, emptySupplier } from "./drafts";
 import { StockActions } from "./StockActions";
+import { SupplyEditButton, SupplyEditContent, SupplyEditMode } from "./SupplyEditMode";
 
 export async function generateMetadata({
   params,
@@ -67,7 +68,7 @@ export default async function PartDetailPage({
   const { partId } = await params;
   await requireSessionPage(`/supplies/${partId}`);
   const query = await searchParams;
-  const editing = firstValue(query["edit"]) === "1";
+  const initialEditing = firstValue(query["edit"]) === "1";
 
   const { db, household, today } = pageContext();
   const detail = readPartDetail(db, partId, {
@@ -102,86 +103,76 @@ export default async function PartDetailPage({
       : null;
 
   return (
-    <PageScroll>
-      <PageHeader
-        eyebrow="Supplies"
-        title={part.name}
-        description={
-          [part.spec, part.dimensions, [part.manufacturer, part.productCode].filter(Boolean).join(" ")]
-            .filter(Boolean)
-            .join(" · ") || "No specification recorded yet."
-        }
-        actions={
-          <>
-            <Link href="/supplies" className={buttonClasses({ variant: "secondary" })}>
-              <ArrowLeft aria-hidden="true" className="size-4" />
-              All supplies
-            </Link>
-            <Link
-              href={editing ? `/supplies/${partId}` : `/supplies/${partId}?edit=1`}
-              className={buttonClasses({ variant: editing ? "primary" : "secondary" })}
-            >
-              <Pencil aria-hidden="true" className="size-4" />
-              {editing ? "Stop editing" : "Edit details"}
-            </Link>
-          </>
-        }
-      >
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="flex items-baseline gap-2">
-            <span className="vh-tnum text-2xl font-semibold tracking-[-0.02em] text-ink">
-              {display.label}
+    <SupplyEditMode initialEditing={initialEditing}>
+      <PageScroll>
+        <PageHeader
+          eyebrow="Supplies"
+          title={part.name}
+          description={
+            [part.spec, part.dimensions, [part.manufacturer, part.productCode].filter(Boolean).join(" ")]
+              .filter(Boolean)
+              .join(" · ") || "No specification recorded yet."
+          }
+          actions={
+            <>
+              <Link href="/supplies" className={buttonClasses({ variant: "secondary" })}>
+                <ArrowLeft aria-hidden="true" className="size-4" />
+                All supplies
+              </Link>
+              <SupplyEditButton />
+            </>
+          }
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="flex items-baseline gap-2">
+              <span className="vh-tnum text-2xl font-semibold tracking-[-0.02em] text-ink">
+                {display.label}
+              </span>
+              <span className="text-xs text-ink-3">on hand</span>
             </span>
-            <span className="text-xs text-ink-3">on hand</span>
-          </span>
-          {/* `StatusBadge` writes the kind's own label, which is the point: "Overdue" and
-              "Due" mean the same thing everywhere in the app. The sentence that is specific to
-              stock goes beside it. */}
-          {display.tone === "negative" ? (
-            <>
-              <StatusBadge kind="overdue" />
-              <span className="text-xs text-ink-2">the ledger and the shelf disagree</span>
-            </>
-          ) : display.tone === "empty" ? (
-            <>
-              <StatusBadge kind="blocked" />
-              <span className="text-xs text-ink-2">none on hand</span>
-            </>
-          ) : suggestion?.suggest === true ? (
-            <>
-              <StatusBadge kind="due" />
-              <span className="text-xs text-ink-2">worth buying</span>
-            </>
-          ) : (
-            <>
-              <StatusBadge kind="ok" />
-              <span className="text-xs text-ink-2">enough for now</span>
-            </>
-          )}
-          {part.isKit ? <Badge tone="neutral">Kit of {detail.components.length}</Badge> : null}
-          {part.archivedAtMs === null ? null : <Badge tone="neutral">Archived</Badge>}
-          {stock.onHandMilli !== stock.effectiveMilli ? (
-            <Badge tone="neutral">
-              {formatQuantity(stock.onHandMilli - stock.effectiveMilli, part.unit, part.isKit)}{" "}
-              recorded ahead of delivery
-            </Badge>
-          ) : null}
-        </div>
-      </PageHeader>
+            {/* `StatusBadge` writes the kind's own label, which is the point: "Overdue" and
+                "Due" mean the same thing everywhere in the app. The sentence that is specific to
+                stock goes beside it. */}
+            {display.tone === "negative" ? (
+              <>
+                <StatusBadge kind="overdue" />
+                <span className="text-xs text-ink-2">the ledger and the shelf disagree</span>
+              </>
+            ) : display.tone === "empty" ? (
+              <>
+                <StatusBadge kind="blocked" />
+                <span className="text-xs text-ink-2">none on hand</span>
+              </>
+            ) : suggestion?.suggest === true ? (
+              <>
+                <StatusBadge kind="due" />
+                <span className="text-xs text-ink-2">worth buying</span>
+              </>
+            ) : (
+              <>
+                <StatusBadge kind="ok" />
+                <span className="text-xs text-ink-2">enough for now</span>
+              </>
+            )}
+            {part.isKit ? <Badge tone="neutral">Kit of {detail.components.length}</Badge> : null}
+            {part.archivedAtMs === null ? null : <Badge tone="neutral">Archived</Badge>}
+            {stock.onHandMilli !== stock.effectiveMilli ? (
+              <Badge tone="neutral">
+                {formatQuantity(stock.onHandMilli - stock.effectiveMilli, part.unit, part.isKit)}{" "}
+                recorded ahead of delivery
+              </Badge>
+            ) : null}
+          </div>
+        </PageHeader>
 
-      {editing ? (
-        <PartForm
-          initial={toFormInitial(detail)}
-          storagePlaces={storagePlaceOptions}
-          componentOptions={componentOptions}
-          assetOptions={listAssetOptions(db).map((asset) => ({
-            value: asset.id,
-            label: asset.name,
-            hint: asset.locationName ?? undefined,
-          }))}
-        />
-      ) : (
-        <>
+        <SupplyEditContent
+          form={{
+            initial: toFormInitial(detail),
+            storagePlaces: storagePlaceOptions,
+            componentOptions,
+            assetOptions: [],
+          }}
+        >
           <Panel title="Record a movement" subtitle="Every one of these appends to the ledger below.">
             <StockActions
               partId={part.id}
@@ -716,9 +707,9 @@ export default async function PartDetailPage({
               Archiving hides the item from the lists and keeps every movement it ever had.
             </span>
           </div>
-        </>
-      )}
-    </PageScroll>
+        </SupplyEditContent>
+      </PageScroll>
+    </SupplyEditMode>
   );
 }
 

@@ -20,7 +20,7 @@ test("reorder fields retain invalid text and save grouped amounts or an explicit
   const name = `Reorder fixture ${info.project.name} ${Date.now()}`;
   const path = await addItem(page, name);
   const supply = page.getByRole("dialog", { name: "Supply", exact: true });
-  await supply.getByRole("link", { name: "Edit details", exact: true }).click();
+  await supply.getByRole("button", { name: "Edit details", exact: true }).click();
   const threshold = supply.getByRole("textbox", { name: "Reorder threshold", exact: true });
   const target = supply.getByRole("textbox", { name: "Reorder target", exact: true });
   const save = supply.getByRole("button", { name: "Save changes", exact: true });
@@ -49,6 +49,7 @@ test("reorder fields retain invalid text and save grouped amounts or an explicit
   await expect(buying.getByText("2000 pcs", { exact: true })).toBeVisible();
 
   await page.goto(`${path}?edit=1`);
+  await expect(save).toBeVisible();
   await expect(threshold).toHaveValue("1000");
   await expect(target).toHaveValue("2000");
   await threshold.fill("");

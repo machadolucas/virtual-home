@@ -1,15 +1,12 @@
 import type { Metadata } from "next";
-import Link from "next/link";
-import { ArrowLeft } from "lucide-react";
 import { requireSessionPage } from "@/server/auth/session";
-import { buttonClasses } from "@/ui";
-import { PageHeader, PageScroll } from "@/ui/shell";
+import { PageScroll } from "@/ui/shell";
 import { pageContext } from "@/server/queries/settings/household";
 import { listPartOptions, listStoragePlaces } from "@/server/queries/inventory/list";
 import { listAssetOptions } from "@/server/queries/inventory/detail";
 import { EMPTY_PART, PartForm } from "../PartForm";
 
-export const metadata: Metadata = { title: "Add an item" };
+export const metadata: Metadata = { title: "New supply" };
 
 /** `/supplies/new` — define a consumable. Defining it adds no stock; a movement does that. */
 export default async function NewPartPage() {
@@ -18,18 +15,7 @@ export default async function NewPartPage() {
 
   return (
     <PageScroll>
-      <PageHeader
-        eyebrow="Supplies"
-        title="Add an item"
-        description="Everything the house consumes: filters, bulbs, salt, oil, batteries, paint. Describe it once and every task that needs it can pre-fill its materials."
-        actions={
-          <Link href="/supplies" className={buttonClasses({ variant: "secondary" })}>
-            <ArrowLeft aria-hidden="true" className="size-4" />
-            Back to supplies
-          </Link>
-        }
-      />
-
+      <p className="text-sm text-ink-2">Start with a name and how you count it.</p>
       <PartForm
         initial={EMPTY_PART}
         storagePlaces={listStoragePlaces(db).map((place) => ({

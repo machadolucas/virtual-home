@@ -1,0 +1,153 @@
+import { expect, test, type Page } from "@playwright/test";
+import { login, nextClientIp } from "./fixtures";
+import { disableServiceWorkerRegistration } from "./helpers/house";
+
+async function openNewSupply(page: Page) {
+  await page.getByRole("link", { name: "Add an item", exact: true }).click();
+  const record = page.getByRole("dialog", { name: "New supply", exact: true });
+  await expect(record).toBeVisible();
+  return record;
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await disableServiceWorkerRegistration(page);
+  await page.route("**/api/events?view=activity", (route) => route.abort());
+  await login(page, "lucas", { next: "/supplies" });
+});
+
+test("creating a supply leaves stock at zero until its first purchase", async ({ page }) => {
+  const record = await openNewSupply(page);
+  const name = `Supply creation fixture ${Date.now()}`;
+  const additional = record.locator("summary").filter({ hasText: "Additional details" });
+  const specification = record.getByRole("textbox", { name: "Specification", exact: true });
+  const threshold = record.getByRole("textbox", { name: "Reorder threshold", exact: true });
+  const supplierLink = record.getByRole("textbox", { name: "Link", exact: true });
+  const save = record.getByRole("button", { name: "Add the item", exact: true });
+
+  await expect(record.getByRole("heading", { name: "New supply", exact: true })).toHaveCount(1);
+  await expect(record.getByRole("heading", { name: "Add an item", exact: true })).toHaveCount(0);
+  await expect(record.getByRole("combobox", { name: "Counting" })).toHaveText("Counted in whole units");
+  await expect(record.getByRole("combobox", { name: "Unit" })).toHaveText("pcs");
+  await expect(specification).toBeHidden();
+  await record.getByRole("textbox", { name: /^Name/ }).fill(name);
+
+  await additional.press("Enter");
+  await page.keyboard.press("Tab");
+  await expect(specification).toBeFocused();
+  await threshold.fill("1,");
+  await expect(save).toBeDisabled();
+  await additional.press("Enter");
+  await expect(threshold).toBeHidden();
+  await expect(additional).toContainText("Needs attention");
+  await additional.press("Enter");
+  await expect(threshold).toHaveValue("1,");
+  await threshold.fill("");
+
+  await supplierLink.fill("invalid-url");
+  await additional.press("Enter");
+  await expect(supplierLink).toBeHidden();
+  await save.press("Enter");
+  await expect(supplierLink).toBeVisible();
+  await expect(supplierLink).toBeFocused();
+  await supplierLink.fill("");
+  await additional.press("Enter");
+
+  await save.press("Enter");
+  await expect(page).toHaveURL(/\/supplies\/[0-9a-f-]+$/);
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  await expect(page.getByText("Nothing has moved yet", { exact: true })).toBeVisible();
+  await expect(page.getByText(/^0 movement\(s\) shown/)).toBeVisible();
+  await page.getByRole("button", { name: "Add purchase", exact: true }).click();
+  const purchase = page.getByRole("dialog", { name: "Record a purchase", exact: true });
+  await purchase.getByRole("textbox", { name: /^How much arrived/ }).fill("2");
+  await purchase.getByRole("button", { name: "Record it", exact: true }).click();
+  await expect(purchase).toBeHidden();
+  await expect(page.getByText(/^1 movement\(s\) shown/)).toBeVisible();
+  await expect(page.getByRole("row", { name: /\+2 pcs.*Purchase/ })).toBeVisible();
+});
+
+test("kit contents are accessible before opening optional details", async ({ page }) => {
+  const suffix = Date.now();
+  const component = `Kit component fixture ${suffix}`;
+  const first = await openNewSupply(page);
+  await first.getByRole("textbox", { name: /^Name/ }).fill(component);
+  await first.getByRole("button", { name: "Add the item", exact: true }).click();
+  await expect(page).toHaveURL(/\/supplies\/[0-9a-f-]+$/);
+  await page.goto("/supplies");
+
+  const name = `Kit creation fixture ${suffix}`;
+  const record = await openNewSupply(page);
+  const kit = record.getByRole("checkbox", { name: /^This is a kit/ });
+  const contents = record.getByRole("heading", { name: "What is in the kit", exact: true });
+  const save = record.getByRole("button", { name: "Add the item", exact: true });
+  await record.getByRole("textbox", { name: /^Name/ }).fill(name);
+  await expect(kit).toBeVisible();
+  await expect(kit).not.toBeChecked();
+  await kit.press("Space");
+  await expect(contents).toBeVisible();
+  await record.getByRole("button", { name: "Add a part", exact: true }).click();
+  await expect(save).toBeDisabled();
+  await record.getByRole("combobox", { name: "Part in the kit", exact: true }).click();
+  await page.getByRole("option", { name: new RegExp(`^${component}`) }).click();
+  const amount = record.getByRole("textbox", { name: "How many of this part are in the kit", exact: true });
+  await amount.fill("2");
+  await kit.press("Space");
+  await expect(contents).toBeHidden();
+  await kit.press("Space");
+  await expect(amount).toHaveValue("2");
+  await expect(record.getByRole("textbox", { name: "Specification", exact: true })).toBeHidden();
+  await save.click();
+
+  await expect(page).toHaveURL(/\/supplies\/[0-9a-f-]+$/);
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  const contentsPanel = page.getByRole("heading", { name: "What is in the kit", exact: true }).locator("xpath=ancestor::section");
+  await expect(contentsPanel.getByRole("link", { name: component, exact: true })).toBeVisible();
+  await expect(contentsPanel.getByText("2 pcs", { exact: true })).toBeVisible();
+  await expect(page.getByText(/^0 movement\(s\) shown/)).toBeVisible();
+  const kitUrl = page.url();
+  const supply = page.getByRole("dialog", { name: "Supply", exact: true });
+  const edit = supply.getByRole("button", { name: "Edit details", exact: true });
+  const immutableKit = supply.getByRole("checkbox", { name: /^This is a kit/ });
+  await edit.click();
+  await expect(immutableKit).toBeDisabled();
+  await expect(immutableKit).toBeChecked();
+  await expect(page).toHaveURL(kitUrl);
+
+  // The filtered hub proves that Close restores the intercepted entry's exact origin.
+  await page.goto("/supplies?filter=kits");
+  const origin = page.url();
+  const openKit = page.getByRole("link", { name: new RegExp(`^${name}`) });
+  await openKit.click();
+  await expect(page).toHaveURL(kitUrl);
+  await edit.click();
+  const kitName = supply.getByRole("textbox", { name: /^Name/ });
+  const draft = `${name} renamed`;
+  await kitName.fill(draft);
+  await supply.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(supply).toBeHidden();
+  await expect(page).toHaveURL(origin);
+  await openKit.click();
+  await expect(kitName).toHaveValue(draft);
+  await expect(page).toHaveURL(kitUrl);
+
+  const discard = supply.getByRole("button", { name: "Discard changes", exact: true });
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await discard.click();
+  await expect(kitName).toHaveValue(draft);
+  page.once("dialog", (dialog) => dialog.accept());
+  await discard.click();
+  await expect(edit).toBeVisible();
+  await expect(page).toHaveURL(kitUrl);
+  await edit.click();
+  await expect(kitName).toHaveValue(name);
+
+  await kitName.fill(draft);
+  await supply.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(page.getByText("Item saved", { exact: true })).toBeVisible();
+  await expect(kitName).toHaveValue(draft);
+  await expect(supply.getByRole("heading", { name: draft, exact: true })).toBeVisible();
+  await expect(page).toHaveURL(kitUrl);
+  await supply.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page).toHaveURL(origin);
+});
