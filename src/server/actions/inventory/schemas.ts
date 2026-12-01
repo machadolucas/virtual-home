@@ -134,6 +134,8 @@ export const addPurchaseInput = z.object({
   qtyMilli: positiveMilli,
   lotId: z.string().min(1).nullable().optional(),
   storagePlaceId: z.string().min(1).nullable().optional(),
+  /** Keep a reviewed empty storage location instead of using the item's current default. */
+  leaveStorageUnset: z.literal(true).optional(),
   unitPriceCents: z.number().int().nonnegative().nullable().optional(),
   /** Household-local date the goods arrived; defaults to today when omitted. */
   occurredOn: localDate.optional(),

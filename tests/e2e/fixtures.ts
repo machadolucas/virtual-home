@@ -33,6 +33,9 @@ export const E2E_PLACEABLE_NAMES = ["Yard lamp", "Eave spot", "Porch light", "Vi
 /** The first of them, for tests that only need one. */
 export const E2E_PLACEABLE_NAME = E2E_PLACEABLE_NAMES[0];
 
+/** Separate shelves for verifying the destination reviewed on a receipt. */
+export const E2E_RECEIPT_SHELVES = ["Fixture receipt shelf A", "Fixture receipt shelf B"] as const;
+
 /**
  * One set of synthetic Home Assistant registry rows per Playwright project, so a spec that imports
  * and deletes "its" device on one project cannot take it away from the next. Keys are the project

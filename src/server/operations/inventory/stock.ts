@@ -77,11 +77,15 @@ export const addPurchase = action(addPurchaseInput, (input, session) => {
         occurredOn: input.occurredOn ?? null,
         notes: input.notes ?? null,
       };
+      // Omit the new flag from the original payload shape unless it changes the write.
+      const receipt = input.leaveStorageUnset && values.storagePlaceId === null
+        ? { ...values, leaveStorageUnset: true as const }
+        : values;
       // Older purchase dialogs submitted the same key as idempotencyKey.
       const requestId = input.requestId ?? input.idempotencyKey;
       const receiptKey = requestId === undefined ? null : PURCHASE_RECEIPT_PREFIX + createHash("sha256")
         .update(JSON.stringify([session.user.id, requestId])).digest("hex");
-      const payloadHash = receiptKey === null ? null : createHash("sha256").update(JSON.stringify(values)).digest("hex");
+      const payloadHash = receiptKey === null ? null : createHash("sha256").update(JSON.stringify(receipt)).digest("hex");
       if (receiptKey !== null) {
         const previous = tx.select({ response: idempotencyKey.responseJson }).from(idempotencyKey)
           .where(eq(idempotencyKey.key, receiptKey)).get();
@@ -103,7 +107,7 @@ export const addPurchase = action(addPurchaseInput, (input, session) => {
           { qtyMilli: input.qtyMilli },
         );
       }
-      const { occurredOn, ...movement } = values;
+      const { occurredOn, ...movement } = receipt;
       const row = purchase(tx, ctx, {
         ...movement,
         occurredAtMs: occurredOn === null ? undefined : instantForLocalDate(occurredOn, ctx.tz),

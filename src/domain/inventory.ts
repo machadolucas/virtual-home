@@ -299,6 +299,8 @@ export interface RecordTransactionInput {
   partId: string;
   lotId?: string | null;
   storagePlaceId?: string | null;
+  /** Explicitly leave storage unassigned when no storage place was provided. */
+  leaveStorageUnset?: true;
   /** Signed thousandths; never zero. */
   qtyMilli: number;
   kind: StockTransactionKind;
@@ -361,7 +363,7 @@ export function recordTransaction(
     }
   }
 
-  const storagePlaceId = input.storagePlaceId ?? partRow.defaultStoragePlaceId ?? null;
+  const storagePlaceId = input.storagePlaceId ?? (input.leaveStorageUnset ? null : partRow.defaultStoragePlaceId);
   if (storagePlaceId !== null) {
     const place = tx.select().from(storagePlace).where(eq(storagePlace.id, storagePlaceId)).get();
     if (!place) throw new NotFoundError("storage_place", storagePlaceId);
@@ -419,6 +421,7 @@ export interface PurchaseInput {
   qtyMilli: number;
   lotId?: string | null;
   storagePlaceId?: string | null;
+  leaveStorageUnset?: true;
   unitPriceCents?: number | null;
   occurredAtMs?: number;
   notes?: string | null;

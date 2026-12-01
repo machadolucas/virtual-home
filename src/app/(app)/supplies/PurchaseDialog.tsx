@@ -42,6 +42,7 @@ export interface PurchaseDialogProps {
 }
 
 const NO_LOT = "__none";
+const NO_STORAGE = "__no_storage";
 const OPTIONAL_FIELDS = ["lotId", "storagePlaceId", "unitPriceCents", "occurredOn", "notes"];
 
 export function PurchaseDialog(props: PurchaseDialogProps) {
@@ -72,6 +73,9 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
   const dateError = shopping && receiptDate && (!isValidLocalDate(receiptDate) || receiptDate > props.today)
     ? "Enter a valid date on or before today." : null;
   const amountUnit = props.isKit ? "kits" : props.unit;
+  const reviewedStorage = shopping?.arrival.defaultStoragePlaceId ?? null;
+  const storagePlaceId = placeId === NO_STORAGE ? null : placeId === NO_LOT ? reviewedStorage : placeId;
+  const displayedStorage = shopping || placeId !== NO_LOT ? storagePlaceId : props.defaultStoragePlaceId ?? null;
 
   const call = useAction(addPurchase, {
     successTitle: "Purchase recorded",
@@ -136,10 +140,10 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
         </Field>
       )}
 
-      {props.storagePlaces.length === 0 ? null : (
+      {props.storagePlaces.length === 0 && !reviewedStorage ? null : (
         <Field
           label="Where it went"
-          help="Defaults to the item's usual place."
+          help={shopping ? "This location is saved with the receipt." : "Defaults to the item's usual place."}
           error={fieldError("storagePlaceId")}
         >
           {({ id, describedBy, invalid }) => (
@@ -149,7 +153,13 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
               invalid={invalid}
               value={placeId}
               onValueChange={setPlaceId}
-              options={[{ value: NO_LOT, label: "The usual place" }, ...props.storagePlaces]}
+              options={shopping ? [
+                { value: NO_LOT, label: reviewedStorage
+                  ? props.storagePlaces.find(place => place.value === reviewedStorage)?.label ?? "Recorded shelf"
+                  : "No storage place" },
+                ...props.storagePlaces.filter(place => place.value !== reviewedStorage),
+                ...(reviewedStorage ? [{ value: NO_STORAGE, label: "No storage place" }] : []),
+              ] : [{ value: NO_LOT, label: "The usual place" }, ...props.storagePlaces]}
             />
           )}
         </Field>
@@ -249,7 +259,8 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
                 partId: props.partId,
                 qtyMilli: quantity,
                 lotId: lotId === NO_LOT ? null : lotId,
-                storagePlaceId: placeId === NO_LOT ? null : placeId,
+                storagePlaceId,
+                ...(shopping && storagePlaceId === null ? { leaveStorageUnset: true as const } : {}),
                 unitPriceCents: price.cents,
                 occurredOn: receiptDate,
                 notes,
@@ -310,7 +321,7 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
               {receiptDate && !dateError ? (
                 <>Date: {receiptDate === props.today ? "Today, " : ""}{formatDate(receiptDate)} · </>
               ) : null}
-              {storageSummary(props.storagePlaces, shopping?.arrival.defaultStoragePlaceId ?? props.defaultStoragePlaceId ?? null, placeId)}
+              {storageSummary(props.storagePlaces, displayedStorage, !shopping && placeId === NO_LOT)}
               {price.cents === null ? "" : ` · Unit price: ${(price.cents / 100).toFixed(2)}`}
               {notes.trim() === "" ? "" : " · Note added"}
             </span>
@@ -366,10 +377,9 @@ function ArrivalContext({ arrival, unit, isKit, trackingMode, setQty }: {
   );
 }
 
-function storageSummary(places: readonly Option[], defaultPlaceId: string | null, selectedPlaceId: string): string {
-  const choice = selectedPlaceId === NO_LOT ? defaultPlaceId : selectedPlaceId;
-  if (choice === null) return "No storage place set";
-  const label = places.find((place) => place.value === choice)?.label;
-  if (!label) return "Use the item's usual storage";
-  return `${selectedPlaceId === NO_LOT ? "Usual storage" : "Storage"}: ${label}`;
+function storageSummary(places: readonly Option[], placeId: string | null, usual = false): string {
+  if (placeId === null) return "No storage place set";
+  const label = places.find(place => place.value === placeId)?.label;
+  if (!label) return usual ? "Use the item's usual storage" : "Storage place unavailable";
+  return `${usual ? "Usual storage" : "Storage"}: ${label}`;
 }

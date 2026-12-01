@@ -149,15 +149,20 @@ available in the same form.
 A snooze delays only your reminder. Today offers a one-day snooze when tomorrow would delay the
 first notification. Open an upcoming task to choose a later reminder date. If another member
 postpones a task while your dialog is open, it shows you their new due date and keeps your proposal
-for review.
+for review. Today’s **Overview** shows overdue work, the next 30 days and condition alerts. If a task
+is due further ahead, open **Later**. Blocked work and professional bookings are available under
+**Waiting** regardless of their due date. Each queue keeps your **Everyone** or **Mine and shared** choice.
 Supplies opens with **Everything**. Search by item, code, shelf or equipment, then narrow the
 list to items to buy, expiring lots or kits. Opening **Search all supplies** keeps the words you typed.
 On an item, **Add purchase** records an arrival. Date, lot, storage, price and notes are in
 **Receipt details**. **Record use** asks how much you used. **Count stock** asks how much you found.
 The count starts with the whole shelf. For items with labelled lots you can count one lot at a time.
+
 If another member changes the balance while you count, review the new balance in the same form.
 The shopping list compares recorded delivery dates with task dates, so a later delivery can
 leave an earlier task short.
+A shopping receipt saves the shelf you reviewed. If the delivery has no shelf yet, choose
+**No storage place** under **Receipt details**.
 An open stock alert on Today links to the affected item. A current count clears the alert once
 the item and its named lots have nonnegative balances. The household can mark an alert seen
 while it is still open.

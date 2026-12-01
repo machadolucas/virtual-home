@@ -31,7 +31,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { E2E_HA_FIXTURE_KEYS, E2E_PLACEABLE_NAMES, E2E_USERS } from "./fixtures";
+import { E2E_HA_FIXTURE_KEYS, E2E_PLACEABLE_NAMES, E2E_RECEIPT_SHELVES, E2E_USERS } from "./fixtures";
 import type { DbHandle } from "@/db/client";
 
 process.env.VH_DIST_DIR = process.env.VH_DIST_DIR ?? ".next-e2e";
@@ -177,6 +177,15 @@ async function seed(env: NodeJS.ProcessEnv): Promise<void> {
     log("seeded household owner");
 
     await installFixtureModel(handle);
+    const { eq } = await import("drizzle-orm");
+    const { location, storagePlace } = await import("@/db/schema");
+    const fixtureProperty = handle.db.select({ id: location.id }).from(location).where(eq(location.slug, "property")).get();
+    if (fixtureProperty) {
+      const now = Date.now();
+      writeTx(handle.db, (tx) => tx.insert(storagePlace).values(E2E_RECEIPT_SHELVES.map((name, index) => ({
+        id: `fixture-receipt-shelf-${index}`, name, locationId: fixtureProperty.id, createdAtMs: now, updatedAtMs: now,
+      }))).run());
+    }
     await seedHaImportDevices(handle);
   } finally {
     setDbForTests(null);

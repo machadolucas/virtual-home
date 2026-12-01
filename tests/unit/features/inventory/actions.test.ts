@@ -36,7 +36,7 @@ vi.mock("@/server/auth/session", () => {
 });
 
 import { writeTx } from "@/db/client";
-import { appAlert, auditLog, idempotencyKey, part, partLot, partSupplier, stockTransaction } from "@/db/schema";
+import { appAlert, auditLog, idempotencyKey, part, partLot, partSupplier, stockTransaction, storagePlace } from "@/db/schema";
 import { getPart, getStock, raiseNegativeStockAlert, recordTransaction } from "@/domain/inventory";
 import { addDaysLocal, localDateOf } from "@/domain/time";
 import { userContext } from "@/server/queries/settings/household";
@@ -287,6 +287,46 @@ describe("addPurchase", () => {
     expect(second.transactionId).not.toBe(unwrap(first).transactionId);
     expect(unwrap(await addPurchase(request))).toEqual(second);
     expect(getStock(world.handle.db, partId).onHandMilli).toBe(2000);
+  });
+
+  it("keeps the reviewed shelf or empty location even if the default changes before recording and replay", async () => {
+    const shelfA = world.storagePlaceId;
+    const shelfB = "receipt-storage-b";
+    const withShelf = seedPart(world);
+    const withoutShelf = seedPart(world);
+    writeTx(world.handle.db, (tx) => {
+      tx.insert(storagePlace).values({
+        id: shelfB, name: "Receipt shelf B", locationId: world.locationId, createdAtMs: 1, updatedAtMs: 1,
+      }).run();
+      tx.update(part).set({ defaultStoragePlaceId: shelfA }).where(eq(part.id, withShelf)).run();
+    });
+    const exactShelf = { partId: withShelf, qtyMilli: 1000, storagePlaceId: shelfA, requestId: "reviewed-shelf-receipt" };
+    const exactEmpty = { partId: withoutShelf, qtyMilli: 1000, storagePlaceId: null, leaveStorageUnset: true as const, requestId: "reviewed-empty-receipt" };
+
+    writeTx(world.handle.db, tx => tx.update(part).set({ defaultStoragePlaceId: shelfB }).run());
+    const savedShelf = unwrap(await addPurchase(exactShelf));
+    const savedEmpty = unwrap(await addPurchase(exactEmpty));
+    const legacy = unwrap(await addPurchase({ partId: withoutShelf, qtyMilli: 1000, storagePlaceId: null }));
+    const destination = (transactionId: string) =>
+      world.handle.db.select().from(stockTransaction).where(eq(stockTransaction.id, transactionId)).get()?.storagePlaceId;
+    expect(destination(savedShelf.transactionId)).toBe(shelfA);
+    expect(destination(savedEmpty.transactionId)).toBeNull();
+    expect(destination(legacy.transactionId)).toBe(shelfB);
+
+    writeTx(world.handle.db, tx => tx.update(part).set({ defaultStoragePlaceId: shelfA }).run());
+    expect(unwrap(await addPurchase(exactShelf))).toEqual(savedShelf);
+    expect(unwrap(await addPurchase(exactEmpty))).toEqual(savedEmpty);
+    expect(expectRefusal(await addPurchase({ ...exactEmpty, leaveStorageUnset: undefined }))).toBe("purchase_request_conflict");
+    expect(world.handle.db.select().from(stockTransaction).all()).toHaveLength(3);
+  });
+
+  it("refuses a receipt's explicitly specified shelf if it has been deleted", async () => {
+    const partId = seedPart(world);
+    writeTx(world.handle.db, tx => tx.delete(storagePlace).where(eq(storagePlace.id, world.storagePlaceId)).run());
+    expect(await addPurchase({ partId, qtyMilli: 1000, storagePlaceId: world.storagePlaceId })).toMatchObject({
+      ok: false, error: "not_found", details: { entity: "storage_place", id: world.storagePlaceId },
+    });
+    expect(world.handle.db.select().from(stockTransaction).all()).toHaveLength(0);
   });
 
   it("appends to the ledger and moves the balance", async () => {

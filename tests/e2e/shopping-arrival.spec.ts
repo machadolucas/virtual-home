@@ -1,16 +1,20 @@
 import { expect, test, type Page } from "@playwright/test";
-import { login, nextClientIp } from "./fixtures";
+import { E2E_RECEIPT_SHELVES, login, nextClientIp } from "./fixtures";
 import { disableServiceWorkerRegistration } from "./helpers/house";
 
 const shoppingPath = "/supplies/shopping";
 
-async function createSuggestion(page: Page, name: string, threshold: string, target: string, estimated = false) {
+async function createSuggestion(page: Page, name: string, threshold: string, target: string, estimated = false, initialShelf?: string) {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await disableServiceWorkerRegistration(page);
   await page.route("**/api/events?view=activity", (route) => route.abort());
   await login(page, "lucas", { next: "/supplies/new" });
   const create = page.getByRole("dialog", { name: "New supply", exact: true });
   await create.getByRole("textbox", { name: /^Name/ }).fill(name);
+  if (initialShelf) {
+    await create.getByRole("combobox", { name: "Where it lives", exact: true }).click();
+    await page.getByRole("option", { name: new RegExp(`^${initialShelf}`) }).click();
+  }
   if (estimated) {
     await create.getByRole("combobox", { name: "Counting" }).click();
     await page.getByRole("option", { name: /^Estimated remaining/ }).click();
@@ -222,3 +226,57 @@ test("estimated supplies can record a measured arrival against their existing lo
   const purchase = await expectOneReceipt(page, path, name, "+1.5 l");
   await expect(purchase.getByText("Lot Fixture closed container", { exact: true })).toBeVisible();
 });
+
+
+const [shelfA, shelfB] = E2E_RECEIPT_SHELVES;
+const receiptDestinations = [
+  { title: "the reviewed shelf", initialShelf: shelfA, newDefault: shelfB, expectShelf: shelfA },
+  { title: "reviewed empty storage", initialShelf: undefined, newDefault: shelfB, expectShelf: undefined },
+  { title: "an explicitly selected shelf", initialShelf: shelfA, newDefault: "No fixed place", expectShelf: shelfB, selectShelf: shelfB },
+  { title: "an explicitly unassigned destination", initialShelf: shelfA, newDefault: shelfB, expectShelf: undefined, selectShelf: "No storage place" },
+];
+
+for (const { title, initialShelf, newDefault, expectShelf, selectShelf } of receiptDestinations) {
+  test(`an open receipt keeps ${title} when the usual shelf changes`, async ({ page }) => {
+    const name = `Receipt location fixture ${Date.now()}`;
+    const path = await createSuggestion(page, name, "1", "3", false, initialShelf);
+    await page.goto(shoppingPath);
+    await page.getByRole("button", { name: `Record arrival for ${name}`, exact: true }).click();
+    const receipt = page.getByRole("dialog", { name: `Record arrival for ${name}`, exact: true });
+    const amount = receipt.getByRole("textbox", { name: /^How much arrived/ });
+    await amount.fill("3");
+    const details = receipt.locator("summary").filter({ hasText: "Receipt details" });
+    if (selectShelf) {
+      await details.press("Enter");
+      await receipt.getByRole("combobox", { name: "Where it went", exact: true }).click();
+      await page.getByRole("option", { name: selectShelf, exact: true }).click();
+      await details.press("Enter");
+    }
+    const displayedStorage = expectShelf ? `Storage: ${expectShelf}` : "No storage place set";
+    await expect(details).toContainText(displayedStorage);
+
+    const other = await page.context().newPage();
+    try {
+      await disableServiceWorkerRegistration(other);
+      await other.goto(`${path}?edit=1`);
+      const supply = other.getByRole("dialog", { name: "Supply", exact: true });
+      const storage = supply.getByRole("combobox", { name: "Where it lives", exact: true });
+      await storage.click();
+      await other.getByRole("option", { name: new RegExp(`^${newDefault}`) }).click();
+      await supply.getByRole("button", { name: "Save changes", exact: true }).click();
+      await expect(other.getByText("Item saved", { exact: true })).toBeVisible();
+    } finally {
+      await other.close();
+    }
+
+    await expect(details).toContainText(displayedStorage);
+    await expect(amount).toHaveValue("3");
+    await receipt.getByRole("button", { name: "Record receipt", exact: true }).press("Enter");
+    await expect(receipt).toBeHidden();
+    const purchase = await expectOneReceipt(page, path, name, "+3 pcs");
+    for (const shelf of E2E_RECEIPT_SHELVES) {
+      if (shelf === expectShelf) await expect(purchase).toContainText(shelf);
+      else await expect(purchase).not.toContainText(shelf);
+    }
+  });
+}
