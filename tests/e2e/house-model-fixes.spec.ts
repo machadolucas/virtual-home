@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import manifest from "../fixtures/model/house-model/model.json";
 import { login, nextClientIp } from "./fixtures";
+import { disableServiceWorkerRegistration } from "./helpers/house";
 
 test("a household member can review a captured fix and attach a headset screenshot", async ({page}, info) => {
   await page.context().setExtraHTTPHeaders({"x-forwarded-for":nextClientIp()});
@@ -76,12 +77,33 @@ test("a household member can review a captured fix and attach a headset screensh
   await comparison.getByRole("button", { name: "Use saved description" }).click();
   await expect(description).toHaveValue("Note from the headset");
   await expect(comparison).toHaveCount(0);
+  const uploadPath = `${base}/fixes/${fix.id}/screenshots/quest`;
+  const receipts: string[] = [];
+  await page.route(uploadPath, async (route) => {
+    const request = route.request();
+    const data = await new Response(new Uint8Array(request.postDataBuffer()!), { headers: request.headers() }).formData();
+    receipts.push((JSON.parse(String(data.get("metadata"))) as { requestId: string }).requestId);
+    expect(request.headers()["x-vh-model-fix-account"]).toBeTruthy();
+    if (receipts.length === 1) {
+      expect((await route.fetch()).ok()).toBe(true);
+      return route.abort(); // The server stored the image before the connection dropped.
+    }
+    if (receipts.length === 2) return route.abort();
+    return route.continue();
+  });
   const picker = page.locator('input[type="file"][accept*="image"]').last();
   await picker.setInputFiles({name:"synthetic-headset.png",mimeType:"image/png",buffer:png});
+  const retryScreenshot = page.getByRole("button", { name: "Retry Quest screenshot" });
+  await expect(retryScreenshot).toBeEnabled();
+  await retryScreenshot.click();
+  await expect(page.getByText("Quest system screenshot attached.")).toBeVisible();
+  expect(receipts).toHaveLength(3);
+  expect(new Set(receipts).size).toBe(1);
   await expect.poll(async () => (await (await page.request.get(base + "/fixes/" + fix.id)).json()).screenshots.length).toBe(2);
 });
 
 test("follow a saved Quest fitting by keyboard even when its recorded point moves or is replaced", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await page.addInitScript(() => {
     // A previous desktop inspection left the detail panel collapsed.
@@ -148,12 +170,17 @@ test("follow a saved Quest fitting by keyboard even when its recorded point move
     ? page.getByRole("dialog", { name: "Selected item" })
     : page.getByRole("region", { name: "Selected item details" });
   const details = page.getByRole("region", { name: "Selected item details" });
+  const reviewFromView = async () => {
+    await page.getByRole("button", { name: "View", exact: true }).click();
+    await page.getByRole("button", { name: "Model fixes", exact: true }).click();
+    const list = page.getByRole("dialog", { name: "Model fixes", exact: true });
+    await expect(fix.or(list)).toBeVisible();
+    if (await list.isVisible()) await list.getByRole("button", { name: new RegExp(name) }).click();
+  };
   const openFix = async () => {
     await page.goto("/house");
     await expect(page.getByText("The 3D view could not start.", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "View", exact: true }).click();
-    await page.getByRole("button", { name: "Model fixes", exact: true }).click();
-    await page.getByRole("button", { name: new RegExp(name) }).click();
+    await reviewFromView();
   };
   const followDuct = async () => {
     const inspect = fix.getByRole("button", { name: "Inspect current duct" });
@@ -170,6 +197,44 @@ test("follow a saved Quest fitting by keyboard even when its recorded point move
   await expect(fix.getByText("Current modeled point · 2.0 cm from the measured centre")).toBeVisible();
   await expect(fix.getByRole("button", { name: "Open saved view" })).toBeDisabled();
   await followDuct();
+
+  await inspector.getByRole("button", { name: "Edit path", exact: true }).click();
+  await expect(inspector.getByRole("heading", { name: `Route path — ${name}` })).toBeVisible();
+  if (info.project.name.startsWith("phone")) await inspector.getByRole("button", { name: "Close", exact: true }).click();
+  await reviewFromView();
+  const description = fix.getByRole("textbox", { name: "Description", exact: true });
+  await description.fill("Keep these unsaved review notes");
+  const inspectAction = fix.getByRole("button", { name: "Inspect current duct" });
+  const switchPrompt = page.getByRole("dialog", { name: "Save your current edit?" });
+  const requestFollow = async () => {
+    await inspectAction.focus();
+    await inspectAction.press("Enter");
+    await expect(switchPrompt).toBeVisible();
+  };
+  await requestFollow();
+  await switchPrompt.getByRole("button", { name: "Keep editing", exact: true }).press("Enter");
+  await expect(fix).toBeVisible();
+  await expect(description).toHaveValue("Keep these unsaved review notes");
+  await expect(inspectAction).toBeFocused();
+
+  let failedSave = false;
+  await page.route(`**${base}/routes`, async (request) => {
+    if (request.request().method() !== "PUT") { await request.continue(); return; }
+    failedSave = true;
+    await request.fulfill({ status: 503, json: { error: "fixture_unavailable" } });
+  });
+  await requestFollow();
+  await switchPrompt.getByRole("button", { name: "Save and continue", exact: true }).press("Enter");
+  await expect(fix.getByText("The view stayed here.", { exact: false })).toBeVisible();
+  await expect(inspectAction).toBeFocused();
+  expect(failedSave).toBe(true);
+  await page.unroute(`**${base}/routes`);
+
+  await requestFollow();
+  await switchPrompt.getByRole("button", { name: "Discard", exact: true }).press("Enter");
+  await expect(fix).toBeHidden();
+  await expect(inspector.getByRole("heading", { name, exact: true })).toBeVisible();
+  await expect(details).toBeFocused();
 
   const upperRoom = manifest.rooms.find((entry) => entry.floorId !== room.floorId)!;
   const reassignedPoint = { ...duct.points[1], position: [2.4, 4.7, 2], floorId: upperRoom.floorId, roomId: upperRoom.id };

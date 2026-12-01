@@ -73,18 +73,22 @@ export async function saveModelFix(base: string, capture: ModelFixCapture, reque
   return await postScreenshot(base, fixId ? `${fixUrl(base, fixId)}/screenshots` : `${base}/fixes`, form, expectedUserId);
 }
 
-export async function uploadQuestFixScreenshot(base: string, fixId: string, file: File, requestId = crypto.randomUUID()) {
+export async function prepareQuestFixScreenshot(file: File) {
+  return file.size > MAX_MODEL_FIX_IMAGE_BYTES ? await shrinkScreenshot(file) : file;
+}
+
+export async function uploadQuestFixScreenshot(base: string, fixId: string, image: Blob, requestId: string, expectedUserId?: string) {
   const form = new FormData();
   form.set("metadata", JSON.stringify({ requestId }));
-  form.set("image", file.size > MAX_MODEL_FIX_IMAGE_BYTES ? await shrinkScreenshot(file) : file, file.name);
-  return await postScreenshot(base, `${fixUrl(base, fixId)}/screenshots/quest`, form);
+  form.set("image", image, "quest-screenshot");
+  return await postScreenshot(base, `${fixUrl(base, fixId)}/screenshots/quest`, form, expectedUserId);
 }
 
 async function postScreenshot(base: string, url: string, form: FormData, expectedUserId?: string) {
   const headers = new Headers({ "x-vh-model-fix": "1" });
   if (expectedUserId) headers.set("x-vh-model-fix-account", expectedUserId);
   const send = () => fetch(url, {
-    method: "POST", headers, body: form,
+    method: "POST", headers, body: form, signal: AbortSignal.timeout(45_000),
   });
   let response = await send().catch(() => null);
   // An identical retry also covers a response lost after the transaction committed.

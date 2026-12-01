@@ -10,6 +10,7 @@ import { IconButton } from "./IconButton";
 export interface DialogProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  onOpenAutoFocus?: (event: Event) => void;
   /** Element that opens the dialog. Omit when driving `open` yourself. */
   trigger?: ReactNode;
   title: ReactNode;
@@ -46,6 +47,7 @@ export const dialogOverlay = cn(
 export function Dialog({
   open,
   onOpenChange,
+  onOpenAutoFocus,
   trigger,
   title,
   description,
@@ -65,6 +67,7 @@ export function Dialog({
         <RadixDialog.Overlay className={dialogOverlay} />
         <RadixDialog.Content
           ref={contentRef}
+          onOpenAutoFocus={onOpenAutoFocus}
           onCloseAutoFocus={(event) => {
             const target = returnFocusRef?.current;
             if (target?.getClientRects().length) {

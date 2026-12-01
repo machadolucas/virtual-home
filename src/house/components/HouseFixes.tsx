@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Camera, ClipboardList, Upload } from "lucide-react";
 import { Button, Dialog } from "@/ui";
 import { useHouseRuntime, useHouseStore } from "../hooks/useHouseStore";
@@ -12,6 +12,7 @@ import {
   MODEL_FIX_SAVED_EVENT,
   ModelFixRequestError,
   modelFixImageUrl,
+  prepareQuestFixScreenshot,
   reopenModelFixView,
   saveModelFix,
   uploadQuestFixScreenshot,
@@ -22,7 +23,7 @@ import {
   type ModelFix, type ModelFixCapture, type ModelFixResolution, type ModelFixStatus, type ModelFixSummary,
   type ModelFixViewScreenshot,
 } from "../modelFixTypes";
-import { requestEditSwitch } from "./edit/confirmSwitch";
+import { requestModelFixNavigation } from "./modelFixNavigation";
 import { useFurnishings } from "./furnishings/FurnishingsProvider";
 import { OPEN_ROOM_SURVEY } from "../roomSurveyApi";
 import type { HouseRuntime } from "../runtime";
@@ -32,6 +33,9 @@ import { capturedVent, currentFittingPoint, currentFittingRoute, sameMeasuredVen
 // The View popover unmounts. Retain unsaved notes only for the lifetime of this
 // signed-in house workspace, including when moving between two fixes.
 const descriptionDrafts = new WeakMap<HouseRuntime, Map<string, { original: string; text: string }>>();
+
+type PendingAttachment = { requestId: string; image: Blob; name: string };
+const questAttachments = new WeakMap<HouseRuntime, Map<string, PendingAttachment>>();
 
 const source = { desktop: "Desktop", vr: "Virtual reality", mr: "Mixed reality overlay only" } as const;
 
@@ -50,7 +54,10 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message : "Could not complete the model fix request.";
 }
 
-export function HouseFixes({ onFollowRoute }: { onFollowRoute: () => void }) {
+export function HouseFixes({ onFollowRoute, onNavigationPendingChange }: {
+  onFollowRoute: () => void;
+  onNavigationPendingChange: (pending: boolean) => void;
+}) {
   const runtime = useHouseRuntime();
   const furnishings = useFurnishings();
   const ready = useHouseStore((s) => ["interactive", "enriching", "ready", "degraded"].includes(s.phase));
@@ -76,6 +83,7 @@ export function HouseFixes({ onFollowRoute }: { onFollowRoute: () => void }) {
   const retry = useRef<{ requestId: string; capture: ModelFixCapture; fixId?: string } | null>(null);
   const [retryTarget, setRetryTarget] = useState<string | null | undefined>(undefined);
   const { base } = runtime;
+  const pendingQuest = fix && questAttachments.get(runtime)?.get(fix.id);
 
   const changeDescription = (text: string) => {
     if (!fix) return;
@@ -113,9 +121,35 @@ export function HouseFixes({ onFollowRoute }: { onFollowRoute: () => void }) {
     return () => window.removeEventListener(MODEL_FIX_SAVED_EVENT, saved);
   }, [base]);
 
+  const navigating = useRef(false);
+  const retryFocus = useRef<string | null>(null);
+  const navigationControls = useRef(new Map<string, HTMLButtonElement>());
+  const navigationMessageRef = useRef<HTMLParagraphElement>(null);
+  const [navigationMessage, setNavigationMessage] = useState<{ text: string; error: boolean } | null>(null);
+
+  const restoreNavigationFocus = useCallback((event?: Event) => {
+    const control = retryFocus.current;
+    if (!control) return;
+    const button = navigationControls.current.get(control);
+    const target = button && !button.disabled ? button : navigationMessageRef.current;
+    target?.focus();
+    if (target && document.activeElement === target) {
+      event?.preventDefault();
+      retryFocus.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open || !navigationMessage || !retryFocus.current) return;
+    // A quick cancellation can reopen the same Radix focus scope during its closing animation.
+    const frame = requestAnimationFrame(() => restoreNavigationFocus());
+    return () => cancelAnimationFrame(frame);
+  }, [open, navigationMessage, restoreNavigationFocus]);
+
   const close = () => {
     setOpen(false);
     setError(null);
+    setNavigationMessage(null);
   };
 
   const capture = async (fixId?: string, resend = false) => {
@@ -127,7 +161,7 @@ export function HouseFixes({ onFollowRoute }: { onFollowRoute: () => void }) {
     let pending = resend ? retry.current : null;
     try {
       pending ??= { requestId: crypto.randomUUID(), capture: await captureDesktopModelFix(runtime), fixId };
-      const stored = await saveModelFix(base, pending.capture, pending.requestId, pending.fixId);
+      const stored = await saveModelFix(base, pending.capture, pending.requestId, pending.fixId, runtime.userId);
       if (fixId) showRecord(stored);
       const message = fixId ? "Screenshot added." : "Model fix captured.";
       setNotice(message);
@@ -187,13 +221,22 @@ export function HouseFixes({ onFollowRoute }: { onFollowRoute: () => void }) {
     }
   };
 
-  const attachQuest = async (file: File) => {
-    if (!fix) return;
+  const attachQuest = async (file?: File) => {
+    if (!fix || busy) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const record = await uploadQuestFixScreenshot(base, fix.id, file);
+      let attachments = questAttachments.get(runtime);
+      if (!attachments) { attachments = new Map(); questAttachments.set(runtime, attachments); }
+      let pending = attachments.get(fix.id);
+      if (!pending) {
+        if (!file) return;
+        pending = { image: await prepareQuestFixScreenshot(file), name: file.name, requestId: crypto.randomUUID() };
+        attachments.set(fix.id, pending);
+      }
+      const record = await uploadQuestFixScreenshot(base, fix.id, pending.image, pending.requestId, runtime.userId);
+      attachments.delete(fix.id);
       showRecord(record);
       setNotice("Quest system screenshot attached.");
     } catch (err) {
@@ -217,35 +260,55 @@ export function HouseFixes({ onFollowRoute }: { onFollowRoute: () => void }) {
     }
   };
 
-  const reopen = async (screenshot: ModelFixViewScreenshot) => {
-    close();
-    // The shared editor prompt remains accessible after the fixes dialog has closed.
-    await requestEditSwitch(runtime, async () => {
-      try {
-        await reopenModelFixView(runtime, screenshot);
-        setNotice("Saved viewpoint opened.");
-      } catch (err) {
-        setError(errorText(err));
+  const navigate = async (control: string, openTarget: () => void | Promise<void>, onOpened: () => void) => {
+    if (navigating.current) return;
+    navigating.current = true;
+    onNavigationPendingChange(true);
+    setNavigationMessage(null);
+    // Let the shared edit confirmation own focus while preserving the selected fix and its drafts.
+    setOpen(false);
+    try {
+      const result = await requestModelFixNavigation(runtime, openTarget);
+      if (result.kind === "opened") {
+        onOpened();
+        return;
       }
-    });
+      retryFocus.current = control;
+      setNavigationMessage(result.kind === "failed"
+        ? { text: errorText(result.error), error: true }
+        : { text: "The view stayed here. Try again or close this review to return to the editor.", error: false });
+      setOpen(true);
+    } finally {
+      navigating.current = false;
+      onNavigationPendingChange(false);
+    }
   };
-  const inspectCurrentDuct = (routeId: string) => {
-    close();
-    void requestEditSwitch(runtime, () => {
-      const state = runtime.store.getState();
-      const route = currentFittingRoute(state.routes, routeId);
-      if (!route) return;
-      runtime.store.setState({
-        layers: { ...state.layers, routes: true },
-        visibleRouteKinds: { ...state.visibleRouteKinds, [route.kind]: true },
-        visibleSystems: { ...state.visibleSystems, [route.system]: true },
-        renovationDate: null,
-      });
-      furnishings.select(null);
-      runtime.select({ kind: "route", id: route.id }, { frame: true });
-      onFollowRoute();
+
+  const reopen = (screenshot: ModelFixViewScreenshot, control: string) => navigate(
+    control,
+    () => reopenModelFixView(runtime, screenshot),
+    () => runtime.store.getState().announce("Saved viewpoint opened."),
+  );
+
+  const inspectCurrentDuct = (routeId: string, control: string) => navigate(control, () => {
+    const state = runtime.store.getState();
+    const route = currentFittingRoute(state.routes, routeId);
+    if (!route) throw new Error("The recorded route is no longer available to inspect. This fix is still open.");
+    runtime.store.setState({
+      layers: { ...state.layers, routes: true },
+      visibleRouteKinds: { ...state.visibleRouteKinds, [route.kind]: true },
+      visibleSystems: { ...state.visibleSystems, [route.system]: true },
+      renovationDate: null,
     });
+    furnishings.select(null);
+    runtime.select({ kind: "route", id: route.id }, { frame: true });
+  }, onFollowRoute);
+
+  const rememberControl = (key: string, button: HTMLButtonElement | null) => {
+    if (button) navigationControls.current.set(key, button);
+    else navigationControls.current.delete(key);
   };
+
   const screenshots = fix?.screenshots;
   const fittingReviews = useMemo(() => {
     if (!open || !screenshots) return [];
@@ -277,21 +340,24 @@ export function HouseFixes({ onFollowRoute }: { onFollowRoute: () => void }) {
         Capture model fix
       </Button>
       <Dialog open={open} onOpenChange={(value) => {
-        if (busy || capturing) return;
+        if (busy || capturing || navigating.current) return;
         if (value) {
           setError(null);
           setNotice(null);
           setOpen(true);
         } else close();
-      }} trigger={<Button size="sm" variant="ghost" icon={<ClipboardList className="size-4" />}>Model fixes</Button>}
+      }} onOpenAutoFocus={restoreNavigationFocus} trigger={<Button size="sm" variant="ghost" icon={<ClipboardList className="size-4" />}>Model fixes</Button>}
         title={fix ? "Model fix" : "Model fixes"} size="lg"
         description={fix ? "Review its screenshots, describe the change, and update its status." : "Review captures for this house model."}>
         {error && <p role="alert" className="mb-3 text-overdue">{error}</p>}
         {notice && <p role="status" className="mb-3">{notice}</p>}
+        {navigationMessage && <p ref={navigationMessageRef} tabIndex={-1}
+          role={navigationMessage.error ? "alert" : "status"}
+          className={navigationMessage.error ? "mb-3 text-overdue" : "mb-3"}>{navigationMessage.text}</p>}
         {fix ? (
           <div className="grid gap-4">
             <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="ghost" disabled={busy || capturing} onClick={() => { setFix(null); setError(null); }}>All fixes</Button>
+              <Button size="sm" variant="ghost" disabled={busy || capturing} onClick={() => { setFix(null); setError(null); setNavigationMessage(null); }}>All fixes</Button>
               <span className="text-ink-3">{fix.status === "pending" ? "Pending" : "Resolved"}</span>
             </div>
             {fix.surveyObservation && <div className="flex flex-wrap items-center gap-2 rounded-md bg-surface-2 px-3 py-2">
@@ -335,10 +401,18 @@ export function HouseFixes({ onFollowRoute }: { onFollowRoute: () => void }) {
                   event.target.value = "";
                   if (file) void attachQuest(file);
                 }} />
-              <Button size="sm" disabled={busy || capturing || fix.screenshots.length >= MAX_MODEL_FIX_SCREENSHOTS}
+              {pendingQuest ? <>
+                <span className="break-all text-xs text-ink-2">{pendingQuest.name}</span>
+                <Button size="sm" disabled={busy || capturing} onClick={() => void attachQuest()}>Retry Quest screenshot</Button>
+                <Button size="sm" variant="ghost" disabled={busy || capturing} onClick={() => {
+                  questAttachments.get(runtime)?.delete(fix.id);
+                  setError(null);
+                  setNotice("Screenshot retry cleared.");
+                }}>Clear retry</Button>
+              </> : <Button size="sm" disabled={busy || capturing || fix.screenshots.length >= MAX_MODEL_FIX_SCREENSHOTS}
                 icon={<Upload className="size-4" />} onClick={() => filePicker.current?.click()}>
                 Attach Quest system screenshot
-              </Button>
+              </Button>}
             </div>
             {resolving && <div className="grid gap-3 rounded-lg border border-line p-3">
               <label className="grid gap-1 font-medium text-ink">
@@ -376,6 +450,8 @@ export function HouseFixes({ onFollowRoute }: { onFollowRoute: () => void }) {
               const sight = viewer?.viewpoint.fittingObservation;
               const { original, latest, currentRoute, comparable, currentPoint } = fittingReviews[index] ?? {};
               const reassignedPlace = currentPoint?.reassignedPlace;
+              const reopenControl = `view:${screenshot.id}`;
+              const routeControl = `route:${screenshot.id}`;
               return (
                 <section key={screenshot.id} className="rounded-lg border border-line p-3">
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -384,10 +460,14 @@ export function HouseFixes({ onFollowRoute }: { onFollowRoute: () => void }) {
                       {overlay && <p className="text-xs text-ink-3">{overlay === "both" ? "Pipes and ducts" : overlay === "pipes" ? "Pipes" : "Ducts"}</p>}
                       <time className="text-xs text-ink-3" dateTime={new Date(screenshot.capturedAtMs).toISOString()}>{new Date(screenshot.capturedAtMs).toLocaleString()}</time>
                     </div>
-                    {viewer && <Button size="sm" disabled={!sameRevision || !ready || !runtime.controls || busy || capturing} onClick={() => void reopen(viewer)}>
+                    {viewer && <Button ref={(node) => rememberControl(reopenControl, node)} size="sm"
+                      disabled={!sameRevision || !ready || !runtime.controls || busy || capturing}
+                      onClick={() => void reopen(viewer, reopenControl)}>
                       Open saved view
                     </Button>}
-                    {currentRoute && <Button size="sm" disabled={busy || capturing || editorSaving} onClick={() => inspectCurrentDuct(currentRoute.id)}>
+                    {currentRoute && <Button ref={(node) => rememberControl(routeControl, node)} size="sm"
+                      disabled={busy || capturing || editorSaving}
+                      onClick={() => void inspectCurrentDuct(currentRoute.id, routeControl)}>
                       {currentRoute.kind === "duct" ? "Inspect current duct" : "Inspect current route"}
                     </Button>}
                   </div>

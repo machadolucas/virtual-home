@@ -6,6 +6,13 @@ import { badRequest, HttpError } from "@/server/api/handler";
 const MAX_CAPTURE_BYTES = 2 * MAX_MODEL_FIX_IMAGE_BYTES + 32 * 1024;
 const captureInput = z.strictObject({ requestId: z.uuid(), fingerprint: modelFixFingerprint, viewpoint: modelFixViewpoint });
 
+export function checkModelFixAccount(req: Request, userId: string): void {
+  // A retained frame can outlive the browser cookie that was current when it was sampled.
+  const expectedUserId = req.headers.get("x-vh-model-fix-account");
+  if (expectedUserId !== null && expectedUserId !== userId)
+    throw new HttpError(403, "model_fix_account_changed");
+}
+
 async function readBoundedBody(req: Request, maxBytes: number) {
   if (Number(req.headers.get("content-length") ?? 0) > maxBytes)
     throw new HttpError(413, "model_fix_request_too_large");

@@ -29,6 +29,7 @@ export function PhoneHouse({workspaceRef}:{workspaceRef:RefObject<HTMLDivElement
  const browseButton=useRef<HTMLButtonElement>(null),detailsButton=useRef<HTMLButtonElement>(null),viewButton=useRef<HTMLButtonElement>(null);
  const inspectorDetails = useRef<HTMLElement>(null);
  const focusInspectorOnClose = useRef(false);
+ const fixNavigationPending = useRef(false);
  const furniture=useFurnitureEditor();const furnishings=useFurnishings();
  const state=useHouseStore(useShallow(s=>({index:s.index,selection:s.selection,background:s.background,editing:s.editing,routeDraft:s.routeDraft,newRoute:s.routeDraftIsNew,saving:s.editorSaving,announcement:s.announcement})));
  useEffect(()=>runtime.store.subscribe((next,previous)=>{
@@ -55,7 +56,7 @@ export function PhoneHouse({workspaceRef}:{workspaceRef:RefObject<HTMLDivElement
    keepMounted
    returnFocusRef={viewButton}
    open={panel==="view"}
-   onOpenChange={open=>{if(!open)setPanel(current=>current==="view"?null:current);}}
+   onOpenChange={open=>{if(!open&&!fixNavigationPending.current)setPanel(current=>current==="view"?null:current);}}
    onCloseAutoFocus={event=>{
     if (!focusInspectorOnClose.current) return;
     focusInspectorOnClose.current = false;
@@ -69,10 +70,14 @@ export function PhoneHouse({workspaceRef}:{workspaceRef:RefObject<HTMLDivElement
    description="Change how the house is shown."
   >
    <FloorControls inline/>
-   <ViewSettings phone onFollowRoute={()=>{
-    focusInspectorOnClose.current = true;
-    setPanel("details");
-   }}/>
+   <ViewSettings
+    phone
+    onFixNavigationPendingChange={pending=>{fixNavigationPending.current=pending;}}
+    onFollowRoute={()=>{
+     focusInspectorOnClose.current = true;
+     setPanel("details");
+    }}
+   />
    <DownloadImageButton/>
   </Sheet>
   <p aria-live="polite" className="sr-only">{state.announcement}</p>

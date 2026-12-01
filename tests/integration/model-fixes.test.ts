@@ -113,6 +113,18 @@ describe("private model fixes", () => {
     expect((await send()).status).toBe(200);
     expect(handle.db.select().from(modelFixScreenshot).all()).toMatchObject([{ createdBy: actor, requestId: id }]);
   });
+  it("keeps appended desktop and Quest screenshots bound to the account that prepared them", async () => {
+    const fix = await capture();
+    const initial = handle.db.select().from(attachment).all().length;
+    for (const [post, request] of [[ADD_SCREENSHOT, captureRequest()], [ATTACH_QUEST, questRequest()]] as const) {
+      request.headers.set("x-vh-model-fix-account", "previous-fixture-account");
+      const denied = await post(request, detailContext(fix.id));
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toEqual({ error: "model_fix_account_changed" });
+    }
+    expect(handle.db.select().from(attachment).all()).toHaveLength(initial);
+    expect(handle.db.select().from(modelFixScreenshot).all()).toHaveLength(1);
+  });
   it("saves a checked observation of an active route from a prior revision exactly once, without moving its geometry", async () => {
     const current = handle.db.select().from(modelRevision).get()!;
     const route = "fixture-supply", floor = "f-ground", room = "r-fixture";
