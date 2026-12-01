@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { formatDate } from "@/features/maintenance/dueDate";
 import { login, nextClientIp } from "./fixtures";
 import { disableServiceWorkerRegistration } from "./helpers/house";
 
@@ -309,4 +310,61 @@ test("a request using only defaults survives Back and record eviction after a lo
   expect(submissions).toHaveLength(2);
   expect(submissions[0]).toContain('"idempotencyKey":');
   expect(submissions[1]).toBe(submissions[0]);
+});
+
+test("Waiting distinguishes a proposal from an agreed visit and opens its task for recording work", async ({ page }) => {
+  const { providerName, path } = await openBookingTask(page);
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  const title = await task.getByRole("heading", { level: 1 }).innerText();
+  const proposedDate = "2020-01-20";
+  const agreedDate = "2020-01-22";
+  await task.getByRole("button", { name: "Book a professional", exact: true }).press("Enter");
+  const book = page.getByRole("dialog", { name: "Book a professional", exact: true });
+  await book.getByRole("combobox", { name: /^Provider/ }).click();
+  await page.getByRole("option", { name: providerName, exact: true }).click();
+  await book.locator("summary").filter({ hasText: "Proposed date and notes" }).press("Enter");
+  await book.getByLabel("Proposed date", { exact: true }).fill(proposedDate);
+  await book.getByRole("button", { name: "Record request", exact: true }).press("Enter");
+  await expect(task.getByText(/Request sent to/)).toBeVisible();
+
+  await page.goto("/today");
+  const queue = page.getByRole("navigation", { name: "Work status", exact: true });
+  await queue.getByRole("link", { name: /^Waiting\b/ }).press("Enter");
+  await expect(page).toHaveURL("/today?queue=waiting&scope=all");
+  const main = page.getByRole("main");
+  const row = main.getByRole("listitem").filter({ has: page.getByRole("link", { name: title, exact: true }) });
+  const link = row.getByRole("link", { name: title, exact: true });
+  await expect(link).toHaveAttribute("href", path);
+  await expect(row).toContainText(`Request sent to ${providerName} · Proposed date ${formatDate(proposedDate)} · Work still open`);
+  await link.press("Enter");
+  await expect(task).toBeVisible();
+  await expect(task.getByRole("heading", { name: "Recorded work", exact: true })).toHaveCount(0);
+
+  const updateName = "Change or cancel the booking";
+  await task.getByRole("button", { name: updateName, exact: true }).press("Enter");
+  const update = page.getByRole("dialog", { name: updateName, exact: true });
+  await update.getByRole("combobox", { name: /^Where this booking stands/ }).click();
+  await page.getByRole("option", { name: /^Confirmed\b/ }).click();
+  await update.getByLabel("Date", { exact: true }).fill(agreedDate);
+  await update.getByRole("button", { name: "Save the booking", exact: true }).press("Enter");
+  await expect(update).toBeHidden();
+  await task.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(page).toHaveURL("/today?queue=waiting&scope=all");
+  await expect(row).toContainText(`Appointment agreed with ${providerName} · ${formatDate(agreedDate)} · Work still open`);
+
+  await link.press("Enter");
+  await task.getByRole("button", { name: "Complete…", exact: true }).press("Enter");
+  const work = page.getByRole("dialog", { name: "Record work", exact: true });
+  await work.getByRole("button", { name: "Change details or add notes", exact: true }).press("Enter");
+  await work.getByRole("combobox", { name: /^Who did it/ }).click();
+  await page.getByRole("option", { name: new RegExp(`^${providerName}`) }).click();
+  await work.getByRole("combobox", { name: "How did it go", exact: true }).click();
+  await page.getByRole("option", { name: "Done, but something needs watching", exact: true }).click();
+  await work.getByRole("button", { name: "Record completion", exact: true }).press("Enter");
+  const receipt = task.locator("section").filter({ has: page.getByRole("heading", { name: "Recorded work", exact: true }) });
+  await expect(receipt.getByText("Done, with something to watch", { exact: true })).toBeVisible();
+  await expect(receipt.getByText(`${providerName} · logged by Lucas`, { exact: true })).toBeVisible();
+  await task.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(page).toHaveURL("/today?queue=waiting&scope=all");
+  await expect(row).toHaveCount(0);
 });

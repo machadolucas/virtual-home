@@ -22,6 +22,7 @@ import { BookingControls } from "@/features/maintenance/BookingControls";
 import { ConditionChoices } from "@/features/maintenance/ConditionChoices";
 import { PhotoUploader } from "@/features/maintenance/PhotoUploader";
 import { ProcedureRunner } from "@/features/maintenance/ProcedureRunner";
+import { bookingDateText, BOOKING_STATUS_PREFIX } from "@/features/maintenance/bookingSummary";
 import { ReassignControl, ReopenButton } from "@/features/maintenance/TaskActions";
 import { TaskActionBar } from "@/features/maintenance/TaskActionBar";
 import { VoidCompletionButton } from "@/features/maintenance/VoidDialog";
@@ -70,6 +71,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
     task.assigneeUserId === viewerId ||
     task.assigneeUserId === null;
 
+  const bookingDate = task.booking === null ? null : bookingDateText(task.booking.status, task.booking.scheduledLocalDate);
   const completeProps = {
     title: task.title,
     dueDate: task.dueDate,
@@ -218,18 +220,9 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
           <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-blocked/45 bg-blocked-soft px-3 py-2 text-sm text-blocked">
             <HardHat aria-hidden="true" className="size-4" />
             <span>
-              {{
-                requested: "Request sent to",
-                confirmed: "Appointment agreed with",
-                rescheduled: "Appointment rescheduled with",
-                attended: "Visit recorded for",
-                no_show: "Missed appointment with",
-                cancelled: "Cancelled appointment with",
-              }[task.booking.status]}{" "}
+              {BOOKING_STATUS_PREFIX[task.booking.status]}{" "}
               <Link href={`/providers/${task.booking.providerId}`} className="underline">{task.booking.providerName}</Link>
-              {task.booking.scheduledLocalDate === null
-                ? task.booking.status === "requested" ? " · waiting for a date" : ""
-                : ` · ${task.booking.status === "requested" ? "Proposed date " : ""}${formatDate(task.booking.scheduledLocalDate)}`}
+              {bookingDate === null ? "" : ` · ${bookingDate}`}
               {task.booking.scheduledStartMs == null ? "" : ` · ${localTimeOf(task.booking.scheduledStartMs, tz)}`}
               {task.booking.scheduledEndMs == null ? "" : `–${localTimeOf(task.booking.scheduledEndMs, tz)}`}
               {task.booking.windowNote === null ? "" : `, ${task.booking.windowNote}`}

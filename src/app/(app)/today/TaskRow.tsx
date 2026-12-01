@@ -11,6 +11,7 @@ import {
   formatMinutes,
   occurrenceStatusKind,
 } from "@/features/maintenance/dueDate";
+import { bookingDateText, BOOKING_STATUS_PREFIX } from "@/features/maintenance/bookingSummary";
 import { TaskQuickActions } from "@/features/maintenance/TaskActions";
 import type { TaskRow as TaskRowData } from "@/server/queries/maintenance/today";
 import type { HouseholdMember } from "@/server/queries/maintenance/context";
@@ -59,6 +60,8 @@ export function TaskRow({
   const priority = PRIORITY_LABEL[task.priority];
   const canSnooze =
     task.assignmentMode === "shared" || task.assigneeUserId === viewerId || task.assigneeUserId === null;
+
+  const bookingDate = task.booking === null ? null : bookingDateText(task.booking.status, task.booking.scheduledLocalDate);
 
   return (
     <li className="flex flex-col gap-2 border-b border-line px-4 py-3 last:border-b-0">
@@ -133,12 +136,10 @@ export function TaskRow({
 
           {task.booking !== null ? (
             <p className="mt-1 text-xs text-blocked">
-              {task.booking.providerName} booked
-              {task.booking.scheduledLocalDate === null
-                ? " (date not agreed)"
-                : ` for ${formatDate(task.booking.scheduledLocalDate)}`}
-              {task.booking.windowNote === null ? "" : `, ${task.booking.windowNote}`} — a booking is
-              not a completion.
+              {BOOKING_STATUS_PREFIX[task.booking.status]} {task.booking.providerName}
+              {bookingDate === null ? "" : ` · ${bookingDate}`}
+              {task.booking.windowNote === null ? "" : `, ${task.booking.windowNote}`}
+              {" · Work still open"}
             </p>
           ) : null}
 
