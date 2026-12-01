@@ -3,7 +3,7 @@ import { formatDate } from "@/features/maintenance/dueDate";
 import { login, nextClientIp } from "./fixtures";
 import { disableServiceWorkerRegistration } from "./helpers/house";
 
-async function openBookingTask(page: Page, defaultProvider = false) {
+async function openBookingTask(page: Page, defaultProvider = false, equipmentName?: string) {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await disableServiceWorkerRegistration(page);
   await page.route("**/api/events?view=activity", route => route.abort());
@@ -13,10 +13,20 @@ async function openBookingTask(page: Page, defaultProvider = false) {
   await page.getByRole("button", { name: "Save provider", exact: true }).click();
   await expect(page.getByRole("heading", { name: providerName, exact: true })).toBeVisible();
 
+  let equipmentPath: string | undefined;
+  if (equipmentName) {
+    await page.goto("/equipment/new");
+    const add = page.getByRole("dialog", { name: "New equipment", exact: true });
+    await add.getByRole("textbox", { name: /^Name/ }).fill(equipmentName);
+    await add.getByRole("button", { name: "Add the equipment", exact: true }).press("Enter");
+    await expect(page.getByRole("dialog", { name: "Equipment", exact: true })
+      .getByRole("heading", { name: equipmentName, exact: true })).toBeVisible();
+    equipmentPath = new URL(page.url()).pathname;
+  }
   await page.goto("/plans/new");
   await page.getByLabel(/^What needs doing/).fill(`Booking fixture ${Date.now()}`);
   await page.getByRole("combobox", { name: /^What it is attached to/ }).click();
-  await page.getByRole("option", { name: /Yard lamp/ }).click();
+  await page.getByRole("option").filter({ has: page.getByText(equipmentName ?? "Yard lamp", { exact: true }) }).click();
   await page.getByRole("radio", { name: /^Once only/ }).check();
   await page.getByLabel(/^Due date/).fill("2026-09-13");
   if (defaultProvider) {
@@ -33,7 +43,7 @@ async function openBookingTask(page: Page, defaultProvider = false) {
   await page.getByRole("dialog", { name: "Maintenance plan", exact: true })
     .locator('a[href^="/tasks/"]:visible').first().click();
   await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]+$/);
-  return { providerName, path: new URL(page.url()).pathname };
+  return { providerName, equipmentPath, path: new URL(page.url()).pathname };
 }
 
 test("booking edits keep a newer reschedule and recover after a lost response", async ({ page }) => {
@@ -313,9 +323,25 @@ test("a request using only defaults survives Back and record eviction after a lo
 });
 
 test("Waiting distinguishes a proposal from an agreed visit and opens its task for recording work", async ({ page }) => {
-  const { providerName, path } = await openBookingTask(page);
+  const { providerName, equipmentPath, path } = await openBookingTask(page, false, `Service fixture ${Date.now()}`);
+  if (!equipmentPath) throw new Error("Missing fixture equipment");
   const task = page.getByRole("dialog", { name: "Task", exact: true });
   const title = await task.getByRole("heading", { level: 1 }).innerText();
+  const checkEquipment = async (visit: string) => {
+    await page.goto(equipmentPath);
+    const equipment = page.getByRole("dialog", { name: "Equipment", exact: true });
+    for (const tab of ["Overview", "Maintenance"]) {
+      await equipment.getByRole("tab", { name: tab, exact: true }).press("Enter");
+      const row = equipment.getByRole("tabpanel", { name: tab }).getByRole("listitem")
+        .filter({ has: page.getByRole("link", { name: title, exact: true }) });
+      const work = row.getByRole("link", { name: title, exact: true });
+      await expect(work).toHaveAttribute("href", path);
+      const deadline = `Due ${formatDate("2026-09-13")}`;
+      await expect(row.getByText(deadline, { exact: true })).toBeVisible();
+      await expect(row.getByText(visit, { exact: true })).toBeVisible();
+      await expect(work).toHaveAccessibleDescription(`${deadline}${tab === "Maintenance" ? " Waiting" : ""} ${visit}`);
+    }
+  };
   const proposedDate = "2020-01-20";
   const agreedDate = "2020-01-22";
   await task.getByRole("button", { name: "Book a professional", exact: true }).press("Enter");
@@ -326,6 +352,8 @@ test("Waiting distinguishes a proposal from an agreed visit and opens its task f
   await book.getByLabel("Proposed date", { exact: true }).fill(proposedDate);
   await book.getByRole("button", { name: "Record request", exact: true }).press("Enter");
   await expect(task.getByText(/Request sent to/)).toBeVisible();
+  const proposal = `Request sent to ${providerName} · Proposed date ${formatDate(proposedDate)} · Work still open`;
+  await checkEquipment(proposal);
 
   await page.goto("/today");
   const queue = page.getByRole("navigation", { name: "Work status", exact: true });
@@ -335,7 +363,7 @@ test("Waiting distinguishes a proposal from an agreed visit and opens its task f
   const row = main.getByRole("listitem").filter({ has: page.getByRole("link", { name: title, exact: true }) });
   const link = row.getByRole("link", { name: title, exact: true });
   await expect(link).toHaveAttribute("href", path);
-  await expect(row).toContainText(`Request sent to ${providerName} · Proposed date ${formatDate(proposedDate)} · Work still open`);
+  await expect(row).toContainText(proposal);
   await link.press("Enter");
   await expect(task).toBeVisible();
   await expect(task.getByRole("heading", { name: "Recorded work", exact: true })).toHaveCount(0);
@@ -350,7 +378,10 @@ test("Waiting distinguishes a proposal from an agreed visit and opens its task f
   await expect(update).toBeHidden();
   await task.getByRole("button", { name: "Close", exact: true }).press("Enter");
   await expect(page).toHaveURL("/today?queue=waiting&scope=all");
-  await expect(row).toContainText(`Appointment agreed with ${providerName} · ${formatDate(agreedDate)} · Work still open`);
+  const confirmed = `Appointment agreed with ${providerName} · ${formatDate(agreedDate)} · Work still open`;
+  await expect(row).toContainText(confirmed);
+  await checkEquipment(confirmed);
+  await page.goto("/today?queue=waiting&scope=all");
 
   await link.press("Enter");
   await task.getByRole("button", { name: "Complete…", exact: true }).press("Enter");

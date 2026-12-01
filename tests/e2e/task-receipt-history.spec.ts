@@ -39,8 +39,13 @@ for (const source of ["Today", "Equipment"] as const) {
     const link = task.getByRole("link", { name: "View in History", exact: true });
     await expect(link).toHaveCount(0);
     await task.getByRole("button", { name: "Complete…", exact: true }).click();
-    await page.getByRole("dialog", { name: "Record work", exact: true })
-      .getByRole("button", { name: "Record completion", exact: true }).press("Enter");
+    const form = page.getByRole("dialog", { name: "Record work", exact: true });
+    if (source === "Equipment") {
+      await form.getByRole("button", { name: "Change details or add notes" }).click();
+      await form.getByRole("combobox", { name: "How did it go", exact: true }).click();
+      await page.getByRole("option", { name: "Partly done", exact: true }).click();
+    }
+    await form.getByRole("button", { name: "Record completion", exact: true }).press("Enter");
     await expect(link).toBeVisible();
     await expect(task.getByRole("heading", { name: "Recorded work", exact: true })).toBeInViewport();
     await expect(task.getByRole("button", { name: "Close", exact: true })).toBeInViewport();
@@ -64,6 +69,17 @@ for (const source of ["Today", "Equipment"] as const) {
     if (source === "Equipment") {
       await page.goBack();
       await expect(equipment.getByRole("tab", { name: "Maintenance", exact: true })).toHaveAttribute("aria-selected", "true");
+      await expect(equipment.getByRole("list", { name: "Open tasks" }).getByRole("link", { name: title, exact: true })).toHaveCount(0);
+      const past = equipment.locator("details").filter({ has: page.locator("summary", { hasText: "Past one-time work" }) });
+      await past.locator("summary").press("Enter");
+      const saved = past.getByRole("link", { name: new RegExp(title + ".*Partly done") });
+      await expect(saved).toHaveAttribute("href", recordPath);
+      const planPath = await past.getByRole("link", { name: `View plan for ${title}`, exact: true }).getAttribute("href");
+      expect(planPath).toBeTruthy();
+      const planPage = await page.context().newPage();
+      await planPage.goto(planPath!);
+      await expect(planPage.getByRole("link", { name: "Partly done · View in History" })).toHaveAttribute("href", recordPath);
+      await planPage.close();
       await page.goForward();
       await expect(link).toBeVisible();
     }

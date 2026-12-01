@@ -17,7 +17,7 @@ import {
   formatMinutes,
   occurrenceStatusKind,
 } from "@/features/maintenance/dueDate";
-import { recordedOutcome, recordedWhen, recordedWho } from "@/features/maintenance/recordedWork";
+import { closureNote, recordedOutcome, recordedWhen, recordedWho } from "@/features/maintenance/recordedWork";
 import { BookingControls } from "@/features/maintenance/BookingControls";
 import { ConditionChoices } from "@/features/maintenance/ConditionChoices";
 import { PhotoUploader } from "@/features/maintenance/PhotoUploader";
@@ -35,6 +35,14 @@ import { MaterialsPanel } from "./MaterialsPanel";
 import { PlanHistory, Timeline } from "./Timeline";
 
 export const metadata: Metadata = { title: "Task" };
+
+const closedTaskLabel = {
+  pending: null,
+  due: null,
+  completed: "Closed",
+  skipped: "Skipped",
+  cancelled: "Cancelled",
+} as const;
 
 /**
  * The task page — and on a phone, *the* screen: instructions, materials, photos, completion.
@@ -61,7 +69,9 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
   const providers = loadProviders(db);
   const kind = occurrenceStatusKind(task, today);
   const timing = relativeDue(task.dueDate, today, { approximate: task.approximateAnchor });
-  const open = task.status === "pending" || task.status === "due";
+  const closedLabel = closedTaskLabel[task.status];
+  const open = closedLabel === null;
+  const reason = closureNote(task.status, task.closeReason);
   const window = describeWindow(task.windowStartDate, task.windowEndDate, today);
   const assignees =
     task.assignmentMode === "shared"
@@ -200,14 +210,14 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
           task.plan === null ? (
             "Ad-hoc task"
           ) : (
-            <Link href={`/plans/${task.plan.id}`} className="hover:underline">
-              {task.plan.title}
+            <Link href={`/plans/${task.plan.id}`} className="text-accent-text underline underline-offset-2">
+              View maintenance plan{task.plan.title === task.title ? "" : ` · ${task.plan.title}`}
             </Link>
           )
         }
         title={task.title}
         description={task.description ?? undefined}
-        actions={<StatusBadge kind={kind} />}
+        actions={open ? <StatusBadge kind={kind} /> : <Badge>{closedLabel}</Badge>}
       />
 
       {!open && recordedWork}
@@ -524,28 +534,22 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
           requiresProfessional={task.plan?.requiresProfessional ?? false}
         />
       ) : (
-        <Panel
-          title="This task is closed"
-          subtitle={
-            task.status === "completed"
-              ? "It was recorded as done."
-              : task.status === "skipped"
-                ? "It was closed without the work being done."
-                : "It was cancelled."
-          }
-        >
+        <Panel title="Closure details">
           <p className="text-sm text-ink-2">
             {task.closedAtMs === null
               ? "No closing time recorded."
-              : `Closed ${formatInstant(task.closedAtMs, tz)}${task.closeReason === null ? "" : ` — ${task.closeReason}`}.`}
+              : `Closed ${formatInstant(task.closedAtMs, tz)}.`}
           </p>
+          {reason && <p className="mt-1 whitespace-pre-wrap text-sm text-ink-2">{reason}</p>}
           {task.status === "skipped" || task.status === "cancelled" ? (
             <div className="mt-3">
               <ReopenButton occurrenceId={task.id} />
-              <p className="mt-2 text-xs text-ink-3">
-                Reopening cancels the follow-up task, unless somebody has already started it — in
-                which case it is refused rather than silently overwritten.
-              </p>
+              {task.plan !== null && (
+                <p className="mt-2 text-xs text-ink-3">
+                  If there is a follow-up task, reopening cancels it. If someone has started the
+                  follow-up, this task stays closed.
+                </p>
+              )}
             </div>
           ) : null}
         </Panel>

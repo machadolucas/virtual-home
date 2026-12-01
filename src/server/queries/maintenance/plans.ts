@@ -1,5 +1,6 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm";
+import { alias } from "drizzle-orm/sqlite-core";
 import type { Db } from "@/db/client";
 import { part, type PartUnit } from "@/db/schema/inventory";
 import {
@@ -52,12 +53,51 @@ type PlanReceipt = Pick<typeof completion.$inferSelect, keyof typeof planReceipt
 
 export interface ListedPlan extends PlanListRow {
   lastCompletion: PlanReceipt | null;
-  closedOneTimeTask: {
-    id: string;
-    status: "completed" | "skipped" | "cancelled";
-    closedAtMs: number | null;
-    receipt: PlanReceipt | null;
-  } | null;
+  closedOneTimeTask: ClosedOneTimeTask | null;
+}
+
+export interface ClosedOneTimeTask {
+  id: string;
+  title: string;
+  planId: string;
+  assetId: string | null;
+  status: "completed" | "skipped" | "cancelled";
+  closedAtMs: number | null;
+  receipt: PlanReceipt | null;
+}
+
+export function loadClosedOneTimeTasks(db: Db, assetId?: string) {
+  // A plan stays active after its one-time task closes. Use the actual occurrence as evidence.
+  const open = alias(maintenanceOccurrence, "open_for_plan");
+  const closedRows = db
+    .select({
+      planId: maintenancePlan.id,
+      id: maintenanceOccurrence.id,
+      title: maintenanceOccurrence.title,
+      assetId: maintenanceOccurrence.assetId,
+      status: maintenanceOccurrence.status,
+      closedAtMs: maintenanceOccurrence.closedAtMs,
+      receipt: planReceiptFields,
+    })
+    .from(maintenancePlan)
+    .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.planId, maintenancePlan.id))
+    .leftJoin(open, and(eq(open.planId, maintenancePlan.id), inArray(open.status, ["pending", "due"])))
+    .leftJoin(completion, eq(completion.id, maintenanceOccurrence.completionId))
+    .where(and(
+      eq(maintenancePlan.scheduleKind, "one_off"),
+      isNull(open.id),
+      assetId === undefined ? undefined : or(eq(maintenancePlan.assetId, assetId), eq(maintenanceOccurrence.assetId, assetId)),
+      inArray(maintenanceOccurrence.status, ["completed", "skipped", "cancelled"]),
+    ))
+    .orderBy(desc(maintenanceOccurrence.closedAtMs), desc(maintenanceOccurrence.id))
+    .all();
+  const closedByPlan = new Map<string, ClosedOneTimeTask>();
+  for (const task of closedRows) {
+    if (closedByPlan.has(task.planId)) continue;
+    if (task.status === "pending" || task.status === "due") continue;
+    closedByPlan.set(task.planId, { ...task, status: task.status });
+  }
+  return closedByPlan;
 }
 
 export function loadPlans(db: Db, includeCancelled = false): ListedPlan[] {
@@ -121,31 +161,7 @@ export function loadPlans(db: Db, includeCancelled = false): ListedPlan[] {
     openByPlan.set(row.planId, { id: row.id, dueDate: row.dueDate, status: row.status });
   }
 
-  // A plan stays active after its one-time task closes. Use the actual occurrence as evidence.
-  const closedRows = db
-    .select({
-      planId: maintenancePlan.id,
-      id: maintenanceOccurrence.id,
-      status: maintenanceOccurrence.status,
-      closedAtMs: maintenanceOccurrence.closedAtMs,
-      receipt: planReceiptFields,
-    })
-    .from(maintenancePlan)
-    .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.planId, maintenancePlan.id))
-    .leftJoin(completion, eq(completion.id, maintenanceOccurrence.completionId))
-    .where(and(
-      eq(maintenancePlan.scheduleKind, "one_off"),
-      includeCancelled ? undefined : inArray(maintenancePlan.status, ["active", "paused"]),
-      inArray(maintenanceOccurrence.status, ["completed", "skipped", "cancelled"]),
-    ))
-    .orderBy(desc(maintenanceOccurrence.closedAtMs), desc(maintenanceOccurrence.id))
-    .all();
-  const closedByPlan = new Map<string, NonNullable<ListedPlan["closedOneTimeTask"]>>();
-  for (const task of closedRows) {
-    if (openByPlan.has(task.planId) || closedByPlan.has(task.planId)) continue;
-    if (task.status === "pending" || task.status === "due") continue;
-    closedByPlan.set(task.planId, { id: task.id, status: task.status, closedAtMs: task.closedAtMs, receipt: task.receipt });
-  }
+  const closedByPlan = loadClosedOneTimeTasks(db);
 
   return rows.map((row) => ({
     id: row.id,
@@ -170,6 +186,7 @@ export function loadPlans(db: Db, includeCancelled = false): ListedPlan[] {
 }
 
 export interface PlanDetail extends PlanListRow {
+  lastCompletion: PlanReceipt | null;
   description: string | null;
   estimatedMinutes: number | null;
   defaultProviderId: string | null;
@@ -196,6 +213,7 @@ export interface PlanOccurrenceRow {
   closeReason: string | null;
   blockedReason: string | null;
   completionId: string | null;
+  receipt: PlanReceipt | null;
 }
 
 export function loadPlanDetail(db: Db, planId: string): PlanDetail | null {
@@ -237,21 +255,23 @@ export function loadPlanDetail(db: Db, planId: string): PlanDetail | null {
       closeReason: maintenanceOccurrence.closeReason,
       blockedReason: maintenanceOccurrence.blockedReason,
       completionId: maintenanceOccurrence.completionId,
+      receipt: planReceiptFields,
     })
     .from(maintenanceOccurrence)
+    .leftJoin(completion, eq(completion.id, maintenanceOccurrence.completionId))
     .where(eq(maintenanceOccurrence.planId, planId))
     .orderBy(desc(maintenanceOccurrence.dueDate))
     .limit(50)
     .all();
 
-  const lastCompletedOn =
+  const lastCompletion =
     row.lastCompletionId === null
       ? null
       : (db
-          .select({ date: completion.completedLocalDate })
+          .select(planReceiptFields)
           .from(completion)
           .where(eq(completion.id, row.lastCompletionId))
-          .get()?.date ?? null);
+          .get() ?? null);
 
   return {
     id: row.id,
@@ -284,7 +304,8 @@ export function loadPlanDetail(db: Db, planId: string): PlanDetail | null {
     needsSetup: row.scheduleAnchorSource === "none" && row.scheduleAnchorDate === null,
     cancelledAtMs: row.cancelledAtMs,
     cancelReason: row.cancelReason,
-    lastCompletedOn,
+    lastCompletion,
+    lastCompletedOn: lastCompletion?.completedLocalDate ?? null,
     materials: loadPlanMaterialLines(db, planId),
     occurrences,
   };

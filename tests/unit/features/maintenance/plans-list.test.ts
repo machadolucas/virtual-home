@@ -3,10 +3,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PlanList } from "@/app/(app)/plans/PlanList";
 import { writeTx } from "@/db/client";
+import { replaceAsset } from "@/domain/assets";
 import { completeOccurrence, voidCompletion } from "@/domain/completion";
 import { cancelPlan, createOccurrenceForPlan, reopen, skip } from "@/domain/occurrence";
 import { loadPlans } from "@/server/queries/maintenance/plans";
-import { makePlan, makeWorld, type TestWorld } from "../../domain/fixtures";
+import { readAssetDetail } from "@/server/queries/assets/detail";
+import { makeAsset, makePlan, makeWorld, type TestWorld } from "../../domain/fixtures";
 
 vi.mock("server-only", () => ({}));
 
@@ -27,6 +29,24 @@ function directory() {
     plans: loadPlans(world.handle.db), members: [], today, tz: world.ctx.tz,
   }));
 }
+
+it("keeps a closed one-time job on the serviced unit when its plan moves to a replacement", () => {
+  const assetId = makeAsset(world);
+  const planId = makePlan(world, { assetId, rule: once, anchorDate: today });
+  const task = taskFor(planId);
+  const { completion } = completeOccurrence(world.handle, world.ctx, {
+    occurrenceId: task, completedAtMs: world.clock.now(), requestId: "work-on-original-unit", outcome: "partial",
+  });
+  const { newAsset } = writeTx(world.handle.db, tx => replaceAsset(tx, world.ctx, {
+    oldAssetId: assetId, newAsset: { name: "Replacement unit" }, replacedOn: today, reason: "failure",
+  }));
+  const options = { nowMs: world.clock.now(), batteryThresholdPct: 20, batteryStaleHours: 24 };
+  const original = readAssetDetail(world.handle.db, assetId, options);
+  const replacement = readAssetDetail(world.handle.db, newAsset.id, options);
+  expect(original?.pastOneTimeWork).toMatchObject([{ id: task, receipt: { id: completion.id, outcome: "partial" } }]);
+  expect(replacement?.pastOneTimeWork).toEqual([]);
+  expect(replacement?.plans).toMatchObject([{ id: planId, hasClosedOneTimeTask: true }]);
+});
 
 it("shows actual open tasks first and links closed one-time work to its receipt or skipped task", () => {
   const duePlan = makePlan(world, { title: "Sort spare keys", rule: once, anchorDate: today });

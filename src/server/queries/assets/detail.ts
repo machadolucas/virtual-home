@@ -33,10 +33,12 @@ import {
   type HaLinkState,
 } from "@/db/schema";
 import { describeStoredRule } from "@/domain/recurrence";
+import { loadClosedOneTimeTasks, type ClosedOneTimeTask } from "../maintenance/plans";
 import { recordedWho } from "@/features/maintenance/recordedWork";
 import { assetHistory, type AssetHistory } from "@/domain/assets";
 import { batteryDisplay, type BatteryDisplay } from "@/features/assets/battery";
 import { equipmentMappedLocationId } from "../equipmentHouse";
+import { loadBookings, type TaskBooking } from "../maintenance/today";
 import { suggestRelinks, type CandidateEntity, type RelinkSuggestion } from "@/features/assets/haLink";
 
 export type AssetRow = typeof asset.$inferSelect;
@@ -80,6 +82,7 @@ export interface PlanEntry {
   status: string;
   scheduleKind: string;
   ruleText: string;
+  hasClosedOneTimeTask: boolean;
   priority: string;
 }
 
@@ -90,6 +93,7 @@ export interface TaskEntry {
   dueDate: string;
   blockedReason: string | null;
   serviceBookingId: string | null;
+  booking: TaskBooking | null;
   priority: string;
 }
 
@@ -145,6 +149,7 @@ export interface AssetDetail {
   haLinks: HaLinkEntry[];
   relinkSuggestions: RelinkSuggestion[];
   plans: PlanEntry[];
+  pastOneTimeWork: ClosedOneTimeTask[];
   openTasks: TaskEntry[];
   history: AssetHistory;
   completions: CompletionEntry[];
@@ -250,6 +255,7 @@ export function readAssetDetail(
           nowMs: options.nowMs,
         });
 
+  const pastWork = loadClosedOneTimeTasks(tx, assetId);
   const plans: PlanEntry[] = tx
     .select({
       id: maintenancePlan.id,
@@ -263,9 +269,9 @@ export function readAssetDetail(
     .where(eq(maintenancePlan.assetId, assetId))
     .orderBy(asc(maintenancePlan.title))
     .all()
-    .map(({ recurrenceJson, ...plan }) => ({ ...plan, ruleText: describeStoredRule(recurrenceJson) }));
+    .map(({ recurrenceJson, ...plan }) => ({ ...plan, ruleText: describeStoredRule(recurrenceJson), hasClosedOneTimeTask: pastWork.has(plan.id) }));
 
-  const openTasks: TaskEntry[] = tx
+  const openRows = tx
     .select({
       id: maintenanceOccurrence.id,
       title: maintenanceOccurrence.title,
@@ -284,6 +290,10 @@ export function readAssetDetail(
     )
     .orderBy(asc(maintenanceOccurrence.dueDate))
     .all();
+  const bookings = loadBookings(tx, openRows.flatMap(task => task.serviceBookingId ? [task.serviceBookingId] : []));
+  const openTasks: TaskEntry[] = openRows.map(task => ({
+    ...task, booking: task.serviceBookingId ? bookings.get(task.serviceBookingId) ?? null : null,
+  }));
 
   const history = assetHistory(tx, assetId);
   const members = tx.select({ id: user.id, name: user.name }).from(user).all();
@@ -394,6 +404,7 @@ export function readAssetDetail(
     haLinks,
     relinkSuggestions: relinkSuggestionsFor(tx, assetId, row.name, haLinks),
     plans,
+    pastOneTimeWork: [...pastWork.values()].filter(task => task.assetId === assetId),
     openTasks,
     history,
     completions,

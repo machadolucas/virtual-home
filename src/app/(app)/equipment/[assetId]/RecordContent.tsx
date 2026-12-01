@@ -1,8 +1,12 @@
+import { eq } from "drizzle-orm";
+import { getDb } from "@/db/client";
+import { asset as equipmentTable } from "@/db/schema/assets";
 import type { Route } from "next";
 import { TabsPanel } from "@/ui/Tabs";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowLeft, MapPin } from "lucide-react";
+import { bookingDateText, BOOKING_STATUS_PREFIX } from "@/features/maintenance/bookingSummary";
 import { formatDate } from "@/features/maintenance/dueDate";
 import { DocumentLink } from "@/features/documents/DocumentViewer";
 import { recordedOutcome, recordedWhen } from "@/features/maintenance/recordedWork";
@@ -12,7 +16,7 @@ import { PageHeader, PageScroll } from "@/ui/shell";
 import { pageContext } from "@/server/queries/settings/household";
 import { listLocationOptions } from "@/server/queries/assets/list";
 import { equipmentHouseDestinations } from "@/server/queries/equipmentHouse";
-import { listSpareOptions, readAssetDetail } from "@/server/queries/assets/detail";
+import { listSpareOptions, readAssetDetail, type TaskEntry } from "@/server/queries/assets/detail";
 import { listSystems } from "@/server/queries/assets/systems";
 import { listAssetOptions } from "@/server/queries/inventory/detail";
 import { listPartOptions } from "@/server/queries/inventory/list";
@@ -44,13 +48,9 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { assetId } = await params;
   await requireSessionPage(`/equipment/${assetId}`);
-  const { db, household, nowMs } = pageContext();
-  const detail = readAssetDetail(db, assetId, {
-    nowMs,
-    batteryThresholdPct: household.batteryThresholdPct,
-    batteryStaleHours: household.batteryStaleHours,
-  });
-  return { title: detail === null ? "Equipment not found" : detail.asset.name };
+  const { db } = getDb();
+  const unit = db.select({ name: equipmentTable.name }).from(equipmentTable).where(eq(equipmentTable.id, assetId)).get();
+  return { title: unit?.name ?? "Equipment not found" };
 }
 
 /**
@@ -90,6 +90,7 @@ export default async function EquipmentDetailPage({
     ? `Show room in House · ${detail.locationPath}`
     : mappedLocation?.levelOnly ? `Locate equipment in House · Map level · ${mappedLocation.name}`
     : mappedLocation ? `Locate equipment in House · ${detail.locationPath}` : mapDestination?.label;
+  const currentPlans = detail.plans.filter(plan => !plan.hasClosedOneTimeTask);
   const nextTask = detail.openTasks[0];
   const manuals = detail.documents.filter(document => document.role === "manual");
   const singleManual = manuals.length === 1 ? manuals[0] : undefined;
@@ -230,10 +231,12 @@ export default async function EquipmentDetailPage({
                   <li className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                     <span className="text-xs font-medium text-ink-3">Next open task</span>
                     <Link href={`/tasks/${nextTask.id}`} scroll={false}
+                      aria-describedby={`next-work-due-${nextTask.id}${nextTask.booking ? ` next-work-visit-${nextTask.id}` : ""}`}
                       className="inline-flex min-h-11 min-w-0 max-w-full items-center text-sm font-medium text-accent-text underline underline-offset-2 [overflow-wrap:anywhere] md:min-h-8">
                       {nextTask.title}
                     </Link>
-                    <span className="text-xs text-ink-3">Due {formatDate(nextTask.dueDate)}</span>
+                    <span id={`next-work-due-${nextTask.id}`} className="text-xs text-ink-3">Due {formatDate(nextTask.dueDate)}</span>
+                    {nextTask.booking && <BookingSummary booking={nextTask.booking} id={`next-work-visit-${nextTask.id}`} />}
                     {detail.openTasks.length > 1 && <EquipmentTabShortcut tab="maintenance">All open tasks</EquipmentTabShortcut>}
                   </li>
                 )}
@@ -317,31 +320,58 @@ export default async function EquipmentDetailPage({
                 {detail.openTasks.map(task => {
                   const waiting = task.blockedReason !== null || task.serviceBookingId !== null;
                   const tone = waiting ? "blocked" : task.dueDate < today ? "overdue" : task.dueDate === today ? "due" : "neutral";
-                  const status = task.blockedReason !== null ? "Waiting" : task.serviceBookingId !== null ? "Professional visit"
+                  const status = waiting ? "Waiting"
                     : task.dueDate < today ? "Overdue" : task.dueDate === today ? "Due today" : "Upcoming";
                   return (
                     <li key={task.id}>
-                      <Link href={`/tasks/${task.id}`} aria-label={task.title} aria-describedby={`work-date-${task.id} work-status-${task.id}`} className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 py-2 hover:underline">
+                      <Link href={`/tasks/${task.id}`} aria-label={task.title} aria-describedby={`work-date-${task.id} work-status-${task.id}${task.booking ? ` work-visit-${task.id}` : ""}`} className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 py-2 hover:underline">
                         <span className="min-w-0 flex-1 text-sm font-medium text-accent-text">{task.title}</span>
-                        <time id={`work-date-${task.id}`} dateTime={task.dueDate} className="vh-tnum text-xs text-ink-2">{formatDate(task.dueDate)}</time>
+                        <span id={`work-date-${task.id}`} className="vh-tnum text-xs text-ink-2">Due <time dateTime={task.dueDate}>{formatDate(task.dueDate)}</time></span>
                         <span id={`work-status-${task.id}`}><Badge tone={tone} size="sm">{status}</Badge></span>
+                        {task.booking && <BookingSummary booking={task.booking} id={`work-visit-${task.id}`} />}
                       </Link>
                     </li>
                   );
                 })}
               </ul>
             )}
-            {detail.plans.length > 0 && (
+            {currentPlans.length > 0 && (
               <details className="mt-3 border-t border-line pt-2" open={detail.openTasks.length === 0}>
-                <summary className="cursor-pointer py-2 text-sm font-medium text-ink">Maintenance plans ({detail.plans.length})</summary>
+                <summary className="cursor-pointer py-2 text-sm font-medium text-ink">Maintenance plans ({currentPlans.length})</summary>
                 <ul className="flex flex-col gap-2 pb-2">
-                  {detail.plans.map(plan => (
+                  {currentPlans.map(plan => (
                     <li key={plan.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
                       <Link href={`/plans/${plan.id}`} className="text-sm font-medium text-accent-text hover:underline">{plan.title}</Link>
                       <span className="text-xs text-ink-2">{plan.ruleText}</span>
                       {plan.status !== "active" && <Badge tone="neutral" size="sm" className="capitalize">{plan.status}</Badge>}
                     </li>
                   ))}
+                </ul>
+              </details>
+            )}
+            {detail.pastOneTimeWork.length > 0 && (
+              <details className="mt-3 border-t border-line pt-2">
+                <summary className="cursor-pointer py-2 text-sm font-medium text-ink">Past one-time work ({detail.pastOneTimeWork.length})</summary>
+                <ul className="divide-y divide-line">
+                  {detail.pastOneTimeWork.map(task => {
+                    const receipt = task.status === "completed" ? task.receipt : null;
+                    const outcome = receipt ? recordedOutcome(receipt.outcome, receipt.voidedAtMs)
+                      : task.status === "skipped" ? "Skipped" : task.status === "cancelled" ? "Cancelled" : "Closed";
+                    return (
+                      <li key={task.planId} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <Link href={receipt ? `/history/completions/${receipt.id}` : `/tasks/${task.id}`}
+                          scroll={false} className="text-sm text-accent-text hover:underline">
+                          {task.title}
+                          <span className="block text-xs text-ink-2">{outcome}{receipt && ` · ${recordedWhen(
+                            receipt.completedAtPrecision, receipt.completedLocalDate, receipt.completedAtMs, household.timezone,
+                          )}`}</span>
+                        </Link>
+                        <Link href={`/plans/${task.planId}`} scroll={false} className="text-xs text-accent-text hover:underline">
+                          View plan<span className="sr-only"> for {task.title}</span>
+                        </Link>
+                      </li>
+                    );
+                  })}
                 </ul>
               </details>
             )}
@@ -583,6 +613,16 @@ export default async function EquipmentDetailPage({
       </EquipmentEditContent>
     </PageScroll>
     </EquipmentEditMode>
+  );
+}
+
+function BookingSummary({ booking, id }: { booking: NonNullable<TaskEntry["booking"]>; id: string }) {
+  const date = bookingDateText(booking.status, booking.scheduledLocalDate);
+  return (
+    <span id={id} className="basis-full min-w-0 text-xs text-blocked [overflow-wrap:anywhere]">
+      {BOOKING_STATUS_PREFIX[booking.status]} {booking.providerName}{date && ` · ${date}`}
+      {booking.windowNote && `, ${booking.windowNote}`} · Work still open
+    </span>
   );
 }
 

@@ -170,9 +170,12 @@ test("a direct new plan can be cancelled or saved without a starting date for la
   await plan.getByRole("button", { name: "Edit plan", exact: true }).press("Enter");
   const notes = plan.getByLabel("Notes", { exact: true });
   await notes.fill("Keep the meter reading");
+  await expect(notes).toBeFocused();
+  await expect(notes).toHaveValue("Keep the meter reading");
   await plan.getByRole("button", { name: "View plan", exact: true }).click();
   await plan.getByRole("button", { name: "Close", exact: true }).press("Enter");
   await setupLink.press("Enter");
+  await expect(plan.getByRole("heading", { name: "Edit maintenance plan", exact: true })).toBeVisible();
   await expect(notes).toHaveValue("Keep the meter reading");
   page.once("dialog", dialog => dialog.accept());
   await plan.getByRole("button", { name: "Discard changes", exact: true }).press("Enter");

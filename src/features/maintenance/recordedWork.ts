@@ -12,6 +12,19 @@ export function recordedOutcome(outcome: CompletionOutcome, voidedAtMs: number |
   return voidedAtMs === null ? outcomeLabels[outcome] : `Voided · ${outcomeLabels[outcome]}`;
 }
 
+const cancellationReasons: Readonly<Record<string, string>> = {
+  plan_cancelled: "The maintenance plan was cancelled.",
+  superseded_by_reopen: "An earlier task was reopened.",
+  superseded_by_void: "The recorded work on an earlier task was voided.",
+};
+
+export function closureNote(status: string, reason: string | null): string | null {
+  if (!reason || reason === status) return null;
+  if (status === "skipped" && reason === "condition_recovered") return "The condition that prompted this task cleared.";
+  if (status === "cancelled" && Object.hasOwn(cancellationReasons, reason)) return cancellationReasons[reason]!;
+  return reason;
+}
+
 export function recordedWhen(precision: CompletionPrecision, date: LocalDate, atMs: number, tz: string): string {
   if (precision === "exact") return formatInstant(atMs, tz);
   return precision === "month" ? formatMonth(date) : formatDate(date);

@@ -2,7 +2,8 @@ import type { Route } from "next";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { requireSessionPage } from "@/server/auth/session";
-import { Badge, Panel, StatusBadge, buttonClasses } from "@/ui";
+import { closureNote, recordedOutcome, recordedWhen } from "@/features/maintenance/recordedWork";
+import { Badge, Panel, buttonClasses } from "@/ui";
 import { describeDue, formatDate, formatInstant, formatMinutes } from "@/features/maintenance/dueDate";
 import { formatQty } from "@/features/maintenance/materials";
 import { PlanRecordView, type EditablePlan } from "./PlanRecordView";
@@ -50,6 +51,9 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
   const assignedTo = plan.assignmentMode === "shared" ? "Shared with the household"
     : members.find((member) => member.id === plan.assigneeUserId)?.name ?? "Assigned member";
   const estimate = formatMinutes(plan.estimatedMinutes);
+  const taskCount = plan.occurrences.length;
+  const taskHistorySummary = taskCount === 50 ? "Latest 50 tasks, newest due date first"
+    : taskCount > 1 ? `${taskCount} tasks, newest due date first` : taskCount === 1 ? "1 task" : undefined;
   const form: EditablePlan | null = editable && plan.rule ? {
     planId: plan.id,
     initial: {
@@ -121,7 +125,7 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
             <dd className="vh-tnum mt-0.5">
               {plan.openOccurrence === null ? (
                 <span className="text-ink-3">
-                  {plan.needsSetup
+                  {plan.status === "cancelled" ? "This plan was cancelled." : plan.needsSetup
                     ? "None — the plan is waiting for a starting point."
                     : plan.status === "active"
                       ? "None right now."
@@ -142,12 +146,16 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
           <div>
             <dt className="text-xs uppercase tracking-[0.06em] text-ink-3">Last recorded completion</dt>
             <dd className="vh-tnum mt-0.5 text-ink">
-              {plan.lastCompletedOn === null ? (
+              {plan.lastCompletion === null ? (
                 <span className="text-ink-3">
                   None. A starting point from setup is not a completion.
                 </span>
               ) : (
-                formatDate(plan.lastCompletedOn)
+                <Link href={`/history/completions/${plan.lastCompletion.id}`} scroll={false} className="text-accent-text hover:underline">
+                  {recordedOutcome(plan.lastCompletion.outcome, plan.lastCompletion.voidedAtMs)} · {recordedWhen(
+                    plan.lastCompletion.completedAtPrecision, plan.lastCompletion.completedLocalDate, plan.lastCompletion.completedAtMs, tz,
+                  )}
+                </Link>
               )}
             </dd>
           </div>
@@ -236,13 +244,9 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
       ) : null}
 
       <Panel
-        title="Every task this plan has produced"
+        title="Task history"
         flush
-        footer={
-          plan.occurrences.length === 0
-            ? "Nothing generated yet."
-            : plan.occurrences.length === 1 ? "1 task" : `${plan.occurrences.length} tasks, newest due date first`
-        }
+        footer={taskHistorySummary}
       >
         {plan.occurrences.length === 0 ? (
           <p className="px-4 py-3 text-sm text-ink-3">
@@ -260,7 +264,7 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
                     href={`/tasks/${occurrence.id}`}
                     className="text-ink hover:text-accent-text hover:underline"
                   >
-                    {formatDate(occurrence.dueDate)}
+                    Due {formatDate(occurrence.dueDate)}
                   </Link>
                   {occurrence.originalDueDate !== occurrence.dueDate ? (
                     <span className="text-xs text-ink-3">
@@ -270,13 +274,19 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
                   {occurrence.blockedReason !== null ? (
                     <span className="text-xs text-blocked">waiting: {occurrence.blockedReason}</span>
                   ) : null}
-                  {occurrence.closeReason !== null ? (
-                    <span className="text-xs text-ink-3">{occurrence.closeReason}</span>
+                  {occurrence.closeReason !== null && occurrence.closeReason !== occurrence.status ? (
+                    <span className="text-xs text-ink-3">{closureNote(occurrence.status, occurrence.closeReason)}</span>
                   ) : null}
                 </span>
                 <span className="flex items-center gap-2 text-xs">
                   {occurrence.status === "completed" ? (
-                    <StatusBadge kind="ok" size="sm" />
+                    occurrence.receipt ? (
+                      <Link href={`/history/completions/${occurrence.receipt.id}`} scroll={false}
+                        className="text-accent-text underline underline-offset-2">
+                        {recordedOutcome(occurrence.receipt.outcome, occurrence.receipt.voidedAtMs)}
+                        <span className="sr-only"> · View in History</span>
+                      </Link>
+                    ) : <Badge tone="neutral" size="sm">Closed</Badge>
                   ) : occurrence.status === "skipped" || occurrence.status === "cancelled" ? (
                     <Badge tone="unknown" size="sm">
                       {STATUS_LABEL[occurrence.status]}

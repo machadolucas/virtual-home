@@ -73,6 +73,7 @@ test("a member confirms ordinary work with their own name and no inferred time s
   await page.context().addCookies(originalCookies);
   await confirm.click();
   const receipt = task.locator("section").filter({ has: page.getByRole("heading", { name: "Recorded work", exact: true }) });
+  await expect(task.locator("header").getByText("Closed", { exact: true })).toBeVisible();
   await expect(receipt.getByText("Lucas", { exact: true })).toBeVisible();
   await expect(receipt.getByText("Done", { exact: true })).toBeVisible();
   await expect(receipt.getByText("Effort", { exact: true })).toHaveCount(0);
@@ -151,11 +152,20 @@ test("stock and partial work on an earlier date are reviewed before saving", asy
   await expect(receipt.getByText(month, { exact: true })).toBeVisible();
   await expect(receipt.getByText(`${provider} · logged by Lucas`, { exact: true })).toBeVisible();
   await expect(receipt.getByText("Partly done", { exact: true })).toBeVisible();
+  await expect(task.locator("header").getByText("Closed", { exact: true })).toBeVisible();
+  const closure = task.locator("section").filter({ has: page.getByRole("heading", { name: "Closure details", exact: true }) });
+  await expect(closure).toContainText(/Closed /);
+  await expect(closure).not.toContainText(/done|completed/i);
   await expect(receipt.getByText("12 min", { exact: true })).toBeVisible();
   await expect(receipt.getByText(`${part}: 0 pcs (expected 1 pcs)`, { exact: true })).toBeVisible();
 
   const taskPath = new URL(page.url()).pathname;
   const sameMonth = date.slice(0, 8) + (date.endsWith("-01") ? "02" : "01");
+  await task.getByRole("link", { name: /^View maintenance plan/ }).click();
+  const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
+  const lastWork = plan.getByText("Last recorded completion", { exact: true }).locator("..").getByRole("link");
+  await expect(lastWork).toHaveText(`Partly done · ${month}`);
+  const planReceipt = await lastWork.getAttribute("href");
   const historyPath = `/history?type=completions&from=${sameMonth}&to=${sameMonth}`;
   await page.goto(historyPath);
   const filters = page.getByRole("button", { name: "Filters", exact: true });
@@ -170,6 +180,7 @@ test("stock and partial work on an earlier date are reviewed before saving", asy
   await expect(entry).not.toContainText(formatDate(date));
   const destination = await titleLink.getAttribute("href");
   const completionPath = new URL(destination!, page.url()).pathname;
+  expect(planReceipt).toBe(completionPath);
   const completionId = completionPath.split("/").pop();
   expect(completionPath).toMatch(/^\/history\/completions\/[^/]+$/);
   await titleLink.press("Enter");
@@ -225,4 +236,51 @@ test("stock and partial work on an earlier date are reviewed before saving", asy
   await expect(work).toContainText("Partly done");
   await expect(work).toContainText(`${provider} · logged by Lucas`);
   await expect(work.getByRole("link")).toHaveAttribute("href", completionPath);
+});
+
+test("a skipped or cancelled task shows its own status, reason and reopen action", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/plans/new" });
+  const title = `Task closure fixture ${info.project.name} ${Date.now()}`;
+  await page.getByLabel(/^What needs doing/).fill(title);
+  await page.getByRole("combobox", { name: /^What it is attached to/ }).click();
+  await page.getByRole("option", { name: /Yard lamp/ }).click();
+  await page.getByRole("radio", { name: /^Once only/ }).check();
+  await page.getByLabel(/^Due date/).fill(localDateOf(Date.now(), "Europe/Helsinki"));
+  await page.getByRole("button", { name: "Create the plan", exact: true }).click();
+  const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
+  await expect(plan.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  const planPath = new URL(page.url()).pathname;
+  await plan.locator('a[href^="/tasks/"]:visible').first().click();
+
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  const header = task.locator("header").filter({ has: page.getByRole("heading", { level: 1, name: title, exact: true }) });
+  const planLink = header.getByRole("link", { name: "View maintenance plan", exact: true });
+  await expect(planLink).toHaveAttribute("href", planPath);
+  const taskPath = new URL(page.url()).pathname;
+  await task.getByRole("button", { name: "Skip", exact: true }).click();
+  const skip = page.getByRole("dialog", { name: "Skip this task", exact: true });
+  const skipReason = "The filters were checked during a separate visit.";
+  await skip.getByLabel(/^Reason/).fill(skipReason);
+  await skip.getByRole("button", { name: "Skip without doing it", exact: true }).click();
+  await expect(header.getByText("Skipped", { exact: true })).toBeVisible();
+  const closure = task.locator("section").filter({ has: page.getByRole("heading", { name: "Closure details", exact: true }) });
+  await expect(closure).toContainText(skipReason);
+  await expect(task.getByRole("region", { name: "Work receipt" })).toHaveCount(0);
+  const reopen = closure.getByRole("button", { name: "Reopen", exact: true });
+  await reopen.click();
+  await expect(task.getByRole("button", { name: "Complete…", exact: true })).toBeVisible();
+
+  await planLink.click();
+  await plan.getByRole("button", { name: "Edit plan", exact: true }).click();
+  await plan.getByRole("button", { name: "Cancel this plan", exact: true }).click();
+  const cancel = page.getByRole("dialog", { name: "Cancel this plan", exact: true });
+  await cancel.getByLabel(/^Why/).fill("This inspection is no longer scheduled.");
+  await cancel.getByRole("button", { name: "Cancel the plan", exact: true }).click();
+  await expect(cancel).toBeHidden();
+  await page.goto(taskPath);
+  await expect(header.getByText("Cancelled", { exact: true })).toBeVisible();
+  await expect(closure).toContainText("The maintenance plan was cancelled.");
+  await expect(reopen).toBeVisible();
+  await expect(task.getByRole("region", { name: "Work receipt" })).toHaveCount(0);
 });

@@ -60,8 +60,22 @@ export function EditorGuard() {
     const unsubscribeActivity = subscribeHouseholdActivity(flush);
     window.addEventListener("beforeunload",beforeUnload);
     window.addEventListener("popstate",pop,true);
-    document.addEventListener("submit",interacted,true); document.addEventListener("input",changed,true); document.addEventListener("change",changed,true); document.addEventListener("click",click,true);
-    return () => {unsub();unsubscribeActivity();clearTimeout(refreshTimer);window.removeEventListener("beforeunload",beforeUnload);window.removeEventListener("popstate",pop,true);document.removeEventListener("submit",interacted,true); document.removeEventListener("input",changed,true);document.removeEventListener("change",changed,true);document.removeEventListener("click",click,true);};
+    // Let controlled inputs handle the change before notifying draft subscribers, which can rerender the record.
+    document.addEventListener("input", changed);
+    document.addEventListener("change", changed);
+    document.addEventListener("submit", interacted, true);
+    document.addEventListener("click", click, true);
+    return () => {
+      unsub();
+      unsubscribeActivity();
+      clearTimeout(refreshTimer);
+      window.removeEventListener("beforeunload", beforeUnload);
+      window.removeEventListener("popstate", pop, true);
+      document.removeEventListener("submit", interacted, true);
+      document.removeEventListener("input", changed);
+      document.removeEventListener("change", changed);
+      document.removeEventListener("click", click, true);
+    };
   },[router]);
   return null;
 }

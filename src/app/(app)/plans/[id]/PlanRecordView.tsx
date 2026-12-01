@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { CalendarPlus, Pencil } from "lucide-react";
@@ -72,8 +72,13 @@ export function PlanRecordView({
     return () => clearTimeout(reset);
   }, [active, href, mounted]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active || !focusNext.current) return;
+    // The sheet can become active a frame after the editor appears. A member may already be typing.
+    if (focusNext.current === "form" && formRegion.current?.contains(document.activeElement)) {
+      focusNext.current = null;
+      return;
+    }
     const target = focusNext.current === "form" ? heading.current
       : focusNext.current === "setup" ? setupButton.current ?? editButton.current : editButton.current;
     if (target) {
