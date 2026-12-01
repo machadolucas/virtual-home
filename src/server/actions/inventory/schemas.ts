@@ -129,6 +129,7 @@ export const removeSupplierInput = z.object({
 });
 
 export const addPurchaseInput = z.object({
+  requestId: z.string().min(8).max(200).optional(),
   partId: z.string().min(1),
   qtyMilli: positiveMilli,
   lotId: z.string().min(1).nullable().optional(),

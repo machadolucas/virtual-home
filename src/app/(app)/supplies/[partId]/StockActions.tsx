@@ -74,6 +74,8 @@ function PurchaseDialog(props: StockActionsProps) {
 
   const call = useAction(addPurchase, {
     successTitle: "Purchase recorded",
+    showErrorToast: false,
+    messages: { purchase_request_conflict: "This submission already recorded different purchase details. Reload this item and check its ledger before recording another purchase." },
     successDescription: (data) =>
       `${formatQuantity(data.qtyMilli, props.unit, props.isKit)} added to ${props.partName}.`,
     onSuccess: () => {
@@ -90,7 +92,7 @@ function PurchaseDialog(props: StockActionsProps) {
   return (
     <Dialog
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => { if (!call.pending) setOpen(next); }}
       trigger={
         <Button variant="primary" size="sm" icon={<PackagePlus aria-hidden="true" />}>
           Add purchase
@@ -101,7 +103,7 @@ function PurchaseDialog(props: StockActionsProps) {
       footer={
         <>
           <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>
-            Cancel
+            {call.unconfirmed ? "Close" : "Cancel"}
           </Button>
           <Button
             loading={call.pending}
@@ -115,16 +117,16 @@ function PurchaseDialog(props: StockActionsProps) {
                 unitPriceCents: price.cents,
                 occurredOn: occurredOn === "" ? undefined : occurredOn,
                 notes,
-                idempotencyKey: call.idempotencyKey,
+                requestId: call.idempotencyKey,
               })
             }
           >
-            Record it
+            {call.unconfirmed ? "Confirm purchase" : "Record it"}
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-4">
+      <fieldset disabled={call.pending || call.unconfirmed} className="flex min-w-0 flex-col gap-4">
         <Field
           label="How much arrived"
           required
@@ -246,7 +248,7 @@ function PurchaseDialog(props: StockActionsProps) {
             {call.error}
           </p>
         )}
-      </div>
+      </fieldset>
     </Dialog>
   );
 }

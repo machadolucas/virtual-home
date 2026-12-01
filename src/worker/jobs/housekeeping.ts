@@ -9,7 +9,7 @@
  *
  *  - `event_outbox` older than 10 min — a transport, not a log. The cursor is deliberately left
  *    alone (`pruneOutbox`): rewinding it would make every connected browser resync.
- *  - ordinary `idempotency_key` rows older than 24 h. Supplier creation receipts are retained.
+ *  - ordinary `idempotency_key` rows older than 24 h. Supplier creation and purchase receipts are retained.
  *  - terminal `ha_control_command` rows older than 7 days — short-lived transport receipts.
  *  - `session` rows past `expiresAt` — Better Auth checks expiry on read, so these are dead
  *    weight, and a table full of them makes the security page unreadable.
@@ -23,7 +23,7 @@ import { alignmentAttempt } from "@/db/schema/alignmentAttempts";
 import { ALIGNMENT_ATTEMPT_RETENTION_MS } from "@/server/alignment-attempts/retention";
 import { writeTx, type DbHandle } from "@/db/client";
 import { haControlCommand } from "@/db/schema/ha";
-import { idempotencyKey, SUPPLIER_CREATE_RECEIPT_PREFIX } from "@/db/schema/system";
+import { idempotencyKey, PURCHASE_RECEIPT_PREFIX, SUPPLIER_CREATE_RECEIPT_PREFIX } from "@/db/schema/system";
 import type { Clock } from "@/domain/time";
 import { deleteExpiredSessions, deleteExpiredVerifications } from "@/server/auth/expiry";
 import { pruneOutbox } from "@/server/events/outbox";
@@ -77,6 +77,7 @@ export function runHousekeeping(input: HousekeepingInput): HousekeepingResult {
       .where(and(
         lt(idempotencyKey.createdAtMs, now - idempotencyRetentionMs),
         notLike(idempotencyKey.key, `${SUPPLIER_CREATE_RECEIPT_PREFIX}%`),
+        notLike(idempotencyKey.key, `${PURCHASE_RECEIPT_PREFIX}%`),
       ))
       .run();
     return Number(result.changes ?? 0);

@@ -121,3 +121,52 @@ test("a supplier survives a lost save response and retry without a duplicate", a
   await expect(page.getByText("Second fixture supplier", { exact: true })).toBeVisible();
   await expect(page.getByText(label, { exact: true })).toHaveCount(1);
 });
+
+test("confirming a purchase after its response is lost records one delivery", async ({ page }, info) => {
+  const name = `Purchase fixture ${info.project.name} ${Date.now()}`;
+  const path = await addItem(page, name);
+  const open = page.getByRole("button", { name: "Add purchase", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Record a purchase", exact: true });
+  const quantity = dialog.getByRole("textbox", { name: /^How much arrived/ });
+  const price = dialog.getByRole("textbox", { name: "Unit price", exact: true });
+  const date = dialog.getByLabel("When it arrived", { exact: true });
+  const note = dialog.getByRole("textbox", { name: "Note", exact: true });
+  await open.click();
+  await quantity.fill("3");
+  await price.fill("12,90");
+  await date.fill("2025-02-14");
+  await note.fill("One fixture delivery");
+
+  const submissions: string[] = [];
+  await page.route(url => url.pathname === path, async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST" || !request.headers()["next-action"]) return route.continue();
+    submissions.push(request.postData() ?? "");
+    if (submissions.length > 1) return route.continue();
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    await route.abort();
+  });
+  await dialog.getByRole("button", { name: "Record it", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toContainText("retry to confirm");
+  await dialog.getByRole("button", { name: "Close", exact: true }).last().click();
+  await expect(dialog).toBeHidden();
+  await open.click();
+  await expect(quantity).toBeDisabled();
+  await expect(quantity).toHaveValue("3");
+  await expect(price).toHaveValue("12,90");
+  await expect(date).toHaveValue("2025-02-14");
+  await expect(note).toHaveValue("One fixture delivery");
+  await dialog.getByRole("button", { name: "Confirm purchase", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(submissions).toHaveLength(2);
+  expect(submissions[0]).toContain("One fixture delivery");
+  expect(submissions[1]).toBe(submissions[0]);
+
+  await page.reload();
+  await expect(page.getByText(/^1 movement\(s\) shown/)).toBeVisible();
+  const ledger = page.getByRole("table", { name: `Stock movements for ${name}, newest first` });
+  const movement = ledger.getByRole("row").filter({ hasText: "One fixture delivery" });
+  await expect(movement.getByRole("cell", { name: "+3 pcs", exact: true })).toBeVisible();
+  await expect(movement.getByRole("cell", { name: "2025-02-14", exact: true })).toBeVisible();
+});

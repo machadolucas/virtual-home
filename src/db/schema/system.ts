@@ -49,6 +49,9 @@ export const eventCursor = sqliteTable(
   (t) => [check("ck_event_cursor_singleton", sql`${t.id} = 1`)],
 );
 
+/** Purchase receipts stay with the movement so an interrupted form can confirm it later. */
+export const PURCHASE_RECEIPT_PREFIX = "supplies.purchase:";
+
 /** Supplier creation receipts retain the original result even after the supplier is deleted. */
 export const SUPPLIER_CREATE_RECEIPT_PREFIX = "supplies.supplier-create:";
 export const SUPPLIER_EDIT_RECEIPT_PREFIX = "supplies.supplier:";

@@ -9,13 +9,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 
-const mocks = vi.hoisted(() => ({ userId: { current: null as string | null } }));
+const mocks = vi.hoisted(() => ({
+  userId: { current: null as string | null },
+  revalidatePath: vi.fn(),
+}));
 
 // `server-only` is a build-time guard for the Next bundler; under Vitest its client entry throws.
 vi.mock("server-only", () => ({}));
 
 vi.mock("next/cache", () => ({
-  revalidatePath: () => undefined,
+  revalidatePath: mocks.revalidatePath,
   revalidateTag: () => undefined,
 }));
 
@@ -254,6 +257,34 @@ describe("updatePart", () => {
 });
 
 describe("addPurchase", () => {
+  it.each(["requestId", "idempotencyKey"])("confirms one delivery after post-commit invalidation fails (%s)", async (key) => {
+    const partId = seedPart(world);
+    const request = { partId, qtyMilli: 2000, [key]: "unconfirmed-purchase" };
+    mocks.revalidatePath.mockImplementationOnce(() => { throw new Error("fixture cache interruption"); });
+    expect(expectRefusal(await addPurchase(request))).toBe("internal");
+    const committed = world.handle.db.select().from(stockTransaction).where(eq(stockTransaction.partId, partId)).all();
+    expect(committed).toHaveLength(1);
+
+    // An open dialog may retry after the ordinary one-day browser receipt retention.
+    runHousekeeping({ handle: world.handle, clock: fakeClock(Date.now() + IDEMPOTENCY_RETENTION_MS + 1), checkpoint: false });
+    expect(unwrap(await addPurchase(request))).toEqual({ transactionId: committed[0]!.id, qtyMilli: 2000 });
+    expect(getStock(world.handle.db, partId).onHandMilli).toBe(2000);
+  });
+
+  it("binds a purchase to the member and the submitted delivery details", async () => {
+    const partId = seedPart(world);
+    const request = { partId, qtyMilli: 1000, requestId: "shared-purchase-request" };
+    const [first, retry] = await Promise.all([addPurchase(request), addPurchase(request)]);
+    expect(unwrap(retry)).toEqual(unwrap(first));
+    expect(expectRefusal(await addPurchase({ ...request, qtyMilli: 2000 }))).toBe("purchase_request_conflict");
+    const other = seedUser(world.handle, { username: "other-purchaser", name: "Other member" });
+    mocks.userId.current = other.id;
+    const second = unwrap(await addPurchase(request));
+    expect(second.transactionId).not.toBe(unwrap(first).transactionId);
+    expect(unwrap(await addPurchase(request))).toEqual(second);
+    expect(getStock(world.handle.db, partId).onHandMilli).toBe(2000);
+  });
+
   it("appends to the ledger and moves the balance", async () => {
     const partId = seedPart(world);
     const { transactionId } = unwrap(
@@ -598,7 +629,7 @@ describe("part definition edits", () => {
   it("isolates supplier replay from other users and actions using the same raw key", async () => {
     const requestId = "fixture-raw-key";
     const partData = { name: "Fixture part", trackingMode: "discrete", unit: "pcs", idempotencyKey: requestId };
-    for (const key of ["supplies.supplier-create:fixture", "SUPPLIES.SUPPLIER:fixture"]) {
+    for (const key of ["supplies.supplier-create:fixture", "SUPPLIES.SUPPLIER:fixture", "SUPPLIES.PURCHASE:fixture"]) {
       expect(expectRefusal(await createPart({ ...partData, idempotencyKey: key }))).toBe("invalid_request");
     }
     const item = unwrap(await createPart(partData));

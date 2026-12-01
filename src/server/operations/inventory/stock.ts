@@ -1,5 +1,8 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { idempotencyKey, PURCHASE_RECEIPT_PREFIX } from "@/db/schema";
 import { revalidatePath } from "@/server/operations/core";
 import { getDb, writeTx } from "@/db/client";
 import {
@@ -12,7 +15,7 @@ import {
   undoExplode as undoExplodeDomain,
   writeAudit,
 } from "@/domain/inventory";
-import { ValidationError } from "@/domain/errors";
+import { ConflictError, ValidationError } from "@/domain/errors";
 import { instantOf } from "@/domain/time";
 import { isWholeUnit } from "@/features/inventory/units";
 import { defineOperation as action } from "@/server/operations/core";
@@ -58,6 +61,32 @@ export const addPurchase = action(addPurchaseInput, (input, session) => {
   const { db } = getDb();
   const result = mapDomainErrors(() =>
     writeTx(db, (tx) => {
+      const values = {
+        partId: input.partId,
+        qtyMilli: input.qtyMilli,
+        lotId: input.lotId ?? null,
+        storagePlaceId: input.storagePlaceId ?? null,
+        unitPriceCents: input.unitPriceCents ?? null,
+        occurredOn: input.occurredOn ?? null,
+        notes: input.notes ?? null,
+      };
+      // Older purchase dialogs submitted the same key as idempotencyKey.
+      const requestId = input.requestId ?? input.idempotencyKey;
+      const receiptKey = requestId === undefined ? null : PURCHASE_RECEIPT_PREFIX + createHash("sha256")
+        .update(JSON.stringify([session.user.id, requestId])).digest("hex");
+      const payloadHash = receiptKey === null ? null : createHash("sha256").update(JSON.stringify(values)).digest("hex");
+      if (receiptKey !== null) {
+        const previous = tx.select({ response: idempotencyKey.responseJson }).from(idempotencyKey)
+          .where(eq(idempotencyKey.key, receiptKey)).get();
+        if (previous) {
+          const saved = JSON.parse(previous.response) as { payloadHash: string; transactionId: string };
+          if (saved.payloadHash !== payloadHash) {
+            throw new ConflictError("purchase_request_conflict", "This request already recorded different purchase details");
+          }
+          return { transactionId: saved.transactionId, qtyMilli: values.qtyMilli };
+        }
+      }
+
       const ctx = userContext(session, tx);
       const partRow = getPart(tx, input.partId);
       if (partRow.trackingMode === "discrete" && !isWholeUnit(input.qtyMilli)) {
@@ -67,22 +96,24 @@ export const addPurchase = action(addPurchaseInput, (input, session) => {
           { qtyMilli: input.qtyMilli },
         );
       }
-      return purchase(tx, ctx, {
-        partId: input.partId,
-        qtyMilli: input.qtyMilli,
-        lotId: input.lotId ?? null,
-        storagePlaceId: input.storagePlaceId ?? null,
-        unitPriceCents: input.unitPriceCents ?? null,
-        occurredAtMs:
-          input.occurredOn === undefined
-            ? undefined
-            : instantForLocalDate(input.occurredOn, ctx.tz),
-        notes: input.notes ?? null,
+      const { occurredOn, ...movement } = values;
+      const row = purchase(tx, ctx, {
+        ...movement,
+        occurredAtMs: occurredOn === null ? undefined : instantForLocalDate(occurredOn, ctx.tz),
       });
+      if (receiptKey !== null) {
+        tx.insert(idempotencyKey).values({
+          key: receiptKey,
+          userId: session.user.id,
+          responseJson: JSON.stringify({ payloadHash, transactionId: row.id }),
+          createdAtMs: ctx.clock.now(),
+        }).run();
+      }
+      return { transactionId: row.id, qtyMilli: row.qtyMilli };
     }),
   );
   revalidateFor(input.partId);
-  return { transactionId: result.id, qtyMilli: result.qtyMilli };
+  return result;
 });
 
 /**
