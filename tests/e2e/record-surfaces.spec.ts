@@ -279,6 +279,7 @@ for (const origin of ["creation page", "equipment list"]) {
     page.on("request", request => {
       if (request.resourceType() === "document" && request.isNavigationRequest()) documentNavigations.push(request.url());
     });
+    await equipment.getByText("Replace or take out of service", { exact: true }).press("Enter");
     await equipment.getByRole("button", { name: "Replace equipment", exact: true }).click();
     const replacement = page.getByRole("dialog", { name: `Replace ${name}`, exact: true });
     await replacement.getByRole("textbox", { name: /^Name/ }).fill(successor);

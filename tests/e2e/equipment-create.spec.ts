@@ -46,6 +46,18 @@ test("an appliance can be added from its name with the basic defaults", async ({
   await expect(detail.getByRole("tab", { name: "Overview", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(detail.getByText("In service", { exact: true }).first()).toBeVisible();
   await expect(detail.getByText("No location recorded", { exact: true })).toBeVisible();
+  await expect(detail.getByRole("heading", { name: "Recorded details", exact: true })).toHaveCount(0);
+  await expect(detail.getByRole("heading", { name: "Quick access", exact: true })).toHaveCount(0);
+  await expect(detail.getByText(/Not recorded|End of the line/i)).toHaveCount(0);
+  await expect(detail.getByRole("button", { name: "Edit details", exact: true })).toBeVisible();
+  await expect(detail.getByRole("button", { name: "Add a close-up photo", exact: true })).toBeVisible();
+  const lifecycle = detail.getByText("Replace or take out of service", { exact: true });
+  const replace = detail.getByRole("button", { name: "Replace equipment", exact: true });
+  const retire = detail.getByRole("button", { name: "Take out of service", exact: true });
+  await expect(replace).toBeHidden();
+  await lifecycle.press("Enter");
+  await expect(replace).toBeVisible();
+  await expect(retire).toBeVisible();
 });
 
 test("optional equipment details keep invalid input and survive closing the sheet", async ({ page }) => {

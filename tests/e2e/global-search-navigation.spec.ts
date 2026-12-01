@@ -56,6 +56,7 @@ test("both search views distinguish the installed replacement and open the corre
   const oldUrl = page.url();
   const oldPath = new URL(oldUrl).pathname;
 
+  await equipment.getByText("Replace or take out of service", { exact: true }).press("Enter");
   await equipment.getByRole("button", { name: "Replace equipment", exact: true }).click();
   const replace = page.getByRole("dialog", { name: `Replace ${name}`, exact: true });
   await replace.getByRole("button", { name: "Record the replacement", exact: true }).click();

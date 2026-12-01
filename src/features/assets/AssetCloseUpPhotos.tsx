@@ -50,12 +50,7 @@ export function AssetCloseUpPhotos({
 
   return (
     <div className="flex flex-col gap-3">
-      {photos.length === 0 ? (
-        <p className="text-sm leading-6 text-ink-2">
-          No close-up photos yet. A shot of the shutoff valve, the breaker, or exactly how a panel
-          comes off saves the most time on the next visit.
-        </p>
-      ) : (
+      {photos.length > 0 && (
         <ul className="flex list-none flex-wrap gap-3">
           {photos.map((photo) => (
             <li key={photo.id} className="relative">

@@ -3,6 +3,8 @@ import { TabsPanel } from "@/ui/Tabs";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowLeft, MapPin } from "lucide-react";
+import { formatDate } from "@/features/maintenance/dueDate";
+import { DocumentLink } from "@/features/documents/DocumentViewer";
 import { recordedOutcome, recordedWhen } from "@/features/maintenance/recordedWork";
 import { requireSessionPage } from "@/server/auth/session";
 import { Badge, EmptyState, Panel, StatusBadge, StatusDot, buttonClasses } from "@/ui";
@@ -30,7 +32,7 @@ import { AssetDocuments } from "@/features/assets/AssetDocuments";
 import { ServiceRecordCreator } from "@/features/documents/ServiceRecordCreator";
 import type { EquipmentFormInitial } from "../EquipmentForm";
 import { EquipmentEditButton, EquipmentEditContent, EquipmentEditMode } from "../EquipmentEditMode";
-import { EquipmentTabs } from "../EquipmentTabs";
+import { EquipmentTabs, EquipmentTabShortcut } from "../EquipmentTabs";
 import { ConsumablesEditor } from "./ConsumablesEditor";
 import { LinksPanel } from "./LinksPanel";
 import { ReplaceFlow, RetireButton } from "./ReplaceFlow";
@@ -81,6 +83,26 @@ export default async function EquipmentDetailPage({
 
   const { asset } = detail;
   const mapDestination = equipmentHouseDestinations(db, [asset.id]).get(asset.id);
+
+  const combinesRecordedRoom = mapDestination?.recordedRoomLocationId === asset.locationId && Boolean(detail.locationPath);
+  const nextTask = detail.openTasks[0];
+  const manuals = detail.documents.filter(document => document.role === "manual");
+  const singleManual = manuals.length === 1 ? manuals[0] : undefined;
+  const hasHomeAssistant = detail.haLinks.some(link => link.linkState === "active");
+  const canRetire = asset.status === "installed" || asset.status === "planned";
+  const canReplace = asset.replacedByAssetId === null;
+  const hasKnownDetails = asset.installedOn !== null || asset.installedOnPrecision === "unknown" ||
+    asset.removedOn !== null || asset.warrantyUntil !== null || asset.expectedLifeYears !== null ||
+    asset.purchasePriceCents !== null || asset.serialNumber !== null;
+  const hasLocationNotes = Boolean(asset.notes) || detail.closeUpPhotos.length > 0;
+  const photos = (
+    <AssetCloseUpPhotos
+      assetId={asset.id}
+      photos={detail.closeUpPhotos.map(({ id, caption, originalFilename, width, height }) => ({
+        id, caption, originalFilename, width, height,
+      }))}
+    />
+  );
 
   // Entities to offer in the "link an entity" picker: everything live and visible in the cache,
   // capped so a 3000-entity instance does not turn a `Select` into a scroll of despair. The
@@ -135,11 +157,7 @@ export default async function EquipmentDetailPage({
       <PageHeader
         eyebrow={CATEGORY_LABEL[asset.category]}
         title={asset.name}
-        description={
-          [asset.manufacturer, asset.modelName, asset.serialNumber]
-            .filter(Boolean)
-            .join(" · ") || "No manufacturer, model or serial number recorded."
-        }
+        description={[asset.manufacturer, asset.modelName].filter(Boolean).join(" · ") || undefined}
         actions={
           <>
             <Link href="/equipment" className={buttonClasses({ variant: "secondary" })}>
@@ -153,11 +171,14 @@ export default async function EquipmentDetailPage({
         <div className="flex flex-wrap items-center gap-3">
           <Badge tone={ASSET_STATUS_TONE[asset.status]}>{ASSET_STATUS_LABEL[asset.status]}</Badge>
           {asset.isVirtual ? <Badge tone="neutral">Software</Badge> : null}
-          {detail.locationPath || !mapDestination ? <span className="text-xs text-ink-3">{detail.locationPath ?? "No location recorded"}</span> : null}
+          {!combinesRecordedRoom && (detail.locationPath || !mapDestination) && (
+            <span className="text-xs text-ink-3">{detail.locationPath ?? "No location recorded"}</span>
+          )}
           {mapDestination && (
             <Link href={mapDestination.href as Route}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-accent-text underline decoration-line-strong underline-offset-2 hover:decoration-current">
-              <MapPin aria-hidden="true" className="size-3.5" />{mapDestination.label}
+              className="inline-flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-md border border-line px-2.5 text-xs font-medium text-accent-text hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ring md:min-h-8">
+              <MapPin aria-hidden="true" className="size-3.5 shrink-0" />
+              <span className="min-w-0 [overflow-wrap:anywhere]">{combinesRecordedRoom ? `Show room in House · ${detail.locationPath}` : mapDestination.label}</span>
             </Link>
           )}
           {detail.battery === null ? null : (
@@ -166,11 +187,6 @@ export default async function EquipmentDetailPage({
               <span className="vh-tnum text-xs font-medium text-ink-2">
                 {detail.battery.label}
               </span>
-            </span>
-          )}
-          {detail.openTasks.length === 0 ? null : (
-            <span className="vh-tnum text-xs text-ink-2">
-              {detail.openTasks.length} open task(s)
             </span>
           )}
         </div>
@@ -195,94 +211,87 @@ export default async function EquipmentDetailPage({
             </Panel>
           )}
 
-          <Panel title="Details">
-            <dl className="grid gap-x-8 gap-y-3 sm:grid-cols-2">
-              <Detail term="Category" value={CATEGORY_LABEL[asset.category]} />
-              <Detail term="Status" value={ASSET_STATUS_LABEL[asset.status]} />
-              <Detail
-                term="Installed"
-                value={installationDateLabel(asset)}
-              >
-                {asset.installedOn === null
-                  ? "Nothing is inferred from when Home Assistant first saw it — that is when we noticed the device, not when it was installed."
-                  : undefined}
-              </Detail>
-              <Detail term="Removed" value={asset.removedOn ?? "—"} />
-              <Detail
-                term="Warranty"
-                value={asset.warrantyUntil ?? "Not recorded"}
-              >
-                {asset.warrantyUntil !== null && asset.warrantyUntil < today
-                  ? "Expired."
-                  : undefined}
-              </Detail>
-              <Detail
-                term="Expected life"
-                value={
-                  asset.expectedLifeYears === null ? "Not recorded" : `${asset.expectedLifeYears} years`
-                }
-              />
-              <Detail
-                term="Purchase price"
-                value={
-                  asset.purchasePriceCents === null
-                    ? "Not recorded"
-                    : `${(asset.purchasePriceCents / 100).toFixed(2)} ${asset.currency ?? "EUR"}`
-                }
-              />
-              <Detail term="Serial number" value={asset.serialNumber ?? "Not recorded"} />
-            </dl>
-          </Panel>
+          {(nextTask || manuals.length > 0 || hasHomeAssistant) && (
+            <Panel title="Quick access">
+              <ul className="space-y-2">
+                {nextTask && (
+                  <li className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <span className="text-xs font-medium text-ink-3">Next open task</span>
+                    <Link href={`/tasks/${nextTask.id}`} scroll={false}
+                      className="inline-flex min-h-11 min-w-0 max-w-full items-center text-sm font-medium text-accent-text underline underline-offset-2 [overflow-wrap:anywhere] md:min-h-8">
+                      {nextTask.title}
+                    </Link>
+                    <span className="text-xs text-ink-3">Due {formatDate(nextTask.dueDate)}</span>
+                    {detail.openTasks.length > 1 && <EquipmentTabShortcut tab="maintenance">All open tasks</EquipmentTabShortcut>}
+                  </li>
+                )}
+                {singleManual && (
+                  <li className="flex flex-wrap items-baseline gap-x-3">
+                    <span className="text-xs font-medium text-ink-3">Manual</span>
+                    <DocumentLink document={singleManual} className="inline-flex min-h-11 min-w-0 max-w-full items-center text-sm font-medium text-accent-text underline underline-offset-2 [overflow-wrap:anywhere] md:min-h-8" />
+                  </li>
+                )}
+                {manuals.length > 1 && (
+                  <li><EquipmentTabShortcut tab="documents">View manuals ({manuals.length})</EquipmentTabShortcut></li>
+                )}
+                {hasHomeAssistant && (
+                  <li><EquipmentTabShortcut tab="connections">Home Assistant</EquipmentTabShortcut></li>
+                )}
+              </ul>
+            </Panel>
+          )}
 
-          <Panel
-            title="Where to find it"
-            subtitle="Notes on locating or reaching the unit, plus close-up photos for next time."
-          >
-            <div className="flex flex-col gap-4">
-              {asset.notes === null ? (
-                <p className="text-sm text-ink-3">No notes recorded.</p>
-              ) : (
-                <p className="max-w-prose whitespace-pre-line text-sm leading-6 text-ink-2">
-                  {asset.notes}
-                </p>
-              )}
-              <AssetCloseUpPhotos
-                assetId={asset.id}
-                photos={detail.closeUpPhotos.map((photo) => ({
-                  id: photo.id,
-                  caption: photo.caption,
-                  originalFilename: photo.originalFilename,
-                  width: photo.width,
-                  height: photo.height,
-                }))}
-              />
-            </div>
-          </Panel>
+          {hasLocationNotes ? (
+            <Panel title="Location notes and photos">
+              <div className="flex flex-col gap-3">
+                {asset.notes && <p className="max-w-prose whitespace-pre-line text-sm leading-6 text-ink-2">{asset.notes}</p>}
+                {photos}
+              </div>
+            </Panel>
+          ) : photos}
 
-          <Panel title="End of the line">
-            <div className="flex flex-wrap items-center gap-3">
-              <ReplaceFlow
-                assetId={asset.id}
-                assetName={asset.name}
-                category={asset.category}
-                today={today}
-                spares={listSpareOptions(db, asset.id).map((spare) => ({
-                  value: spare.id,
-                  label: spare.name,
-                  hint: spare.locationName ?? CATEGORY_LABEL[spare.category],
-                }))}
-                alreadyReplaced={asset.replacedByAssetId !== null}
-              />
-              {asset.status === "installed" || asset.status === "planned" ? (
-                <RetireButton assetId={asset.id} assetName={asset.name} today={today} />
-              ) : null}
-            </div>
-            <p className="mt-3 max-w-prose text-xs leading-5 text-ink-3">
-              Replacing creates a second record and links the two, so this unit keeps the work that
-              was done to it. Taking a unit out of service without a successor is a separate,
-              honest statement — not a replacement with a blank on the other side.
-            </p>
-          </Panel>
+          {hasKnownDetails && (
+            <Panel title="Recorded details">
+              <dl className="grid gap-x-8 gap-y-3 sm:grid-cols-2">
+                {(asset.installedOn !== null || asset.installedOnPrecision === "unknown") &&
+                  <Detail term="Installed" value={installationDateLabel(asset)} />}
+                {asset.removedOn !== null && <Detail term="Removed" value={asset.removedOn} />}
+                {asset.warrantyUntil !== null && (
+                  <Detail term="Warranty" value={asset.warrantyUntil}>
+                    {asset.warrantyUntil < today ? "Expired." : undefined}
+                  </Detail>
+                )}
+                {asset.expectedLifeYears !== null && <Detail term="Expected life" value={`${asset.expectedLifeYears} years`} />}
+                {asset.purchasePriceCents !== null && <Detail term="Purchase price" value={`${(asset.purchasePriceCents / 100).toFixed(2)} ${asset.currency ?? "EUR"}`} />}
+                {asset.serialNumber !== null && <Detail term="Serial number" value={asset.serialNumber} />}
+              </dl>
+            </Panel>
+          )}
+
+          {(canReplace || canRetire) && (
+            <details className="rounded-md border border-line bg-surface">
+              <summary className="min-h-11 cursor-pointer rounded-md px-3 py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
+                {canRetire ? "Replace or take out of service" : "Replacement options"}
+              </summary>
+              <div className="flex flex-wrap items-center gap-3 px-3 pb-3">
+                {canReplace && (
+                  <ReplaceFlow
+                    assetId={asset.id}
+                    assetName={asset.name}
+                    category={asset.category}
+                    today={today}
+                    spares={listSpareOptions(db, asset.id).map((spare) => ({
+                      value: spare.id,
+                      label: spare.name,
+                      hint: spare.locationName ?? CATEGORY_LABEL[spare.category],
+                    }))}
+                    alreadyReplaced={false}
+                  />
+                )}
+                {canRetire && <RetireButton assetId={asset.id} assetName={asset.name} today={today} />}
+              </div>
+            </details>
+          )}
           </TabsPanel>
           <TabsPanel value="maintenance" className="flex flex-col gap-4 pt-4">
           <Panel

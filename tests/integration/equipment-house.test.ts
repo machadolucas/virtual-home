@@ -46,7 +46,7 @@ describe("equipment and compatible supply map destinations", () => {
     const places = equipmentHouseDestinations(handle.db, ids);
     expect(places.get("placed")).toEqual({ href: "/house?sel=equipment:pin-placed", selection: { kind: "equipment", id: "pin-placed" }, label: "Locate equipment in House" });
     for (const id of ["room-only", "old-model", "old-revision", "partial", "pending", "both-rooms"]) {
-      expect(places.get(id)).toEqual({ href: "/house?sel=room:r-l-a", selection: { kind: "room", id: "r-l-a" }, label: "Show room in House · Workshop" });
+      expect(places.get(id)).toEqual({ href: "/house?sel=room:r-l-a", selection: { kind: "room", id: "r-l-a" }, label: "Show room in House · Workshop", recordedRoomLocationId: "room" });
     }
     expect(places.get("legacy-room")).toMatchObject({ href: "/house?sel=room:r-l-b", label: "Show room in House · Garage" });
     for (const id of ["unlocated", "secondary", "unmapped", "virtual", "retired"]) expect(places.has(id)).toBe(false);

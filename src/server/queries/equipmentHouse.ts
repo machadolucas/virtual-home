@@ -8,6 +8,8 @@ export interface EquipmentHouseDestination {
   selection: { kind: "equipment" | "room"; id: string };
   href: string;
   label: string;
+  /** Identifies when the map target is the record's own room, rather than a location-only marker. */
+  recordedRoomLocationId?: string;
 }
 
 /** Physical body placements take precedence over a recorded room. Neither is inferred from a name. */
@@ -54,6 +56,7 @@ export function equipmentHouseDestinations(db: Db, assetIds: readonly string[]):
     const place = mapped.get(room.locationId);
     if (place?.selection.kind === "room") destinations.set(room.assetId, {
       selection: { kind: "room", id: place.selection.id }, href: place.href, label: `Show room in House · ${room.name}`,
+      recordedRoomLocationId: room.locationId,
     });
   }
   for (const [id, room] of locationOnly) if (!destinations.has(id)) destinations.set(id, room);

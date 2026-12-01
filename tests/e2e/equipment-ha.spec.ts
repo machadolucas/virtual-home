@@ -78,7 +78,9 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
   await expect(page).toHaveURL(/\/equipment\/[^/?]+$/);
   // Home Assistant links live on the record's Connections tab; the record opens on Overview.
   const connectionsTab = page.getByRole("tab", { name: "Connections", exact: true });
-  await connectionsTab.click();
+  const overview = page.getByRole("tabpanel", { name: "Overview", exact: true });
+  await overview.getByRole("button", { name: "Home Assistant", exact: true }).press("Enter");
+  await expect(connectionsTab).toBeFocused();
   await expect(page.getByText(temperature, { exact: true })).toBeVisible();
   const equipmentUrl = page.url();
   await page.getByRole("button", { name: "Link an entity", exact: true }).click();

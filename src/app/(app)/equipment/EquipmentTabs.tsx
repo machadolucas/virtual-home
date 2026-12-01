@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Tabs } from "@/ui/Tabs";
+import { Button } from "@/ui";
 
 const ITEMS = [
   { value: "overview", label: "Overview" },
@@ -11,6 +12,18 @@ const ITEMS = [
   { value: "connections", label: "Connections" },
   { value: "history", label: "History" },
 ] as const;
+
+type EquipmentTab = typeof ITEMS[number]["value"];
+const TabNavigation = createContext<((tab: EquipmentTab) => void) | null>(null);
+
+export function EquipmentTabShortcut({ tab, children }: { tab: EquipmentTab; children: ReactNode }) {
+  const navigate = useContext(TabNavigation);
+  return (
+    <Button size="sm" variant="secondary" onClick={() => navigate?.(tab)} className="min-h-11 md:min-h-8">
+      {children}
+    </Button>
+  );
+}
 
 function putTabInUrl(href: string, tab: string) {
   const url = new URL(window.location.href);
@@ -29,6 +42,8 @@ export function EquipmentTabs({ assetId, children }: { assetId: string; children
   const urlTab = ITEMS.find((item) => item.value === requested)?.value ?? "overview";
   const [lastTab, setLastTab] = useState(urlTab);
   const active = pathname === href;
+  const tabsRoot = useRef<HTMLDivElement>(null);
+  const focusTab = useRef<EquipmentTab | null>(null);
   // A parked record remains mounted. Don't switch its tab in response to another record's URL.
   if (active && requested !== null && lastTab !== urlTab) setLastTab(urlTab);
   // A list link reopens the parked record at a bare URL. Retain the reader's place
@@ -38,14 +53,29 @@ export function EquipmentTabs({ assetId, children }: { assetId: string; children
         !new URL(window.location.href).searchParams.has("tab")) putTabInUrl(href, lastTab);
   }, [active, href, lastTab, requested]);
 
+  useLayoutEffect(() => {
+    if (!active || focusTab.current !== lastTab) return;
+    focusTab.current = null;
+    // The shortcut was in Overview, which has just closed. Focus the new tab.
+    tabsRoot.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+  }, [active, lastTab]);
+
   return (
-    <Tabs
-      ariaLabel="Equipment details"
-      items={ITEMS}
-      value={lastTab}
-      onValueChange={(tab) => putTabInUrl(href, tab)}
-    >
-      {children}
-    </Tabs>
+    <div ref={tabsRoot}>
+      <TabNavigation.Provider value={tab => {
+        if (!active) return;
+        focusTab.current = tab;
+        putTabInUrl(href, tab);
+      }}>
+        <Tabs
+          ariaLabel="Equipment details"
+          items={ITEMS}
+          value={lastTab}
+          onValueChange={(tab) => putTabInUrl(href, tab)}
+        >
+          {children}
+        </Tabs>
+      </TabNavigation.Provider>
+    </div>
   );
 }

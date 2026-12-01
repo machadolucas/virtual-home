@@ -928,7 +928,10 @@ Fullscreen expands the existing workspace using native fullscreen when supported
 Equipment and compatible supply records link to the equipment’s current physical placement. When only
 a mapped room is known, the link names and frames that room. Equipment without either stays in the record view.
 
-Equipment detail separates Overview, Maintenance, Documents, Connections and History. Device
+Equipment Overview links directly to the earliest open task and a saved manual. When several
+manuals are linked, the shortcut opens Documents. Recorded values and location notes appear
+on Overview. Edit details gives access to the full record, and replacement and retirement
+actions sit under a disclosure at the bottom. Device
 controls pause polling when their record is parked and refresh when it reopens. The notification bell shows unseen alerts and pending AI review requests. Today links to all open household alerts, including alerts someone has already seen. Mark seen records that a household member has read an alert. Resolution is tracked separately. Event refresh and polling keep the bell current on visible pages. Connection status and the last successful reminder check do not establish phone delivery.
 
 Phone workspace sheets use `keepMounted`: their content is kept in an inert, hidden parking element
