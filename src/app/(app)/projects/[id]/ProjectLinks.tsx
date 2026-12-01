@@ -8,7 +8,7 @@ import type { ProjectLinkEntityKind } from "@/db/schema/infrastructure";
 import { PROJECT_LINK_KINDS } from "@/features/projects/wire";
 import { PROJECT_LINK_LABEL } from "@/features/projects/labels";
 import { useAction } from "@/features/settings/actionClient";
-import { RecordPicker } from "@/features/projects/RecordPicker";
+import { RecordPicker, type RecordCandidate } from "@/features/projects/RecordPicker";
 import type { ProjectLinkView } from "@/server/queries/infrastructure/projects";
 import { addProjectLink, removeProjectLink } from "@/server/actions/infrastructure/projects";
 import { Badge, Button, Field, Input, Panel, Select } from "@/ui";
@@ -32,7 +32,7 @@ export function ProjectLinks({
 }) {
   const router = useRouter();
   const [kind, setKind] = useState<ProjectLinkEntityKind>("asset");
-  const [entityId, setEntityId] = useState("");
+  const [record, setRecord] = useState<RecordCandidate | null>(null);
   const [role, setRole] = useState("");
 
   const add = useAction(addProjectLink, {
@@ -42,7 +42,7 @@ export function ProjectLinks({
       not_found: "Nothing with that id exists, so the link was not created.",
     },
     onSuccess: () => {
-      setEntityId("");
+      setRecord(null);
       setRole("");
       router.refresh();
     },
@@ -108,11 +108,11 @@ export function ProjectLinks({
         className="mt-4 flex flex-col gap-3 border-t border-line pt-4"
         onSubmit={(event) => {
           event.preventDefault();
-          if (entityId.trim() === "") return;
+          if (!record) return;
           add.run({
             projectId,
             entityKind: kind,
-            entityId: entityId.trim(),
+            entityId: record.id,
             role: role.trim() === "" ? null : role.trim(),
           });
         }}
@@ -124,8 +124,9 @@ export function ProjectLinks({
                 id={id}
                 value={kind}
                 onValueChange={(v) => {
+                  if (v === kind) return;
                   setKind(v as ProjectLinkEntityKind);
-                  setEntityId("");
+                  setRecord(null);
                 }}
                 options={PROJECT_LINK_KINDS.map((k) => ({
                   value: k,
@@ -134,7 +135,7 @@ export function ProjectLinks({
               />
             )}
           </Field>
-          <Field label="Which record">{({ id }) => <RecordPicker key={kind} id={id} kind={kind} value={entityId} onChange={setEntityId} />}</Field>
+          <Field label="Which record">{({ id }) => <RecordPicker id={id} kind={kind} value={record} onChange={setRecord} />}</Field>
           <Field label="Role" help="Optional: “replaced”, “inspected”, “paid for”.">
             {({ id }) => (
               <Input
@@ -152,7 +153,7 @@ export function ProjectLinks({
           size="sm"
           className="self-start"
           loading={add.pending}
-          disabled={entityId.trim() === ""}
+          disabled={!record}
         >
           Add link
         </Button>

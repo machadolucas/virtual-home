@@ -1,6 +1,6 @@
 "use client";
 import type { Route } from "next";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Bell, TriangleAlert } from "lucide-react";
 import { Badge, Button, IconButton, Sheet } from "@/ui";
@@ -8,63 +8,141 @@ import { acknowledgeAlert } from "@/server/actions/settings/household";
 import { subscribeHouseholdActivity } from "@/features/events/householdActivity";
 import type { NotificationSnapshot } from "@/server/queries/notifications";
 
+const REQUEST_TIMEOUT_MS = 10_000;
+
 function useNotifications(page: number, includeAcknowledged: boolean, limit: number) {
   const requestKey = `${page}:${includeAcknowledged}:${limit}`;
   const [result, setResult] = useState<{ key: string; data: NotificationSnapshot } | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);
+  const [refreshingKey, setRefreshingKey] = useState<string | null>(null);
+  const retry = useRef<() => void>(() => {});
+
   useEffect(() => {
-    const controller = new AbortController();
-    let stopped = false;
-    let running = false;
+    const query = new URLSearchParams({ page: String(page), limit: String(limit), includeAcknowledged: includeAcknowledged ? "1" : "0" });
+    let request: { controller: AbortController; timeout: ReturnType<typeof setTimeout>; manual: boolean } | undefined;
+    let scheduled: ReturnType<typeof setTimeout> | undefined;
     let queued = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const refresh = async () => {
-      if (stopped) return;
-      if (running) { queued = true; return; }
-      running = true;
-      try {
-        const response = await fetch(`/api/notifications?${new URLSearchParams({ page: String(page), limit: String(limit), includeAcknowledged: includeAcknowledged ? "1" : "0" })}`, { cache: "no-store", signal: controller.signal });
-        if (!response.ok) throw new Error("unavailable");
-        const next = await response.json() as NotificationSnapshot;
-        if (!stopped) { setResult({ key: requestKey, data: next }); setFailedKey(null); }
-      } catch { if (!stopped) setFailedKey(requestKey); }
-      finally {
-        running = false;
-        if (queued && !stopped) { queued = false; void refresh(); }
+    const visible = () => document.visibilityState === "visible";
+    const available = () => visible() && navigator.onLine;
+    const clearScheduled = () => {
+      clearTimeout(scheduled);
+      scheduled = undefined;
+    };
+    const suspend = () => {
+      clearScheduled();
+      queued = false;
+      if (!request) return;
+      clearTimeout(request.timeout);
+      request.controller.abort();
+      request = undefined;
+    };
+    const refresh = (reason: "automatic" | "invalidation" | "manual" = "automatic") => {
+      const manual = reason === "manual";
+      // A browser's offline hint does not establish that the home server is unreachable.
+      if (!visible() || (!manual && !navigator.onLine)) return;
+      if (request) {
+        queued ||= reason === "invalidation";
+        return;
+      }
+      const controller = new AbortController();
+      const finish = (data?: NotificationSnapshot) => {
+        if (request?.controller !== controller) return;
+        clearTimeout(request.timeout);
+        request = undefined;
+        setRefreshingKey(null);
+        if (data) {
+          setResult({ key: requestKey, data });
+          setFailedKey(null);
+        } else setFailedKey(requestKey);
+        if (queued) {
+          queued = false;
+          refresh();
+        }
+      };
+      const timeout = setTimeout(() => {
+        controller.abort();
+        finish();
+      }, REQUEST_TIMEOUT_MS);
+      request = { controller, timeout, manual };
+      setRefreshingKey(requestKey);
+      void (async () => {
+        try {
+          const response = await fetch(`/api/notifications?${query}`, { cache: "no-store", signal: controller.signal });
+          if (!response.ok) throw new Error("unavailable");
+          finish(await response.json() as NotificationSnapshot);
+        } catch { finish(); }
+      })();
+    };
+    const syncAvailability = () => {
+      if (available()) {
+        refresh();
+      } else if (!visible() || !request?.manual) {
+        suspend();
+        setRefreshingKey(null);
+        if (visible()) setFailedKey(requestKey);
       }
     };
-    const schedule = () => { if (!timer) timer = setTimeout(() => { timer = undefined; void refresh(); }, 1000); };
-    void refresh();
-    const interval = setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 30000);
+    const automatic = () => refresh();
+    const schedule = () => {
+      if (!available() || scheduled !== undefined) return;
+      scheduled = setTimeout(() => {
+        scheduled = undefined;
+        refresh("invalidation");
+      }, 1000);
+    };
+    retry.current = () => refresh("manual");
+    syncAvailability();
+    const interval = setInterval(automatic, 30000);
     const unsubscribe = subscribeHouseholdActivity(schedule);
-    window.addEventListener("focus", schedule);
+    document.addEventListener("visibilitychange", syncAvailability);
+    window.addEventListener("focus", automatic);
+    window.addEventListener("pageshow", syncAvailability);
+    window.addEventListener("online", syncAvailability);
+    window.addEventListener("offline", syncAvailability);
     window.addEventListener("vh:notifications", schedule);
-    return () => { stopped = true; controller.abort(); clearInterval(interval); clearTimeout(timer); unsubscribe(); window.removeEventListener("focus", schedule); window.removeEventListener("vh:notifications", schedule); };
+    return () => {
+      retry.current = () => {};
+      suspend();
+      clearInterval(interval);
+      unsubscribe();
+      document.removeEventListener("visibilitychange", syncAvailability);
+      window.removeEventListener("focus", automatic);
+      window.removeEventListener("pageshow", syncAvailability);
+      window.removeEventListener("online", syncAvailability);
+      window.removeEventListener("offline", syncAvailability);
+      window.removeEventListener("vh:notifications", schedule);
+    };
   }, [page, includeAcknowledged, limit, requestKey]);
-  return { data: result?.key === requestKey ? result.data : null, error: failedKey === requestKey };
+  return {
+    data: result?.key === requestKey ? result.data : null,
+    error: failedKey === requestKey,
+    refreshing: refreshingKey === requestKey,
+    retry: () => retry.current(),
+  };
 }
 
 export function NotificationBell() {
   const [showSeen, setShowSeen] = useState(false);
-  const { data, error } = useNotifications(1, showSeen, 8);
+  const notifications = useNotifications(1, showSeen, 8);
+  const { data, error } = notifications;
   const [open, setOpen] = useState(false);
   return <>
     <div className="relative"><IconButton label={`Notifications${data && data.unseen + data.pending ? `, ${data.unseen + data.pending} unseen` : ""}${error ? ", unavailable" : ""}`} icon={<Bell />} onClick={() => setOpen(true)} size="sm" />
       {data && data.unseen + data.pending > 0 ? <span className="pointer-events-none absolute -right-1 -top-1 min-w-4 rounded-full bg-overdue px-1 text-center text-[10px] font-semibold text-white">{data.unseen + data.pending > 99 ? "99+" : data.unseen + data.pending}</span> : data?.liveIssue || error ? <span className="pointer-events-none absolute right-0 top-0 size-2 rounded-full bg-due" /> : null}
     </div>
     <Sheet open={open} onOpenChange={setOpen} side="right" title="Notifications" description="Problems that need attention. Seen does not mean resolved." footer={<Link href="/notifications" onClick={() => setOpen(false)}>View all notifications</Link>}>
-      <NotificationList data={data} error={error} includeAcknowledged={showSeen} onIncludeChange={setShowSeen} compact onNavigate={() => setOpen(false)} />
+      <NotificationList {...notifications} includeAcknowledged={showSeen} onIncludeChange={setShowSeen} compact onNavigate={() => setOpen(false)} />
     </Sheet>
   </>;
 }
 export function NotificationsPageContent() {
   const [page, setPage] = useState(1);
   const [showSeen, setShowSeen] = useState(false);
-  const { data, error } = useNotifications(page, showSeen, 50);
-  return <NotificationList data={data} error={error} includeAcknowledged={showSeen} onIncludeChange={(next) => { setShowSeen(next); setPage(1); }} onPageChange={setPage} />;
+  const notifications = useNotifications(page, showSeen, 50);
+  return <NotificationList {...notifications} includeAcknowledged={showSeen} onIncludeChange={(next) => { setShowSeen(next); setPage(1); }} onPageChange={setPage} />;
 }
-function NotificationList({ data, error, includeAcknowledged, onIncludeChange, compact = false, onNavigate, onPageChange }: {
-  data: NotificationSnapshot | null; error: boolean; includeAcknowledged: boolean;
+function NotificationList({ data, error, refreshing, retry, includeAcknowledged, onIncludeChange, compact = false, onNavigate, onPageChange }: {
+  data: NotificationSnapshot | null; error: boolean; refreshing: boolean; retry: () => void; includeAcknowledged: boolean;
   onIncludeChange: (value: boolean) => void; compact?: boolean; onNavigate?: () => void;
   onPageChange?: (page: number) => void;
 }) {
@@ -72,7 +150,10 @@ function NotificationList({ data, error, includeAcknowledged, onIncludeChange, c
   const [failure, setFailure] = useState<string | null>(null);
   const alerts = data?.alerts ?? [];
   return <div className="space-y-3">
-    {error ? <p role="status" className="text-overdue">Could not refresh notifications. Showing the last available information.</p> : !data ? <p role="status">Loading notifications…</p> : null}
+    {error ? <div className="flex flex-wrap items-center gap-2">
+      <p role="status" className={refreshing ? "text-ink-2" : "text-overdue"}>{refreshing ? "Retrying notifications…" : data ? "Could not refresh notifications. Showing the last available information." : "Could not load notifications."}</p>
+      <Button variant="secondary" size="sm" aria-disabled={refreshing} onClick={refreshing ? undefined : retry}>Retry notifications</Button>
+    </div> : !data ? <p role="status">Loading notifications…</p> : null}
     {data && data.pending > 0 ? <Link href="/settings/ai-connections" onClick={onNavigate} className="block rounded-md border border-line bg-accent-soft p-3 font-medium">{data.pending} AI change request{data.pending === 1 ? "" : "s"} to review</Link> : null}
     {data?.liveIssue ? <Link href={(data.liveIssue.href) as Route} onClick={onNavigate} className="flex gap-2 rounded-md border border-line bg-due-soft p-3"><TriangleAlert className="size-5 shrink-0" /><span><strong>{data.liveIssue.title}</strong><span className="mt-1 block text-xs">{data.liveIssue.body}</span></span></Link> : null}
     <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={includeAcknowledged} onChange={(e) => onIncludeChange(e.target.checked)} />Include acknowledged alerts</label>
