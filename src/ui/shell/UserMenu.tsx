@@ -1,10 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ChevronDown, LogOut, Settings, ShieldCheck } from "lucide-react";
-import { authClient } from "@/server/auth/client";
+import { confirmSignOut } from "@/server/auth/client";
 import { cn, focusRing, focusRingInset } from "../cn";
 import { Avatar } from "../Avatar";
 import { Popover, PopoverClose } from "../Popover";
@@ -32,17 +31,15 @@ const rowClass = cn(
  * there is no sidebar to hold it.
  */
 export function UserMenu({ name, username, displayColor }: UserMenuProps) {
-  const router = useRouter();
   const [signingOut, setSigningOut] = useState(false);
 
   async function signOut() {
     setSigningOut(true);
-    try {
-      await authClient.signOut();
-      router.push("/login");
-    } catch {
+    if (await confirmSignOut()) {
+      window.location.replace("/login");
+    } else {
       setSigningOut(false);
-      toasts.error("Could not sign out", "The session may still be active. Try again.");
+      toasts.error("Could not confirm sign-out", "Check the connection and try again.");
     }
   }
 

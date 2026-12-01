@@ -34,12 +34,13 @@ function addSession(
   token: string,
   createdMs: number,
   extra: { expiresMs?: number; impersonatedBy?: string; userAgent?: string } = {},
-): void {
+): string {
+  const id = newId();
   writeTx(handle.db, (tx) =>
     tx
       .insert(session)
       .values({
-        id: newId(),
+        id,
         userId,
         token,
         createdAt: new Date(createdMs),
@@ -50,6 +51,7 @@ function addSession(
       })
       .run(),
   );
+  return id;
 }
 
 describe("listActiveSessions", () => {
@@ -59,36 +61,34 @@ describe("listActiveSessions", () => {
 
     // The device in hand is the oldest row, so a "first 100 by rowid" read would put it last of
     // 152 — and a "newest 100" read would drop it.
-    addSession(lucas.id, "current", NOW - 20 * DAY);
+    const currentId = addSession(lucas.id, "current", NOW - 20 * DAY);
     for (let i = 0; i < 150; i++) addSession(lucas.id, `backlog-${i}`, NOW - 10 * DAY + i * 60_000);
-    addSession(lucas.id, "newest", NOW - 1000, { userAgent: "Mozilla/5.0 (iPhone)" });
+    const newest = addSession(lucas.id, "newest", NOW - 1000, { userAgent: "Mozilla/5.0 (iPhone)" });
     // None of these belong in the list.
-    addSession(lucas.id, "expired", NOW - 40 * DAY, { expiresMs: NOW - 1 });
-    addSession(lucas.id, "impersonation", NOW - 500, { impersonatedBy: marja.id });
-    addSession(marja.id, "other-user", NOW - 100);
+    const expired = addSession(lucas.id, "expired", NOW - 40 * DAY, { expiresMs: NOW - 1 });
+    const impersonation = addSession(lucas.id, "impersonation", NOW - 500, { impersonatedBy: marja.id });
+    const other = addSession(marja.id, "other-user", NOW - 100);
 
-    const rows = listActiveSessions(handle.db, lucas.id, "current", NOW);
+    const rows = listActiveSessions(handle.db, lucas.id, currentId, NOW);
 
     expect(rows).toHaveLength(152);
-    expect(rows[0]).toMatchObject({ token: "current", current: true });
-    expect(rows[1]).toMatchObject({ token: "newest", current: false, userAgent: "Mozilla/5.0 (iPhone)" });
-    expect(rows.at(-1)?.token).toBe("backlog-0");
+    expect(rows[0]).toMatchObject({ id: currentId, current: true });
+    expect(rows[1]).toMatchObject({ id: newest, current: false, userAgent: "Mozilla/5.0 (iPhone)" });
+    expect(rows.every((row) => !("token" in row))).toBe(true);
     expect(rows.filter((row) => row.current)).toHaveLength(1);
 
     const rest = rows.slice(1).map((row) => row.createdMs);
     expect(rest).toEqual([...rest].sort((a, b) => b - a));
 
-    const tokens = new Set(rows.map((row) => row.token));
-    expect(tokens.has("expired")).toBe(false);
-    expect(tokens.has("impersonation")).toBe(false);
-    expect(tokens.has("other-user")).toBe(false);
+    const ids = new Set(rows.map((row) => row.id));
+    for (const hidden of [expired, impersonation, other]) expect(ids.has(hidden)).toBe(false);
   });
 
   it("treats a session expiring exactly now as gone", () => {
     const lucas = seedUser(handle, { username: "lucas", name: "Lucas" });
-    addSession(lucas.id, "current", NOW - DAY);
+    const currentId = addSession(lucas.id, "current", NOW - DAY);
     addSession(lucas.id, "edge", NOW - DAY, { expiresMs: NOW });
 
-    expect(listActiveSessions(handle.db, lucas.id, "current", NOW).map((row) => row.token)).toEqual(["current"]);
+    expect(listActiveSessions(handle.db, lucas.id, currentId, NOW).map((row) => row.id)).toEqual([currentId]);
   });
 });

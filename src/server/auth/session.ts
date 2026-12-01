@@ -24,10 +24,10 @@ export const getSession = cache(async (): Promise<Session | null> => {
 });
 
 /** Bypasses the cookie cache: for destructive operations and the security settings page. */
-export async function getFreshSession(): Promise<Session | null> {
+export async function getFreshSession({ disableRefresh = false } = {}): Promise<Session | null> {
   const session = await getAuth().api.getSession({
     headers: await headers(),
-    query: { disableCookieCache: true },
+    query: { disableCookieCache: true, disableRefresh },
   });
   return session && isActiveMember(getDb().db, session.user.id) ? session : null;
 }
@@ -39,8 +39,8 @@ export async function requireSession(): Promise<Session> {
   return s;
 }
 
-export async function requireFreshSession(): Promise<Session> {
-  const s = await getFreshSession();
+export async function requireFreshSession(options?: Parameters<typeof getFreshSession>[0]): Promise<Session> {
+  const s = await getFreshSession(options);
   if (!s) throw new UnauthorizedError();
   return s;
 }

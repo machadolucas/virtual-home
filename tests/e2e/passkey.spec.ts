@@ -120,6 +120,10 @@ test("register a passkey, sign in with it, rename it and delete it", async ({ br
     await expect(item).toContainText("last used");
     await item.getByRole("button", { name: /^Rename / }).click();
     await item.getByRole("textbox", { name: /^New name for / }).fill("E2E test key");
+    await other.route("**/api/auth/passkey/update-passkey", route => route.abort("failed"), { times: 1 });
+    await item.getByRole("button", { name: "Save" }).click();
+    await expect(other.getByText("Could not confirm the new name", { exact: true })).toBeVisible();
+    await expect(item.getByRole("textbox", { name: /^New name for / })).toHaveValue("E2E test key");
     await item.getByRole("button", { name: "Save" }).click();
     await expect(other.getByText("Passkey renamed")).toBeVisible();
     await expect(item).toContainText("E2E test key");

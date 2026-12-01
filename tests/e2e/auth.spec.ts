@@ -13,7 +13,7 @@
  */
 import { expect, test, type APIRequestContext, type BrowserContext } from "@playwright/test";
 import sharp from "sharp";
-import { E2E_USERS, login, nextClientIp, openContext } from "./fixtures";
+import { E2E_USERS, e2eBaseUrl, login, nextClientIp, openContext } from "./fixtures";
 
 /** Tests share one server, so they must not fight over state; they are ordered and independent. */
 test.describe.configure({ mode: "serial" });
@@ -128,6 +128,134 @@ test("the house-model API is closed without a session", async ({ browser }) => {
   }
 });
 
+test("the device list revokes one other fixture by ID and keeps session tokens out of the page", async ({ browser }) => {
+  const account = await openContext(browser);
+  const target = await browser.newContext({
+    baseURL: e2eBaseUrl(), userAgent: "Virtual Home fixture spare tablet",
+    extraHTTPHeaders: { "x-forwarded-for": nextClientIp() },
+  });
+  const neighbor = await openContext(browser);
+  try {
+    const page = await account.newPage();
+    await login(page, "lucas");
+    await login(await target.newPage(), "lucas");
+    await login(await neighbor.newPage(), "marja");
+    const endpoint = "/api/auth/get-session?disableCookieCache=true";
+    const current = (await (await account.request.get(endpoint)).json()).session;
+    const targetSession = (await (await target.request.get(endpoint)).json()).session;
+    const security = await page.goto("/settings/security");
+    const markup = await security!.text();
+    expect(markup.includes(targetSession.token) || markup.includes(current.token)).toBe(false);
+    const targetRow = page.getByRole("listitem").filter({ hasText: "Virtual Home fixture spare tablet" });
+    await targetRow.getByRole("button", { name: /Sign out/ }).click();
+    await expect(page.getByText("Device signed out", { exact: true })).toBeVisible();
+    await expect(targetRow).toHaveCount(0);
+    expect(await (await target.request.get(endpoint)).json()).toBeNull();
+    expect((await (await account.request.get(endpoint)).json()).session.id).toBe(current.id);
+    expect(await (await neighbor.request.get(endpoint)).json()).not.toBeNull();
+  } finally {
+    await Promise.all([account.close(), target.close(), neighbor.close()]);
+  }
+});
+
+test("sign out stays on the account after a failed request and permits retry", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja");
+  await page.route("**/api/auth/sign-out", (route) => route.fulfill({
+    status: 503, contentType: "application/json", body: JSON.stringify({ message: "Fixture unavailable" }),
+  }), { times: 1 });
+  await page.getByRole("button", { name: /^Account: / }).first().click();
+  const signOut = page.getByRole("button", { name: "Sign out", exact: true });
+  await signOut.click();
+  await expect(page.getByText("Could not confirm sign-out", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/today$/);
+  await expect(signOut).toBeEnabled();
+  await signOut.click();
+  await expect(page).toHaveURL(/\/login/);
+  expect(await (await page.request.get("/api/auth/get-session?disableCookieCache=true")).json()).toBeNull();
+});
+
+test("signing out closes a private view in another tab when the tablet returns to it", async ({ browser }) => {
+  const tablet = await openContext(browser);
+  try {
+    const current = await tablet.newPage();
+    await login(current, "marja");
+    const mounted = await tablet.newPage();
+    await mounted.goto("/documents?q=fixture");
+    const documents = mounted.getByRole("heading", { name: "Documents", level: 1 });
+    await expect(documents).toBeVisible();
+
+    await current.bringToFront();
+    await current.getByRole("button", { name: "Account: Marja" }).click();
+    await current.getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(current).toHaveURL(/\/login/);
+
+    await mounted.bringToFront();
+    await expect(mounted).toHaveURL(/\/login/);
+    expect(new URL(mounted.url()).searchParams.get("next")).toBe("/documents?q=fixture");
+    await expect(documents).toHaveCount(0);
+    await expect(mounted.getByRole("button", { name: "Account: Marja" })).toHaveCount(0);
+  } finally {
+    await tablet.close();
+  }
+});
+
+test("a mounted tablet view reloads under the new account after an unconfirmed interruption", async ({ browser }) => {
+  const tablet = await openContext(browser);
+  try {
+    const current = await tablet.newPage();
+    await login(current, "lucas");
+    const mounted = await tablet.newPage();
+    await mounted.goto("/documents?q=fixture");
+    const originalAccount = mounted.getByRole("button", { name: "Account: Lucas" });
+    await expect(originalAccount).toBeVisible();
+    // This tab loses its connection during the sign-out. It can only confirm the account on return.
+    await mounted.route("**/api/session/identity", (route) => route.abort("failed"));
+    await current.bringToFront();
+    await current.getByRole("button", { name: "Account: Lucas" }).click();
+    await current.getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(current).toHaveURL(/\/login/);
+    await login(current, "marja");
+    await expect(originalAccount).toBeVisible();
+
+    await mounted.unroute("**/api/session/identity");
+    await mounted.bringToFront();
+    await mounted.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(mounted.getByRole("button", { name: "Account: Marja" })).toBeVisible();
+    await expect(originalAccount).toHaveCount(0);
+    await expect(mounted).toHaveURL(/\/documents\?q=fixture$/);
+  } finally {
+    await tablet.close();
+  }
+});
+
+test("bulk sign-out retries after a network failure and closes a revoked tablet tab on return", async ({ browser }) => {
+  const remote = await openContext(browser);
+  const tablet = await openContext(browser);
+  try {
+    const mounted = await tablet.newPage();
+    await login(mounted, "marja", { next: "/documents" });
+    const admin = await remote.newPage();
+    await login(admin, "marja", { next: "/settings/security" });
+    const signOutOthers = admin.getByRole("button", { name: "Sign out others", exact: true });
+    await admin.route("**/api/auth/revoke-other-sessions", (route) => route.abort("failed"), { times: 1 });
+    await signOutOthers.click();
+    await expect(admin.getByText("Could not confirm device sign-out", { exact: true })).toBeVisible();
+    await expect(signOutOthers).toBeEnabled();
+    await expect(mounted.getByRole("heading", { name: "Documents", level: 1 })).toBeVisible();
+
+    await signOutOthers.click();
+    await expect(admin.getByText("Other devices signed out", { exact: true })).toBeVisible();
+    await mounted.bringToFront();
+    await mounted.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(mounted).toHaveURL(/\/login/);
+    await expect(mounted.getByRole("heading", { name: "Documents", level: 1 })).toHaveCount(0);
+    await expect(admin.getByRole("heading", { name: "Security", level: 1 })).toBeVisible();
+  } finally {
+    await Promise.all([remote.close(), tablet.close()]);
+  }
+});
+
 test("signing out other devices ends the other browser's session", async ({ browser }) => {
   const first = await openContext(browser);
   const second = await openContext(browser);
@@ -201,6 +329,13 @@ test("changing the password retires the old one", async ({ browser }) => {
     await login(page, user);
     await page.goto("/settings/security");
 
+    await page.route("**/api/auth/change-password", route => route.abort("failed"), { times: 1 });
+    await page.getByLabel("Current password", { exact: true }).fill(user.password);
+    await page.getByLabel("New password", { exact: true }).fill(rotated);
+    await page.getByLabel("Repeat new password", { exact: true }).fill(rotated);
+    await page.getByRole("button", { name: "Change password" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "password change was confirmed" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Change password" })).toBeEnabled();
     await changePassword(page, user.password, rotated);
 
     // A fresh browser: the old password is refused with the deliberately generic message…

@@ -1,6 +1,5 @@
 "use client";
 
-import type { Route } from "next";
 import { useRouter } from "next/navigation";
 import { useState, useSyncExternalStore } from "react";
 import {
@@ -15,7 +14,7 @@ import {
   Trash2,
   TriangleAlert,
 } from "lucide-react";
-import { authClient } from "@/server/auth/client";
+import { authClient, confirmSignOut } from "@/server/auth/client";
 import {
   Badge,
   Button,
@@ -30,13 +29,11 @@ import {
   toasts,
 } from "@/ui";
 import type { DeviceLabel } from "@/domain/deviceLabel";
-import { safeNextPath } from "@/domain/nextPath";
+import { revokeSignedInDevice } from "@/server/actions/settings/sessions";
 import { PASSKEY_NAME_MAX, PASSKEY_REAUTH_REQUIRED } from "@/domain/passkeyProviders";
 
 export interface SessionRow {
   id: string;
-  /** Better Auth revokes by token; this is the user's own session token. */
-  token: string;
   device: DeviceLabel;
   userAgent: string | null;
   ipAddress: string | null;
@@ -133,8 +130,12 @@ function ChangePassword() {
       currentPassword: current,
       newPassword: next,
       revokeOtherSessions: revokeOthers,
-    });
+    }).catch(() => null);
     setBusy(false);
+    if (!result) {
+      setError("The connection dropped before the password change was confirmed. Check your connection. If the current password is rejected on retry, try signing in with the new one.");
+      return;
+    }
 
     if (result.error) {
       const status = result.error.status;
@@ -233,7 +234,7 @@ function ChangePassword() {
         />
 
         {error && fieldError === null ? (
-          <p className="flex items-start gap-2 text-sm font-medium text-overdue">
+          <p role="alert" className="flex items-start gap-2 text-sm font-medium text-overdue">
             <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
             <span>{error}</span>
           </p>
@@ -273,16 +274,25 @@ function Passkeys({ passkeys }: { passkeys: readonly PasskeyRow[] }) {
 
   async function signInAgain() {
     setSigningOut(true);
-    await authClient.signOut();
-    router.push(`/login?next=${encodeURIComponent(safeNextPath("/settings/security"))}` as Route);
+    if (await confirmSignOut()) {
+      window.location.replace("/login?next=%2Fsettings%2Fsecurity");
+    } else {
+      setSigningOut(false);
+      toasts.error("Could not confirm sign-out", "Check the connection and try again.");
+    }
   }
 
   async function add() {
     setAdding(true);
     setNeedsReauth(false);
     // No name: the server labels it from the authenticator (AAGUID) or this browser.
-    const result = await authClient.passkey.addPasskey();
+    const result = await authClient.passkey.addPasskey().catch(() => null);
     setAdding(false);
+    if (!result) {
+      toasts.error("Could not confirm passkey registration", "Check the passkey list before trying again.");
+      router.refresh();
+      return;
+    }
     if (result.error) {
       // Browser-side failures carry a WebAuthn code; server refusals carry a status.
       const code = "code" in result.error ? result.error.code : undefined;
@@ -362,8 +372,12 @@ function PasskeyItem({ row }: { row: PasskeyRow }) {
       return;
     }
     setSaving(true);
-    const result = await authClient.passkey.updatePasskey({ id: row.id, name: trimmed });
+    const result = await authClient.passkey.updatePasskey({ id: row.id, name: trimmed }).catch(() => null);
     setSaving(false);
+    if (!result) {
+      toasts.error("Could not confirm the new name", "Your edit is here. Reconnect and save again.");
+      return;
+    }
     if (result.error) {
       toasts.error("Could not rename the passkey", result.error.message ?? undefined);
       return;
@@ -445,8 +459,13 @@ function DeletePasskey({ row }: { row: PasskeyRow }) {
 
   async function remove() {
     setBusy(true);
-    const result = await authClient.passkey.deletePasskey({ id: row.id });
+    const result = await authClient.passkey.deletePasskey({ id: row.id }).catch(() => null);
     setBusy(false);
+    if (!result) {
+      toasts.error("Could not confirm passkey removal", "Check the passkey list before trying again.");
+      router.refresh();
+      return;
+    }
     if (result.error) {
       toasts.error("Could not delete the passkey", result.error.message ?? undefined);
       return;
@@ -496,26 +515,36 @@ function Sessions({ list }: { list: SessionListState }) {
 
   async function revoke(row: SessionRow) {
     setPending(row.id);
-    const result = await authClient.revokeSession({ token: row.token });
-    setPending(null);
-    if (result.error) {
-      toasts.error("Could not sign that device out", result.error.message ?? undefined);
-      return;
+    try {
+      const result = await revokeSignedInDevice({ deviceSessionId: row.id });
+      if (!result.ok) {
+        toasts.error("Could not sign that device out", result.error === "unauthorized" ? "Sign in again." : "Refresh the device list and retry.");
+        return;
+      }
+      toasts.success("Device signed out", row.device.label);
+      router.refresh();
+    } catch {
+      toasts.error("Could not confirm device sign-out", "Check the connection and retry.");
+    } finally {
+      setPending(null);
     }
-    toasts.success("Device signed out", row.device.label);
-    router.refresh();
   }
 
   async function revokeOthers() {
     setBulkBusy(true);
-    const result = await authClient.revokeOtherSessions();
-    setBulkBusy(false);
-    if (result.error) {
-      toasts.error("Could not sign the other devices out", result.error.message ?? undefined);
-      return;
+    try {
+      const result = await authClient.revokeOtherSessions();
+      if (result.error) {
+        toasts.error("Could not sign the other devices out", result.error.message ?? undefined);
+        return;
+      }
+      toasts.success("Other devices signed out", "This device stays signed in.");
+      router.refresh();
+    } catch {
+      toasts.error("Could not confirm device sign-out", "Check the connection and retry.");
+    } finally {
+      setBulkBusy(false);
     }
-    toasts.success("Other devices signed out", "This device stays signed in.");
-    router.refresh();
   }
 
   if (list.kind === "failed") {

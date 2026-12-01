@@ -30,7 +30,13 @@ loopback-bound). Recovery: `pnpm vh-admin set-password <user>` on the server.
 Better Auth 1.7.5 alone stops at its 100-row `findMany` default, so a `hooks.after` in
 `buildAuthOptions` removes the remainder by `userId` once the endpoint succeeds.
 Settings → Security lists the sessions from the `session` table (`listActiveSessions`), not
-`/list-sessions`, for the same reason: that endpoint shows at most 100.
+`/list-sessions`, for the same reason: that endpoint shows at most 100. The Security page sends only session IDs and display metadata to the browser. Revoking a device checks a fresh session and scopes deletion to another device belonging to the signed-in member.
+
+A mounted household tab checks for the same session when it comes to the foreground and while it
+stays visible. The check returns only the session ID, bypasses the cookie cache and does not renew
+the session. A confirmed sign-out or revocation sends the tab to sign-in. If the browser has since
+signed in as another member, the tab reloads its route under that account. A network failure
+leaves the check unconfirmed until the server can answer.
 
 ## Passkeys
 `@better-auth/passkey` (pinned with `better-auth`) adds WebAuthn passkeys **alongside** the password;

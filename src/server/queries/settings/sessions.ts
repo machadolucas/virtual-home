@@ -5,7 +5,6 @@ import { session } from "@/db/schema";
 
 export interface ActiveSessionRow {
   id: string;
-  token: string;
   userAgent: string | null;
   ipAddress: string | null;
   createdMs: number;
@@ -25,11 +24,10 @@ export interface ActiveSessionRow {
  * with the same filters the endpoint applies: not expired, and not an admin impersonation (the admin
  * plugin hides those from `/list-sessions`).
  */
-export function listActiveSessions(db: Db, userId: string, currentToken: string, nowMs: number): ActiveSessionRow[] {
+export function listActiveSessions(db: Db, userId: string, currentId: string, nowMs: number): ActiveSessionRow[] {
   const rows = db
     .select({
       id: session.id,
-      token: session.token,
       userAgent: session.userAgent,
       ipAddress: session.ipAddress,
       createdAt: session.createdAt,
@@ -41,12 +39,11 @@ export function listActiveSessions(db: Db, userId: string, currentToken: string,
     .all()
     .map((row) => ({
       id: row.id,
-      token: row.token,
       userAgent: row.userAgent || null,
       ipAddress: row.ipAddress || null,
       createdMs: row.createdAt.getTime(),
       expiresMs: row.expiresAt.getTime(),
-      current: row.token === currentToken,
+      current: row.id === currentId,
     }));
   // Stable sort: the current device moves to the top, everything else stays newest first.
   return rows.sort((a, b) => Number(b.current) - Number(a.current));

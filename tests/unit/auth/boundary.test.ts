@@ -209,6 +209,27 @@ describe("authed()", () => {
   });
 });
 
+describe("mounted shell identity", () => {
+  it("checks the database without renewing a session that is old enough for normal renewal", async () => {
+    const { all } = await signInCookies("10.0.0.38");
+    requestHeaders = new Headers({ cookie: all });
+    const row = handle.db.select().from(session).orderBy(desc(session.createdAt)).limit(1).get()!;
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+    writeTx(handle.db, (tx) => tx.update(session).set({ expiresAt }).where(eq(session.id, row.id)).run());
+
+    const { GET } = await import("@/app/api/session/identity/route");
+    const result = await GET();
+    expect(result.status).toBe(200);
+    expect(result.headers.get("cache-control")).toBe("private, no-store");
+    await expect(result.json()).resolves.toEqual({ sessionId: row.id });
+    expect(handle.db.select().from(session).where(eq(session.id, row.id)).get()?.expiresAt).toEqual(expiresAt);
+
+    writeTx(handle.db, (tx) => tx.delete(session).where(eq(session.id, row.id)).run());
+    // The browser still holds the old session snapshot.
+    expect((await GET()).status).toBe(401);
+  });
+});
+
 describe("sign-in hardening", () => {
   it("rate-limits the sixth wrong password within the window", async () => {
     const statuses: number[] = [];

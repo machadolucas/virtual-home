@@ -43,6 +43,8 @@ import { newId, nowMs } from "@/db/ids";
 import {
   HOUSEHOLD_SETTING_ID,
   appAlert,
+  auditLog,
+  session,
   asset,
   assetHaLink,
   conditionEpisode,
@@ -58,6 +60,7 @@ import {
   user,
   userNotifyDevice,
 } from "@/db/schema";
+import { revokeSignedInDevice } from "@/server/actions/settings/sessions";
 import { raiseAlert } from "@/domain/inventory";
 import { raiseAppAlert } from "@/domain/notify/alerts";
 import { seedUser } from "../../../helpers/db";
@@ -780,5 +783,31 @@ describe("condition rules", () => {
     );
     unwrap(await deleteConditionRule({ ruleId }));
     expect(world.handle.db.select().from(conditionRule).all()).toHaveLength(0);
+  });
+});
+
+describe("revoking a listed device", () => {
+  it("only revokes another session for the active account and records a single credential-free audit", async () => {
+    const db = world.handle.db;
+    const other = seedUser(world.handle, { username: "fixture-member", name: "Fixture Member" });
+    const now = new Date();
+    const expiry = new Date(now.getTime() + 60_000);
+    const ids = ["test-session", "second-session", "neighbor-session"];
+    writeTx(db, tx => tx.insert(session).values(ids.map((id) => ({
+      id, userId: id === "neighbor-session" ? other.id : world.user.id, token: `test-token-${id}`,
+      createdAt: now, updatedAt: now, expiresAt: expiry,
+    }))).run());
+    expect(expectRefusal(await revokeSignedInDevice({ deviceSessionId: "test-session" }))).toBe("current_device");
+    unwrap(await revokeSignedInDevice({ deviceSessionId: "neighbor-session" }));
+    mocks.userId.current = null;
+    expect(expectRefusal(await revokeSignedInDevice({ deviceSessionId: "second-session" }))).toBe("unauthorized");
+    mocks.userId.current = world.user.id;
+    unwrap(await revokeSignedInDevice({ deviceSessionId: "second-session" }));
+    unwrap(await revokeSignedInDevice({ deviceSessionId: "second-session" }));
+    expect(db.select({ id: session.id }).from(session).all().map(row => row.id).sort()).toEqual(["neighbor-session", "test-session"]);
+    const audit = db.select().from(auditLog).where(eq(auditLog.action, "device_session_revoked")).all();
+    expect(audit).toHaveLength(1);
+    expect(audit[0]?.actorUserId).toBe(world.user.id);
+    expect(JSON.stringify(audit)).not.toContain("test-token-");
   });
 });

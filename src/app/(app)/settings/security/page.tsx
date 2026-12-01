@@ -25,7 +25,7 @@ export default async function SecuritySettingsPage() {
   const session = await getFreshSession();
   if (!session) redirect(`/login?next=${encodeURIComponent(SELF)}`);
 
-  const list = loadSessions(session.user.id, session.session.token);
+  const list = loadSessions(session.user.id, session.session.id);
   const passkeys = loadPasskeys(session.user.id);
 
   return (
@@ -72,11 +72,10 @@ function loadPasskeys(userId: string): PasskeyRow[] {
  * `listSessions`: in 1.7.5 it stops at the adapter's 100-row `findMany` default, so a user with
  * more sessions saw the oldest 100 and usually not the device in hand (see `listActiveSessions`).
  */
-function loadSessions(userId: string, currentToken: string): SessionListState {
+function loadSessions(userId: string, currentId: string): SessionListState {
   try {
-    const rows = listActiveSessions(getDb().db, userId, currentToken, Date.now()).map((row) => ({
+    const rows = listActiveSessions(getDb().db, userId, currentId, Date.now()).map((row) => ({
       id: row.id,
-      token: row.token,
       device: describeDevice(row.userAgent),
       userAgent: row.userAgent,
       ipAddress: row.ipAddress,

@@ -4,6 +4,7 @@ import { nowMs } from "@/db/ids";
 import { requireSessionPage } from "@/server/auth/session";
 import { loadMaintenanceHealth } from "@/server/queries/maintenance/status";
 import { AppShell } from "@/ui/shell";
+import { SessionBoundary } from "@/ui/shell/SessionBoundary";
 
 /**
  * The authorization boundary for every page in this group (CLAUDE.md rule 2):
@@ -30,17 +31,21 @@ export default async function AppLayout({ children, record }: { children: React.
   const { connection } = loadMaintenanceHealth(getDb().db, nowMs());
 
   return (
-    <RecordSurfaceProvider><AppShell
-      user={{
-        name,
-        username: readString(session.user, "username"),
-        displayColor: readString(session.user, "displayColor"),
-      }}
-      connection={connection}
-    >
-      {children}
-      {record}
-    </AppShell></RecordSurfaceProvider>
+    <SessionBoundary key={session.session.id} sessionId={session.session.id}>
+      <RecordSurfaceProvider>
+        <AppShell
+          user={{
+            name,
+            username: readString(session.user, "username"),
+            displayColor: readString(session.user, "displayColor"),
+          }}
+          connection={connection}
+        >
+          {children}
+          {record}
+        </AppShell>
+      </RecordSurfaceProvider>
+    </SessionBoundary>
   );
 }
 
