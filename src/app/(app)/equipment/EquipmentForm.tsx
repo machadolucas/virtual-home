@@ -25,6 +25,7 @@ import {
 import { readPrice, readRowQuantity } from "@/features/inventory/units";
 import { useAction } from "@/features/settings/actionClient";
 import { confirmDiscardEdits, markEditorDirty } from "@/features/forms/unsaved";
+import { createdEquipmentHubHref } from "./OpenCreatedEquipment";
 import { createEquipment, updateEquipment } from "@/server/actions/assets/equipment";
 
 const NONE = "__none";
@@ -105,12 +106,14 @@ export function EquipmentForm({
   systems,
   onDiscard,
   onSaved,
+  directCreate = false,
 }: {
   initial: EquipmentFormInitial;
   locations: readonly Option[];
   parents: readonly Option[];
   parts: readonly Option[];
   systems: readonly Option[];
+  directCreate?: boolean;
   onDiscard?: () => void;
   onSaved?: () => void;
 }) {
@@ -136,7 +139,10 @@ export function EquipmentForm({
 
   const create = useAction(createEquipment, {
     successTitle: "Equipment added",
-    onSuccess: (data) => router.push(`/equipment/${data.assetId}`),
+    onSuccess: (data) => {
+      if (directCreate) router.replace(createdEquipmentHubHref(data.assetId), { scroll: false });
+      else router.push(`/equipment/${data.assetId}`);
+    },
   });
   const update = useAction(updateWithDateConflict, {
     successTitle: "Equipment saved",

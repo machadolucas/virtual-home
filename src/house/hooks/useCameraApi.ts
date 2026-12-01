@@ -165,6 +165,15 @@ export function makeCameraApi(
       const index = runtime.index;
       if (!index) return;
       const state = runtime.store.getState();
+      // Locating a record can switch projection. Let the rig mount and restore its new controls
+      // before fitting, and leave the camera alone if the member has since picked another item.
+      const wanted = state.projection === "ortho" ? "OrthographicCamera" : "PerspectiveCamera";
+      if (controlsRef.current?.camera.type !== wanted) {
+        const controls = await settledControls();
+        if (!controls || controls.camera.type !== wanted) return;
+        if (typeof requestAnimationFrame === "function") await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        if (runtime.store.getState().selection !== state.selection || controlsRef.current !== controls) return;
+      }
       if (state.selection?.kind === "room") {
         await api.frameRoom(state.selection.id);
         return;

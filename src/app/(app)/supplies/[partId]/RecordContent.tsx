@@ -24,7 +24,7 @@ import {
   formatSignedQuantity,
   stockDisplay,
 } from "@/features/inventory/units";
-import { locateInHouseHref } from "@/features/assets/labels";
+import { equipmentHouseDestinations } from "@/server/queries/equipmentHouse";
 import type { PartFormInitial } from "../PartForm";
 import { CorrectRow } from "./CorrectRow";
 import {
@@ -74,6 +74,7 @@ export default async function PartDetailPage({
     horizonDays: household.reorderHorizonDays,
   });
   if (detail === null) return <p role="status">This record is unavailable. It may have been removed. Close this view to continue.</p>;
+  const mapDestinations = equipmentHouseDestinations(db, detail.compatibility.flatMap(row => row.assetId ? [row.assetId] : []));
 
   const { part, stock, suggestion } = detail;
   const { totalMilli: shelfMilli, lots: lotBalances } = shelfBalancesOn(db, part.id, today);
@@ -542,42 +543,45 @@ export default async function PartDetailPage({
               </p>
             ) : (
               <ul className="flex list-none flex-col gap-2">
-                {detail.compatibility.map((entry) => (
-                  <li key={entry.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    {entry.assetId === null ? (
-                      <span className="text-sm font-medium text-ink">{entry.label}</span>
-                    ) : (
-                      <Link
-                        href={`/equipment/${entry.assetId}`}
-                        className="text-sm font-medium text-accent-text underline decoration-line-strong underline-offset-2 hover:decoration-current"
+                {detail.compatibility.map((entry) => {
+                  const destination = entry.assetId ? mapDestinations.get(entry.assetId) : undefined;
+                  return (
+                    <li key={entry.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      {entry.assetId === null ? (
+                        <span className="text-sm font-medium text-ink">{entry.label}</span>
+                      ) : (
+                        <Link
+                          href={`/equipment/${entry.assetId}`}
+                          className="text-sm font-medium text-accent-text underline decoration-line-strong underline-offset-2 hover:decoration-current"
+                        >
+                          {entry.label}
+                        </Link>
+                      )}
+                      {entry.locationName === null ? null : (
+                        <span className="text-xs text-ink-3">{entry.locationName}</span>
+                      )}
+                      <Badge
+                        tone={entry.confidence === "confirmed" ? "ok" : "neutral"}
+                        size="sm"
                       >
-                        {entry.label}
-                      </Link>
-                    )}
-                    {entry.locationName === null ? null : (
-                      <span className="text-xs text-ink-3">{entry.locationName}</span>
-                    )}
-                    <Badge
-                      tone={entry.confidence === "confirmed" ? "ok" : "neutral"}
-                      size="sm"
-                    >
-                      {entry.confidence === "confirmed"
-                        ? "Confirmed — it has been fitted"
-                        : entry.confidence === "likely"
-                          ? "Likely — the specification matches"
-                          : "Unverified"}
-                    </Badge>
-                    {entry.assetId === null ? null : (
-                      <Link
-                        href={(locateInHouseHref(entry.assetId)) as Route}
-                        className="inline-flex items-center gap-1 text-xs text-accent-text underline underline-offset-2"
-                      >
-                        <Wrench aria-hidden="true" className="size-3" />
-                        Locate in house
-                      </Link>
-                    )}
-                  </li>
-                ))}
+                        {entry.confidence === "confirmed"
+                          ? "Confirmed — it has been fitted"
+                          : entry.confidence === "likely"
+                            ? "Likely — the specification matches"
+                            : "Unverified"}
+                      </Badge>
+                      {destination && (
+                        <Link
+                          href={destination.href as Route}
+                          className="inline-flex items-center gap-1 text-xs text-accent-text underline underline-offset-2"
+                        >
+                          <Wrench aria-hidden="true" className="size-3" />
+                          {destination.label}
+                        </Link>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </Panel>

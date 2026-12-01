@@ -1,8 +1,10 @@
 import "server-only";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { asset, assetPlacement, system } from "@/db/schema/assets";
+import { asset, system } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
+import { equipmentHouseDestinations } from "@/server/queries/equipmentHouse";
+import { mappedHouseLocations } from "@/server/queries/houseLocations";
 
 /**
  * A plan's or occurrence's target, resolved to something a person can read and click.
@@ -16,16 +18,9 @@ export interface TaskTarget {
   name: string;
   /** Where it sits, e.g. `Kitchen · Ground floor`. `null` when the target has no place. */
   context: string | null;
-  /**
-   * `/house?sel=…` for the house workspace.
-   *
-   * The workspace selects model nodes, not database rows, so the most specific *working* selection
-   * is used: an asset with a placement is selected as `equipment:<placementId>`, a room-mapped
-   * location as `room:<modelNodeId>`. Everything else falls back to the row's own id, which the
-   * workspace ignores harmlessly rather than breaking the link.
-   */
+  /** The button is offered only for a verified destination; a room can stand in for an unplaced unit. */
   locateHref: string;
-  /** Systems have no single place in the model; the UI says so instead of pretending. */
+  locateLabel?: string;
   locatable: boolean;
 }
 
@@ -91,17 +86,8 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
           .where(inArray(system.id, systemIds))
           .all();
 
-  const placements =
-    assetIds.length === 0
-      ? []
-      : db
-          .select({ assetId: assetPlacement.assetId, id: assetPlacement.id })
-          .from(assetPlacement)
-          .where(
-            and(inArray(assetPlacement.assetId, assetIds), eq(assetPlacement.placementKind, "body")),
-          )
-          .all();
-  const placementByAsset = new Map(placements.map((row) => [row.assetId, row.id]));
+  const equipmentPlaces = equipmentHouseDestinations(db, assetIds);
+  const targetPlaces = mappedHouseLocations(db, locationIds);
 
   // Every location in the tree: the table is tiny (tens of rows) and one read makes the trail
   // walk free for any number of targets.
@@ -121,7 +107,7 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
 
   for (const row of assets) {
     const trail = row.locationId === null ? [] : locationTrail(locationById, row.locationId);
-    const placementId = placementByAsset.get(row.id);
+    const place = equipmentPlaces.get(row.id);
     const model = [row.manufacturer, row.modelName].filter((part) => part !== null).join(" ");
     out.set(`asset:${row.id}`, {
       kind: "asset",
@@ -130,11 +116,9 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
       context: [trail.join(" · "), model, row.status === "removed" ? "removed" : null]
         .filter((part): part is string => part !== null && part.length > 0)
         .join(" · ") || null,
-      locateHref:
-        placementId === undefined
-          ? `/house?sel=asset:${row.id}`
-          : `/house?sel=equipment:${placementId}`,
-      locatable: placementId !== undefined,
+      locateHref: place?.href ?? "/house",
+      locateLabel: place?.label,
+      locatable: place !== undefined,
     });
   }
 
@@ -154,13 +138,14 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
     const row = locationById.get(id);
     if (!row) continue;
     const trail = locationTrail(locationById, id);
+    const place = targetPlaces.get(id);
     out.set(`location:${id}`, {
       kind: "location",
       id,
       name: row.name,
       context: trail.slice(1).join(" · ") || null,
-      locateHref: `/house?sel=room:${row.modelNodeId ?? id}`,
-      locatable: row.modelNodeId !== null,
+      locateHref: place?.href ?? "/house",
+      locatable: place !== undefined,
     });
   }
 

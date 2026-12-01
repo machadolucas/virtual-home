@@ -9,6 +9,7 @@ import { Badge, EmptyState, Panel, StatusBadge, StatusDot, buttonClasses } from 
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { pageContext } from "@/server/queries/settings/household";
 import { listLocationOptions } from "@/server/queries/assets/list";
+import { equipmentHouseDestinations } from "@/server/queries/equipmentHouse";
 import { listSpareOptions, readAssetDetail } from "@/server/queries/assets/detail";
 import { listSystems } from "@/server/queries/assets/systems";
 import { listAssetOptions } from "@/server/queries/inventory/detail";
@@ -20,7 +21,6 @@ import {
   CATEGORY_LABEL,
   CONSUMABLE_ROLE_LABEL,
   SYSTEM_KIND_LABEL,
-  locateInHouseHref,
 } from "@/features/assets/labels";
 import { installationDateLabel } from "@/features/assets/installationDate";
 import { formatQuantity } from "@/features/inventory/units";
@@ -80,6 +80,7 @@ export default async function EquipmentDetailPage({
   if (detail === null) return <p role="status">This record is unavailable. It may have been removed. Close this view to continue.</p>;
 
   const { asset } = detail;
+  const mapDestination = equipmentHouseDestinations(db, [asset.id]).get(asset.id);
 
   // Entities to offer in the "link an entity" picker: everything live and visible in the cache,
   // capped so a 3000-entity instance does not turn a `Select` into a scroll of despair. The
@@ -152,15 +153,11 @@ export default async function EquipmentDetailPage({
         <div className="flex flex-wrap items-center gap-3">
           <Badge tone={ASSET_STATUS_TONE[asset.status]}>{ASSET_STATUS_LABEL[asset.status]}</Badge>
           {asset.isVirtual ? <Badge tone="neutral">Software</Badge> : null}
-          {detail.locationPath === null ? (
-            <span className="text-xs text-ink-3">No location recorded</span>
-          ) : (
-            <Link
-              href={(locateInHouseHref(asset.id)) as Route}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-accent-text underline decoration-line-strong underline-offset-2 hover:decoration-current"
-            >
-              <MapPin aria-hidden="true" className="size-3.5" />
-              {detail.locationPath} — locate in the house
+          {detail.locationPath || !mapDestination ? <span className="text-xs text-ink-3">{detail.locationPath ?? "No location recorded"}</span> : null}
+          {mapDestination && (
+            <Link href={mapDestination.href as Route}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-accent-text underline decoration-line-strong underline-offset-2 hover:decoration-current">
+              <MapPin aria-hidden="true" className="size-3.5" />{mapDestination.label}
             </Link>
           )}
           {detail.battery === null ? null : (

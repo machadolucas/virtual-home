@@ -20,7 +20,7 @@ export const metadata: Metadata = { title: "New equipment" };
  * and (through a confirmed area mapping) the room. This page is for everything HA has never heard
  * of: the water shut-off valve, the roof hatch, the car.
  */
-export default async function NewEquipmentPage() {
+export default async function NewEquipmentPage({ directCreate = false }: { directCreate?: boolean } = {}) {
   await requireSessionPage("/equipment/new");
   const { db } = pageContext();
 
@@ -35,6 +35,7 @@ export default async function NewEquipmentPage() {
       </Link>
       <EquipmentForm
         initial={EMPTY_EQUIPMENT}
+        directCreate={directCreate}
         locations={listLocationOptions(db).map((location) => ({
           value: location.id,
           label: location.name,

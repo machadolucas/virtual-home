@@ -14,6 +14,8 @@
  * `window`, so the rest of the app is unaffected when the workspace is not focused.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
+import { toast } from "@/ui/Toast";
 import { MAX_EXPLODE_GAP } from "@/house/model/explodeGroups";
 import { cutRange } from "@/house/model/framingBoxes";
 import { EMPTY_VENTILATION_FEEDBACK, type VentilationFeedbackConfig } from "@/domain/ventilationFeedback";
@@ -32,7 +34,7 @@ import {
 } from "@/house/store/dataApi";
 import { connectHaSse } from "@/house/store/haSse";
 import { placementEntityReference, type HaEntityReference } from "@/house/store/haStore";
-import { readUrlState, syncUrl } from "@/house/store/urlSync";
+import { houseUrlNavigation } from "@/house/store/locateUrl";
 import {
   floorIdByIndex,
   isTypingTarget,
@@ -45,7 +47,7 @@ import { installSurveyFixture } from "../test/surveyFixture";
 import { useIsPhone } from "../hooks/useReducedMotion";
 import { setPanelCollapsed, usePanelLayout } from "../hooks/usePanelLayout";
 import { HouseCanvasLazy } from "./HouseCanvasLazy";
-import { HouseErrorBoundary } from "./HouseErrorBoundary";
+import { HouseCanvasBoundary } from "./HouseErrorBoundary";
 import { DesktopCanvasHelp, type DesktopHelp } from "./CanvasHints";
 import { EditSwitchDialog } from "./edit/EditSwitchDialog";
 import { requestEditSwitch } from "./edit/confirmSwitch";
@@ -179,10 +181,10 @@ function WorkspaceBody({
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_VH_TEST_HOOK === "1") return installSurveyFixture(runtime);
   }, [runtime]);
-  useDataHydration(runtime);
+  const placementLoad = useDataHydration(runtime);
   useColorPersistence(runtime);
   useHaStream(runtime, ventilationFeedback);
-  useUrlSync(runtime);
+  useUrlSync(runtime, placementLoad);
   useSelectionAnnouncement(runtime);
 
   const state = useHouseStore(
@@ -310,9 +312,9 @@ function WorkspaceBody({
                 : "[&_canvas]:cursor-default",
           )}
         >
-          <HouseErrorBoundary>
+          <HouseCanvasBoundary>
             <CanvasWithBackground />
-          </HouseErrorBoundary>
+          </HouseCanvasBoundary>
           <ToolPalette />
           <div ref={viewControlsRef} className="absolute right-2 top-2 z-10 max-w-[calc(100%-4rem)]">
             <ViewControls inspectorDetailsRef={inspectorDetailsRef}
@@ -356,7 +358,8 @@ function WorkspaceBody({
  * Hydrate the persisted overlays once the package is known. A `NotPersistedError` is not a
  * failure: the endpoint does not exist yet, and the workspace says so instead of pretending.
  */
-function useDataHydration(runtime: HouseRuntime): void {
+function useDataHydration(runtime: HouseRuntime) {
+  const [placementResult, setPlacementResult] = useState<{ fingerprint: string; status: "ready" | "failed" } | null>(null);
   const modelId = useHouseStore((s) => s.modelId);
   const fingerprint = useHouseStore((s) => s.fingerprint);
 
@@ -380,22 +383,30 @@ function useDataHydration(runtime: HouseRuntime): void {
         if (!cancelled && !(err instanceof NotPersistedError))
           store.getState().setSaveState("error", messageOf(err));
       }
+      let equipmentListsComplete = true;
       try {
         const placements = await runtime.dataApi.listPlacements(modelId);
-        if (!cancelled) store.getState().setPlacements(placements);
+        if (!cancelled) {
+          store.getState().setPlacements(placements);
+          setPlacementResult({ fingerprint, status: "ready" });
+        }
       } catch (err) {
+        equipmentListsComplete = false;
+        if (!cancelled) setPlacementResult({ fingerprint, status: "failed" });
         if (!cancelled && !(err instanceof NotPersistedError))
           store.getState().setDataError(messageOf(err));
       }
       try {
-        const placeable = await runtime.dataApi.listPlaceableEquipment(modelId);
-        if (!cancelled) store.getState().setPlaceable(placeable);
+        const options = await runtime.dataApi.listEquipmentPlacementOptions(modelId);
+        if (!cancelled) store.getState().setEquipmentPlacementOptions(options);
       } catch (err) {
-        // Not fatal: the workspace still shows everything already placed. Only the "not placed
-        // yet" list goes missing, so it says nothing rather than claiming the list is empty.
+        equipmentListsComplete = false;
         if (!cancelled && !(err instanceof NotPersistedError))
           store.getState().setDataError(messageOf(err));
       }
+      if (!cancelled) store.getState().setRoomEquipmentLoad({
+        fingerprint, status: equipmentListsComplete ? "ready" : "partial",
+      });
       try {
         const routes = await runtime.dataApi.listRoutes(modelId);
         if (!cancelled) store.getState().setRoutes(routes);
@@ -412,6 +423,7 @@ function useDataHydration(runtime: HouseRuntime): void {
       cancelled = true;
     };
   }, [runtime, modelId, fingerprint]);
+  return placementResult && placementResult.fingerprint === fingerprint ? placementResult.status : "loading";
 }
 
 /**
@@ -517,45 +529,19 @@ function useHaStream(runtime: HouseRuntime, { supply, extract }: VentilationFeed
  * navigation step, so it never enters the back stack — but it does survive a reload, which is what
  * makes a selection shareable between the two household members.
  */
-function useUrlSync(runtime: HouseRuntime): void {
-  const applied = useRef(false);
-  const phase = useHouseStore((s) => s.phase);
-
-  useEffect(() => {
-    if (applied.current || window.location.pathname !== "/house") return;
-    if (phase !== "interactive" && phase !== "ready" && phase !== "degraded") return;
-    applied.current = true;
-    const url = readUrlState(window.location.search);
-    const store = runtime.store;
-    const index = store.getState().index;
-    if (url.activeFloorId && index?.floors.has(url.activeFloorId))
-      store.getState().isolateFloor(url.activeFloorId);
-    if (url.viewMode) store.getState().setViewMode(url.viewMode);
-    if (url.projection) store.getState().setProjection(url.projection);
-    if (url.selection && selectionExists(store.getState().index, url.selection))
-      runtime.select(url.selection, { frame: true });
-  }, [runtime, phase]);
-
-  useEffect(() => {
-    const store = runtime.store;
-    return store.subscribe(
-      (s) => ({
-        selection: s.selection,
-        activeFloorId: s.activeFloorId,
-        viewMode: s.viewMode,
-        projection: s.projection,
-      }),
-      (next) => { if (window.location.pathname === "/house") syncUrl(next); },
-      {
-        equalityFn: (a, b) =>
-          a.activeFloorId === b.activeFloorId &&
-          a.viewMode === b.viewMode &&
-          a.projection === b.projection &&
-          a.selection?.kind === b.selection?.kind &&
-          a.selection?.id === b.selection?.id,
-      },
-    );
-  }, [runtime]);
+function useUrlSync(runtime: HouseRuntime, placementLoad: "loading" | "ready" | "failed"): void {
+  const pathname = usePathname();
+  const search = useSearchParams().toString();
+  const phase = useHouseStore(s => s.phase);
+  const hasIndex = useHouseStore(s => s.index !== null);
+  const canvasUnavailable = useHouseStore(s => s.canvasUnavailable);
+  const navigation = useMemo(() => houseUrlNavigation(runtime, {
+    read: () => window.location.pathname === "/house" ? window.location.search : null,
+    replace: search => window.history.replaceState(window.history.state, "", `/house${search}${window.location.hash}`),
+    notify: title => toast({ title, tone: "warning" }),
+  }), [runtime]);
+  useEffect(() => runtime.store.subscribe(navigation.changed), [runtime, navigation]);
+  useEffect(() => { void navigation.visit(placementLoad); }, [navigation, pathname, search, phase, placementLoad, hasIndex, canvasUnavailable]);
 }
 
 /** Selection is never announced by colour alone; the polite live region says what happened. */
@@ -618,27 +604,6 @@ function describeSelection(
       return index.buildings.get(selection.id)?.name ?? null;
     default:
       return null;
-  }
-}
-
-function selectionExists(
-  index: ReturnType<HouseRuntime["store"]["getState"]>["index"],
-  selection: Selection,
-): boolean {
-  if (!index) return false;
-  switch (selection.kind) {
-    case "room":
-      return index.rooms.has(selection.id);
-    case "surface":
-      return index.surfaces.has(selection.id);
-    case "element":
-      return index.elements.has(selection.id);
-    case "floor":
-      return index.floors.has(selection.id);
-    case "building":
-      return index.buildings.has(selection.id);
-    default:
-      return true;
   }
 }
 

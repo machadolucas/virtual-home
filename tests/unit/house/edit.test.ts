@@ -643,7 +643,7 @@ describe("the not-placed-yet list", () => {
 
   it("drops equipment when it is placed and takes it back when the placement is removed", () => {
     const store = createHouseStore();
-    store.getState().setPlaceable([equipment]);
+    store.getState().setEquipmentPlacementOptions({ placeable: [equipment], roomAssignments: [] });
 
     store.getState().markPlaced("asset-1");
     expect(store.getState().placeable).toEqual([]);
@@ -655,7 +655,7 @@ describe("the not-placed-yet list", () => {
 
   it("does not list the same equipment twice", () => {
     const store = createHouseStore();
-    store.getState().setPlaceable([equipment]);
+    store.getState().setEquipmentPlacementOptions({ placeable: [equipment], roomAssignments: [] });
     store.getState().restorePlaceable(equipment);
     expect(store.getState().placeable).toHaveLength(1);
   });

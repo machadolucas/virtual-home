@@ -13,6 +13,7 @@ export interface PackageIssue {
 
 export interface ModelSlice {
   phase: LoadPhase;
+  canvasUnavailable: boolean;
   modelId: string | null;
   fingerprint: string | null;
   /** Kept out of React state elsewhere; here only so panels can read names and footprints. */
@@ -44,6 +45,7 @@ export interface ModelSlice {
 
 export const initialModel = {
   phase: "idle" as LoadPhase,
+  canvasUnavailable: false,
   modelId: null,
   fingerprint: null,
   index: null,

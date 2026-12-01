@@ -101,7 +101,7 @@ export function TaskRow({
                     className="inline-flex items-center gap-1 text-accent-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   >
                     <MapPin aria-hidden="true" className="size-3" />
-                    Locate
+                    {task.target.locateLabel ?? "Locate"}
                   </Link>
                 ) : null}
               </>

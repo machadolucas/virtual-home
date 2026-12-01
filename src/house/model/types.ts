@@ -177,6 +177,11 @@ export interface Placement {
   newTree?: {name:string;notes:string|null};
   newEquipment?: {name:string;notes:string|null;category:import("@/db/schema/assets").AssetCategory};
   id: PlacementId;
+  placementKind?: import("@/db/schema/assets").PlacementKind;
+  /** Current, reconciled marker, including its access panel or separate control. */
+  isCurrentPlacement?: boolean;
+  /** Confirmed database room assignment returned after a placement write, including new equipment. */
+  assignedRoomId?: RoomId | null;
   modelId: string;
   equipmentId: string;
   /** Equipment model metadata used to select the optical guide; never inferred from its name. */

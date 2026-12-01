@@ -26,7 +26,7 @@
  */
 import { createPlacedEquipmentRecord,newTreeInput,newEquipmentInput } from "@/server/operations/assets/tree";
 import { canMountSurface, canAttachSurface } from "@/house/model/mountSurface";
-import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
@@ -290,6 +290,15 @@ function canonicalSolarPanelConfig(config: SolarPanelConfig): SolarPanelConfig {
   };
 }
 
+function confirmedEquipmentRoom(
+  index: ReturnType<typeof manifestIndexOf>,
+  currentRevisionId: string | undefined,
+  record: { kind: string | null; nodeId: string | null; revisionId: string | null; needsReconciliation: boolean | null } | undefined,
+): string | null {
+  if (!currentRevisionId || !record?.nodeId || record.kind !== "room" || record.revisionId !== currentRevisionId || record.needsReconciliation) return null;
+  return index.rooms.has(record.nodeId) ? record.nodeId : null;
+}
+
 export const GET = authed<Ctx>(async (_session, req, ctx) => {
   const { modelId } = await ctx.params;
   const pkg = await currentPackageForRequest(modelId);
@@ -297,39 +306,40 @@ export const GET = authed<Ctx>(async (_session, req, ctx) => {
 
   const db = getDb().db;
 
-  // `?options=placeable` answers "what is there left to place?" — equipment that has no placement
-  // with coordinates in this model yet. It lives on this resource for the same reason
-  // `?options=projects` lives on routes: it exists only to start a write to *this* resource, and
-  // the workspace should not need a second round trip for it.
-  //
-  // Without this the workspace could only ever show equipment that was already placed, so a
-  // freshly imported device was unreachable: not in the tree, not in search, and `E` had nothing
-  // to act on. Virtual (software) units are excluded — they are not things you can point at.
-  if (new URL(req.url).searchParams.get("options") === "placeable") {
-    const revisionIdsForModel = db
-      .select({ id: modelRevision.id })
-      .from(modelRevision)
-      .where(eq(modelRevision.modelId, modelId))
-      .all()
-      .map((r) => r.id);
+  const revisions = db
+    .select({ id: modelRevision.id, fingerprint: modelRevision.contentHash, status: modelRevision.status })
+    .from(modelRevision)
+    .where(eq(modelRevision.modelId, modelId))
+    .all();
+  const currentRevisionId = revisions.find((row) => row.status === "current" && row.fingerprint === pkg.fingerprint)?.id;
+  const revisionIds = revisions.map(row => row.id);
 
-    // A placement with no coordinates is a location-only record (see the GET below), so it does
-    // not count as placed here: it still has nothing to draw and still needs a position.
-    const placed = new Set(
-      revisionIdsForModel.length === 0
-        ? []
-        : db
-            .select({ assetId: assetPlacement.assetId })
-            .from(assetPlacement)
-            .where(
-              and(
-                inArray(assetPlacement.modelRevisionId, revisionIdsForModel),
-                isNotNull(assetPlacement.posX),
-              ),
-            )
-            .all()
-            .map((r) => r.assetId),
-    );
+  if (new URL(req.url).searchParams.get("options") === "placeable") {
+    // A coordinate-free body can identify a room without being a drawable placement.
+    const placements = revisionIds.length === 0 ? [] : db
+      .select({
+        id: assetPlacement.id,
+        assetId: assetPlacement.assetId,
+        revisionId: assetPlacement.modelRevisionId,
+        nodeId: assetPlacement.modelNodeId,
+        x: assetPlacement.posX,
+        y: assetPlacement.posY,
+        z: assetPlacement.posZ,
+        kind: assetPlacement.placementKind,
+        needsReconciliation: assetPlacement.needsReconciliation,
+      })
+      .from(assetPlacement)
+      .where(inArray(assetPlacement.modelRevisionId, revisionIds))
+      .all();
+    const placed = new Set<string>();
+    const locationOnlyRooms = new Map<string, { roomId: string; sourcePlacementId: string }>();
+    for (const row of placements) {
+      // Retain the existing placeable predicate for older partially written coordinates.
+      if (row.x !== null) placed.add(row.assetId);
+      else if (row.y === null && row.z === null && row.kind === "body" &&
+          !row.needsReconciliation && row.revisionId === currentRevisionId && index.rooms.has(row.nodeId))
+        locationOnlyRooms.set(row.assetId, { roomId: row.nodeId, sourcePlacementId: row.id });
+    }
 
     const rows = db
       .select({
@@ -338,6 +348,10 @@ export const GET = authed<Ctx>(async (_session, req, ctx) => {
         category: asset.category,
         status: asset.status,
         locationName: location.name,
+        locationKind: location.kind,
+        locationNodeId: location.modelNodeId,
+        locationRevisionId: location.modelRevisionId,
+        locationNeedsReconciliation: location.needsReconciliation,
       })
       .from(asset)
       .leftJoin(location, eq(location.id, asset.locationId))
@@ -349,24 +363,26 @@ export const GET = authed<Ctx>(async (_session, req, ctx) => {
       .orderBy(asc(asset.name))
       .all();
 
-    const placeable = rows
-      .filter((row) => !placed.has(row.assetId))
-      .map((row) => ({
-        assetId: row.assetId,
-        name: row.name,
-        category: row.category,
-        status: row.status,
-        locationName: row.locationName ?? null,
-      }));
+    const placeable = rows.filter(row => !placed.has(row.assetId)).map(row => ({
+      assetId: row.assetId,
+      name: row.name,
+      category: row.category,
+      status: row.status,
+      locationName: row.locationName ?? null,
+    }));
+    // Room membership needs the recorded assignments even when the editor considers a
+    // different kind of marker or a historical marker to be an existing placement.
+    const roomAssignments = rows.flatMap(row => {
+      const roomId = confirmedEquipmentRoom(index, currentRevisionId, {
+        kind: row.locationKind, nodeId: row.locationNodeId, revisionId: row.locationRevisionId,
+        needsReconciliation: row.locationNeedsReconciliation,
+      });
+      const assignment = roomId ? { roomId } : locationOnlyRooms.get(row.assetId);
+      return assignment ? [{ assetId: row.assetId, name: row.name, ...assignment }] : [];
+    });
 
-    return Response.json({ placeable }, { headers: NO_STORE });
+    return Response.json({ placeable, roomAssignments }, { headers: NO_STORE });
   }
-  const revisionIds = db
-    .select({ id: modelRevision.id })
-    .from(modelRevision)
-    .where(eq(modelRevision.modelId, modelId))
-    .all()
-    .map((r) => r.id);
 
   if (revisionIds.length === 0)
     return Response.json(
@@ -379,6 +395,7 @@ export const GET = authed<Ctx>(async (_session, req, ctx) => {
       id: assetPlacement.id,
       assetId: assetPlacement.assetId,
       modelNodeId: assetPlacement.modelNodeId,
+      revisionId: assetPlacement.modelRevisionId,
       posX: assetPlacement.posX,
       posY: assetPlacement.posY,
       posZ: assetPlacement.posZ,
@@ -442,6 +459,8 @@ export const GET = authed<Ctx>(async (_session, req, ctx) => {
       modelId,
       equipmentId: row.assetId,
       name: row.name,
+      placementKind: row.placementKind,
+      isCurrentPlacement: row.revisionId === currentRevisionId && !row.needsReconciliation,
       modelName: row.modelName,
       position: [mm(row.posX), mm(row.posY), mm(row.posZ)],
       rotationYDeg: row.rotYawDeg ?? 0,
@@ -522,7 +541,7 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
 
   const db = getDb().db;
   const revision = db
-    .select({ id: modelRevision.id })
+    .select({ id: modelRevision.id, fingerprint: modelRevision.contentHash })
     .from(modelRevision)
     .where(and(eq(modelRevision.modelId, modelId), eq(modelRevision.status, "current")))
     .get();
@@ -606,7 +625,7 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
   // of a known id from colliding with the primary key.
   const existing = p.id
     ? db
-        .select({ id: assetPlacement.id, assetId: assetPlacement.assetId })
+        .select({ id: assetPlacement.id, assetId: assetPlacement.assetId, placementKind: assetPlacement.placementKind })
         .from(assetPlacement)
         .where(eq(assetPlacement.id, p.id))
         .get()
@@ -715,11 +734,21 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
   const storedId = existing?.id ?? stored?.id;
   if (!storedId) throw new HttpError(500, "placement_not_stored");
 
+  const recordedLocation = db.select({
+    kind: location.kind, nodeId: location.modelNodeId, revisionId: location.modelRevisionId,
+    needsReconciliation: location.needsReconciliation,
+  }).from(asset).innerJoin(location, eq(location.id, asset.locationId))
+    .where(eq(asset.id, p.equipmentId)).get();
+  const currentRevisionId = revision.fingerprint === pkg.fingerprint ? revision.id : undefined;
+  const placementKind = existing?.placementKind ?? p.placementKind;
   const placement: PersistedPlacement = {
     id: storedId,
     modelId,
     equipmentId: p.equipmentId,
     name: equipment.name,
+    placementKind,
+    isCurrentPlacement: currentRevisionId !== undefined,
+    assignedRoomId: confirmedEquipmentRoom(index, currentRevisionId, recordedLocation),
     modelName: equipment.modelName,
     position,
     rotationYDeg: stored?.rotYawDeg ?? mm(p.rotationYDeg),

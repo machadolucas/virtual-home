@@ -7,6 +7,8 @@ import { PageHeader, PageScroll } from "@/ui/shell";
 import { pageContext } from "@/server/queries/settings/household";
 import { listEquipment } from "@/server/queries/assets/list";
 import { listTrashEquipment } from "@/server/queries/assets/trash";
+import { equipmentLocationScope } from "@/server/queries/houseLocations";
+import { OpenCreatedEquipment } from "./OpenCreatedEquipment";
 import { EquipmentList } from "./EquipmentList";
 
 export const metadata: Metadata = { title: "Equipment" };
@@ -27,28 +29,33 @@ export default async function EquipmentPage({
   await requireSessionPage("/equipment");
   const params = await searchParams;
   const trash = firstValue(params["view"]) === "trash";
+  const placeId = firstValue(params.location);
   const { db, household, nowMs } = pageContext();
+  const scope = placeId ? equipmentLocationScope(db, placeId) : null;
   const options = {
     nowMs,
     batteryThresholdPct: household.batteryThresholdPct,
     batteryStaleHours: household.batteryStaleHours,
+    locationIds: placeId ? [...(scope?.ids ?? [])] : undefined,
   };
-  const activeResult = listEquipment(db, options);
   const trashResult = trash ? listTrashEquipment(db, options) : null;
-  const result = trashResult ?? activeResult;
+  const { groups, total } = trashResult ?? listEquipment(db, options);
 
   return (
     <PageScroll>
+      <OpenCreatedEquipment />
       <PageHeader
         eyebrow="House"
-        title={trash ? "Equipment trash" : "Equipment"}
+        title={scope ? `${trash ? "Equipment trash" : "Equipment"} in ${scope.name}` : trash ? "Equipment trash" : "Equipment"}
         description={
-          trash
+          placeId ? undefined : trash
             ? "Out-of-service records. Unused records can be permanently deleted; anything tied to history or another part of the house is kept."
             : "Find equipment by room to see its readings, manuals and maintenance."
         }
         actions={
-          trash ? (
+          placeId ? (
+            <Link href="/equipment" className={buttonClasses({ variant: "secondary" })}>All equipment</Link>
+          ) : trash ? (
             <Link href="/equipment" className={buttonClasses({ variant: "secondary" })}>
               Active equipment
             </Link>
@@ -77,7 +84,10 @@ export default async function EquipmentPage({
         }
       />
 
-      {result.total === 0 ? (
+      {placeId && total === 0 ? (
+        <EmptyState icon={<Wrench />} title={scope ? "No equipment assigned here" : "Location unavailable"}
+          description={scope ? "Equipment assigned to this place or one of its rooms appears here." : "This location may have been removed."} />
+      ) : total === 0 ? (
         <EmptyState
           icon={trash ? <Trash2 /> : <Wrench />}
           title={trash ? "Equipment trash is empty" : "No equipment recorded yet"}
@@ -120,9 +130,9 @@ export default async function EquipmentPage({
         />
       ) : (
         <EquipmentList
-          key={trash ? "trash" : "active"}
-          groups={result.groups}
-          total={result.total}
+          key={`${trash ? "trash" : "active"}:${placeId ?? ""}`}
+          groups={groups}
+          total={total}
           mode={trash ? "trash" : "active"}
           blockers={trashResult?.blockers}
         />

@@ -1,6 +1,7 @@
 import "server-only";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { householdTimezone } from "@/server/queries/settings/household";
+import { locationRecordLinks } from "@/server/queries/houseLocations";
 import { completionLinkFields, describeCompletionLink } from "@/server/queries/maintenance/completionLinks";
 import type { Db } from "@/db/client";
 import {
@@ -173,8 +174,10 @@ export function readProject(db: Db, projectId: string): ProjectDetail | null {
           }));
 
   const completions = new Map(timeline.map((entry) => [entry.completionId, entry]));
+  const places = locationRecordLinks(db, linkRows.filter(row => row.entityKind === "location").map(row => row.entityId));
   const links = linkRows.map((link): ProjectLinkView => {
-    const resolved = resolveLink(db, link.entityKind, link.entityId, completions);
+    const resolved = link.entityKind === "location" ? places.get(link.entityId) ?? { label: null, href: null }
+      : resolveLink(db, link.entityKind, link.entityId, completions);
     return {
       id: link.id,
       entityKind: link.entityKind,
@@ -201,7 +204,7 @@ export function readProject(db: Db, projectId: string): ProjectDetail | null {
  */
 function resolveLink(
   db: Db,
-  kind: ProjectLinkEntityKind,
+  kind: Exclude<ProjectLinkEntityKind, "location">,
   id: string,
   completions: ReadonlyMap<string, ProjectTimelineEntry>,
 ): { label: string | null; href: string | null } {
@@ -209,10 +212,6 @@ function resolveLink(
     case "asset": {
       const row = db.select({ name: asset.name }).from(asset).where(eq(asset.id, id)).get();
       return { label: row?.name ?? null, href: row ? `/equipment/${id}` : null };
-    }
-    case "location": {
-      const row = db.select({ name: location.name, modelNodeId: location.modelNodeId, kind: location.kind }).from(location).where(eq(location.id, id)).get();
-      return { label: row?.name ?? null, href: row?.modelNodeId ? `/house?sel=${row.kind === "room" ? "room" : "element"}:${encodeURIComponent(row.modelNodeId)}` : row ? "/house" : null };
     }
     case "system": {
       const row = db.select({ name: system.name }).from(system).where(eq(system.id, id)).get();

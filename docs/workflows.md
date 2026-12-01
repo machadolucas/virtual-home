@@ -46,6 +46,11 @@ and equipment model, or a shelf and supply name, can match across fields in eith
 The header’s **View all results** stays available while previews load. Section shortcuts can open
 the Manuals list or another household workspace directly. Percent signs and underscores match literally.
 
+Open a room, floor or building in search to select it in House. When a place has no current
+model match, its link opens the equipment assigned to it and its rooms. In a room’s House
+inspector, select an equipment name to open its record. **Select in model** frames a unit
+whose position is known. Returning from the record keeps the room selected.
+
 Project relationship fields use the authenticated `/api/project-link-candidates` endpoint and a
 paginated picker for every supported record kind, including tasks, completions and service
 records. Users do not need to copy database IDs. Tasks and completed history entries provide

@@ -1,0 +1,69 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import { writeTx } from "@/db/client";
+import { householdSetting, location, modelNode } from "@/db/schema";
+import { equipmentLocationScope, installedMapMatches, locationRecordLinks, mappedHouseLocations } from "@/server/queries/houseLocations";
+import { resolveTargets } from "@/server/queries/maintenance/targets";
+import { searchRecords } from "@/server/queries/search";
+import { seedRevision, setupHarness, teardownHarness, type Harness } from "./harness";
+
+vi.mock("server-only", () => ({}));
+let h: Harness;
+
+beforeEach(async () => {
+  h = await setupHarness();
+  const other = seedRevision(h.handle, "different-model");
+  const places = [
+    { id: "home", name: "Fixture property", kind: "property" },
+    { id: "house", name: "Fixture house", kind: "building", parentId: "home", modelNodeId: "b-test" },
+    { id: "lower", name: "Lower level", kind: "floor", parentId: "house", modelNodeId: "f-test" },
+    { id: "studio", name: "Studio", kind: "room", parentId: "lower", modelNodeId: "r-test" },
+    { id: "garage", name: "Garage", kind: "building", parentId: "home" },
+    { id: "garage-floor", name: "Lower level", kind: "floor", parentId: "garage" },
+    { id: "yard", name: "Lawn", kind: "zone", parentId: "home", modelNodeId: "e-test" },
+    { id: "former", name: "Former studio", kind: "room", parentId: "lower", modelRevisionId: other, modelNodeId: "r-test" },
+    { id: "flagged", name: "Unconfirmed room", kind: "room", parentId: "lower", modelNodeId: "r-flagged", needsReconciliation: true },
+    { id: "wrong", name: "Mismatched room", kind: "room", parentId: "lower", modelNodeId: "f-wrong" },
+  ] satisfies (Partial<typeof location.$inferInsert> & { id: string; name: string })[];
+  writeTx(h.handle.db, tx => {
+    const pointer = { currentModelId: h.modelId, currentModelRevisionId: h.revisionId };
+    tx.insert(householdSetting).values({ id: "household", displayName: "Test", ...pointer, createdAtMs: 1, updatedAtMs: 1 })
+      .onConflictDoUpdate({ target: householdSetting.id, set: pointer }).run();
+    for (const [nodeId, kind] of [["b-test","building"],["f-test","floor"],["r-test","room"],["e-test","element"],["r-flagged","room"],["f-wrong","floor"]] as const) {
+      tx.insert(modelNode).values({ id: nodeId, revisionId: h.revisionId, nodeId, kind, name: nodeId }).run();
+    }
+    tx.insert(modelNode).values({ id: "other-room", revisionId: other, nodeId: "r-test", kind: "room", name: "Other studio" }).run();
+    for (const place of places) tx.insert(location).values({ modelRevisionId: h.revisionId, slug: place.id, createdAtMs: 1, updatedAtMs: 1, ...place }).run();
+  });
+});
+afterEach(() => teardownHarness(h));
+
+it("opens the addressable kind and exact semantic ID from search, linked records and maintenance", () => {
+  const { db } = h.handle;
+  for (const [id, name, selection] of [
+    ["house", "Fixture house", "building:b-test"], ["lower", "Lower level", "floor:f-test"],
+    ["studio", "Studio", "room:r-test"], ["yard", "Lawn", "element:e-test"],
+  ] as const) {
+    const href = `/house?sel=${selection}`;
+    expect(locationRecordLinks(db, [id]).get(id)).toEqual({ label: name, href });
+    expect(searchRecords(db, name, { kind: "rooms" })[0]?.hits.find(hit => hit.id === id)?.href).toBe(href);
+    expect(resolveTargets(db, [{ assetId: null, systemId: null, locationId: id }]).get(`location:${id}`))
+      .toMatchObject({ name, locatable: true, locateHref: href });
+  }
+});
+
+it("opens a scoped equipment directory for places without a trustworthy position", () => {
+  const { db } = h.handle;
+  const ids = ["former", "flagged", "wrong", "garage-floor", "home", "gone"];
+  const links = locationRecordLinks(db, ids);
+  expect(installedMapMatches(db, { modelId: h.modelId, fingerprint: `test-${h.revisionId}` })).toBe(true);
+  expect(installedMapMatches(db, { modelId: h.modelId, fingerprint: "other-package" })).toBe(false);
+  expect(mappedHouseLocations(db, ids).size).toBe(0);
+  expect(links.get("home")?.href).toBe("/house");
+  expect(links.has("gone")).toBe(false);
+  for (const id of ids.slice(0, 4)) expect(links.get(id)?.href).toBe(`/equipment?location=${id}`);
+  expect(equipmentLocationScope(db, "house")?.ids).toEqual(new Set(["house","lower","studio","former","flagged","wrong"]));
+  expect(equipmentLocationScope(db, "gone")).toBeNull();
+  writeTx(db, tx => tx.update(householdSetting).set({ currentModelId: "different-model" }).where(eq(householdSetting.id,"household")).run());
+  expect(mappedHouseLocations(db).size).toBe(0);
+});

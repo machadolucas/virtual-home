@@ -474,13 +474,11 @@ export function PlacementEditor() {
     try {
       await runtime.dataApi.deletePlacement(modelId, editing.placementId);
       removePlacement(editing.placementId);
-      restorePlaceable({
-        assetId: editing.equipmentId,
-        name: editing.name,
-        category: "",
-        status: "installed",
-        locationName: null,
-      });
+      const pending = runtime.store.getState();
+      if (!pending.placements.some(placement => placement.equipmentId === editing.equipmentId)) {
+        const { equipmentId, name } = editing;
+        restorePlaceable({ assetId: equipmentId, name, category: "", status: "installed", locationName: null });
+      }
       endEdit();
       runtime.store.getState().announce(`${editing.name} removed from the model.`);
     } catch (err) {

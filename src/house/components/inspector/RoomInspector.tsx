@@ -11,6 +11,7 @@ import { planRoomColors } from "@/house/model/colorPlan";
 import type { RoomId, SurfaceKind } from "@/house/model/types";
 import { useHouseRuntime, useHouseStore, useShallow } from "../../hooks/useHouseStore";
 import { IssueList } from "./IssueList";
+import { RoomEquipment } from "./RoomEquipment";
 import { LabelPreferenceControl } from "./LabelPreferenceControl";
 import { displayNameForNode } from "@/house/model/labelPreferences";
 
@@ -57,6 +58,8 @@ export function RoomInspector({ roomId }: { roomId: RoomId }) {
             .join(" · ")}
         </p>
       </header>
+
+      <RoomEquipment roomId={room.id} />
 
       <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
         <Row label="Area" value={room.area !== undefined ? `${room.area.toFixed(2)} m²` : "—"} />

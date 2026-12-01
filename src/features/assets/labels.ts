@@ -147,11 +147,6 @@ export const SYSTEM_STATUS_LABEL: Record<SystemStatus, string> = {
   decommissioned: "Decommissioned",
 };
 
-/** Deep-link into the 3D workspace with this asset selected. */
-export function locateInHouseHref(assetId: string): string {
-  return `/house?sel=asset:${encodeURIComponent(assetId)}`;
-}
-
 /**
  * The `attachment_link.role` vocabulary for files attached to equipment (`entityKind: 'asset'`).
  * Free text in the schema, but small and closed in practice, so the action and the UI both import

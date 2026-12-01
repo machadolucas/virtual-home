@@ -182,18 +182,13 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
                   {task.target.context !== null ? (
                     <span className="text-xs text-ink-3">{task.target.context}</span>
                   ) : null}
-                  <Link
+                  {task.target.locatable && <Link
                     href={(task.target.locateHref) as Route}
                     className={buttonClasses({ variant: "secondary", size: "sm" })}
                   >
                     <MapPin aria-hidden="true" className="size-3.5" />
-                    Locate in house
-                  </Link>
-                  {task.target.locatable ? null : (
-                    <span className="text-xs text-ink-3">
-                      Not placed in the model yet, so the house view will not highlight it.
-                    </span>
-                  )}
+                    {task.target.locateLabel ?? "Locate in house"}
+                  </Link>}
                 </>
               )}
             </dd>

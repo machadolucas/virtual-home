@@ -1,11 +1,13 @@
 "use client";
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { useHouseRuntime } from "@/house/hooks/useHouseStore";
 
 interface Props {
   children: ReactNode;
   /** Rendered instead of the children when the subtree throws. */
   fallback?: (error: Error, reset: () => void) => ReactNode;
   onError?: (error: Error, info: ErrorInfo) => void;
+  onReset?: () => void;
 }
 
 interface State {
@@ -29,7 +31,10 @@ export class HouseErrorBoundary extends Component<Props, State> {
     console.error("[house] viewer subtree failed", error, info.componentStack);
   }
 
-  private readonly reset = (): void => this.setState({ error: null });
+  private readonly reset = (): void => {
+    this.props.onReset?.();
+    this.setState({ error: null });
+  };
 
   render(): ReactNode {
     const { error } = this.state;
@@ -42,8 +47,11 @@ export class HouseErrorBoundary extends Component<Props, State> {
       >
         <p className="font-medium text-ink">The 3D view could not start.</p>
         <p className="max-w-prose text-ink-2">
-          Everything else on this page still works. {error.message}
+          You can still browse rooms, select equipment and open records.
         </p>
+        <details><summary className="cursor-pointer">Technical details</summary>
+          <p className="mt-1 break-words">{error.message}</p>
+        </details>
         <button
           type="button"
           onClick={this.reset}
@@ -54,4 +62,12 @@ export class HouseErrorBoundary extends Component<Props, State> {
       </div>
     );
   }
+}
+
+export function HouseCanvasBoundary({ children }: { children: ReactNode }) {
+  const { store } = useHouseRuntime();
+  return <HouseErrorBoundary
+    onError={() => store.setState({ canvasUnavailable: true })}
+    onReset={() => store.setState({ canvasUnavailable: false })}
+  >{children}</HouseErrorBoundary>;
 }

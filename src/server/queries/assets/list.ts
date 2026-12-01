@@ -63,6 +63,8 @@ export interface ListEquipmentOptions {
   batteryStaleHours: number;
   /** Include units that were replaced or retired. Off by default: the list is about what is here. */
   includeHistoric?: boolean;
+  /** Scope live readings, tasks and rows to the requested place and its children. */
+  locationIds?: string[];
 }
 
 /**
@@ -89,11 +91,12 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
     })
     .from(asset)
     .leftJoin(location, eq(location.id, asset.locationId))
-    .where(
+    .where(and(
       options.includeHistoric === true
         ? undefined
         : and(isNull(asset.replacedByAssetId), inArray(asset.status, ["planned", "installed"])),
-    )
+      options.locationIds ? inArray(asset.locationId, options.locationIds) : undefined,
+    ))
     .orderBy(asc(location.name), asc(asset.name))
     .all();
 

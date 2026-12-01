@@ -1,3 +1,4 @@
+import { locationRecordLinks } from "@/server/queries/houseLocations";
 import Link from "next/link";
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
@@ -28,10 +29,25 @@ export default async function DocumentPage({ params, searchParams }: { params: P
     equipment: targets.equipment.filter(item => !linkedTargets.has(`asset:${item.id}`)),
     projects: targets.projects.filter(item => !linkedTargets.has(`project:${item.id}`)),
   };
+  const places = locationRecordLinks(db, links.filter(link => link.entityKind === "location").map(link => link.entityId));
+  const relationships = links.map(link => {
+    const { id, entityKind, entityId, role } = link;
+    if (entityKind === "location") {
+      const place = places.get(entityId);
+      return { id, role, equipmentId: null, name: place?.label ?? "Removed location", href: place?.href ?? null };
+    }
+    const item = entityKind === "asset" ? targets.equipment.find(target => target.id === entityId)
+      : entityKind === "project" ? targets.projects.find(target => target.id === entityId) : undefined;
+    const base = ({ asset: "equipment", project: "projects", occurrence: "tasks", service_document: "documents" } as Record<string, string>)[entityKind];
+    const href = entityKind === "completion" ? `/history?completion=${encodeURIComponent(entityId)}`
+      : base ? `/${base}/${encodeURIComponent(entityId)}` : null;
+    return { id, role, equipmentId: entityKind === "asset" ? entityId : null, name: item?.name ?? entityKind.replaceAll("_", " "), href };
+  });
   return <PageScroll><Link href="/documents" className="text-sm text-accent-text">← Documents</Link><PageHeader title={service?.documentNo || file?.caption || file?.originalFilename || service?.kind || "Document"} />
     {galleryIndex>=0 && gallery.length>1 && <nav aria-label="Document gallery" className="flex gap-3">{galleryIndex>0 && <Link scroll={false} href={`/documents/${gallery[galleryIndex-1]}?gallery=${encodeURIComponent(gallery.join(","))}`}>Previous file</Link>}<span>{galleryIndex+1} / {gallery.length}</span>{galleryIndex<gallery.length-1 && <Link scroll={false} href={`/documents/${gallery[galleryIndex+1]}?gallery=${encodeURIComponent(gallery.join(","))}`}>Next file</Link>}</nav>}
     {file && <div className="space-y-4"><DocumentRecordPreview document={file} /><DocumentDetails file={file} targets={availableTargets} textStatus={readDocumentText(db,file.id).status} />
-      {links.length > 0 && <section><h2 className="font-medium">Linked records</h2><DocumentRelationships fileId={file.id} links={links.map(link => { const item = link.entityKind === "asset" ? targets.equipment.find(t=>t.id===link.entityId) : link.entityKind === "project" ? targets.projects.find(t=>t.id===link.entityId) : undefined; const base = ({asset:"equipment",project:"projects",occurrence:"tasks",service_document:"documents",completion:"history",location:"house"} as Record<string,string>)[link.entityKind]; return {id:link.id,equipmentId:link.entityKind === "asset" ? link.entityId : null,role:link.role,name:item?.name ?? link.entityKind.replaceAll("_"," "),href:base ? base === "history" ? `/history?completion=${link.entityId}` : base === "house" ? `/house?location=${link.entityId}` : `/${base}/${link.entityId}` : null};})} /></section>}
+      {relationships.length > 0 && <section><h2 className="font-medium">Linked records</h2>
+        <DocumentRelationships fileId={file.id} links={relationships} /></section>}
     </div>}
     {service && serviceTargets && <section className="mt-4"><h2 className="mb-3 font-medium">Service record</h2><ServiceDocumentDetails record={service} targets={serviceTargets} /></section>}
     {!service && file && <div className="mt-4"><ServiceRecordCreator attachmentId={file.id} /></div>}

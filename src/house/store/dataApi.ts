@@ -12,7 +12,7 @@
  */
 import type { AnnotationDto, EndpointDto, EndpointWrite, RouteDto } from "@/features/projects/wire";
 import { mediumForSystem } from "@/features/projects/infraMedium";
-import type { Placement, Route, SurfaceId } from "@/house/model/types";
+import type { Placement, RoomId, Route, SurfaceId } from "@/house/model/types";
 import type { HouseLabelPreferences } from "@/house/model/labelPreferences";
 import { routePointPlace } from "@/house/model/routePlaces";
 
@@ -67,6 +67,19 @@ export interface PlaceableEquipment {
   locationName: string | null;
 }
 
+export interface RoomEquipmentAssignment {
+  assetId: string;
+  name: string;
+  roomId: RoomId;
+  /** A location-only placement can be replaced when a body is first positioned. */
+  sourcePlacementId?: string;
+}
+
+export interface EquipmentPlacementOptions {
+  placeable: PlaceableEquipment[];
+  roomAssignments: RoomEquipmentAssignment[];
+}
+
 export interface LabelPreferenceWrite {
   nodeId: string;
   /** `null` restores the confirmed HA/location/model fallback. */
@@ -109,8 +122,8 @@ export interface HouseDataApi {
    */
   listProjectOptions(modelId: string): Promise<ProjectOption[]>;
 
-  /** Equipment with no coordinates in this model yet, so the workspace can offer to place it. */
-  listPlaceableEquipment(modelId: string): Promise<PlaceableEquipment[]>;
+  /** Placement-editor candidates and the independent equipment assignments for room browsing. */
+  listEquipmentPlacementOptions(modelId: string): Promise<EquipmentPlacementOptions>;
 
   listAnnotations(modelId: string): Promise<AnnotationDto[]>;
   saveAnnotation(
@@ -267,8 +280,8 @@ export function createMemoryDataApi(
     async listProjectOptions() {
       return seed.projectOptions ?? [];
     },
-    async listPlaceableEquipment() {
-      return seed.placeableEquipment ?? [];
+    async listEquipmentPlacementOptions() {
+      return { placeable: seed.placeableEquipment ?? [], roomAssignments: [] };
     },
     async listAnnotations() {
       return [...annotations.values()];
@@ -467,11 +480,11 @@ export function createRestDataApi(opts: RestDataApiOptions = {}): HouseDataApi {
       return body.projects ?? [];
     },
 
-    async listPlaceableEquipment(modelId) {
-      const body = await request<{ placeable: PlaceableEquipment[] }>(
+    async listEquipmentPlacementOptions(modelId) {
+      const body = await request<Partial<EquipmentPlacementOptions>>(
         `${model(modelId)}/placements?options=placeable`,
       );
-      return body.placeable ?? [];
+      return { placeable: body.placeable ?? [], roomAssignments: body.roomAssignments ?? [] };
     },
 
     async listAnnotations(modelId) {
@@ -599,9 +612,9 @@ export function createResilientDataApi(
       remote.listProjectOptions.bind(remote),
       local.listProjectOptions.bind(local),
     ),
-    listPlaceableEquipment: wrap(
-      remote.listPlaceableEquipment.bind(remote),
-      local.listPlaceableEquipment.bind(local),
+    listEquipmentPlacementOptions: wrap(
+      remote.listEquipmentPlacementOptions.bind(remote),
+      local.listEquipmentPlacementOptions.bind(local),
     ),
     listAnnotations: wrap(remote.listAnnotations.bind(remote), local.listAnnotations.bind(local)),
     saveAnnotation: wrap(remote.saveAnnotation.bind(remote), local.saveAnnotation.bind(local)),

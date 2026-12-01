@@ -1,4 +1,5 @@
-@import "tailwindcss";
+/* All application templates live under src. Limit discovery to them on the production host. */
+@import "tailwindcss" source("../");
 
 /* ---------------------------------------------------------------------------
    virtual-home design tokens

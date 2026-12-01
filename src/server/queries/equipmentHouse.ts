@@ -1,0 +1,68 @@
+import "server-only";
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import type { Db } from "@/db/client";
+import { asset, assetPlacement, householdSetting, location, modelNode, modelRevision } from "@/db/schema";
+import { mappedHouseLocations } from "./houseLocations";
+
+export interface EquipmentHouseDestination {
+  selection: { kind: "equipment" | "room"; id: string };
+  href: string;
+  label: string;
+}
+
+/** Physical body placements take precedence over a recorded room. Neither is inferred from a name. */
+export function equipmentHouseDestinations(db: Db, assetIds: readonly string[]): Map<string, EquipmentHouseDestination> {
+  const destinations = new Map<string, EquipmentHouseDestination>();
+  if (!assetIds.length) return destinations;
+  const ids = [...new Set(assetIds)];
+  const eligible = and(inArray(asset.id, ids), eq(asset.isVirtual, false),
+    inArray(asset.status, ["planned", "installed"]), isNull(asset.replacedByAssetId));
+  const current = db.select({ id: modelRevision.id }).from(householdSetting)
+    .innerJoin(modelRevision, and(eq(modelRevision.id, householdSetting.currentModelRevisionId),
+      eq(modelRevision.modelId, householdSetting.currentModelId), eq(modelRevision.status, "current")))
+    .where(eq(householdSetting.id, "household")).get();
+  if (!current) return destinations;
+
+  // Imports stamp matching placements with the current revision. Old markers remain editable in House.
+  const locationOnly = new Map<string, EquipmentHouseDestination>();
+  const bodies = db.select({
+    id: assetPlacement.id, assetId: asset.id, node: modelNode.nodeId, kind: modelNode.kind, name: modelNode.name,
+    x: assetPlacement.posX, y: assetPlacement.posY, z: assetPlacement.posZ,
+  }).from(assetPlacement)
+    .innerJoin(asset, eq(asset.id, assetPlacement.assetId))
+    .innerJoin(modelNode, and(eq(modelNode.revisionId, current.id), eq(modelNode.nodeId, assetPlacement.modelNodeId)))
+    .where(and(eligible, eq(assetPlacement.modelRevisionId, current.id), inArray(modelNode.kind, ["room", "floor"]),
+      eq(assetPlacement.placementKind, "body"), eq(assetPlacement.needsReconciliation, false))).all();
+  for (const body of bodies) {
+    if (body.x !== null && body.y !== null && body.z !== null) {
+      destinations.set(body.assetId, {
+        selection: { kind: "equipment", id: body.id }, href: `/house?sel=equipment:${encodeURIComponent(body.id)}`, label: "Locate equipment in House",
+      });
+    } else if (body.x === null && body.y === null && body.z === null && body.kind === "room") {
+      locationOnly.set(body.assetId, {
+        selection: { kind: "room", id: body.node }, href: `/house?sel=room:${encodeURIComponent(body.node)}`, label: `Show room in House · ${body.name}`,
+      });
+    }
+  }
+  if (destinations.size === ids.length) return destinations;
+
+  const rooms = db.select({ assetId: asset.id, locationId: location.id, name: location.name }).from(asset)
+    .innerJoin(location, eq(location.id, asset.locationId)).where(and(eligible, eq(location.kind, "room"))).all()
+    .filter(row => !destinations.has(row.assetId));
+  const mapped = mappedHouseLocations(db, rooms.map(room => room.locationId));
+  for (const room of rooms) {
+    const place = mapped.get(room.locationId);
+    if (place?.selection.kind === "room") destinations.set(room.assetId, {
+      selection: { kind: "room", id: place.selection.id }, href: place.href, label: `Show room in House · ${room.name}`,
+    });
+  }
+  for (const [id, room] of locationOnly) if (!destinations.has(id)) destinations.set(id, room);
+  return destinations;
+}
+
+/** Older shared links used the database equipment ID where the viewer expects a placement ID. */
+export function legacyEquipmentHouseHref(db: Db, selection: string): string | null {
+  const id = /^asset:([A-Za-z0-9][A-Za-z0-9._:-]*)$/.exec(selection)?.[1];
+  if (!id) return null;
+  return equipmentHouseDestinations(db, [id]).get(id)?.href ?? `/equipment/${encodeURIComponent(id)}`;
+}

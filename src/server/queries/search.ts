@@ -16,10 +16,12 @@ import "server-only";
  *    the reader can act on.
  */
 import { and, asc, desc, eq, like, or, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/sqlite-core";
 import { findSectionDestination } from "@/ui/shell/sectionDestinations";
 import type { Db } from "@/db/client";
 import { EXTRACTOR_VERSION } from "@/server/documents/text";
 import { documentFormat } from "./documents";
+import { locationRecordHref, mappedHouseLocations } from "./houseLocations";
 import { loadMembers } from "@/server/queries/maintenance/context";
 import { householdTimezone } from "@/server/queries/settings/household";
 import { recordedOutcome, recordedWhen, recordedWho } from "@/features/maintenance/recordedWork";
@@ -34,7 +36,7 @@ export const SEARCH_GROUP_LABELS = {
   sections: "Go to section",
   equipment: "Equipment",
   supplies: "Supplies",
-  rooms: "Rooms and zones",
+  rooms: "Places",
   projects: "Projects",
   procedures: "Procedures",
   plans: "Maintenance plans",
@@ -167,34 +169,30 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
       })),
   );
 
-  // Rooms and zones jump into the 3D workspace with the thing already selected — `?sel=kind:id`
-  // is the workspace's own URL contract (`src/house/store/urlSync.ts`).
-  collect("rooms", () =>
-    db
+  collect("rooms", () => {
+    const parent = alias(location, "parent_place");
+    const rows = db
       .select({
         id: location.id,
         name: location.name,
         kind: location.kind,
-        modelNodeId: location.modelNodeId,
+        parentName: parent.name,
       })
       .from(location)
+      .leftJoin(parent, eq(parent.id, location.parentId))
       .where(contains(location.name, query))
       .orderBy(asc(location.name), asc(location.id))
       .limit(limit + 1)
       .offset(offset)
-      .all()
-      .map((row) => ({
-        id: row.id,
-        label: row.name,
-        secondary: row.kind,
-        href:
-          row.modelNodeId && row.kind === "room"
-            ? `/house?sel=room:${encodeURIComponent(row.modelNodeId)}`
-            : row.modelNodeId
-              ? `/house?sel=element:${encodeURIComponent(row.modelNodeId)}`
-              : "/house",
-      })),
-  );
+      .all();
+    const mapped = mappedHouseLocations(db, rows.map(row => row.id));
+    return rows.map(row => ({
+      id: row.id,
+      label: row.name,
+      secondary: [row.parentName, !mapped.has(row.id) && row.kind !== "property" ? "Equipment list" : null].filter(Boolean).join(" · ") || null,
+      href: locationRecordHref(row, mapped),
+    }));
+  });
 
   collect("projects", () =>
     db

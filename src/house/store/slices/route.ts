@@ -1,15 +1,19 @@
 import type { StateCreator } from "zustand";
 import type { EndpointDto } from "@/features/projects/wire";
-import type { PlaceableEquipment } from "@/house/store/dataApi";
+import type { EquipmentPlacementOptions, PlaceableEquipment, RoomEquipmentAssignment } from "@/house/store/dataApi";
 import type { FloorId, Placement, RoomId, Route, RouteId, RouteKind, RouteSystem, Vec3 } from "@/house/model/types";
 import { routePointPlace } from "@/house/model/routePlaces";
 import { canShowRouteInView, routeVisibilityBlockers } from "@/house/model/routeVisibility";
 import type { HouseStore, Mutators } from "../createHouseStore";
 
+export type RoomEquipmentStatus = "ready" | "partial";
+
 export interface RouteSlice {
   placements: Placement[];
   /** Equipment that exists but is not placed in this model yet — what "place this" acts on. */
   placeable: PlaceableEquipment[];
+  roomAssignments: RoomEquipmentAssignment[];
+  roomEquipmentLoad: { fingerprint: string; status: RoomEquipmentStatus } | null;
   routes: Route[];
   /**
    * The fixed things routes run between — a manifold, a shutoff, a meter, a duct inlet. Loaded by
@@ -37,7 +41,8 @@ export interface RouteSlice {
   setPlacements(placements: Placement[]): void;
   upsertPlacement(placement: Placement): void;
   removePlacement(id: string): void;
-  setPlaceable(placeable: PlaceableEquipment[]): void;
+  setEquipmentPlacementOptions(options: EquipmentPlacementOptions): void;
+  setRoomEquipmentLoad(load: RouteSlice["roomEquipmentLoad"]): void;
   /** Drop one from the not-placed list once it has a position. */
   markPlaced(assetId: string): void;
   /** Put one back on that list when its placement is removed. */
@@ -111,6 +116,8 @@ function withDraft(s: HouseStore, routeDraft: Route): Partial<RouteSlice> {
 export const createRouteSlice: StateCreator<HouseStore, Mutators, [], RouteSlice> = (set) => ({
   placements: [],
   placeable: [],
+  roomAssignments: [],
+  roomEquipmentLoad: null,
   routes: [],
   endpoints: [],
   routeDraft: null,
@@ -133,16 +140,25 @@ export const createRouteSlice: StateCreator<HouseStore, Mutators, [], RouteSlice
 
   upsertPlacement: (placement) =>
     set((s) => {
-      const i = s.placements.findIndex((p) => p.id === placement.id);
-      if (i < 0) return { placements: [...s.placements, placement] };
-      const next = [...s.placements];
-      next[i] = placement;
-      return { placements: next };
+      const i = s.placements.findIndex(row => row.id === placement.id);
+      const placements = [...s.placements];
+      if (i < 0) placements.push(placement);
+      else placements[i] = placement;
+      const roomAssignments = s.roomAssignments.filter(row =>
+        row.sourcePlacementId !== placement.id &&
+        (row.assetId !== placement.equipmentId || placement.assignedRoomId === undefined ||
+          (placement.assignedRoomId === null && row.sourcePlacementId !== undefined)),
+      );
+      if (placement.assignedRoomId) {
+        roomAssignments.push({ assetId: placement.equipmentId, name: placement.name, roomId: placement.assignedRoomId });
+      }
+      return { placements, roomAssignments };
     }),
 
   removePlacement: (id) => set((s) => ({ placements: s.placements.filter((p) => p.id !== id) })),
 
-  setPlaceable: (placeable) => set({ placeable }),
+  setEquipmentPlacementOptions: (options) => set(options),
+  setRoomEquipmentLoad: (roomEquipmentLoad) => set({ roomEquipmentLoad }),
 
   markPlaced: (assetId) =>
     set((s) => ({ placeable: s.placeable.filter((e) => e.assetId !== assetId) })),

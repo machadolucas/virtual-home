@@ -24,7 +24,7 @@ vi.mock("@/server/auth/session", () => ({
 
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
-import { asset, assetPlacement } from "@/db/schema";
+import { asset, assetPlacement, location, modelRevision } from "@/db/schema";
 import { GET, PARTIAL_FIELDS, PUT } from "@/app/api/house-model/[modelId]/placements/route";
 import type { Placement } from "@/house/model/types";
 import { bodyOf, ctx, jsonRequest, seedAsset, setupHarness, teardownHarness, type Harness } from "./harness";
@@ -68,6 +68,59 @@ it("returns equipment model metadata for detection profiles after saving and rel
   expect((await bodyOf<{ placement: PersistedPlacement }>(saved)).placement).toMatchObject({ modelName: "SML004" });
   const reloaded = await bodyOf<{ placements: PersistedPlacement[] }>(await list());
   expect(reloaded.placements).toEqual(expect.arrayContaining([expect.objectContaining({ modelName: "SML004" })]));
+});
+
+it("keeps confirmed room assignments independent of placement editor eligibility", async () => {
+  const locationOnly = seedAsset(h.handle, "Location-only unit");
+  const nameOnly = seedAsset(h.handle, "Name-only unit");
+  const physical = seedAsset(h.handle, "Already placed unit");
+  const secondary = seedAsset(h.handle, "Access panel only");
+  const old = seedAsset(h.handle, "Obsolete placement");
+  const unreconciled = seedAsset(h.handle, "Unreconciled placement");
+  const timestamps = { createdAtMs: 1, updatedAtMs: 1 };
+  writeTx(h.handle.db, (tx) => {
+    const current = tx.select().from(modelRevision).where(eq(modelRevision.id, h.revisionId)).get()!;
+    tx.update(modelRevision).set({ contentHash: h.fingerprint }).where(eq(modelRevision.id, h.revisionId)).run();
+    tx.insert(modelRevision).values({ ...current, id: "obsolete-revision", status: "superseded" }).run();
+    tx.insert(location).values({ id: "fixture-property", name: "Fixture", slug: "fixture-property", kind: "property", ...timestamps }).run();
+    tx.insert(location).values([
+      { id: "fixture-assigned-room", name: "Renamed location", slug: "fixture-assigned-room", modelNodeId: "r-l-a" },
+      { id: "fixture-name-only", name: "Room A", slug: "fixture-name-only" },
+    ].map(row => ({ ...row, kind: "room" as const, parentId: "fixture-property", modelRevisionId: h.revisionId, ...timestamps }))).run();
+    for (const id of [equipmentId, physical, secondary, old, unreconciled]) {
+      tx.update(asset).set({ locationId: "fixture-assigned-room" }).where(eq(asset.id, id)).run();
+    }
+    tx.update(asset).set({ locationId: "fixture-name-only" }).where(eq(asset.id, nameOnly)).run();
+    const marker = {
+      modelNodeId: "r-l-b", modelRevisionId: h.revisionId, posX: 3, posY: 1, posZ: 3, ...timestamps,
+    };
+    tx.insert(assetPlacement).values([
+      { id: "fixture-location-body", assetId: locationOnly, modelNodeId: "r-l-b", modelRevisionId: h.revisionId, ...timestamps },
+      { ...marker, id: "fixture-physical-body", assetId: physical },
+      { ...marker, id: "fixture-access", assetId: secondary, placementKind: "access_panel" },
+      { ...marker, id: "fixture-obsolete", assetId: old, modelRevisionId: "obsolete-revision" },
+      { ...marker, id: "fixture-unreconciled", assetId: unreconciled, needsReconciliation: true },
+    ]).run();
+  });
+
+  const base = `/api/house-model/${h.modelId}/placements`;
+  const options = await bodyOf<{
+    placeable: { assetId: string }[];
+    roomAssignments: { assetId: string; roomId: string; sourcePlacementId?: string }[];
+  }>(await GET(jsonRequest(`${base}?options=placeable`, "GET"), ctx({ modelId: h.modelId })));
+  expect(options.placeable.map(row => row.assetId).sort()).toEqual([equipmentId, locationOnly, nameOnly].sort());
+  expect(options.roomAssignments).toEqual(expect.arrayContaining([
+    ...[equipmentId, physical, secondary, old, unreconciled].map(assetId => expect.objectContaining({ assetId, roomId: "r-l-a" })),
+    expect.objectContaining({ assetId: locationOnly, roomId: "r-l-b", sourcePlacementId: "fixture-location-body" }),
+  ]));
+  expect(options.roomAssignments.some(row => row.assetId === nameOnly)).toBe(false);
+
+  const drawn = await bodyOf<{ placements: Placement[] }>(await list());
+  expect(drawn.placements).toEqual(expect.arrayContaining([
+    expect.objectContaining({ equipmentId: physical, id: "fixture-physical-body", roomId: "r-l-b", placementKind: "body", isCurrentPlacement: true }),
+    expect.objectContaining({ equipmentId: secondary, roomId: "r-l-b", placementKind: "access_panel", isCurrentPlacement: true }),
+    ...[old, unreconciled].map(assetId => expect.objectContaining({ equipmentId: assetId, roomId: "r-l-b", isCurrentPlacement: false })),
+  ]));
 });
 
 describe("atomic tree creation",()=>{
