@@ -41,9 +41,15 @@ function NavRow({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
     </Link>
   );
 
-  if (!collapsed) return row;
+  if (!collapsed && !item.aliases) return row;
+  const hint = item.aliases ? (
+    <>
+      {collapsed && <strong className="block">{item.label}</strong>}
+      {item.blurb}
+    </>
+  ) : item.label;
   return (
-    <Tooltip content={item.label} side="right">
+    <Tooltip content={hint} side="right">
       {row}
     </Tooltip>
   );
@@ -89,7 +95,7 @@ export function SidebarNav({ collapsed, onToggle, className }: SidebarNavProps) 
         )}
       </div>
 
-      <nav aria-label="Sections" className="min-h-0 flex-1 overflow-y-auto p-2">
+      <nav id="desktop-sections" aria-label="Sections" className="min-h-0 flex-1 overflow-y-auto p-2">
         {NAV_GROUPS.map((group) => <section key={group.label} aria-label={group.label} className="mb-3">
           <h2 className={cn("px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wide text-ink-3", collapsed && "sr-only")}>{group.label}</h2>
           <ul className="flex list-none flex-col gap-0.5">
@@ -115,7 +121,8 @@ export function SidebarNav({ collapsed, onToggle, className }: SidebarNavProps) 
         <button
           type="button"
           onClick={onToggle}
-          aria-pressed={collapsed}
+          aria-expanded={!collapsed}
+          aria-controls="desktop-sections"
           className={cn(
             "mt-1 flex min-h-9 w-full items-center gap-2.5 rounded-md px-2 py-1.5",
             "text-sm font-medium text-ink-3 transition-colors duration-100",
@@ -129,8 +136,7 @@ export function SidebarNav({ collapsed, onToggle, className }: SidebarNavProps) 
           ) : (
             <PanelLeftClose aria-hidden="true" className="size-4.5 shrink-0" />
           )}
-          <span className={cn(collapsed && "sr-only")}>Collapse</span>
-          {collapsed ? <span className="sr-only">Expand sidebar</span> : null}
+          <span className={cn(collapsed && "sr-only")}>{collapsed ? "Expand sidebar" : "Collapse sidebar"}</span>
         </button>
         {settingsActive ? <span className="sr-only">Settings section is open</span> : null}
       </div>

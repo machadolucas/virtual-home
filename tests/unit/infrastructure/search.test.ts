@@ -39,12 +39,39 @@ afterEach(() => {
   teardownHarness(h);
 });
 
-const search = (q: string) =>
-  GET(jsonRequest(`/api/search?q=${encodeURIComponent(q)}`, "GET"), {
+const search = (q: string, extra: Record<string, string> = {}) =>
+  GET(jsonRequest(`/api/search?${new URLSearchParams({ q, ...extra })}`, "GET"), {
     params: Promise.resolve({}),
   } as never);
 
 describe("global search", () => {
+  it("can open an empty section by its heading or the terms used in Today", async () => {
+    for (const [q, label, href] of [
+      ["  MAINTENANCE  PLANS  ", "Maintenance plans", "/plans"],
+      ["instructions", "Procedures", "/procedures"],
+      ["home improvements", "Projects", "/projects"],
+    ] as const) {
+      const body = await bodyOf<SearchBody>(await search(q));
+      expect(body.groups).toHaveLength(1);
+      expect(body.groups[0]).toMatchObject({
+        kind: "sections", label: "Go to section", hits: [{ label, href }], hasMore: false,
+      });
+    }
+  });
+
+  it("keeps matching records alongside a destination and respects record filters", async () => {
+    const id = seedAsset(h.handle, "Filter instructions binder");
+    const result = await bodyOf<SearchBody>(await search("instructions"));
+    expect(result.groups.map((group) => group.kind)).toEqual(["sections", "equipment"]);
+    expect(result.groups[1]?.hits[0]?.href).toBe(`/equipment/${id}`);
+    const named = await bodyOf<SearchBody>(await search("filter instructions"));
+    expect(named.groups.map((group) => group.kind)).toEqual(["equipment"]);
+    const filtered = await bodyOf<SearchBody>(await search("instructions", { kind: "equipment" }));
+    expect(filtered.groups.map((group) => group.kind)).toEqual(["equipment"]);
+    const later = await bodyOf<SearchBody>(await search("instructions", { offset: "8" }));
+    expect(later.groups).toEqual([]);
+  });
+
   it("finds equipment by name and hands back the href that opens it", async () => {
     const assetId = seedAsset(h.handle, "Kitchen extractor fan");
 

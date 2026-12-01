@@ -20,12 +20,16 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { WORK_DESTINATIONS } from "./workDestinations";
+
 export interface NavItem {
   href: string;
   label: string;
   icon: LucideIcon;
   /** One line describing the section, used in tooltips and empty states. */
   blurb: string;
+  /** Destination terms shared with search. These sections also explain their purpose on focus. */
+  aliases?: readonly string[];
   /** Short label for the phone tab bar (must fit ~7 characters). */
   short?: string;
   /** Extra route prefixes this section owns (they highlight it) without being listed. */
@@ -53,9 +57,9 @@ export const MAIN_NAV: readonly NavItem[] = [
 
   },
   { href: "/equipment", label: "Equipment", icon: Wrench, blurb: "Equipment, Home Assistant links and service history." },
-  { href: "/projects", label: "Projects", icon: FolderKanban, blurb: "Plan and follow household projects." },
-  { href: "/plans", label: "Plans", icon: ClipboardList, blurb: "Recurring maintenance schedules." },
-  { href: "/procedures", label: "Procedures", icon: BookOpen, blurb: "Instructions for household work." },
+  { ...WORK_DESTINATIONS.projects, icon: FolderKanban },
+  { ...WORK_DESTINATIONS.plans, icon: ClipboardList },
+  { ...WORK_DESTINATIONS.procedures, icon: BookOpen },
   { href: "/supplies/shopping", label: "Shopping list", short: "Shopping", icon: ShoppingCart, blurb: "Supplies to buy." },
   {
     href: "/supplies",

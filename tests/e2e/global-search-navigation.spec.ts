@@ -91,3 +91,53 @@ test("both search views distinguish the installed replacement and open the corre
   await expect(page).toHaveURL(oldPath);
   await expect(equipment.getByRole("heading", { name, exact: true })).toBeVisible();
 });
+
+test("keyboard users can distinguish work sections in the sidebar and open them from either search", async ({ page, isMobile }) => {
+  test.skip(isMobile, "The desktop sidebar has expanded and collapsed modes.");
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/today" });
+  const sidebar = page.getByRole("navigation", { name: "Sections", exact: true });
+  const projects = sidebar.getByRole("link", { name: "Projects", exact: true });
+  const plans = sidebar.getByRole("link", { name: "Maintenance plans", exact: true });
+  await projects.focus();
+  await page.keyboard.press("Tab");
+  await expect(plans).toBeFocused();
+  await expect(plans).toHaveAccessibleDescription("Schedules and due dates");
+  await plans.press("Enter");
+  await expect(page).toHaveURL(/\/plans$/);
+  await expect(plans).toHaveAttribute("aria-current", "page");
+
+  const collapse = page.getByRole("button", { name: "Collapse sidebar", exact: true });
+  await collapse.press("Enter");
+  await expect(page.getByRole("button", { name: "Expand sidebar" })).toHaveAttribute("aria-expanded", "false");
+  await projects.focus();
+  await page.keyboard.press("Tab");
+  await expect(plans).toBeFocused();
+  await expect(page.getByRole("tooltip")).toContainText("Schedules and due dates");
+
+  const search = page.getByRole("combobox", { name: "Search the house", exact: true });
+  const jump = page.getByRole("group", { name: "Go to section", exact: true });
+  await page.keyboard.press("/");
+  await expect(search).toBeFocused();
+  await search.fill("instructions");
+  const instructions = jump.getByRole("option", { name: /Procedures.*Instructions and checklists/ });
+  await expect(instructions).toHaveAttribute("aria-selected", "true");
+  await search.press("Enter");
+  await expect(page).toHaveURL(/\/procedures$/);
+  await expect(sidebar.getByRole("link", { name: "Procedures", exact: true })).toHaveAttribute("aria-current", "page");
+
+  await page.keyboard.press("/");
+  await search.fill("maintenance schedules");
+  await expect(jump.getByRole("option", { name: /Maintenance plans/ })).toHaveAttribute("aria-selected", "true");
+  await search.press("ArrowUp");
+  await expect(page.getByRole("option", { name: "View all results", exact: true })).toHaveAttribute("aria-selected", "true");
+  await search.press("Enter");
+  await expect(page).toHaveURL(url => url.pathname === "/search" && url.searchParams.get("q") === "maintenance schedules");
+  const results = page.getByRole("main");
+  await expect(results.getByRole("heading", { name: "Go to section", exact: true })).toBeVisible();
+  await results.getByRole("link", { name: /Maintenance plans.*Schedules and due dates/ }).press("Enter");
+  await expect(page).toHaveURL(/\/plans$/);
+  await page.getByRole("button", { name: "Expand sidebar", exact: true }).press("Enter");
+  await expect(collapse).toHaveAttribute("aria-expanded", "true");
+  await expect(plans).toHaveAttribute("aria-current", "page");
+});

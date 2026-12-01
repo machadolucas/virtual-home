@@ -1,5 +1,5 @@
 import type { Route } from "next";
-import { Tabs, TabsPanel } from "@/ui/Tabs";
+import { TabsPanel } from "@/ui/Tabs";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowLeft, MapPin } from "lucide-react";
@@ -28,6 +28,7 @@ import { AssetCloseUpPhotos } from "@/features/assets/AssetCloseUpPhotos";
 import { AssetDocuments } from "@/features/assets/AssetDocuments";
 import type { EquipmentFormInitial } from "../EquipmentForm";
 import { EquipmentEditButton, EquipmentEditContent, EquipmentEditMode } from "../EquipmentEditMode";
+import { EquipmentTabs } from "../EquipmentTabs";
 import { ConsumablesEditor } from "./ConsumablesEditor";
 import { LinksPanel } from "./LinksPanel";
 import { ReplaceFlow, RetireButton } from "./ReplaceFlow";
@@ -177,7 +178,7 @@ export default async function EquipmentDetailPage({
       </PageHeader>
 
       <EquipmentEditContent form={editForm}>
-        <Tabs ariaLabel="Equipment details" items={[{ value: "overview", label: "Overview" }, { value: "maintenance", label: "Maintenance" }, { value: "documents", label: "Documents" }, { value: "connections", label: "Connections" }, { value: "history", label: "History" }]}>
+        <EquipmentTabs key={assetId} assetId={assetId}>
           <TabsPanel value="overview" className="flex flex-col gap-4 pt-4">
           {detail.replacedBy === null ? null : (
             <Panel title="This unit is no longer in service">
@@ -566,7 +567,7 @@ export default async function EquipmentDetailPage({
           </Panel>
 
           </TabsPanel>
-        </Tabs>
+        </EquipmentTabs>
       </EquipmentEditContent>
     </PageScroll>
     </EquipmentEditMode>

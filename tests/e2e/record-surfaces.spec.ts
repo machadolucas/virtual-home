@@ -284,3 +284,44 @@ for (const origin of ["creation page", "equipment list"]) {
     if (origin === "equipment list") expect(documentNavigations).toEqual([]);
   });
 }
+
+test("equipment tabs survive refresh and Back without adding record history entries", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment" });
+  const hub = page.url();
+  const item = page.getByRole("link", { name: /^Yard lamp/ });
+  await item.click();
+  const record = page.getByRole("dialog", { name: "Equipment", exact: true });
+  const overview = record.getByRole("tab", { name: "Overview", exact: true });
+  const maintenance = record.getByRole("tab", { name: "Maintenance", exact: true });
+  const documents = record.getByRole("tab", { name: "Documents", exact: true });
+  await expect(overview).toHaveAttribute("aria-selected", "true");
+  const detailUrl = page.url();
+  const historyLength = await page.evaluate(() => history.length);
+  await overview.focus();
+  await overview.press("ArrowRight");
+  await expect(maintenance).toBeFocused();
+  await maintenance.press("ArrowRight");
+  await expect(documents).toBeFocused();
+  await expect(documents).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(`${detailUrl}?tab=documents`);
+  expect(await page.evaluate(() => history.length)).toBe(historyLength);
+  await page.goBack();
+  await expect(page).toHaveURL(hub);
+  await expect(record).toBeHidden();
+  await page.goForward();
+  await expect(documents).toHaveAttribute("aria-selected", "true");
+  await record.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page).toHaveURL(hub);
+  await expect(item).toBeFocused();
+
+  await page.getByRole("link", { name: /^Eave spot/ }).click();
+  await expect(overview).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL((url) => !url.searchParams.has("tab"));
+  await page.goto(`${detailUrl}?tab=documents`);
+  await expect(documents).toHaveAttribute("aria-selected", "true");
+  await page.reload();
+  await expect(documents).toHaveAttribute("aria-selected", "true");
+  await page.goto(`${detailUrl}?tab=invalid`);
+  await expect(overview).toHaveAttribute("aria-selected", "true");
+});

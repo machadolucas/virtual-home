@@ -180,3 +180,84 @@ test("phone sheets retain unfinished route text and release focus on close",asyn
   await expect(details.getByRole("textbox",{name:"Name",exact:true})).toHaveValue("Unfinished pipe name");
   await details.getByRole("button",{name:"Close",exact:true}).click();
 });
+
+test("members can find an equipment manual by the unit name and keep the Manuals view on Close", async ({ page, browser }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja", { next: "/equipment/new" });
+  const suffix = Date.now();
+  const appliance = `Synthetic dehumidifier ${suffix}`;
+  const filename = `instructions-${suffix}.pdf`;
+  const title = `Operation guide ${suffix}`;
+  const create = page.getByRole("dialog", { name: "New equipment", exact: true });
+  await create.getByRole("textbox", { name: /^Name/ }).fill(appliance);
+  await create.getByRole("button", { name: "Add the equipment", exact: true }).click();
+  await expect(page).toHaveURL(/\/equipment\/[0-9a-f-]+$/);
+  const equipment = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await equipment.getByRole("tab", { name: "Documents", exact: true }).click();
+  await equipment.getByLabel("Choose a manual, nameplate photo or other document", { exact: true }).setInputFiles({
+    name: filename, mimeType: "application/pdf", buffer: syntheticPdf([`A generic troubleshooting reference ${suffix}.`]),
+  });
+  const manual = equipment.getByRole("link", { name: filename, exact: true });
+  await expect(manual).toBeVisible();
+  await expect(equipment.getByRole("tab", { name: "Documents", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL((url) => url.searchParams.get("tab") === "documents");
+  await manual.click();
+  const record = page.getByRole("dialog", { name: "Document", exact: true });
+  await record.getByRole("button", { name: "Edit document details", exact: true }).click();
+  await record.getByLabel("Title", { exact: true }).fill(title);
+  await record.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(record.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  const documentPath = new URL(page.url()).pathname;
+  const documentId = documentPath.split("/").at(-1);
+
+  const unrelated = `Unclassified ${appliance}.pdf`;
+  const generic = await page.request.post("/api/upload", {
+    multipart: {
+      file: { name: unrelated, mimeType: "application/pdf", buffer: syntheticPdf([`Generic file ${suffix}`]) },
+    },
+  });
+  expect(generic.ok()).toBe(true);
+  await page.goto("/documents");
+  const categories = page.getByRole("navigation", { name: "Document categories" });
+  await categories.getByRole("link", { name: "Manuals", exact: true }).click();
+  await expect(categories.getByRole("link", { name: "Manuals", exact: true })).toHaveAttribute("aria-current", "page");
+  const search = page.getByRole("textbox", { name: "Search documents", exact: true });
+  await search.fill(appliance);
+  await search.press("Enter");
+  await expect(page).toHaveURL((url) => url.searchParams.get("category") === "manuals" && url.searchParams.get("q") === appliance);
+  const row = page.getByRole("link", { name: new RegExp(`^${title}`) });
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("Manual");
+  await expect(row).toContainText(`Equipment: ${appliance}`);
+  await expect(page.getByRole("link", { name: new RegExp(`^Unclassified ${appliance}`) })).toHaveCount(0);
+
+  const origin = page.url();
+  await row.click();
+  await expect(record.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  await record.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page).toHaveURL(origin);
+  await expect(search).toHaveValue(appliance);
+  await search.fill(filename);
+  await search.press("Enter");
+  await expect(row).toBeVisible();
+
+  await search.fill("No fixture manual matches this phrase");
+  await search.press("Enter");
+  await expect(page.getByRole("heading", { name: "No matching manuals", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Clear search", exact: true }).click();
+  await expect(search).toHaveValue("");
+  await expect(categories.getByRole("link", { name: "Manuals", exact: true })).toHaveAttribute("aria-current", "page");
+
+  const global = page.getByRole("combobox", { name: "Search the house", exact: true });
+  await global.fill(appliance);
+  const documents = page.getByRole("group", { name: /^Documents/ });
+  await expect(documents.getByRole("option", { name: new RegExp(`^${title}`) })).toHaveCount(1);
+
+  const guest = await browser.newContext({ baseURL: new URL(origin).origin });
+  try {
+    expect((await guest.request.get(`/api/search?q=${encodeURIComponent(appliance)}`)).status()).toBe(401);
+    expect((await guest.request.get(`/api/attachments/${documentId}`)).status()).toBe(401);
+  } finally {
+    await guest.close();
+  }
+});

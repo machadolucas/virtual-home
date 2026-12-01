@@ -16,7 +16,9 @@ import "server-only";
  *    the reader can act on.
  */
 import { asc, like, or, sql, type SQL } from "drizzle-orm";
+import { findWorkDestination } from "@/ui/shell/workDestinations";
 import type { Db } from "@/db/client";
+import { EXTRACTOR_VERSION } from "@/server/documents/text";
 import { ASSET_STATUS_LABEL } from "@/features/assets/labels";
 import { asset, location, maintenancePlan, maintenanceOccurrence, completion, part, procedure, project, serviceProvider } from "@/db/schema";
 
@@ -25,6 +27,7 @@ const PER_GROUP = 8;
 const MIN_QUERY = 2;
 
 export type SearchGroupKind =
+  | "sections"
   | "equipment"
   | "supplies"
   | "rooms"
@@ -69,6 +72,18 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
     // One row over the cap was fetched purely to answer "is there more".
     groups.push({ kind, label, hits: hits.slice(0, limit), hasMore: hits.length > limit });
   };
+
+  // Exact destination terms open a section even in an empty household. A record search such
+  // as “filter instructions” should keep returning matching records in their usual order.
+  const destination = findWorkDestination(query);
+  if (destination && offset === 0) {
+    push("sections", "Go to section", [{
+      id: destination.href,
+      href: destination.href,
+      label: destination.label,
+      secondary: destination.blurb,
+    }]);
+  }
 
   // Equipment: the nameplate fields, because "which humidifier was it" is usually answered by a
   // model number rather than by the name someone typed a year ago.
@@ -234,9 +249,18 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
   const docs = db.all<{ id: string; label: string; secondary: string | null }>(sql`
     SELECT id, label, secondary FROM (
       SELECT a.id, COALESCE(NULLIF(a.caption,''),a.original_filename) AS label, a.mime AS secondary
-      FROM attachment a LEFT JOIN document_text dt ON dt.attachment_id=a.id AND dt.sha256=a.sha256
+      FROM attachment a
+      LEFT JOIN document_text dt ON dt.attachment_id=a.id AND dt.sha256=a.sha256
+        AND dt.extractor_version=${EXTRACTOR_VERSION}
       WHERE a.caption LIKE ${pattern} ESCAPE '\\' OR a.original_filename LIKE ${pattern} ESCAPE '\\'
         OR (dt.status IN ('ready','truncated') AND dt.pages_json LIKE ${pattern} ESCAPE '\\')
+        OR EXISTS (
+          SELECT 1 FROM attachment_link al JOIN asset e ON e.id=al.entity_id
+          WHERE al.attachment_id=a.id AND al.entity_kind='asset'
+            AND (e.name LIKE ${pattern} ESCAPE '\\' OR e.manufacturer LIKE ${pattern} ESCAPE '\\'
+              OR e.model_name LIKE ${pattern} ESCAPE '\\'
+              OR (COALESCE(e.manufacturer,'') || ' ' || COALESCE(e.model_name,'')) LIKE ${pattern} ESCAPE '\\')
+        )
       UNION ALL
       SELECT s.id, COALESCE(NULLIF(s.document_no,''),s.kind) AS label, s.kind AS secondary
       FROM service_document s WHERE s.document_no LIKE ${pattern} ESCAPE '\\' OR s.kind LIKE ${pattern} ESCAPE '\\' OR s.notes LIKE ${pattern} ESCAPE '\\'

@@ -6,6 +6,7 @@ import { asset, attachment, attachmentLink, serviceDocument } from "@/db/schema"
 import { documentText } from "@/db/schema/documentText";
 import { documentMetadataInput, linkDocument, saveServiceDocument, updateDocumentMetadata } from "@/server/documents/service";
 import { EXTRACTOR_VERSION, readDocumentText } from "@/server/documents/text";
+import { readDocumentLibrary } from "@/server/queries/documents";
 import { searchRecords } from "@/server/queries/search";
 import { seedUser, testDb } from "../../helpers/db";
 let handle: DbHandle; let actor: string;
@@ -54,5 +55,78 @@ describe("bounded document text", () => {
     expect(readDocumentText(handle.db,"manual",{maxChars:4,offset:8})).toMatchObject({text:"ij",nextOffset:null});
     writeTx(handle.db,db=>db.update(attachment).set({sha256:"changed"}).where(eq(attachment.id,"manual")).run());
     expect(readDocumentText(handle.db,"manual").status).toBe("pending");
+  });
+});
+
+describe("document library discovery", () => {
+  it("finds linked manuals independently of filenames and text extraction", () => {
+    writeTx(handle.db, (db) => {
+      db.update(asset).set({ name: "Kellarin kuivain", manufacturer: "Fixture Maker", modelName: "D-125" })
+        .where(eq(asset.id, "unit")).run();
+      db.insert(asset).values({
+        id: "spare", name: "Spare dehumidifier", category: "appliance", status: "planned",
+        manufacturer: "Fixture Maker", modelName: "D-125", createdAtMs: 1, updatedAtMs: 1,
+      }).run();
+      linkDocument(db, actor, { attachmentId: "manual", entityKind: "asset", entityId: "unit", role: "manual" });
+      linkDocument(db, actor, { attachmentId: "manual", entityKind: "asset", entityId: "unit", role: "document" });
+      linkDocument(db, actor, { attachmentId: "manual", entityKind: "asset", entityId: "spare", role: "manual" });
+      const files = [
+        { id: "generic", originalFilename: "D-125 invoice.pdf", kind: "pdf", sha256: "generic" },
+        { id: "legacy", originalFilename: "Historical handbook.pdf", kind: "manual", sha256: "legacy" },
+      ] as const;
+      db.insert(attachment).values(files.map((file) => ({
+        ...file, mime: "application/pdf", byteSize: 1,
+        storagePath: `test/${file.id}.pdf`, createdAtMs: 1, updatedAtMs: 1,
+      }))).run();
+      saveServiceDocument(db, actor, {
+        kind: "invoice", attachmentId: null, documentNo: "D-125 service invoice",
+        providerId: null, assetId: "unit", bookingId: null, completionId: null,
+      });
+    });
+
+    const ids = (query: string, manualsOnly = true) => readDocumentLibrary(handle.db, {
+      query, manualsOnly, page: 1,
+    }).rows.map((row) => row.id);
+    expect(ids("Kellarin kuivain")).toEqual(["manual"]);
+    expect(ids("Fixture Maker D-125")).toEqual(["manual"]);
+    expect(ids("Manual.pdf")).toEqual(["manual"]);
+    expect(ids("")).toEqual(["legacy", "manual"]);
+    expect(ids("D-125", false)).toHaveLength(3);
+    const library = readDocumentLibrary(handle.db, { query: "D-125", manualsOnly: true, page: 1 });
+    expect(library.rows[0]).toMatchObject({
+      name: "Old title", manual: true, equipmentNames: ["Kellarin kuivain", "Spare dehumidifier"],
+    });
+    const global = searchRecords(handle.db, "Fixture Maker D-125", { kind: "documents", limit: 1 });
+    expect(global[0]).toMatchObject({
+      hasMore: false, hits: [{ id: "manual", href: "/documents/manual" }],
+    });
+    expect(searchRecords(handle.db, "Fixture Maker D-125", { kind: "documents", offset: 1 })).toEqual([]);
+  });
+
+  it("preserves current cached text and keeps manual pagination in bounds", () => {
+    writeTx(handle.db, (db) => {
+      db.update(attachment).set({ kind: "manual" }).where(eq(attachment.id, "manual")).run();
+      db.insert(documentText).values({
+        attachmentId: "manual", sha256: "abc", extractorVersion: EXTRACTOR_VERSION,
+        status: "ready", pagesJson: JSON.stringify([{ page: 1, text: "Fridge defrost procedure" }]), updatedAtMs: 2,
+      }).run();
+      db.insert(attachment).values(Array.from({ length: 41 }, (_, idx) => ({
+        id: `library-page-${idx}`, kind: "manual" as const, mime: "application/pdf",
+        sha256: `library-page-${idx}`, byteSize: 1, storagePath: `test/page-${idx}.pdf`,
+        originalFilename: `Guide ${idx}.pdf`, createdAtMs: idx + 2, updatedAtMs: idx + 2,
+      }))).run();
+    });
+    const library = (query: string, page = 1) => readDocumentLibrary(handle.db, { query, manualsOnly: true, page });
+    expect(library("Guide")).toMatchObject({ total: 41, page: 1, lastPage: 2 });
+    expect(library("Guide").rows).toHaveLength(40);
+    expect(library("Guide", 200)).toMatchObject({
+      total: 41, page: 2, lastPage: 2, rows: [{ id: "library-page-0" }],
+    });
+    expect(library("Fridge defrost").rows).toMatchObject([{ id: "manual" }]);
+    expect(searchRecords(handle.db, "Fridge defrost", { kind: "documents" })).toHaveLength(1);
+    writeTx(handle.db, (db) => db.update(documentText).set({ extractorVersion: "obsolete" })
+      .where(eq(documentText.attachmentId, "manual")).run());
+    expect(library("Fridge defrost").rows).toHaveLength(0);
+    expect(searchRecords(handle.db, "Fridge defrost", { kind: "documents" })).toHaveLength(0);
   });
 });

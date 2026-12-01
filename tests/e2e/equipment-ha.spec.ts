@@ -113,13 +113,13 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
     }
     await sections.getByRole("button", { name: "More sections", exact: true }).click();
     const all = page.getByRole("dialog", { name: "All sections", exact: true });
-    for (const label of ["Projects", "Plans", "Procedures"]) {
+    for (const label of ["Projects", "Maintenance plans", "Procedures"]) {
       await expect(all.getByRole("link", { name: label, exact: true })).toBeVisible();
     }
     await page.keyboard.press("Escape");
     await expect(all).toBeHidden();
   } else {
-    for (const label of ["Equipment", "Projects", "Plans", "Procedures", "Shopping list"]) {
+    for (const label of ["Equipment", "Projects", "Maintenance plans", "Procedures", "Shopping list"]) {
       await expect(sections.getByRole("link", { name: label, exact: true })).toBeAttached();
     }
   }
