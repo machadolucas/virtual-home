@@ -519,6 +519,30 @@ describe("progress actions", () => {
     ).toBeNull();
   });
 
+  it("records and clears a reading without replacing another member's checklist state", async () => {
+    const { versionId } = makeProcedure(world, { requiresValue: "number" });
+    const occurrenceId = makeOccurrence(world, {
+      dueDate: "2026-09-08", status: "due", procedureVersionId: versionId,
+    });
+    const checklistItemId = world.handle.db.select().from(procedureChecklistItem).get()!.id;
+    const target = { occurrenceId, checklistItemId };
+
+    const first = expectOk(await setChecklistProgress({ ...target, valueNumber: 18 }));
+    expect(first).toMatchObject({ state: "todo", valueNumber: 18 });
+    signIn(world.marja.id);
+    expect(expectOk(await setChecklistProgress({ ...target, state: "done" }))).toMatchObject({
+      id: first.id, state: "done", valueNumber: 18,
+    });
+    signIn(world.lucas.id);
+    expect(expectOk(await setChecklistProgress({ ...target, valueNumber: 19.5 }))).toMatchObject({
+      id: first.id, state: "done", valueNumber: 19.5,
+    });
+    expect(expectOk(await setChecklistProgress({ ...target, valueNumber: null }))).toMatchObject({
+      id: first.id, state: "done", valueNumber: null,
+    });
+    expect(expectFail(await setChecklistProgress(target)).error).toBe("invalid_request");
+  });
+
   it("refuses a step id that is not in this task's procedure version", async () => {
     const { versionId } = makeProcedure(world);
     const occurrenceId = makeOccurrence(world, {

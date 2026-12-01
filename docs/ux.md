@@ -413,7 +413,9 @@ the typed timeline, and earlier work on the same plan or unit.
 - **Instructions come from the occurrence's frozen `procedure_version_id`**, never from the
   procedure's current version. Progress is stored per step and per checklist item, and the runner
   opens at the first step that is neither done nor skipped. It advances after the server confirms
-  the save and keeps typed readings when a step is collapsed.
+  the save and keeps typed readings when a step is collapsed. **Save reading** corrects a checklist
+  value independently of its checkbox. Ticking a box with an untouched field preserves a reading
+  entered on another device.
 - **Materials** show the ledger balance — the same number the completion transaction checks — with
   a one-click "waiting for materials" that writes a block whose reason names the parts.
 - **Photos** post to `/api/upload` (which sniffs the type and strips GPS) and are then linked by a

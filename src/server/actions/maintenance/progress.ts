@@ -62,11 +62,15 @@ export const setChecklistProgress = action(
     occurrenceId: id,
     checklistItemId: id,
     stepId: id.nullish(),
-    state: z.enum(PROGRESS_STATES),
+    state: z.enum(PROGRESS_STATES).optional(),
     valueText: z.string().trim().max(500).nullish(),
     valueNumber: z.number().finite().nullish(),
     attachmentId: id.nullish(),
-  }),
+  }).refine((value) =>
+    value.state !== undefined || value.valueText !== undefined ||
+    value.valueNumber !== undefined || value.attachmentId !== undefined,
+    { message: "Choose a checklist state or supply a reading." },
+  ),
   (input, session) => {
     const { handle, nowMs } = maintenanceContext(session.user.id);
     return domainCall("checklist_progress", () =>

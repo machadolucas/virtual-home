@@ -13,6 +13,7 @@ import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
  * so a step id from a newer draft cannot be recorded against work that was generated from an older
  * one.
  *
+ * Reading-only changes can omit `state` to preserve the check's current status.
  * `valueText` / `valueNumber` / `attachmentId` distinguish **omitted** from **cleared**: an
  * omitted field leaves whatever is stored alone, `null` erases it. Without that distinction,
  * un-ticking and re-ticking a box — which says nothing about the reading — would silently destroy
@@ -27,7 +28,7 @@ export function upsertProgress(
     itemKind: "step" | "checklist";
     stepId: string | null;
     checklistItemId: string | null;
-    state: (typeof PROGRESS_STATES)[number];
+    state?: (typeof PROGRESS_STATES)[number];
     valueText?: string | null;
     valueNumber?: number | null;
     attachmentId?: string | null;
@@ -89,6 +90,7 @@ export function upsertProgress(
   const existing = tx
     .select({
       id: occurrenceProgressItem.id,
+      state: occurrenceProgressItem.state,
       valueText: occurrenceProgressItem.valueText,
       valueNumber: occurrenceProgressItem.valueNumber,
       attachmentId: occurrenceProgressItem.attachmentId,
@@ -111,7 +113,7 @@ export function upsertProgress(
   if (existing) {
     tx.update(occurrenceProgressItem)
       .set({
-        state: values.state,
+        state: values.state ?? existing.state,
         valueText: values.valueText === undefined ? existing.valueText : values.valueText,
         valueNumber: values.valueNumber === undefined ? existing.valueNumber : values.valueNumber,
         attachmentId:
@@ -132,7 +134,7 @@ export function upsertProgress(
       itemKind: values.itemKind,
       stepId: values.stepId,
       checklistItemId: values.checklistItemId,
-      state: values.state,
+      state: values.state ?? "todo",
       valueText: values.valueText ?? null,
       valueNumber: values.valueNumber ?? null,
       attachmentId: values.attachmentId ?? null,

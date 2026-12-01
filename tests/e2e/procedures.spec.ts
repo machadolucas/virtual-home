@@ -1,5 +1,5 @@
-import { expect, test, type Request } from "@playwright/test";
-import { login, nextClientIp } from "./fixtures";
+import { expect, test, type Page, type Request } from "@playwright/test";
+import { login, nextClientIp, openContext } from "./fixtures";
 
 test("procedure edits save new versions while earlier instructions remain read-only", async ({ page }) => {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
@@ -33,29 +33,8 @@ test("procedure edits save new versions while earlier instructions remain read-o
   );
 });
 
-test("task action failures preserve the procedure reading, completion draft and keyboard focus", async ({ page }) => {
-  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
-  await page.addInitScript(() => {
-    const activityStreams = new Set<EventSource>();
-    window.EventSource = class extends EventSource {
-      constructor(url: string | URL, options?: EventSourceInit) {
-        super(url, options);
-        if (new URL(url, location.href).searchParams.get("view") === "activity") activityStreams.add(this);
-      }
-
-      close() {
-        activityStreams.delete(this);
-        super.close();
-      }
-    };
-    document.addEventListener("vh-test-occurrence-changed", () => {
-      for (const stream of activityStreams) {
-        stream.dispatchEvent(new MessageEvent("activity", { data: JSON.stringify({ topic: "occurrence.changed" }) }));
-      }
-    });
-  });
+async function openGaugeTask(page: Page, title: string) {
   await login(page, "lucas", { next: "/procedures" });
-  const title = `E2E procedure retry ${Date.now()}`;
   await page.getByRole("button", { name: "New procedure", exact: true }).click();
   await page.getByRole("dialog").getByLabel(/^Title/).fill(title);
   await page.getByRole("button", { name: "Create procedure", exact: true }).click();
@@ -82,6 +61,81 @@ test("task action failures preserve the procedure reading, completion draft and 
   await expect(page).toHaveURL(/\/plans\/[0-9a-f-]+$/);
   await page.getByRole("dialog", { name: "Maintenance plan", exact: true })
     .locator('a[href^="/tasks/"]:visible').first().click();
+  await expect(page.getByRole("dialog", { name: "Task", exact: true })).toBeVisible();
+  return new URL(page.url()).pathname;
+}
+
+test("a stale checklist tick keeps the household reading and a correction keeps the latest check state", async ({ page, browser }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  const taskUrl = await openGaugeTask(page, `Reading fixture ${info.project.name} ${Date.now()}`);
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  const reading = task.getByRole("spinbutton", { name: "Gauge value", exact: true });
+  const check = task.getByRole("checkbox", { name: "Gauge", exact: true });
+  const save = task.getByRole("button", { name: "Save reading for Gauge", exact: true });
+  const context = await openContext(browser);
+  try {
+    const other = await context.newPage();
+    await login(other, "marja", { next: taskUrl });
+    const peerTask = other.getByRole("dialog", { name: "Task", exact: true });
+    const peerReading = peerTask.getByRole("spinbutton", { name: "Gauge value", exact: true });
+    const peerCheck = peerTask.getByRole("checkbox", { name: "Gauge", exact: true });
+    await peerReading.fill("42");
+    await peerCheck.press("Space");
+    await expect(peerCheck).toBeChecked();
+    await expect(reading).toHaveValue("");
+    await expect(save).toBeDisabled();
+
+    // Checking a stale tablet's untouched box still returns the other member's stored number.
+    await check.press("Space");
+    await expect(check).toBeChecked();
+    await expect(reading).toHaveValue("42");
+
+    await reading.fill("");
+    await reading.press("-");
+    expect(await reading.evaluate(input => (input as HTMLInputElement).validity.badInput)).toBe(true);
+    await save.press("Enter");
+    await expect(reading).toBeFocused();
+    await other.reload();
+    await expect(peerReading).toHaveValue("42");
+
+    // A peer changes the check while the first tablet prepares a correction.
+    await reading.fill("41.5");
+    await peerCheck.press("Space");
+    await expect(peerCheck).not.toBeChecked();
+    await save.press("Enter");
+    await expect(save).toBeDisabled();
+    await expect(save).toBeFocused();
+    await expect(check).not.toBeChecked();
+    await other.reload();
+    await expect(peerReading).toHaveValue("41.5");
+    await expect(peerCheck).not.toBeChecked();
+  } finally {
+    await context.close();
+  }
+});
+
+test("task action failures preserve the procedure reading, completion draft and keyboard focus", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await page.addInitScript(() => {
+    const activityStreams = new Set<EventSource>();
+    window.EventSource = class extends EventSource {
+      constructor(url: string | URL, options?: EventSourceInit) {
+        super(url, options);
+        if (new URL(url, location.href).searchParams.get("view") === "activity") activityStreams.add(this);
+      }
+
+      close() {
+        activityStreams.delete(this);
+        super.close();
+      }
+    };
+    document.addEventListener("vh-test-occurrence-changed", () => {
+      for (const stream of activityStreams) {
+        stream.dispatchEvent(new MessageEvent("activity", { data: JSON.stringify({ topic: "occurrence.changed" }) }));
+      }
+    });
+  });
+  await openGaugeTask(page, `E2E procedure retry ${Date.now()}`);
   const task = page.getByRole("dialog", { name: "Task", exact: true });
   const firstStep = task.getByRole("button", { name: /^Check the gauge/ });
   const secondStep = task.getByRole("button", { name: /^Check the cover/ });
@@ -93,8 +147,18 @@ test("task action failures preserve the procedure reading, completion draft and 
     request.method() === "POST" && Boolean(request.headers()["next-action"]);
 
   await reading.fill("42");
-  await page.route(taskUrl, (route) => route.abort(), { times: 1 });
-  await done.press("Enter");
+  const failingStep = Promise.withResolvers<void>();
+  await page.route(taskUrl, async route => {
+    await failingStep.promise;
+    await route.abort();
+  }, { times: 1 });
+  try {
+    await done.press("Enter");
+    await expect(done).toHaveAttribute("aria-busy", "true");
+    await expect(done).toBeFocused();
+  } finally {
+    failingStep.resolve();
+  }
   await expect(page.getByText(/The connection was interrupted/)).toBeVisible();
   await expect(firstStep).toHaveAttribute("aria-expanded", "true");
   await expect(secondStep).toHaveAttribute("aria-expanded", "false");

@@ -9,11 +9,12 @@
  * Progress is persisted per step and per checklist item (`occurrence_progress_item`), so the phone
  * locking itself, a navigation, or a server restart all resume at the first unfinished step.
  */
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Check, ChevronDown, SkipForward, TriangleAlert } from "lucide-react";
-import { Badge, Button, Checkbox, Field, Input, Panel, ProgressBar, cn } from "@/ui";
+import { Badge, Button, Checkbox, Field, Input, Panel, ProgressBar, Spinner, cn } from "@/ui";
 import { setChecklistProgress, setStepProgress } from "@/server/actions/maintenance/progress";
 import { useAction } from "./useAction";
+import { clearEditorDirty, editorScope } from "@/features/forms/unsaved";
 import { formatMinutes } from "./dueDate";
 import {
   firstUnfinishedStepId,
@@ -85,7 +86,6 @@ export function ProcedureRunner({
   const resumeAt = firstUnfinishedStepId(steps, currentProgress);
   const summary = summariseProgress(steps, looseChecklist, currentProgress);
   const [openStepId, setOpenStepId] = useState<string | null>(resumeAt ?? steps[0]?.id ?? null);
-  const [pendingChecklistId, setPendingChecklistId] = useState<string | null>(null);
   const [stepOperation, setStepOperation] = useState<string | null>(null);
   const savingStep = useRef(false);
   const stepNavigation = useRef(0);
@@ -99,9 +99,9 @@ export function ProcedureRunner({
   }
 
   async function saveChecklist(itemId: string, stepId: string | null, change: ChecklistChange) {
-    setPendingChecklistId(itemId);
     const saved = await checkAction.run({ occurrenceId, checklistItemId: itemId, stepId, ...change });
     if (saved) showSavedProgress(saved);
+    return saved !== null;
   }
 
   async function saveStep(
@@ -283,8 +283,7 @@ export function ProcedureRunner({
                             state={index.checklistState.get(item.id)}
                             recorded={index.checklistValue.get(item.id)}
                             readOnly={readOnly}
-                            pending={checkAction.pending && pendingChecklistId === item.id}
-                            onChange={(next) => void saveChecklist(item.id, step.id, next)}
+                            onChange={(next) => saveChecklist(item.id, step.id, next)}
                           />
                         ))}
                       </ul>
@@ -295,10 +294,9 @@ export function ProcedureRunner({
                         <Button
                           variant={state === "done" ? "secondary" : "primary"}
                           size="sm"
-                          loading={stepOperation === `done:${step.id}`}
-                          disabled={false}
+                          aria-busy={stepOperation === `done:${step.id}` || undefined}
                           aria-disabled={stepOperation !== null}
-                          icon={<Check aria-hidden="true" />}
+                          icon={stepOperation === `done:${step.id}` ? <Spinner /> : <Check aria-hidden="true" />}
                           onClick={(event) =>
                             void saveStep(event.currentTarget, step.id, "done", state, steps[position + 1]?.id)
                           }
@@ -308,10 +306,9 @@ export function ProcedureRunner({
                         <Button
                           variant="ghost"
                           size="sm"
-                          loading={stepOperation === `skipped:${step.id}`}
-                          disabled={false}
+                          aria-busy={stepOperation === `skipped:${step.id}` || undefined}
                           aria-disabled={stepOperation !== null}
-                          icon={<SkipForward aria-hidden="true" />}
+                          icon={stepOperation === `skipped:${step.id}` ? <Spinner /> : <SkipForward aria-hidden="true" />}
                           onClick={(event) =>
                             void saveStep(event.currentTarget, step.id, "skipped", state, steps[position + 1]?.id)
                           }
@@ -338,8 +335,7 @@ export function ProcedureRunner({
                   state={index.checklistState.get(item.id)}
                   recorded={index.checklistValue.get(item.id)}
                   readOnly={readOnly}
-                  pending={checkAction.pending && pendingChecklistId === item.id}
-                  onChange={(next) => void saveChecklist(item.id, null, next)}
+                  onChange={(next) => saveChecklist(item.id, null, next)}
                 />
               ))}
             </ul>
@@ -353,13 +349,11 @@ export function ProcedureRunner({
 /**
  * What the row asks the server to record.
  *
- * `valueText` / `valueNumber` are **omitted** for an item that does not ask for that kind of
- * value, and the server keeps whatever it already holds for an omitted field. An explicit `null`
- * is a clear, and only a visible, emptied field produces one — otherwise merely re-ticking a box
- * would wipe a reading somebody walked out to the plant room to take.
+ * Status and reading updates are independent. Omit an untouched reading so a stale tablet
+ * preserves what the server already holds. Explicitly clearing a field sends `null`.
  */
 interface ChecklistChange {
-  state: "todo" | "done";
+  state?: "todo" | "done";
   valueText?: string | null;
   valueNumber?: number | null;
 }
@@ -369,7 +363,6 @@ function ChecklistRow({
   state,
   recorded,
   readOnly,
-  pending,
   onChange,
 }: {
   item: RunnerChecklistItem;
@@ -377,36 +370,54 @@ function ChecklistRow({
   /** What is already stored for this item, so the field opens with it rather than empty. */
   recorded: ChecklistValue | undefined;
   readOnly: boolean;
-  pending: boolean;
-  onChange: (next: ChecklistChange) => void;
+  onChange: (next: ChecklistChange) => Promise<boolean>;
 }) {
-  // Seeded from the persisted row: the fields are the only place the reading is visible, so
-  // starting them empty on every mount is indistinguishable from having lost it.
-  const [text, setText] = useState(recorded?.valueText ?? "");
-  const [number, setNumber] = useState(
-    recorded?.valueNumber === null || recorded?.valueNumber === undefined
-      ? ""
-      : String(recorded.valueNumber),
-  );
+  const [draft, setDraft] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const submitting = useRef(false);
+  const numericInput = useRef<HTMLInputElement>(null);
+  const hasReading = item.requiresValue === "text" || item.requiresValue === "number";
+  const stored = item.requiresValue === "number"
+    ? String(recorded?.valueNumber ?? "")
+    : recorded?.valueText ?? "";
+  const reading = draft ?? stored;
   const done = state === "done";
+
+  const edit = (event: ChangeEvent<HTMLInputElement>) => {
+    const next = event.target.value;
+    setDraft(next === stored ? null : next);
+    const scope = editorScope(event.currentTarget);
+    if (scope && next === stored) clearEditorDirty(scope);
+  };
+
+  const submit = async (nextState?: ChecklistChange["state"]) => {
+    if (submitting.current || (nextState === undefined && draft === null)) return;
+    // Browsers expose a partially typed number (for example "-") as an empty value.
+    if (numericInput.current && !numericInput.current.reportValidity()) return;
+    submitting.current = true;
+    setPending(true);
+    const change: ChecklistChange = nextState === undefined ? {} : { state: nextState };
+    if (draft !== null) {
+      if (item.requiresValue === "number") change.valueNumber = draft === "" ? null : Number(draft);
+      if (item.requiresValue === "text") change.valueText = draft === "" ? null : draft;
+    }
+    try {
+      if (await onChange(change)) setDraft(null);
+    } finally {
+      submitting.current = false;
+      setPending(false);
+    }
+  };
 
   return (
     <li
-      data-unsaved={!readOnly && (item.requiresValue === "text" || item.requiresValue === "number") ? "" : undefined}
+      data-unsaved={!readOnly && hasReading ? "" : undefined}
       className="flex min-h-11 flex-col gap-2 rounded-md border border-line bg-surface px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
     >
       <Checkbox
         checked={done}
         disabled={readOnly || pending}
-        onCheckedChange={(value) =>
-          onChange({
-            state: value === true ? "done" : "todo",
-            ...(item.requiresValue === "text" ? { valueText: text === "" ? null : text } : {}),
-            ...(item.requiresValue === "number"
-              ? { valueNumber: number === "" ? null : Number(number) }
-              : {}),
-          })
-        }
+        onCheckedChange={(value) => void submit(value === true ? "done" : "todo")}
         label={item.text}
         hint={
           item.requiresValue === null
@@ -416,30 +427,42 @@ function ChecklistRow({
               : `Record a ${item.requiresValue}${item.unit === null ? "" : ` in ${item.unit}`}.`
         }
       />
-      {item.requiresValue === "number" && !readOnly ? (
-        <Field label={`Value${item.unit === null ? "" : ` (${item.unit})`}`} hideLabel>
-          {({ id }) => (
+      {hasReading && !readOnly ? (
+        <div className="flex flex-wrap items-center gap-2">
+          {item.requiresValue === "number" ? (
+            <Field label={`Value${item.unit === null ? "" : ` (${item.unit})`}`} hideLabel>
+              {({ id }) => (
+                <Input
+                  ref={numericInput}
+                  id={id}
+                  type="number"
+                  step="any"
+                  inputSize="sm"
+                  className="w-28"
+                  inputMode="decimal"
+                  value={reading}
+                  readOnly={pending}
+                  aria-label={`${item.text} value${item.unit === null ? "" : ` in ${item.unit}`}`}
+                  onChange={edit}
+                />
+              )}
+            </Field>
+          ) : (
             <Input
-              id={id}
-              type="number"
               inputSize="sm"
-              className="w-28"
-              inputMode="decimal"
-              value={number}
-              aria-label={`${item.text} value${item.unit === null ? "" : ` in ${item.unit}`}`}
-              onChange={(event) => setNumber(event.target.value)}
+              className="sm:w-48"
+              value={reading}
+              readOnly={pending}
+              aria-label={`${item.text} note`}
+              onChange={edit}
             />
           )}
-        </Field>
-      ) : null}
-      {item.requiresValue === "text" && !readOnly ? (
-        <Input
-          inputSize="sm"
-          className="sm:w-48"
-          value={text}
-          aria-label={`${item.text} note`}
-          onChange={(event) => setText(event.target.value)}
-        />
+          <Button size="sm" aria-label={`Save reading for ${item.text}`}
+            aria-disabled={pending || draft === null} aria-busy={pending || undefined}
+            onClick={() => void submit()}>
+            Save reading
+          </Button>
+        </div>
       ) : null}
       {readOnly ? <RecordedValue item={item} recorded={recorded} /> : null}
     </li>
