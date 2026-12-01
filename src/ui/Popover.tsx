@@ -11,6 +11,7 @@ export interface PopoverProps {
   children: ReactNode;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
   side?: "top" | "right" | "bottom" | "left";
   align?: "start" | "center" | "end";
   sideOffset?: number;
@@ -36,6 +37,7 @@ export function Popover({
   children,
   open,
   onOpenChange,
+  onCloseAutoFocus,
   side = "bottom",
   align = "start",
   sideOffset = 6,
@@ -49,6 +51,7 @@ export function Popover({
       <RadixPopover.Trigger asChild>{trigger}</RadixPopover.Trigger>
       <RadixPopover.Portal container={container}>
         <RadixPopover.Content
+          onCloseAutoFocus={onCloseAutoFocus}
           side={side}
           align={align}
           sideOffset={sideOffset}

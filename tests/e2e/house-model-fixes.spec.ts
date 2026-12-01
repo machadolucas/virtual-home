@@ -81,9 +81,11 @@ test("a household member can review a captured fix and attach a headset screensh
   await expect.poll(async () => (await (await page.request.get(base + "/fixes/" + fix.id)).json()).screenshots.length).toBe(2);
 });
 
-test("follow a saved Quest fitting to its current duct without WebGL", async ({ page }, info) => {
+test("follow a saved Quest fitting by keyboard even when its recorded point moves or is replaced", async ({ page }, info) => {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await page.addInitScript(() => {
+    // A previous desktop inspection left the detail panel collapsed.
+    localStorage.setItem("vh.house.panels", JSON.stringify({ inspector: true }));
     const getContext = HTMLCanvasElement.prototype.getContext;
     Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
       value(this: HTMLCanvasElement, type: string, ...args: unknown[]) {
@@ -141,20 +143,55 @@ test("follow a saved Quest fitting to its current duct without WebGL", async ({ 
   expect(updated.pointIds).toEqual(route.pointIds);
   expect(updated.points[1]).toEqual(updatedPosition);
 
-  await page.goto("/house");
-  await expect(page.getByText("The 3D view could not start.", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "View", exact: true }).click();
-  await page.getByRole("button", { name: "Model fixes", exact: true }).click();
-  await page.getByRole("button", { name: new RegExp(name) }).click();
   const fix = page.getByRole("dialog", { name: "Model fix", exact: true });
-  await expect(fix.getByText("Original offset · 12.0 cm")).toBeVisible();
-  await expect(fix.getByText("Current modeled point · 2.0 cm from the measured centre")).toBeVisible();
-  await expect(fix.getByRole("button", { name: "Open saved view" })).toBeDisabled();
-  await fix.getByRole("button", { name: "Inspect current duct" }).click();
-  await expect(fix).toBeHidden();
-  await expect(page.getByRole("dialog", { name: "View settings" })).toBeHidden();
   const inspector = info.project.name.startsWith("phone")
     ? page.getByRole("dialog", { name: "Selected item" })
     : page.getByRole("region", { name: "Selected item details" });
-  await expect(inspector.getByRole("heading", { name, exact: true })).toBeVisible();
+  const details = page.getByRole("region", { name: "Selected item details" });
+  const openFix = async () => {
+    await page.goto("/house");
+    await expect(page.getByText("The 3D view could not start.", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "View", exact: true }).click();
+    await page.getByRole("button", { name: "Model fixes", exact: true }).click();
+    await page.getByRole("button", { name: new RegExp(name) }).click();
+  };
+  const followDuct = async () => {
+    const inspect = fix.getByRole("button", { name: "Inspect current duct" });
+    await inspect.focus();
+    await inspect.press("Enter");
+    await expect(fix).toBeHidden();
+    await expect(page.getByRole("dialog", { name: "View settings" })).toBeHidden();
+    await expect(inspector.getByRole("heading", { name, exact: true })).toBeVisible();
+    await expect(details).toBeFocused();
+  };
+
+  await openFix();
+  await expect(fix.getByText("Original offset · 12.0 cm")).toBeVisible();
+  await expect(fix.getByText("Current modeled point · 2.0 cm from the measured centre")).toBeVisible();
+  await expect(fix.getByRole("button", { name: "Open saved view" })).toBeDisabled();
+  await followDuct();
+
+  const upperRoom = manifest.rooms.find((entry) => entry.floorId !== room.floorId)!;
+  const reassignedPoint = { ...duct.points[1], position: [2.4, 4.7, 2], floorId: upperRoom.floorId, roomId: upperRoom.id };
+  const editOutlet = async (id?: string) => {
+    const response = await page.request.put(`${base}/routes`, { data: { fingerprint, viewMode: "normal", route: {
+      ...duct, id: route.id, points: [
+        { ...duct.points[0], id: route.pointIds[0] },
+        { ...reassignedPoint, id },
+      ],
+    } } });
+    expect(response.ok(), await response.text()).toBe(true);
+    return (await response.json()).route;
+  };
+  expect((await editOutlet(targetPointId)).pointIds[1]).toBe(targetPointId);
+  await openFix();
+  await expect(fix.getByText("The recorded point is now assigned to", { exact: false })).toContainText(upperRoom.name);
+  await expect(fix.getByText("Recorded point’s current position · 280.0 cm from the measured centre")).toBeVisible();
+  await expect(fix.getByText("Current modeled point", { exact: false })).toHaveCount(0);
+
+  expect((await editOutlet()).pointIds[1]).not.toBe(targetPointId);
+  await openFix();
+  await expect(fix.getByText("Current fitting identity needs verification.", { exact: true })).toBeVisible();
+  await expect(fix.getByText("from the measured centre", { exact: false })).toHaveCount(0);
+  await followDuct();
 });

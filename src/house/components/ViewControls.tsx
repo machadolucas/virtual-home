@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { Button, Popover } from "@/ui";
 import { CutawayControl } from "./CutawayControl";
@@ -10,6 +10,7 @@ import { ViewToolbar, RenderingControls } from "./ViewToolbar";
 import { FullscreenButton } from "@/ui/FullscreenSurface";
 import { CameraNavigation } from "./CameraNavigation";
 import { EntryButtons } from "../xr/EntryButtons";
+import { setPanelCollapsed } from "../hooks/usePanelLayout";
 import { HouseFixes } from "./HouseFixes";
 import { AlignmentReports } from "./AlignmentReports";
 import { RoomSurveys } from "./RoomSurveys";
@@ -29,8 +30,9 @@ export function ViewSettings({ phone = false, onFollowRoute }: { phone?: boolean
   </div>;
 }
 
-export function ViewControls() {
+export function ViewControls({ inspectorDetailsRef }: { inspectorDetailsRef: RefObject<HTMLElement | null> }) {
   const [viewOpen, setViewOpen] = useState(false);
+  const focusInspectorOnClose = useRef(false);
   return <div aria-label="View controls" className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-lg border border-line bg-surface/95 p-1 shadow-pop backdrop-blur">
     <EntryButtons />
     <ViewToolbar section="presets" />
@@ -38,6 +40,28 @@ export function ViewControls() {
     <FullscreenButton />
     <DownloadImageButton />
     <RoomSurveys />
-    <Popover open={viewOpen} onOpenChange={setViewOpen} ariaLabel="View settings" align="end" className="w-[36rem] !max-w-[calc(100vw-2rem)]" trigger={<Button size="sm" variant="ghost" icon={<SlidersHorizontal />}>View</Button>}><ViewSettings onFollowRoute={() => setViewOpen(false)} /></Popover>
+    <Popover
+      open={viewOpen}
+      onOpenChange={setViewOpen}
+      onCloseAutoFocus={(event) => {
+        if (!focusInspectorOnClose.current) return;
+        focusInspectorOnClose.current = false;
+        const target = inspectorDetailsRef.current;
+        if (target?.getClientRects().length) {
+          event.preventDefault();
+          target.focus();
+        }
+      }}
+      ariaLabel="View settings"
+      align="end"
+      className="w-[36rem] !max-w-[calc(100vw-2rem)]"
+      trigger={<Button size="sm" variant="ghost" icon={<SlidersHorizontal />}>View</Button>}
+    >
+      <ViewSettings onFollowRoute={() => {
+        focusInspectorOnClose.current = true;
+        setPanelCollapsed("inspector", false);
+        setViewOpen(false);
+      }} />
+    </Popover>
   </div>;
 }

@@ -62,7 +62,7 @@ export const createModelSlice: StateCreator<HouseStore, Mutators, [], ModelSlice
   setPhase: (phase) => set({ phase }),
 
   setPackage: (p) =>
-    set({
+    set((state) => ({
       modelId: p.modelId,
       fingerprint: p.fingerprint,
       index: p.index,
@@ -71,14 +71,16 @@ export const createModelSlice: StateCreator<HouseStore, Mutators, [], ModelSlice
       missingAssetIds: p.missingAssetIds,
       tier0AssetIds: p.tier0AssetIds,
       fatal: null,
-    }),
+      ...(state.modelId !== p.modelId || state.fingerprint !== p.fingerprint
+        ? { loadedAssetIds: [], failedAssetIds: [] }
+        : {}),
+    })),
 
   assetLoaded: (id) =>
-    set((s) =>
-      s.loadedAssetIds.includes(id)
-        ? {}
-        : { loadedAssetIds: [...s.loadedAssetIds, id] },
-    ),
+    set((s) => ({
+      loadedAssetIds: s.loadedAssetIds.includes(id) ? s.loadedAssetIds : [...s.loadedAssetIds, id],
+      failedAssetIds: s.failedAssetIds.includes(id) ? s.failedAssetIds.filter((failed) => failed !== id) : s.failedAssetIds,
+    })),
 
   assetFailed: (id) =>
     set((s) =>

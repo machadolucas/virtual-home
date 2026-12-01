@@ -1,4 +1,4 @@
-import type { Route, Vec3 } from "./model/types";
+import type { Route, RoutePointPlace, Vec3 } from "./model/types";
 import type { ModelFixViewpoint } from "./modelFixTypes";
 
 type Fitting = NonNullable<ModelFixViewpoint["fittingObservation"]>;
@@ -18,17 +18,39 @@ export function currentFittingRoute(routes: readonly Route[], routeId: string): 
     route.flowState === "active" && !route.needsReconciliation && route.points.length > 1);
 }
 
+interface FittingPointMatch {
+  position: Vec3;
+  reassignedPlace: RoutePointPlace | null;
+}
+
+function assignmentDiffers(place: RoutePointPlace, mark: Fitting): boolean {
+  return (place.roomId != null && place.roomId !== mark.roomId) ||
+    (place.floorId != null && place.floorId !== mark.floorId);
+}
+
 /** Without a stable ID, an exact and unique endpoint in the same model is the only safe fallback. */
-export function currentFittingPoint(route: Route, mark: Fitting, comparable: boolean): Vec3 | undefined {
+export function currentFittingPoint(route: Route, mark: Fitting, comparable: boolean): FittingPointMatch | undefined {
   if (!comparable || route.id !== mark.routeId) return undefined;
-  const index = route.points.flatMap((point, i) => {
-    if (mark.targetPointId) return route.pointIds?.[i] === mark.targetPointId ? [i] : [];
+  if (mark.targetPointId) {
+    const ids = route.pointIds;
+    const index = ids?.indexOf(mark.targetPointId) ?? -1;
+    if (index < 0 || index !== ids?.lastIndexOf(mark.targetPointId)) return undefined;
+    const position = route.points[index];
+    if (!position) return undefined;
+    const place = route.pointPlaces?.[index];
+    return { position, reassignedPlace: place && assignmentDiffers(place, mark) ? place : null };
+  }
+
+  let position: Vec3 | undefined;
+  const [x, y, z] = mark.modeledPosition;
+  for (const [i, point] of route.points.entries()) {
     const kind = route.pointKinds?.[i];
-    if (kind !== "outlet" && ((kind !== undefined && kind !== "vertex") || (i !== 0 && i !== route.points.length - 1))) return [];
+    if (kind !== "outlet" && ((kind !== undefined && kind !== "vertex") || (i !== 0 && i !== route.points.length - 1))) continue;
     const place = route.pointPlaces?.[i];
-    if ((place?.roomId && place.roomId !== mark.roomId) || (place?.floorId && place.floorId !== mark.floorId)) return [];
-    const [x, y, z] = mark.modeledPosition;
-    return Math.hypot(point[0] - x, point[1] - y, point[2] - z) <= 0.001 ? [i] : [];
-  });
-  return index.length === 1 ? route.points[index[0]!] : undefined;
+    if (place && assignmentDiffers(place, mark)) continue;
+    if (Math.hypot(point[0] - x, point[1] - y, point[2] - z) > 0.001) continue;
+    if (position) return undefined;
+    position = point;
+  }
+  return position ? { position, reassignedPlace: null } : undefined;
 }

@@ -19,6 +19,7 @@ import type {
 } from "@/house/model/types";
 import type { AssetNodeInventory } from "@/house/model/visibilityPlan";
 import { invalidWallCap, withoutCapEdges } from "./invalidWallCaps";
+import { collectSceneResources, type SceneResources } from "./dispose";
 
 export interface AssetEntry {
   id: AssetId;
@@ -29,10 +30,7 @@ export interface AssetEntry {
   meshes: THREE.Mesh[];
   edges: THREE.LineSegments | null;
   inventory: AssetNodeInventory;
-  disposables: {
-    geometries: Set<THREE.BufferGeometry>;
-    materials: Set<THREE.Material>;
-  };
+  disposables: SceneResources;
 }
 
 export interface SceneIndex {
@@ -106,12 +104,15 @@ const isLineSegments = (o: THREE.Object3D): o is THREE.LineSegments =>
  * Index one loaded asset root. Called incrementally, once per asset, so the workspace can go
  * interactive as soon as the shell tier is in.
  */
-export function indexAsset(index: SceneIndex, assetId: AssetId, root: THREE.Group): AssetEntry {
+export function indexAsset(
+  index: SceneIndex,
+  assetId: AssetId,
+  root: THREE.Group,
+  scenes: readonly THREE.Group[] = [],
+): AssetEntry {
   const m = index.manifest;
   const nodes = new Map<string, THREE.Object3D>();
   const meshes: THREE.Mesh[] = [];
-  const geometries = new Set<THREE.BufferGeometry>();
-  const materials = new Set<THREE.Material>();
   let edges: THREE.LineSegments | null = null;
 
   const floorNodeNames: string[] = [];
@@ -120,15 +121,8 @@ export function indexAsset(index: SceneIndex, assetId: AssetId, root: THREE.Grou
   root.name = assetId;
   root.userData.assetId = assetId;
 
-  root.traverse((o) => {
-    if (o.name && !nodes.has(o.name)) nodes.set(o.name, o);
-    if (isMesh(o)) {
-      if (o.geometry) geometries.add(o.geometry);
-      collectMaterials(o.material, materials);
-    } else if (isLineSegments(o)) {
-      if (o.geometry) geometries.add(o.geometry);
-      collectMaterials(o.material, materials);
-    }
+  const disposables = collectSceneResources([root, ...scenes], (object, sceneRoot) => {
+    if (sceneRoot === root && object.name && !nodes.has(object.name)) nodes.set(object.name, object);
   });
 
   // Surfaces, from the manifest side so the index is exactly the contract's view of the asset.
@@ -187,7 +181,7 @@ export function indexAsset(index: SceneIndex, assetId: AssetId, root: THREE.Grou
     const cleaned = withoutCapEdges(edges, invalidCaps);
     if (cleaned) {
       edges.geometry = cleaned;
-      geometries.add(cleaned);
+      disposables.geometries.add(cleaned);
     }
   }
 
@@ -203,7 +197,7 @@ export function indexAsset(index: SceneIndex, assetId: AssetId, root: THREE.Grou
       floorlessElementNodes,
       edgesNode: edges?.name ?? null,
     },
-    disposables: { geometries, materials },
+    disposables,
   };
   index.assets.set(assetId, entry);
   const binding = m.assets.get(assetId)?.placementBody;
@@ -242,14 +236,6 @@ function hasFloorAncestor(node: THREE.Object3D, m: ManifestIndex): boolean {
   return false;
 }
 
-function collectMaterials(
-  material: THREE.Material | THREE.Material[] | undefined,
-  into: Set<THREE.Material>,
-): void {
-  if (!material) return;
-  if (Array.isArray(material)) for (const m of material) into.add(m);
-  else into.add(material);
-}
 
 function pushTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   const list = map.get(key);

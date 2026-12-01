@@ -1,10 +1,4 @@
-/**
- * Full teardown.
- *
- * Because the viewer never uses `useLoader` / `useGLTF`, there is no global URL cache to clear:
- * everything reachable is owned by the `SceneIndex`, and disposing it is sufficient. `renderer`
- * disposal and context loss are left to R3F.
- */
+/** Package assets own their GLTF resources. R3F owns the renderer and context. */
 import * as THREE from "three";
 import type { SceneIndex } from "./SceneIndex";
 
@@ -14,55 +8,86 @@ export interface DisposeReport {
   assets: number;
 }
 
-export function disposeTree(root: THREE.Object3D): { geometries: number; materials: number } {
-  let geometries = 0;
-  let materials = 0;
-  root.traverse((o) => {
-    const mesh = o as THREE.Mesh;
-    if (mesh.geometry) {
-      mesh.geometry.dispose();
-      geometries++;
-    }
-    const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
-    if (Array.isArray(mat)) {
-      for (const m of mat) {
-        m.dispose();
-        materials++;
+export interface SceneResources {
+  geometries: Set<THREE.BufferGeometry>;
+  materials: Set<THREE.Material>;
+  instances: Set<THREE.InstancedMesh>;
+}
+
+/** Each GLTF scene can share geometries, materials and image sources with the default scene. */
+export function collectSceneResources(
+  roots: readonly THREE.Object3D[],
+  visit?: (object: THREE.Object3D, root: THREE.Object3D) => void,
+): SceneResources {
+  const resources: SceneResources = {
+    geometries: new Set(), materials: new Set(), instances: new Set(),
+  };
+  for (const root of new Set(roots)) {
+    root.traverse((object) => {
+      visit?.(object, root);
+      const drawable = object as THREE.Mesh;
+      if (drawable.geometry) resources.geometries.add(drawable.geometry);
+      const material = drawable.material;
+      if (Array.isArray(material)) {
+        for (const member of material) resources.materials.add(member);
+      } else if (material) {
+        resources.materials.add(material);
       }
-    } else if (mat) {
-      mat.dispose();
-      materials++;
+      if ((object as THREE.InstancedMesh).isInstancedMesh)
+        resources.instances.add(object as THREE.InstancedMesh);
+    });
+  }
+  return resources;
+}
+
+function disposeResources(resources: SceneResources, ownsTextures: boolean) {
+  const textures = new Set<THREE.Texture>();
+  for (const geometry of resources.geometries) geometry.dispose();
+  for (const material of resources.materials) {
+    if (ownsTextures) {
+      for (const value of Object.values(material)) {
+        if (value instanceof THREE.Texture) textures.add(value);
+      }
     }
-    const instanced = o as THREE.InstancedMesh;
-    if (instanced.isInstancedMesh) instanced.dispose();
-  });
-  return { geometries, materials };
+    material.dispose();
+  }
+  for (const mesh of resources.instances) mesh.dispose();
+
+  const bitmaps = new Set<ImageBitmap>();
+  for (const texture of textures) {
+    const image: unknown = texture.source.data;
+    if (typeof ImageBitmap !== "undefined" && image instanceof ImageBitmap) bitmaps.add(image);
+    texture.dispose();
+  }
+  for (const bitmap of bitmaps) bitmap.close();
+
+  return { geometries: resources.geometries.size, materials: resources.materials.size };
+}
+
+/** Dispose a parsed package asset that never entered the viewer. */
+export function disposeAssetRoots(roots: readonly THREE.Object3D[]): void {
+  for (const root of new Set(roots)) root.removeFromParent();
+  disposeResources(collectSceneResources(roots), true);
 }
 
 export function disposeViewer(index: SceneIndex, scene: THREE.Scene | null): DisposeReport {
-  let geometries = 0;
-  let materials = 0;
   const assets = index.assets.size;
-
+  const resources = collectSceneResources([]);
   for (const entry of index.assets.values()) {
     entry.root.removeFromParent();
     scene?.remove(entry.root);
-    const counted = disposeTree(entry.root);
-    geometries += counted.geometries;
-    materials += counted.materials;
-    // Anything the audit cloned or the loader created but the tree no longer reaches.
-    for (const g of entry.disposables.geometries) g.dispose();
-    for (const m of entry.disposables.materials) m.dispose();
+    // Keep ownership with the package even if XR has temporarily swapped in its own material.
+    for (const geometry of entry.disposables.geometries) resources.geometries.add(geometry);
+    for (const material of entry.disposables.materials) resources.materials.add(material);
+    for (const mesh of entry.disposables.instances) resources.instances.add(mesh);
     entry.nodes.clear();
     entry.meshes.length = 0;
   }
+  const disposed = disposeResources(resources, true);
 
-  for (const group of index.overlay.floorGroups.values()) {
-    group.removeFromParent();
-    const counted = disposeTree(group);
-    geometries += counted.geometries;
-    materials += counted.materials;
-  }
+  const groups = [...index.overlay.floorGroups.values()];
+  for (const group of groups) group.removeFromParent();
+  const overlay = disposeResources(collectSceneResources(groups), false);
   index.overlay.root.removeFromParent();
   scene?.remove(index.overlay.root);
   index.overlay.floorGroups.clear();
@@ -78,11 +103,9 @@ export function disposeViewer(index: SceneIndex, scene: THREE.Scene | null): Dis
   index.clipGroupOf.clear();
   index.pickables.length = 0;
 
-  return { geometries, materials, assets };
-}
-
-/** Dispose a loaded root that arrived after an abort (a stale StrictMode double-mount load). */
-export function disposeRoot(root: THREE.Object3D): void {
-  root.removeFromParent();
-  disposeTree(root);
+  return {
+    geometries: disposed.geometries + overlay.geometries,
+    materials: disposed.materials + overlay.materials,
+    assets,
+  };
 }

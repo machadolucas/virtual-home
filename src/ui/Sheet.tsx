@@ -14,6 +14,7 @@ export type SheetSide = "right" | "bottom";
 export interface SheetProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
   trigger?: ReactNode;
   title: ReactNode;
   description?: ReactNode;
@@ -40,6 +41,7 @@ export interface SheetProps {
 export function Sheet({
   open,
   onOpenChange,
+  onCloseAutoFocus,
   trigger,
   title,
   description,
@@ -104,7 +106,12 @@ export function Sheet({
             if(bodyEvents.current.has(original) || (original.target instanceof Node && bodyHostRef.current?.contains(original.target)))event.preventDefault();
           }}
           onOpenAutoFocus={() => { previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
-          onCloseAutoFocus={event => { const target = returnFocusRef?.current ?? previousFocus.current; if (target?.isConnected) { event.preventDefault(); target.focus(); } }}
+          onCloseAutoFocus={event => {
+            onCloseAutoFocus?.(event);
+            if (event.defaultPrevented) return;
+            const target = returnFocusRef?.current ?? previousFocus.current;
+            if (target?.isConnected) { event.preventDefault(); target.focus(); }
+          }}
           className={cn(
             "fixed z-50 flex flex-col overflow-hidden border-line bg-surface shadow-overlay",
             side === "bottom" && [

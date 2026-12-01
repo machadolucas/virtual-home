@@ -27,6 +27,8 @@ export function PhoneHouse({workspaceRef}:{workspaceRef:RefObject<HTMLDivElement
  const runtime=useHouseRuntime();const [panel,setPanel]=useState<Panel>(null);
  const panelRef=useRef<Panel>(null);useEffect(()=>{panelRef.current=panel;},[panel]);
  const browseButton=useRef<HTMLButtonElement>(null),detailsButton=useRef<HTMLButtonElement>(null),viewButton=useRef<HTMLButtonElement>(null);
+ const inspectorDetails = useRef<HTMLElement>(null);
+ const focusInspectorOnClose = useRef(false);
  const furniture=useFurnitureEditor();const furnishings=useFurnishings();
  const state=useHouseStore(useShallow(s=>({index:s.index,selection:s.selection,background:s.background,editing:s.editing,routeDraft:s.routeDraft,newRoute:s.routeDraftIsNew,saving:s.editorSaving,announcement:s.announcement})));
  useEffect(()=>runtime.store.subscribe((next,previous)=>{
@@ -44,10 +46,35 @@ export function PhoneHouse({workspaceRef}:{workspaceRef:RefObject<HTMLDivElement
   <Sheet keepMounted returnFocusRef={browseButton} open={panel==="browse"} onOpenChange={open=>{if(!open)setPanel(null);}} title="Browse and add" description="Find a place or add an item to your house."><ScopedBrowser onInspect={()=>setPanel("details")}/></Sheet>
   <Sheet keepMounted returnFocusRef={detailsButton} open={panel==="details"} onOpenChange={open=>{if(!open&&!state.saving)setPanel(null);}} title="Selected item" description={editing?"Close to keep this draft; Save or Cancel finishes it.":"Inspect the selection or open its full record."}>
    {equipmentId&&!state.editing?<LocateSheet placementId={equipmentId}/>:null}
-   <RecordActivityProvider active={active&&panel==="details"}><SelectionDetails/></RecordActivityProvider>
+   <section ref={inspectorDetails} tabIndex={-1} aria-label="Selected item details">
+    <RecordActivityProvider active={active&&panel==="details"}><SelectionDetails/></RecordActivityProvider>
+   </section>
    {!editing&&(state.selection||furnishings.selectedId)?<Button variant="ghost" onClick={()=>{runtime.select(null);furnishings.select(null);setPanel(null);}}>Deselect</Button>:null}
   </Sheet>
-  <Sheet keepMounted returnFocusRef={viewButton} open={panel==="view"} onOpenChange={open=>{if(!open)setPanel(null);}} title="View settings" description="Change how the house is shown."><FloorControls inline/><ViewSettings phone onFollowRoute={()=>setPanel("details")}/><DownloadImageButton/></Sheet>
+  <Sheet
+   keepMounted
+   returnFocusRef={viewButton}
+   open={panel==="view"}
+   onOpenChange={open=>{if(!open)setPanel(current=>current==="view"?null:current);}}
+   onCloseAutoFocus={event=>{
+    if (!focusInspectorOnClose.current) return;
+    focusInspectorOnClose.current = false;
+    const target = inspectorDetails.current;
+    if (target?.getClientRects().length) {
+     event.preventDefault();
+     target.focus();
+    }
+   }}
+   title="View settings"
+   description="Change how the house is shown."
+  >
+   <FloorControls inline/>
+   <ViewSettings phone onFollowRoute={()=>{
+    focusInspectorOnClose.current = true;
+    setPanel("details");
+   }}/>
+   <DownloadImageButton/>
+  </Sheet>
   <p aria-live="polite" className="sr-only">{state.announcement}</p>
  </div>;
 }

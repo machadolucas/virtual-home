@@ -4,17 +4,17 @@
  * Deliberately **not** `useLoader` / `useGLTF`: both cache globally by URL, so after the workspace
  * unmounts drei's cache would still hold ~400 geometries alive until `useGLTF.clear()` is called
  * by hand, and Suspense-based loading makes per-asset error isolation and abort awkward.
- * Imperative `loadAsync` in an effect gives abort, per-asset failure, deterministic disposal and
+ * An owned fetch followed by GLTF parsing gives abort, per-asset failure, deterministic disposal and
  * tier ordering.
  *
  * No DRACO / meshopt / KTX2 decoder is installed: the GLBs are plain, uncompressed, indexed
  * POSITION + NORMAL, so a decoder would add a WASM download and a worker for no benefit.
  */
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import type * as THREE from "three";
+import { LoaderUtils, type Group } from "three";
 import type { ManifestIndex } from "@/house/model/manifestIndex";
 import type { Asset, AssetId } from "@/house/model/types";
-import { disposeRoot } from "./dispose";
+import { disposeAssetRoots } from "./dispose";
 
 export type TierName = "shell" | "site" | "structure" | "scan";
 
@@ -51,42 +51,23 @@ function isStructureAsset(index: ManifestIndex, asset: Asset): boolean {
  * set; the split into tiers is a client-side **scheduling** decision so the shell can go
  * interactive before the heavy structure geometry arrives. Documented in `docs/model-contract.md`.
  */
-export function planTiers(
-  index: ManifestIndex,
-  opts: { structureLayer?: boolean; phone?: boolean } = {},
-): Tier[] {
+export function planTiers(index: ManifestIndex): Tier[] {
   const shell: Asset[] = [];
   const site: Asset[] = [];
-  const structure: Asset[] = [];
-  const scan: Asset[] = [];
 
   for (const asset of index.manifest.assets) {
-    if (asset.kind === "scan-reference") {
-      scan.push(asset);
-      continue;
-    }
+    if (asset.kind === "scan-reference" || isStructureAsset(index, asset)) continue;
     if (asset.kind === "terrain") {
       site.push(asset);
-      continue;
-    }
-    if (isStructureAsset(index, asset)) {
-      structure.push(asset);
       continue;
     }
     shell.push(asset);
   }
 
-  const tiers: Tier[] = [
+  return [
     { name: "shell", assets: shell.filter((a) => a.loadByDefault), blocksInteractive: true },
     { name: "site", assets: site.filter((a) => a.loadByDefault), blocksInteractive: false },
   ];
-  // Structure is 1.5 MB of trusses and footings behind a layer that is off by default; on a phone
-  // it is not loaded at all.
-  if (!opts.phone && opts.structureLayer)
-    tiers.push({ name: "structure", assets: structure, blocksInteractive: false });
-  // Scan references are `loadByDefault: false`: explicit opt-in only.
-  void scan;
-  return tiers;
 }
 
 export function scanTier(index: ManifestIndex): Tier {
@@ -106,7 +87,7 @@ export function structureTier(index: ManifestIndex): Tier {
 }
 
 export interface LoadCallbacks {
-  onAsset: (assetId: AssetId, root: THREE.Group) => void;
+  onAsset: (assetId: AssetId, root: Group, scenes: readonly Group[]) => void;
   onFail: (assetId: AssetId, error: unknown) => void;
   onProgress?: (assetId: AssetId, loaded: number, total: number) => void;
 }
@@ -138,39 +119,64 @@ export async function loadTier(
   ctx: LoadContext,
   cb: LoadCallbacks,
 ): Promise<{ loaded: AssetId[]; failed: AssetId[] }> {
-  const loader = new GLTFLoader();
+  const isCurrent = () => !ctx.signal.aborted && ctx.currentToken() === ctx.token;
   const loaded: AssetId[] = [];
   const failed: AssetId[] = [];
+  if (!isCurrent()) return { loaded, failed };
 
+  const loader = new GLTFLoader();
   const results = await Promise.allSettled(
     tier.assets.map(async (asset) => {
       const url = assetUrl(ctx.base, asset.id, ctx.fingerprint);
-      const gltf = await loader.loadAsync(url, (event) => {
-        if (event.lengthComputable) cb.onProgress?.(asset.id, event.loaded, event.total);
-      });
-      const root = gltf.scene as THREE.Group;
-      // React 19 StrictMode double-mounts the load effect: anything that arrives for a stale
-      // token, or after an abort, is disposed instead of inserted.
-      if (ctx.signal.aborted || ctx.currentToken() !== ctx.token) {
-        disposeRoot(root);
-        return;
+      // Three's FileLoader shares in-flight requests by URL across every LoadingManager.
+      // Owning this transfer keeps an aborted generation from cancelling its replacement.
+      const response = await fetch(url, { credentials: "same-origin", signal: ctx.signal });
+      if (!isCurrent()) {
+        void response.body?.cancel().catch(() => {});
+        return false;
       }
-      cb.onAsset(asset.id, root);
+      if (!response.ok) throw new Error(`asset ${asset.id}: HTTP ${response.status}`);
+
+      const total = Number(response.headers.get("x-file-size") ?? response.headers.get("content-length"));
+      const onProgress = cb.onProgress;
+      let body = response;
+      if (onProgress && total > 0 && response.body) {
+        let bytesRead = 0;
+        body = new Response(response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, stream) {
+            bytesRead += chunk.byteLength;
+            if (isCurrent()) onProgress(asset.id, bytesRead, total);
+            stream.enqueue(chunk);
+          },
+        })));
+      }
+      const bytes = await body.arrayBuffer();
+      if (!isCurrent()) return false;
+      const gltf = await loader.parseAsync(bytes, LoaderUtils.extractUrlBase(url));
+      if (!isCurrent()) {
+        // Embedded image decoding can complete after the transfer's signal has been aborted.
+        disposeAssetRoots([gltf.scene, ...gltf.scenes]);
+        return false;
+      }
+      cb.onAsset(asset.id, gltf.scene, gltf.scenes);
+      return true;
     }),
   );
 
+  if (!isCurrent()) return { loaded, failed };
   results.forEach((result, i) => {
+    if (!isCurrent()) return;
     const asset = tier.assets[i];
     if (!asset) return;
     if (result.status === "rejected") {
       failed.push(asset.id);
       cb.onFail(asset.id, result.reason);
-    } else {
+    } else if (result.value) {
       loaded.push(asset.id);
     }
   });
 
-  return { loaded, failed };
+  return isCurrent() ? { loaded, failed } : { loaded: [], failed: [] };
 }
 
 export interface StatusResponse {

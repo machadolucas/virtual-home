@@ -17,21 +17,23 @@ import { useVentilationFeedback } from "./VentilationFeedbackContext";
 import type { VentilationFeedback } from "@/domain/ventilationFeedback";
 import { pickFurnishingBody, selectFurnishing } from "../scene/furnishingSelection";
 import { pickEquipmentBody } from "../scene/objectPlacement";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
+import type { Scene } from "three";
 import { useFrame, useThree } from "@react-three/fiber";
 import { groupsOf } from "@/house/model/explodeGroups";
 import { OVERVIEW_PRESET } from "@/house/model/visibilityPlan";
 import { ClipGroups } from "@/house/scene/clipGroups";
 import { disposeViewer } from "@/house/scene/dispose";
 import { Highlighter, highlightTargets } from "@/house/scene/highlight";
-import { loadTier, planTiers, scanTier, structureTier } from "@/house/scene/loadAssets";
+import { loadTier, planTiers, scanTier, structureTier, type LoadCallbacks, type Tier } from "@/house/scene/loadAssets";
 import { MarkerLayer } from "@/house/scene/markers";
 import { auditMaterials } from "@/house/scene/materialAudit";
 import { CLICK_SLOP_MOUSE, CLICK_SLOP_TOUCH, Picker, type PickResult } from "@/house/scene/picker";
 import { RouteLayer } from "@/house/scene/routes";
-import { createSceneIndex, indexAsset, makeNonPickable } from "@/house/scene/SceneIndex";
+import { createSceneIndex, indexAsset, makeNonPickable, type SceneIndex } from "@/house/scene/SceneIndex";
 import type { Selection } from "@/house/model/types";
-import { baseSelect } from "@/house/runtime";
+import { baseSelect, type HouseRuntime } from "@/house/runtime";
+import type { ManifestIndex } from "@/house/model/manifestIndex";
 import { useHouseRuntime, useHouseStore } from "../hooks/useHouseStore";
 import { useIsPhone, useIsTouch, useReducedMotion } from "../hooks/useReducedMotion";
 import { usePaletteSync } from "../hooks/usePaletteSync";
@@ -59,7 +61,6 @@ export function SceneRoot() {
   const touch = useIsTouch();
 
   const tokenRef = useRef(0);
-  const loadedTiersRef = useRef<Set<string>>(new Set());
 
   // ---- invalidate plumbing ---------------------------------------------
   useEffect(() => {
@@ -157,45 +158,25 @@ export function SceneRoot() {
     // first mount dispose its root instead of doubling the scene.
     const token = ++tokenRef.current;
     const store = runtime.store;
-    loadedTiersRef.current = new Set();
-
-    const onAsset = (assetId: string, root: import("three").Group) => {
-      if (controller.signal.aborted || tokenRef.current !== token) return;
-      scene.add(root);
-      const entry = indexAsset(index, assetId, root);
-      runtime.materialAudits.push(auditMaterials(entry));
-      for (const mesh of entry.meshes) {
-        const sid = index.meshSurfaceId.get(mesh);
-        if (sid) clip.attach(mesh, index.clipGroupOf.get(sid) ?? "site", sid);
-      }
-      if (entry.edges) clip.attach(entry.edges, index.clipGroupOf.get(assetId) ?? "site");
-      // Scan references are evidence only: never picked, so they never enter a ray test.
-      if (manifest.assets.get(assetId)?.kind === "scan-reference") makeNonPickable(entry);
-      store.getState().assetLoaded(assetId);
-      runtime.invalidate();
-    };
-
-    const onFail = (assetId: string, error: unknown) => {
-      if (controller.signal.aborted || tokenRef.current !== token) return;
-      store.getState().assetFailed(assetId);
-      console.warn(`[house] asset ${assetId} failed to load`, error);
-    };
+    const callbacks = assetCallbacks(runtime, scene, index, clip);
+    const currentToken = () => store.getState().fingerprint === fingerprint ? tokenRef.current : -1;
+    const stale = () => controller.signal.aborted || currentToken() !== token;
 
     void (async () => {
-      const tiers = planTiers(manifest, { structureLayer, phone });
+      const tiers = planTiers(manifest);
       const ctx = {
         base: runtime.base,
         fingerprint,
         signal: controller.signal,
         token,
-        currentToken: () => tokenRef.current,
+        currentToken,
       };
 
       const first = tiers[0];
       if (first) {
         store.getState().setPhase("loading");
-        const result = await loadTier(first, ctx, { onAsset, onFail });
-        if (controller.signal.aborted || tokenRef.current !== token) return;
+        const result = await loadTier(first, ctx, callbacks);
+        if (stale()) return;
         if (result.loaded.length === 0 && first.assets.length > 0) {
           store.getState().setFatal("tier0_failed", "None of the shell assets could be loaded.");
           return;
@@ -207,75 +188,27 @@ export function SceneRoot() {
         // user interacted. The pump in useDemandFrames drives the animation regardless.
         void runtime.camera?.overview();
         store.getState().setPhase(result.failed.length ? "degraded" : "interactive");
-        loadedTiersRef.current.add(first.name);
       }
 
       for (const tier of tiers.slice(1)) {
-        if (controller.signal.aborted || tokenRef.current !== token) return;
+        if (stale()) return;
         if (store.getState().phase !== "degraded") store.getState().setPhase("enriching");
-        await loadTier(tier, ctx, { onAsset, onFail });
-        loadedTiersRef.current.add(tier.name);
+        await loadTier(tier, ctx, callbacks);
       }
-      if (controller.signal.aborted || tokenRef.current !== token) return;
+      if (stale()) return;
       if (store.getState().phase !== "degraded") store.getState().setPhase("ready");
     })();
 
     return () => {
       controller.abort();
     };
-    // `structureLayer`/`phone` change which tiers exist; handled by the on-demand loader below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runtime, scene, fingerprint, phase === "failed"]);
 
-  // ---- on-demand tiers behind their layer toggles ----------------------
-  useEffect(() => {
-    const manifest = runtime.manifest;
-    const index = runtime.index;
-    const clip = runtime.clip;
-    if (!manifest || !index || !clip || !fingerprint) return;
-    if (phone) return; // the phone never loads structure or scan geometry
-
-    const controller = new AbortController();
-    const token = tokenRef.current;
-    const store = runtime.store;
-
-    const load = async (tier: ReturnType<typeof structureTier>) => {
-      if (tier.assets.every((a) => index.assets.has(a.id))) return;
-      const pending = { ...tier, assets: tier.assets.filter((a) => !index.assets.has(a.id)) };
-      await loadTier(
-        pending,
-        {
-          base: runtime.base,
-          fingerprint,
-          signal: controller.signal,
-          token,
-          currentToken: () => tokenRef.current,
-        },
-        {
-          onAsset: (assetId, root) => {
-            if (controller.signal.aborted) return;
-            scene.add(root);
-            const entry = indexAsset(index, assetId, root);
-            runtime.materialAudits.push(auditMaterials(entry));
-            for (const mesh of entry.meshes) {
-              const sid = index.meshSurfaceId.get(mesh);
-              if (sid) clip.attach(mesh, index.clipGroupOf.get(sid) ?? "site", sid);
-            }
-            if (entry.edges) clip.attach(entry.edges, index.clipGroupOf.get(assetId) ?? "site");
-            if (manifest.assets.get(assetId)?.kind === "scan-reference") makeNonPickable(entry);
-            store.getState().assetLoaded(assetId);
-            runtime.invalidate();
-          },
-          onFail: (assetId) => store.getState().assetFailed(assetId),
-        },
-      );
-    };
-
-    if (structureLayer) void load(structureTier(manifest));
-    if (scanLayer) void load(scanTier(manifest));
-
-    return () => controller.abort();
-  }, [runtime, scene, fingerprint, structureLayer, scanLayer, phone]);
+  // Optional tiers each have one owner. Turning Scan off never cancels a Structure transfer.
+  const optionalReady = !phone && ["interactive", "enriching", "ready", "degraded"].includes(phase);
+  useOptionalTier(runtime, scene, fingerprint, tokenRef, optionalReady && structureLayer, "structure", structureTier);
+  useOptionalTier(runtime, scene, fingerprint, tokenRef, optionalReady && scanLayer, "scanReferences", scanTier);
 
   // ---- pointer handling ------------------------------------------------
   useEffect(() => {
@@ -416,6 +349,61 @@ export function SceneRoot() {
   }, [phase, runtime]);
 
   return null;
+}
+
+function assetCallbacks(runtime: HouseRuntime, scene: Scene, index: SceneIndex, clip: ClipGroups): LoadCallbacks {
+  const store = runtime.store;
+  return {
+    onAsset(assetId, root, scenes) {
+      const entry = indexAsset(index, assetId, root, scenes);
+      scene.add(root);
+      runtime.materialAudits.push(auditMaterials(entry));
+      for (const mesh of entry.meshes) {
+        const sid = index.meshSurfaceId.get(mesh);
+        if (sid) clip.attach(mesh, index.clipGroupOf.get(sid) ?? "site", sid);
+      }
+      if (entry.edges) clip.attach(entry.edges, index.clipGroupOf.get(assetId) ?? "site");
+      if (index.manifest.assets.get(assetId)?.kind === "scan-reference") makeNonPickable(entry);
+      store.getState().assetLoaded(assetId);
+      runtime.invalidate();
+    },
+    onFail(assetId, error) {
+      store.getState().assetFailed(assetId);
+      console.warn(`[house] asset ${assetId} failed to load`, error);
+    },
+  };
+}
+
+function useOptionalTier(
+  runtime: HouseRuntime,
+  scene: Scene,
+  fingerprint: string | null,
+  tokenRef: RefObject<number>,
+  enabled: boolean,
+  layer: "structure" | "scanReferences",
+  makeTier: (manifest: ManifestIndex) => Tier,
+) {
+  useEffect(() => {
+    const { manifest, index, clip } = runtime;
+    if (!enabled || !manifest || !index || !clip || !fingerprint) return;
+    const tier = makeTier(manifest);
+    const assets = tier.assets.filter((asset) => !index.assets.has(asset.id));
+    if (assets.length === 0) return;
+
+    const controller = new AbortController();
+    const token = tokenRef.current;
+    void loadTier({ ...tier, assets }, {
+      base: runtime.base,
+      fingerprint,
+      signal: controller.signal,
+      token,
+      currentToken: () => {
+        const state = runtime.store.getState();
+        return state.fingerprint === fingerprint && state.layers[layer] ? tokenRef.current : -1;
+      },
+    }, assetCallbacks(runtime, scene, index, clip));
+    return () => controller.abort();
+  }, [runtime, scene, fingerprint, tokenRef, enabled, layer, makeTier]);
 }
 
 export { OVERVIEW_PRESET };

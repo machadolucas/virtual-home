@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Camera, ClipboardList, Upload } from "lucide-react";
 import { Button, Dialog } from "@/ui";
 import { useHouseRuntime, useHouseStore } from "../hooks/useHouseStore";
@@ -26,6 +26,7 @@ import { requestEditSwitch } from "./edit/confirmSwitch";
 import { useFurnishings } from "./furnishings/FurnishingsProvider";
 import { OPEN_ROOM_SURVEY } from "../roomSurveyApi";
 import type { HouseRuntime } from "../runtime";
+import type { RoutePointPlace } from "../model/types";
 import { capturedVent, currentFittingPoint, currentFittingRoute, sameMeasuredVent } from "../modelFixVent";
 
 // The View popover unmounts. Retain unsaved notes only for the lifetime of this
@@ -36,6 +37,13 @@ const source = { desktop: "Desktop", vr: "Virtual reality", mr: "Mixed reality o
 
 function distanceCm(a: [number, number, number], b: [number, number, number]) {
   return (100 * Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])).toFixed(1);
+}
+
+function placeText(runtime: HouseRuntime, place: RoutePointPlace): string {
+  const model = runtime.manifest;
+  const room = place.roomId && (model?.rooms.get(place.roomId)?.name ?? place.roomId);
+  const floor = place.floorId && (model?.floors.get(place.floorId)?.name ?? place.floorId);
+  return [room, floor].filter(Boolean).join(", ");
 }
 
 function errorText(error: unknown) {
@@ -238,6 +246,27 @@ export function HouseFixes({ onFollowRoute }: { onFollowRoute: () => void }) {
       onFollowRoute();
     });
   };
+  const screenshots = fix?.screenshots;
+  const fittingReviews = useMemo(() => {
+    if (!open || !screenshots) return [];
+    return screenshots.map((screenshot) => {
+      const sight = screenshot.viewpoint?.fittingObservation;
+      if (!sight) return null;
+      const original = screenshots.find((entry) => {
+        const mark = capturedVent(entry.viewpoint);
+        return mark && sameMeasuredVent(mark, sight);
+      });
+      const latest = screenshots.findLast((entry) => {
+        const mark = entry.viewpoint?.fittingObservation;
+        return mark && sameMeasuredVent(mark, sight);
+      });
+      const currentRoute = latest?.id === screenshot.id ? currentFittingRoute(routes, sight.routeId) : undefined;
+      const comparable = screenshot.fingerprint === fingerprint && original?.fingerprint === fingerprint;
+      const currentPoint = currentRoute ? currentFittingPoint(currentRoute, sight, comparable) : undefined;
+      return { original, latest, currentRoute, comparable, currentPoint };
+    });
+  }, [open, screenshots, routes, fingerprint]);
+
   const resolutionInput = resolutionText.trim();
   const resolutionValid = resolutionKind === "model_revision" ? modelFixFingerprint.safeParse(resolutionInput).success : resolutionInput.length > 0;
 
@@ -338,24 +367,15 @@ export function HouseFixes({ onFollowRoute }: { onFollowRoute: () => void }) {
               <p className="font-medium text-ink">{fix.resolution.kind === "model_revision" ? "Resolved in model revision" : "Route change reference"}</p>
               <p className="break-all">{fix.resolution.kind === "model_revision" ? fix.resolution.fingerprint : fix.resolution.note}</p>
             </div>}
-            {fix.screenshots.map((screenshot) => {
+            {fix.screenshots.map((screenshot, index) => {
               const viewer = screenshot.content === "quest_system_screenshot" ? null : screenshot;
               const sameRevision = viewer?.fingerprint === fingerprint;
               const title = screenshot.content === "quest_camera_still" ? "Quest camera still" : viewer ? source[viewer.viewpoint.mode] : "Quest system screenshot";
               const overlay = viewer?.viewpoint.overlay;
               const mark = viewer?.viewpoint.routeMeasurement;
               const sight = viewer?.viewpoint.fittingObservation;
-              const original = sight && fix.screenshots.find((entry) => {
-                const mark = capturedVent(entry.viewpoint);
-                return mark && sameMeasuredVent(mark, sight);
-              });
-              const latest = sight && fix.screenshots.findLast((entry) => {
-                const mark = entry.viewpoint?.fittingObservation;
-                return mark && sameMeasuredVent(mark, sight);
-              });
-              const currentRoute = sight && latest?.id === screenshot.id ? currentFittingRoute(routes, sight.routeId) : undefined;
-              const comparable = sameRevision && original?.fingerprint === fingerprint;
-              const currentPoint = sight && currentRoute ? currentFittingPoint(currentRoute, sight, comparable) : undefined;
+              const { original, latest, currentRoute, comparable, currentPoint } = fittingReviews[index] ?? {};
+              const reassignedPlace = currentPoint?.reassignedPlace;
               return (
                 <section key={screenshot.id} className="rounded-lg border border-line p-3">
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -379,7 +399,10 @@ export function HouseFixes({ onFollowRoute }: { onFollowRoute: () => void }) {
                   {sight && <div className="mb-3 rounded-md bg-surface-2 p-3 text-sm">
                     <p className="font-medium text-ink">{original?.id === screenshot.id ? "Original offset" : "Offset at rebinding"} · {distanceCm(sight.position, sight.modeledPosition)} cm</p>
                     <p>Observed {sight.position.map(v => v.toFixed(3)).join(", ")} m · Modeled at capture {sight.modeledPosition.map(v => v.toFixed(3)).join(", ")} m</p>
-                    {currentPoint && <p className="font-medium">Current modeled point · {distanceCm(sight.position, currentPoint)} cm from the measured centre</p>}
+                    {reassignedPlace && <p className="text-sm">Measured in {placeText(runtime, sight)}. The recorded point is now assigned to {placeText(runtime, reassignedPlace)}.</p>}
+                    {currentPoint && <p className="font-medium">
+                      {reassignedPlace ? "Recorded point’s current position" : "Current modeled point"} · {distanceCm(sight.position, currentPoint.position)} cm from the measured centre
+                    </p>}
                     {currentRoute && !currentPoint && <p className="text-xs text-ink-3">{comparable ? "Current fitting identity needs verification." : "Repeat the measurement to compare with this model revision."}</p>}
                     {latest?.id === screenshot.id && !currentRoute && <p className="text-xs text-ink-3">The recorded route is unavailable in the current model.</p>}
                     <p className="text-xs text-ink-3">{sight.method === "two_aims" ? "Two controller sights" : "Mapped room surface"}{sight.roomScan && ` · Room outline median ${(100 * sight.roomScan.medianM).toFixed(1)} cm`}{sight.check

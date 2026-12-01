@@ -156,6 +156,7 @@ function WorkspaceBody({
   const treeRef = useRef<HTMLDivElement>(null);
   const canvasRegionRef = useRef<HTMLDivElement>(null);
   const inspectorRef = useRef<HTMLDivElement>(null);
+  const inspectorDetailsRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const phone = useIsPhone();
@@ -280,7 +281,7 @@ function WorkspaceBody({
             <CanvasWithBackground />
           </HouseErrorBoundary>
           <ToolPalette />
-          <div className="absolute right-2 top-2 z-10 max-w-[calc(100%-4rem)]"><ViewControls /></div>
+          <div className="absolute right-2 top-2 z-10 max-w-[calc(100%-4rem)]"><ViewControls inspectorDetailsRef={inspectorDetailsRef} /></div>
           <FloorControls />
           <SnapReadoutOverlay />
           {state.routeDraft ? <RoutePath3D /> : null}
@@ -300,7 +301,7 @@ function WorkspaceBody({
           canvasRegionRef.current?.focus();
         }}/>
         <PanelResizeHandle panel="inspector"/>
-        <section aria-label="Selected item details" className="min-h-0 flex-1 overflow-y-auto p-3"><SelectionDetails/></section>
+        <section ref={inspectorDetailsRef} tabIndex={-1} aria-label="Selected item details" className="min-h-0 flex-1 overflow-y-auto p-3"><SelectionDetails/></section>
       </aside> : null}
       {panels.collapsed.inspector && (state.selection || furnitureSelected || state.adjusting || (state.routeDraft&&!state.newRoute) || furnitureEditor.draft?.id) ? <div className="absolute right-4 top-16 z-20"><PanelRail side="right" label="Resume details" onExpand={()=>panels.toggle("inspector")}/></div> : null}
 
