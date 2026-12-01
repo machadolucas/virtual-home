@@ -53,13 +53,13 @@ export function locationRecordLinks(db: Db, ids: string[]) {
 }
 
 export function equipmentLocationScope(db: Db, id: string) {
-  const rows = db.all<{ id: string; name: string }>(sql`
-    WITH RECURSIVE places(id, name) AS (
-      SELECT id, name FROM location WHERE id = ${id}
+  const rows = db.all<{ id: string; name: string; kind: LocationKind }>(sql`
+    WITH RECURSIVE places(id, name, kind) AS (
+      SELECT id, name, kind FROM location WHERE id = ${id}
       UNION
-      SELECT child.id, child.name FROM location child JOIN places parent ON child.parent_id = parent.id
+      SELECT child.id, child.name, child.kind FROM location child JOIN places parent ON child.parent_id = parent.id
     )
-    SELECT id, name FROM places`);
+    SELECT id, name, kind FROM places`);
   const root = rows.find(row => row.id === id);
-  return root ? { name: root.name, ids: new Set(rows.map(row => row.id)) } : null;
+  return root ? { name: root.name, kind: root.kind, ids: new Set(rows.map(row => row.id)) } : null;
 }

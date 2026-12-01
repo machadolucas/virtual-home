@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import {
   asset,
@@ -26,7 +26,7 @@ export interface EquipmentListRow {
   isVirtual: boolean;
   locationId: string | null;
   locationName: string | null;
-  roomFromMap: boolean;
+  mappedKind: "room" | "floor" | null;
   /** `floor > room` trail, for grouping. */
   locationPath: string | null;
   /** Worst link state among this asset's links, or null when it has none (the normal case). */
@@ -67,6 +67,8 @@ export interface ListEquipmentOptions {
   includeHistoric?: boolean;
   /** Scope live readings, tasks and rows to the requested place and its children. */
   locationIds?: string[];
+  /** A floor marker alone does not establish that the unit is inside its associated building. */
+  buildingScope?: boolean;
 }
 
 /**
@@ -99,6 +101,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
         ? undefined
         : and(isNull(asset.replacedByAssetId), inArray(asset.status, ["planned", "installed"])),
       options.locationIds ? inArray(location.id, options.locationIds) : undefined,
+      options.buildingScope ? or(isNotNull(asset.locationId), ne(location.kind, "floor")) : undefined,
     ))
     .orderBy(asc(location.name), asc(asset.name))
     .all();
@@ -185,6 +188,8 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
   }
 
   const listRows: EquipmentListRow[] = rows.map((row) => {
+    const mappedKind = row.assignedLocationId === null && (row.locationKind === "room" || row.locationKind === "floor")
+      ? row.locationKind : null;
     const entityId = batteryLinks.get(row.id);
     const reading = entityId === undefined ? undefined : states.get(entityId);
     const link = links.get(row.id);
@@ -201,11 +206,11 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       isVirtual: row.isVirtual,
       locationId: row.locationId,
       locationName: row.locationName,
-      roomFromMap: row.assignedLocationId === null && row.locationId !== null,
+      mappedKind,
       locationPath:
         row.locationName === null
           ? null
-          : parentName === null
+          : parentName === null || mappedKind === "floor"
             ? row.locationName
             : `${parentName} · ${row.locationName}`,
       linkState: link?.worst ?? null,

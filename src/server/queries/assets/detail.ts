@@ -35,7 +35,7 @@ import {
 import { recordedWho } from "@/features/maintenance/recordedWork";
 import { assetHistory, type AssetHistory } from "@/domain/assets";
 import { batteryDisplay, type BatteryDisplay } from "@/features/assets/battery";
-import { equipmentPlacedRoomId } from "../equipmentHouse";
+import { equipmentMappedLocationId } from "../equipmentHouse";
 import { suggestRelinks, type CandidateEntity, type RelinkSuggestion } from "@/features/assets/haLink";
 
 export type AssetRow = typeof asset.$inferSelect;
@@ -134,7 +134,7 @@ export interface AssetDetail {
   asset: AssetRow;
   locationName: string | null;
   locationPath: string | null;
-  placedRoomName: string | null;
+  mappedLocation: { name: string; levelOnly: boolean } | null;
   battery: BatteryDisplay | null;
   consumables: ConsumableEntry[];
   systems: { id: string; name: string; kind: string; role: string | null }[];
@@ -167,19 +167,19 @@ export function readAssetDetail(
   assetId: string,
   options: ReadAssetOptions,
 ): AssetDetail | null {
-  const mappedRoom = alias(location, "mappedRoom");
+  const mappedPlace = alias(location, "mappedPlace");
   const found = tx.select({
     row: asset, assigned: { name: location.name, parentId: location.parentId },
-    placed: { name: mappedRoom.name, parentId: mappedRoom.parentId },
+    placed: { name: mappedPlace.name, kind: mappedPlace.kind, parentId: mappedPlace.parentId },
   }).from(asset)
     .leftJoin(location, eq(location.id, asset.locationId))
-    .leftJoin(mappedRoom, eq(mappedRoom.id, equipmentPlacedRoomId))
+    .leftJoin(mappedPlace, eq(mappedPlace.id, equipmentMappedLocationId))
     .where(eq(asset.id, assetId)).get();
   if (!found) return null;
   const { row } = found;
   const locationRow = found.assigned ?? found.placed;
   const parentName =
-    locationRow?.parentId == null
+    locationRow?.parentId == null || (!found.assigned && found.placed?.kind === "floor")
       ? null
       : (tx
           .select({ name: location.name })
@@ -373,7 +373,7 @@ export function readAssetDetail(
   return {
     asset: row,
     locationName: locationRow?.name ?? null,
-    placedRoomName: found.placed?.name ?? null,
+    mappedLocation: found.placed ? { name: found.placed.name, levelOnly: found.placed.kind === "floor" } : null,
     locationPath:
       locationRow === null
         ? null

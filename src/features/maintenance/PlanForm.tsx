@@ -83,6 +83,7 @@ export interface PlanFormValues {
 export interface PlanFormProps {
   mode: "create" | "edit";
   taskEntry?: boolean;
+  unavailableEquipment?: boolean;
   planId?: string;
   initial?: Partial<PlanFormValues>;
   targets: readonly (PickerOption & { installedOn?: string | null })[];
@@ -115,6 +116,7 @@ const PRIORITY_OPTIONS: { value: Priority; label: string; hint?: string }[] = [
 export function PlanForm({
   mode,
   taskEntry = false,
+  unavailableEquipment = false,
   planId,
   initial,
   targets,
@@ -141,7 +143,8 @@ export function PlanForm({
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [seedOptionsOpen, setSeedOptionsOpen] = useState(false);
   const showOptions = !taskEntry || optionsOpen;
-  const [target, setTarget] = useState(initial?.target ?? "");
+  const [chosenTarget, setTarget] = useState(initial?.target ?? "");
+  const target = creating && !targets.some(option => option.value === chosenTarget) ? "" : chosenTarget;
   const [title, setTitle] = useState(initial?.title ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
   const [procedureId, setProcedureId] = useState(initial?.procedureId ?? NO_PROCEDURE);
@@ -250,6 +253,7 @@ export function PlanForm({
       const result = await create.run({
         plan: planPayload(),
         seed: seedPayload(),
+        expectedEquipmentStatus: target.startsWith("asset:") ? "installed" : undefined,
         idempotencyKey: create.requestKey,
       });
       if (result !== null) {
@@ -485,7 +489,9 @@ export function PlanForm({
           <Field
             label="What it is attached to"
             required
-            help={creating ? undefined : "One piece of equipment, one system, or one room. This is what the “Locate in house” link points at."}
+            help={!target && (unavailableEquipment || chosenTarget)
+              ? "This equipment is unavailable for new work. Choose another target."
+              : creating ? undefined : "One piece of equipment, one system, or one room. This is what the “Locate in house” link points at."}
           >
             {({ id, describedBy }) =>
               targets.length === 0 && !taskEntry ? (

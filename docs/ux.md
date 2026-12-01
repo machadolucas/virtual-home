@@ -100,10 +100,12 @@ The desktop toolbar's **3D help** opens gesture instructions on demand. Phones s
 touch hint beside the model.
 Phone Browse/Add, Details and View sheets reuse the desktop contents around a persistent canvas.
 
-The directory and header search find equipment by a current room placement when its record has
-no assigned location. Those rows say **Placed in House**. Equipment → Edit details → Location
-offers the mapped room or an explicit location. Changing the directory location keeps the marker
-at its saved coordinates. A floor marker alone does not identify a room.
+The directory and header search use the mapped room or reference floor when equipment has no
+assigned location. **Room from House** identifies a saved room. **Map level only** identifies
+a positioned marker on a floor's coordinate system, including outdoors. It appears when browsing
+that level, but only a recorded location or mapped room establishes membership in a building.
+Equipment → Edit details → Location lets members override the map location or return to it.
+Changing the directory location keeps the marker at its saved coordinates.
 
 Equipment records enter **Edit details** locally inside their current panel. Save and Discard
 controls stay available at the top and bottom of the form. Save returns to details only after a

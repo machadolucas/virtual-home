@@ -37,6 +37,7 @@ export default async function EquipmentPage({
     batteryThresholdPct: household.batteryThresholdPct,
     batteryStaleHours: household.batteryStaleHours,
     locationIds: placeId ? [...(scope?.ids ?? [])] : undefined,
+    buildingScope: scope?.kind === "building",
   };
   const trashResult = trash ? listTrashEquipment(db, options) : null;
   const { groups, total } = trashResult ?? listEquipment(db, options);
@@ -86,7 +87,7 @@ export default async function EquipmentPage({
 
       {placeId && total === 0 ? (
         <EmptyState icon={<Wrench />} title={scope ? "No equipment here" : "Location unavailable"}
-          description={scope ? "Equipment with a recorded location or a room placement in House appears here." : "This location may have been removed."} />
+          description={scope ? "Equipment recorded or mapped to this location appears here." : "This location may have been removed."} />
       ) : total === 0 ? (
         <EmptyState
           icon={trash ? <Trash2 /> : <Wrench />}

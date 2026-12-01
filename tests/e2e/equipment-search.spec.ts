@@ -25,7 +25,7 @@ test("a room placement leads from directory search to the exact marker without a
   await page.goto("/equipment");
   await page.getByRole("searchbox", { name: "Filter equipment", exact: true }).fill(`Room A ${name}`);
   const item = page.getByRole("link", { name: new RegExp(name) });
-  await expect(item).toContainText("Placed in House");
+  await expect(item).toContainText("Room from House");
   await item.click();
   await expect(record.getByRole("link", { name: /Locate equipment in House.*Room A/ }))
     .toHaveAttribute("href", `/house?sel=equipment:${marker}`);
@@ -43,6 +43,23 @@ test("a room placement leads from directory search to the exact marker without a
   await record.getByRole("group", { name: "Equipment form actions" }).getByRole("button", { name: "Save changes" }).click();
   await expect(record.getByRole("link", { name: /Locate equipment in House.*Room A/ }))
     .toHaveAttribute("href", `/house?sel=equipment:${marker}`);
+
+  const outside = await page.request.put(`${base}/placements`, { data: {
+    fingerprint, viewMode: "normal", placement: { id: marker, equipmentId, placementKind: "body",
+      floorId: "f-lower", position: [-2, 0.8, -2] },
+  } });
+  expect(outside.ok()).toBe(true);
+  await page.goto("/equipment");
+  const filter = page.getByRole("searchbox", { name: "Filter equipment", exact: true });
+  await filter.fill(`Room A ${name}`);
+  await expect(item).toHaveCount(0);
+  await filter.fill(`Lower floor ${name}`);
+  await expect(item).toContainText("Map level only");
+  await item.press("Enter");
+  await expect(record.getByRole("link", { name: /Locate equipment in House.*Map level.*Lower floor/ }))
+    .toHaveAttribute("href", `/house?sel=equipment:${marker}`);
+  await record.getByRole("button", { name: "Edit details", exact: true }).click();
+  await expect(location).toHaveText("Use map level · Lower floor");
 });
 
 test("equipment combines search clues and selects only the filtered rows", async ({ page }) => {

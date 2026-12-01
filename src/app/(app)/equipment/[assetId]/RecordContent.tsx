@@ -85,14 +85,21 @@ export default async function EquipmentDetailPage({
   const mapDestination = equipmentHouseDestinations(db, [asset.id]).get(asset.id);
 
   const combinesRecordedRoom = mapDestination?.recordedRoomLocationId === asset.locationId && Boolean(detail.locationPath);
-  const roomFromMap = asset.locationId === null && Boolean(detail.locationPath);
-  const mapLabel = combinesRecordedRoom || (roomFromMap && mapDestination?.selection.kind === "room")
+  const mappedLocation = asset.locationId === null ? detail.mappedLocation : null;
+  const mapLabel = combinesRecordedRoom || (mappedLocation && mapDestination?.selection.kind === "room")
     ? `Show room in House · ${detail.locationPath}`
-    : roomFromMap ? `Locate equipment in House · ${detail.locationPath}` : mapDestination?.label;
+    : mappedLocation?.levelOnly ? `Locate equipment in House · Map level · ${mappedLocation.name}`
+    : mappedLocation ? `Locate equipment in House · ${detail.locationPath}` : mapDestination?.label;
   const nextTask = detail.openTasks[0];
   const manuals = detail.documents.filter(document => document.role === "manual");
   const singleManual = manuals.length === 1 ? manuals[0] : undefined;
   const hasHomeAssistant = detail.haLinks.some(link => link.linkState === "active");
+  const addWork = asset.status === "installed" && (
+    <Link href={{ pathname: "/tasks/new", query: { equipment: asset.id } }} scroll={false}
+      className={buttonClasses({ variant: "secondary", size: "sm" })}>
+      Add work
+    </Link>
+  );
   const canRetire = asset.status === "installed" || asset.status === "planned";
   const canReplace = asset.replacedByAssetId === null;
   const hasKnownDetails = asset.installedOn !== null || asset.installedOnPrecision === "unknown" ||
@@ -131,7 +138,7 @@ export default async function EquipmentDetailPage({
 
   const editForm = {
     initial: toFormInitial(detail),
-    placedRoomName: detail.placedRoomName,
+    mappedLocation: detail.mappedLocation,
     locations: listLocationOptions(db).map((location) => ({
       value: location.id,
       label: location.name,
@@ -176,7 +183,7 @@ export default async function EquipmentDetailPage({
         <div className="flex flex-wrap items-center gap-3">
           <Badge tone={ASSET_STATUS_TONE[asset.status]}>{ASSET_STATUS_LABEL[asset.status]}</Badge>
           {asset.isVirtual ? <Badge tone="neutral">Software</Badge> : null}
-          {!combinesRecordedRoom && !roomFromMap && (detail.locationPath || !mapDestination) && (
+          {!combinesRecordedRoom && !mappedLocation && (detail.locationPath || !mapDestination) && (
             <span className="text-xs text-ink-3">{detail.locationPath ?? "No location recorded"}</span>
           )}
           {mapDestination && (
@@ -216,8 +223,8 @@ export default async function EquipmentDetailPage({
             </Panel>
           )}
 
-          {(nextTask || manuals.length > 0 || hasHomeAssistant) && (
-            <Panel title="Quick access">
+          {(nextTask || manuals.length > 0 || hasHomeAssistant) ? (
+            <Panel title="Quick access" actions={addWork}>
               <ul className="space-y-2">
                 {nextTask && (
                   <li className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -244,7 +251,7 @@ export default async function EquipmentDetailPage({
                 )}
               </ul>
             </Panel>
-          )}
+          ) : addWork && <div>{addWork}</div>}
 
           {hasLocationNotes ? (
             <Panel title="Location notes and photos">
@@ -301,6 +308,7 @@ export default async function EquipmentDetailPage({
           <TabsPanel value="maintenance" className="flex flex-col gap-4 pt-4">
           <Panel
             title="Scheduled work"
+            actions={addWork}
             subtitle={
               detail.plans.length === 0
                 ? "No plan targets this unit yet."

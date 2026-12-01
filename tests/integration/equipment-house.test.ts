@@ -54,8 +54,8 @@ describe("equipment and compatible supply map destinations", () => {
     const options = { nowMs: 2000, batteryThresholdPct: 20, batteryStaleHours: 24 };
     const roomRows = () => listEquipment(db, { ...options, locationIds: ["room"], includeHistoric: true }).groups.flatMap(group => group.rows);
     expect(roomRows().map(row => row.id).sort()).toEqual(["both-rooms", "placed", "room-only"]);
-    expect(roomRows().find(row => row.id === "placed")).toMatchObject({ locationId: "room", roomFromMap: true });
-    expect(roomRows().find(row => row.id === "both-rooms")).toMatchObject({ locationId: "room", roomFromMap: false });
+    expect(roomRows().find(row => row.id === "placed")).toMatchObject({ locationId: "room", mappedKind: "room" });
+    expect(roomRows().find(row => row.id === "both-rooms")).toMatchObject({ locationId: "room", mappedKind: null });
     const garage = () => listEquipment(db, { ...options, locationIds: ["garage"] }).groups.flatMap(group => group.rows.map(row => row.id));
     expect(garage()).toEqual(["legacy-room"]);
     const hits = (query: string) => searchRecords(db, query, { kind: "equipment" }).flatMap(group => group.hits.map(hit => hit.id));
@@ -67,6 +67,32 @@ describe("equipment and compatible supply map destinations", () => {
     writeTx(db, tx => tx.update(modelNode).set({ kind: "floor" }).where(eq(modelNode.id, "room-node")).run());
     expect(roomRows().map(row => row.id).sort()).toEqual(["both-rooms", "room-only"]);
     expect(hits("Workshop placed")).toEqual([]);
+  });
+
+  it("finds a floor-stamped marker by map level without assigning an indoor place", () => {
+    const db = handle.db;
+    const audit = { createdAtMs: 1, updatedAtMs: 1 };
+    writeTx(db, tx => {
+      tx.insert(modelNode).values({ id: "level-node", revisionId: "rev", nodeId: "f-main", kind: "floor", name: "Main level" }).run();
+      tx.insert(location).values([
+        { id: "building", parentId: "site", kind: "building", slug: "fixture-building", name: "Workshop building", ...audit },
+        { id: "level", parentId: "building", kind: "floor", slug: "fixture-level", name: "Main level", modelNodeId: "f-main", modelRevisionId: "rev", ...audit },
+      ]).run();
+      tx.update(asset).set({ locationId: "level" }).where(eq(asset.id, "room-only")).run();
+      tx.update(assetPlacement).set({ modelNodeId: "f-main" }).where(inArray(assetPlacement.assetId, ["placed", "legacy-room", "partial"])).run();
+      tx.update(asset).set({ locationId: null }).where(eq(asset.id, "partial")).run();
+    });
+    const options = { nowMs: 2000, batteryThresholdPct: 20, batteryStaleHours: 24 };
+    const directory = (ids: string[], buildingScope = false) => listEquipment(db, { ...options, locationIds: ids, buildingScope })
+      .groups.flatMap(group => group.rows);
+    expect(directory(["level"]).map(row => row.id).sort()).toEqual(["placed", "room-only"]);
+    expect(directory(["level"]).find(row => row.id === "placed")).toMatchObject({ mappedKind: "floor", locationPath: "Main level" });
+    expect(directory(["building", "level"], true).map(row => row.id)).toEqual(["room-only"]);
+    expect(directory(["room"]).map(row => row.id)).not.toContain("placed");
+    const hit = searchRecords(db, "Main level placed", { kind: "equipment" }).flatMap(group => group.hits);
+    expect(hit).toMatchObject([{ id: "placed", secondary: expect.stringContaining("Map level · Main level") }]);
+    writeTx(db, tx => tx.update(location).set({ needsReconciliation: true }).where(eq(location.id, "level")).run());
+    expect(directory(["level"]).map(row => row.id)).toEqual(["room-only"]);
   });
 
   it("uses a current physical placement even without a text location, or names the verified assigned room", () => {

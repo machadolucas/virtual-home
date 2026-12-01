@@ -115,6 +115,7 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
         modelName: asset.modelName,
         assignedLocationId: asset.locationId,
         locationName: location.name,
+        locationKind: location.kind,
         status: asset.status,
         replacedByAssetId: asset.replacedByAssetId,
       })
@@ -136,7 +137,8 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
         label: row.name,
         secondary: [
           row.replacedByAssetId ? "Replaced" : ASSET_STATUS_LABEL[row.status],
-          row.locationName && !row.assignedLocationId ? `Placed in ${row.locationName}` : row.locationName,
+          row.locationName && !row.assignedLocationId
+            ? `${row.locationKind === "floor" ? "Map level" : "Mapped room"} · ${row.locationName}` : row.locationName,
           [row.manufacturer, row.modelName].filter(Boolean).join(" "),
         ].filter(Boolean).join(" · "),
         href: `/equipment/${row.id}`,

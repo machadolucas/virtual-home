@@ -13,6 +13,7 @@ import { z } from "zod";
 import { eq, inArray } from "drizzle-orm";
 import { writeTx, type Db } from "@/db/client";
 import { newId } from "@/db/ids";
+import { asset } from "@/db/schema/assets";
 import { part } from "@/db/schema/inventory";
 import { PRIORITIES, maintenancePlan, planMaterial, serviceProvider } from "@/db/schema/maintenance";
 import { procedure } from "@/db/schema/procedures";
@@ -32,7 +33,7 @@ import {
   previewDueDates,
   scheduleKindOf,
 } from "@/features/maintenance/schedule";
-import { defineOperation as action } from "@/server/operations/core";
+import { defineOperation as action, revalidatePath } from "@/server/operations/core";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
 import { parseTargetValue } from "@/server/queries/maintenance/targets";
 import {
@@ -143,6 +144,7 @@ export const createPlan = action(
   z.object({
     plan: planFields,
     seed: seedInput,
+    expectedEquipmentStatus: z.literal("installed").optional(),
     idempotencyKey: idempotencyKey.optional(),
   }),
   (input, session) => {
@@ -155,6 +157,10 @@ export const createPlan = action(
     const result = domainCall("create_plan", () =>
       writeTx(handle.db, (tx) => {
         const ref = parseTarget(plan.target);
+        if (input.expectedEquipmentStatus && ref.assetId !== null) {
+          const unit = tx.select({ status: asset.status }).from(asset).where(eq(asset.id, ref.assetId)).get();
+          if (unit?.status !== input.expectedEquipmentStatus) throw new ValidationError("equipment_unavailable", "Choose another target for this work.");
+        }
         if (plan.assignmentMode === "user" && (!plan.assigneeUserId || !isActiveMember(tx, plan.assigneeUserId))) throw new ValidationError("inactive_assignee", "Choose an active member.");
         assertActiveProvider(tx,plan.defaultProviderId);
         const procedureId = assertProcedure(tx, plan.procedureId);
@@ -204,6 +210,8 @@ export const createPlan = action(
         };
       }),
     );
+    const { assetId } = parseTarget(plan.target);
+    if (assetId !== null) revalidatePath(`/equipment/${assetId}`);
     revalidateMaintenance(undefined, result.planId);
     return result;
   },

@@ -140,6 +140,8 @@ explains how the records fit together and remembers whether it was open on this 
 
 **Add work** opens a one-time task with today's household date and shared, normal priority.
 Enter a name, choose equipment, a system or a location, and adjust the due date if needed.
+On installed equipment, **Add work** on Overview or Maintenance starts with that unit selected.
+You can change the target in the form. Each equipment record keeps its own unfinished task.
 **Create task** opens the resulting task. **Repeat or add details** keeps those entries while
 you add a schedule, assignment, instructions or materials. A recurring schedule has its own
 starting point. **Plans → New plan** asks you to choose what the plan applies to and when its

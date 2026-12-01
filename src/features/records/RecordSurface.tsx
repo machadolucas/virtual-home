@@ -50,7 +50,7 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
       history.replaceState(updatedState, "", location.href);
     }
   }, [pathname, search]);
-  const previousPath=useRef(pathname);
+  const previousLocation = useRef({ pathname, search });
   const openers=useRef(new Map<string,HTMLElement>());
   const originOpeners=useRef(new Map<string,HTMLElement>());
   useEffect(()=>{const capture=(event:MouseEvent)=>{if(event.button!==0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)return;const link=event.target instanceof Element?event.target.closest<HTMLAnchorElement>("a[href]"):null;if(!link)return;const url=new URL(link.href,location.href);if(url.origin===location.origin){openers.current.set(url.pathname,link);pendingFrom.current.set(url.pathname,`${location.pathname}${location.search}${location.hash}`);if(openers.current.size>50)openers.current.delete(openers.current.keys().next().value!);}};document.addEventListener("click",capture,true);return()=>document.removeEventListener("click",capture,true);},[]);
@@ -60,11 +60,23 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
   useEffect(()=>{const update=()=>setDirtyPaths([...entries.keys()].filter(recordHasUnsavedEdits));update();return subscribeUnsaved(update);},[entries]);
   useEffect(()=>{const discard=(event:Event)=>{const href=(event as CustomEvent<string>).detail;setTimeout(()=>setEntries(previous=>{const next=new Map(previous);next.delete(href);return next;}),0);};window.addEventListener("vh-record-discard",discard);return()=>window.removeEventListener("vh-record-discard",discard);},[]);
   useEffect(()=>{
-    const previous=previousPath.current;previousPath.current=pathname;
-    if(previous===pathname || !previous.endsWith("/new") || recordHasUnsavedEdits(previous))return;
-    const timer=setTimeout(()=>setEntries(current=>{const entry=current.get(previous);if(!entry)return current;const next=new Map(current);next.set(previous,{...entry,generation:(entry.generation??0)+1});return next;}),0);
-    return()=>clearTimeout(timer);
-  },[pathname]);
+    const previous = previousLocation.current;
+    previousLocation.current = { pathname, search };
+    if (!previous.pathname.endsWith("/new")) return;
+    const before = new URLSearchParams(previous.search);
+    const after = new URLSearchParams(search);
+    const timer = setTimeout(() => setEntries(current => {
+      for (const [scope, entry] of current) {
+        if (matchesView(entry, previous.pathname, before) && !matchesView(entry, pathname, after) && !recordHasUnsavedEdits(scope)) {
+          const next = new Map(current);
+          next.set(scope, { ...entry, generation: (entry.generation ?? 0) + 1 });
+          return next;
+        }
+      }
+      return current;
+    }), 0);
+    return () => clearTimeout(timer);
+  }, [pathname, search]);
   const register = useCallback((entry: Omit<Entry,"opener">) => {
     const scope = recordScope(entry);
     let navigation:RecordNavigation|undefined;
