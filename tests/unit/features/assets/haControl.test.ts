@@ -160,6 +160,27 @@ describe("HA equipment control", () => {
     });
   });
 
+  it("returns HA sample times independently of when the server observed or served the state", async () => {
+    const registryId = seedLight();
+    writeTx(world.handle.db, (tx) => {
+      tx.update(haEntityState)
+        .set({ lastReportedMs: T0 + 1_000, observedAtMs: T0 + 5_000 })
+        .where(eq(haEntityState.registryId, registryId))
+        .run();
+    });
+    const read = () => GET(new Request("http://example.test"), { params: Promise.resolve({ assetId }) });
+    expect((await (await read()).json()).entities).toMatchObject([
+      { registryId, lastUpdatedMs: T0, lastReportedMs: T0 + 1_000 },
+    ]);
+
+    writeTx(world.handle.db, (tx) => {
+      tx.delete(haEntityState).where(eq(haEntityState.registryId, registryId)).run();
+    });
+    expect((await (await read()).json()).entities).toMatchObject([
+      { registryId, available: false, lastUpdatedMs: null, lastReportedMs: null },
+    ]);
+  });
+
   it("deduplicates direct and device links and refuses disabled controls", async () => {
     const deviceId = newId();
     writeTx(world.handle.db, (tx) => {

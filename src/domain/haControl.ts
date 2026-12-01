@@ -39,6 +39,9 @@ export interface HaControlEntity {
   entityId: string;
   name: string;
   state: string;
+  /** Home Assistant sample times, in epoch milliseconds. */
+  lastUpdatedMs?: number | null;
+  lastReportedMs?: number | null;
   available: boolean;
   capabilities: HaControlCapabilities;
   brightness: number | null;

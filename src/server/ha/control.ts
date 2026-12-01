@@ -80,6 +80,8 @@ export function readEquipmentHaControls(tx: Db, assetId: string): EquipmentHaCon
       deviceDisabledBy: haDevice.disabledBy,
       linkKind: assetHaLink.linkKind,
       state: haEntityState.state,
+      lastUpdatedMs: haEntityState.lastUpdatedMs,
+      lastReportedMs: haEntityState.lastReportedMs,
       attributesJson: haEntityState.attributesJson,
     })
     .from(assetHaLink)
@@ -120,6 +122,8 @@ export function readEquipmentHaControls(tx: Db, assetId: string): EquipmentHaCon
         row.originalName ||
         row.entityId,
       state: row.state ?? "unavailable",
+      lastUpdatedMs: row.lastUpdatedMs,
+      lastReportedMs: row.lastReportedMs,
       available:
         row.disabledBy === null &&
         row.hiddenBy === null &&
