@@ -146,6 +146,10 @@ test("stock and partial work on an earlier date are reviewed before saving", asy
   const sameMonth = date.slice(0, 8) + (date.endsWith("-01") ? "02" : "01");
   const historyPath = `/history?type=completions&from=${sameMonth}&to=${sameMonth}`;
   await page.goto(historyPath);
+  const filters = page.getByRole("button", { name: "Filters", exact: true });
+  await expect(filters).toHaveAttribute("aria-expanded", "false");
+  await expect(filters).toHaveAccessibleDescription(`${formatDate(sameMonth)} · Completions`);
+  await expect(page.locator('main a[href^="/history/completions/"]:visible').first()).toBeInViewport();
   const titleLink = page.getByRole("link", { name: title, exact: true });
   const entry = page.getByRole("row").or(page.getByRole("listitem")).filter({ has: titleLink });
   for (const text of ["Partly done", month, `${provider} · logged by Lucas`]) {
@@ -158,6 +162,7 @@ test("stock and partial work on an earlier date are reviewed before saving", asy
   expect(completionPath).toMatch(/^\/history\/completions\/[^/]+$/);
   await titleLink.press("Enter");
   const recorded = page.getByRole("dialog", { name: "Recorded completion", exact: true });
+  await expect(recorded.getByText("1 entry", { exact: true })).toBeVisible();
   await expect(recorded).toContainText("Partly done");
   await expect(recorded).toContainText(month);
   await expect(recorded).not.toContainText(formatDate(date));

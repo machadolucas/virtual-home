@@ -4,9 +4,9 @@ import { AddToProject } from "@/features/projects/AddToProject";
 import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
-import { Download, ScrollText } from "lucide-react";
+import { ChevronDown, Download, ScrollText } from "lucide-react";
 import { requireSessionPage } from "@/server/auth/session";
-import { Badge, EmptyState, Panel, buttonClasses } from "@/ui";
+import { Badge, EmptyState, Panel, buttonClasses, cn } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { formatDate, formatInstant, formatMinutes } from "@/features/maintenance/dueDate";
 import { formatQty } from "@/features/maintenance/materials";
@@ -44,7 +44,7 @@ export default async function HistoryPage(props: {
 }) {
   const search = await props.searchParams;
   const session = await requireSessionPage("/history");
-  const { db, today, tz } = maintenanceContext(session.user.id);
+  const { db, tz } = maintenanceContext(session.user.id);
 
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(search)) {
@@ -53,7 +53,7 @@ export default async function HistoryPage(props: {
   }
   const filters = parseHistoryFilters(params);
   const listQuery = historyFilterQuery(search);
-  const targets = loadHistoryTargets(db);
+  const targets = filters.completionId ? [] : loadHistoryTargets(db);
   const members = loadMembers(db, { includeInactive: true });
   const rows = loadHistory(db, filters).map((row) => {
     const badge = TYPE_BADGE[row.type];
@@ -71,29 +71,22 @@ export default async function HistoryPage(props: {
   return (
     <PageScroll>
       <PageHeader
-        eyebrow="Household"
         title={filters.completionId ? rows[0]?.title ?? "Completion unavailable" : "History"}
-        description="Everything recorded: completions with who, when and what was used — plus the tasks that were skipped, the plans that were cancelled, the bookings that were made, and the completions that were later voided."
-        actions={
-          <>
-            <a
-              download href="/api/exports/maintenance?format=json"
-              className={buttonClasses({ variant: "secondary", size: "sm" })}
-            >
-              <Download aria-hidden="true" className="size-4" />
-              Export JSON
-            </a>
-            <a
-              download href="/api/exports/maintenance?format=csv&dataset=completions"
-              className={buttonClasses({ variant: "ghost", size: "sm" })}
-            >
-              Completions CSV
-            </a>
-          </>
-        }
+        actions={filters.completionId ? undefined : <HistoryExports />}
       />
 
-      {filters.completionId && <p className="text-sm text-ink-2">Showing one recorded completion. <Link href={`/history${listQuery}` as Route} className="text-accent-text underline">{listQuery ? "View filtered history" : "View all history"}</Link>{rows[0]?.occurrenceId && <> · <Link href={`/tasks/${rows[0].occurrenceId}#completion-${filters.completionId}`} className="text-accent-text underline">Open maintenance task</Link></>}</p>}
+      {filters.completionId && (
+        <p className="flex flex-wrap gap-x-4 gap-y-2 text-sm text-ink-2">
+          <Link href={`/history${listQuery}` as Route} className="text-accent-text underline">
+            {listQuery ? "View filtered history" : "View all history"}
+          </Link>
+          {rows[0]?.occurrenceId && (
+            <Link href={`/tasks/${rows[0].occurrenceId}#completion-${filters.completionId}`} className="text-accent-text underline">
+              Open maintenance task
+            </Link>
+          )}
+        </p>
+      )}
       {!filters.completionId && <HistoryFilters
         targets={targets}
         from={filters.from}
@@ -103,33 +96,17 @@ export default async function HistoryPage(props: {
       />}
 
       {rows.length === 0 ? (
-        <EmptyState
+        !filters.completionId && <EmptyState
           icon={<ScrollText />}
-          title={
-            targets.length === 0 ? "Nothing recorded yet" : "Nothing matches these filters"
-          }
-          description={
-            targets.length === 0
-              ? "The log fills up as tasks are completed, skipped or booked. A starting point set during setup is a scheduling anchor, not a completion, so it deliberately never appears here."
-              : "Widen the date range, or turn on more of the row types above."
-          }
-          bullets={
-            targets.length === 0
-              ? [
-                  "Every completion with who did it, when, the equipment, the parts used and any photo.",
-                  "Skipped tasks with their reason — never dressed up as completions.",
-                  "Professional bookings, distinguished from the work itself.",
-                  "Voided completions, kept visible with the reason they were voided.",
-                ]
-              : undefined
-          }
-          note="Rows are written by the task page. This page never creates them."
+          title={listQuery ? "Nothing matches these filters" : "No history entries to show"}
+          description={listQuery ? "Change or clear the filters to see other entries."
+            : "Completed work, skipped tasks and bookings appear here. Filters also show cancelled plans and voided completions."}
         />
       ) : (
         <Panel
           title="Recorded"
           flush
-          footer={`${rows.length} entries${rows.length === 300 ? " (showing the most recent 300)" : ""}`}
+          footer={`${rows.length} ${rows.length === 1 ? "entry" : "entries"}${rows.length === 300 ? " (showing the most recent 300)" : ""}`}
         >
           <ul className="divide-y divide-line md:hidden">{rows.map((row) => <li key={`${row.type}-${row.id}`} className="p-4"><div className="flex items-center justify-between gap-2"><Badge tone={row.tone} size="sm">{row.label}</Badge><time className="text-xs text-ink-3">{row.when}</time></div><p className="mt-2 font-medium">{row.occurrenceId ? <Link href={(row.type === "completions" || row.type === "voided" ? `/history/completions/${row.id}${listQuery}` : `/tasks/${row.occurrenceId}`) as Route} className="text-accent-text">{row.title}</Link> : row.title}</p><p className="mt-1 text-sm text-ink-2">{[row.who, row.target?.name].filter(Boolean).join(" · ")}</p><details className="mt-2 text-sm"><summary className="cursor-pointer py-2 text-ink-2">Entry details</summary><div className="space-y-2 pb-2">{row.bookingStatus && <p>Booking: {row.bookingStatus.replaceAll("_", " ")}</p>}{row.voidReason && <p className="text-overdue">Voided: {row.voidReason}</p>}{row.reason && <p>{row.reason}</p>}{row.notes && <p className="whitespace-pre-wrap">{row.notes}</p>}{row.effortMinutes !== null && <p>{formatMinutes(row.effortMinutes)}</p>}{row.materials.map((line, i) => <p key={i}>{line.partName} · {formatQty(line.actualQtyMilli, line.unit)}{line.shortfallMilli > 0 ? ` · ${formatQty(line.shortfallMilli, line.unit)} short` : ""}</p>)}<div className="flex flex-wrap gap-2">{row.photoIds.map((id, i) => <DocumentLink key={id} document={{id}}>Photo {i + 1}</DocumentLink>)}</div>{row.type === "completions" || row.type === "voided" ? <AddToProject entityKind="completion" entityId={row.id} /> : row.occurrenceId && <AddToProject entityKind="occurrence" entityId={row.occurrenceId} />}</div></details></li>)}</ul>
           <div className="hidden overflow-x-auto md:block">
@@ -269,12 +246,30 @@ export default async function HistoryPage(props: {
         </Panel>
       )}
 
-      <p className="text-xs text-ink-3">
-        Exports are the whole record, not this filtered view — the filters here are for reading, and
-        an export that silently omitted rows would be a worse file to keep. Each one carries the
-        household time zone and the model revision with its coordinate system, so a file opened
-        years from now is still interpretable. Today is {formatDate(today)}.
-      </p>
+      {filters.completionId && <HistoryExports />}
     </PageScroll>
+  );
+}
+
+function HistoryExports() {
+  return (
+    <details className="group max-w-sm">
+      <summary className={cn(buttonClasses({ variant: "ghost", size: "sm" }), "min-h-11 cursor-pointer list-none [&::-webkit-details-marker]:hidden")}>
+        <Download aria-hidden="true" className="size-4" />
+        Export household history
+        <ChevronDown aria-hidden="true" className="size-3.5 group-open:rotate-180" />
+      </summary>
+      <div className="mt-1 rounded-md border border-line bg-surface px-3 py-2">
+        <p className="text-sm text-ink-2">Both downloads cover all dates and targets across the household.</p>
+        <div className="mt-1 flex flex-wrap gap-x-3">
+          <a download href="/api/exports/maintenance?format=json" className={cn(buttonClasses({ variant: "ghost", size: "sm" }), "min-h-11")}>
+            Full maintenance record (JSON)
+          </a>
+          <a download href="/api/exports/maintenance?format=csv&dataset=completions" className={cn(buttonClasses({ variant: "ghost", size: "sm" }), "min-h-11")}>
+            All completions (CSV)
+          </a>
+        </div>
+      </div>
+    </details>
   );
 }

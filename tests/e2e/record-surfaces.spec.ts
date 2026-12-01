@@ -147,8 +147,22 @@ test("legacy completion URLs retain access through the canonical modal route",as
   await expect(page).toHaveURL(`/history/completions/missing-completion?${filters}`);
   const dialog=page.getByRole("dialog",{name:"Recorded completion",exact:true});
   await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Filters", exact: true })).toHaveCount(0);
+  const exports = dialog.getByText("Export household history", { exact: true });
+  const json = dialog.getByRole("link", { name: "Full maintenance record (JSON)", exact: true });
+  await expect(json).toHaveCount(0);
+  await exports.press("Enter");
+  await expect(dialog.getByText("Both downloads cover all dates and targets across the household.")).toBeVisible();
+  await expect(json).toHaveAttribute("href", "/api/exports/maintenance?format=json");
+  await expect(dialog.getByRole("link", { name: "All completions (CSV)", exact: true }))
+    .toHaveAttribute("href", "/api/exports/maintenance?format=csv&dataset=completions");
+  await exports.press("Space");
+  await expect(json).toHaveCount(0);
   await dialog.getByRole("button",{name:"Close",exact:true}).click();
   await expect(page).toHaveURL(`/history?${filters}`);
+  const filterToggle = page.getByRole("button", { name: "Filters", exact: true });
+  await expect(filterToggle).toHaveAccessibleDescription("1 Jan 2026 – 31 Jan 2026 · Voided completions, Skipped");
+  await filterToggle.press("Enter");
   await expect(page.getByLabel("From", { exact: true })).toHaveValue("2026-01-01");
   await expect(page.getByRole("checkbox", { name: "Skipped", exact: true })).toBeChecked();
   await expect(page.getByRole("checkbox", { name: "Voided completions", exact: true })).toBeChecked();
