@@ -24,6 +24,7 @@ import { PhotoUploader } from "@/features/maintenance/PhotoUploader";
 import { ProcedureRunner } from "@/features/maintenance/ProcedureRunner";
 import { bookingDateText, BOOKING_STATUS_PREFIX } from "@/features/maintenance/bookingSummary";
 import { ReassignControl, ReopenButton } from "@/features/maintenance/TaskActions";
+import { canRecordFromToday } from "@/features/maintenance/grouping";
 import { TaskActionBar } from "@/features/maintenance/TaskActionBar";
 import { TaskReceiptFocus } from "@/features/maintenance/TaskReceiptFocus";
 import { VoidCompletionButton } from "@/features/maintenance/VoidDialog";
@@ -507,6 +508,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
 
       {open ? (
         <TaskActionBar
+          allowRecordLink={canRecordFromToday(task, today)}
           occurrenceId={task.id}
           title={task.title}
           dueDate={task.dueDate}

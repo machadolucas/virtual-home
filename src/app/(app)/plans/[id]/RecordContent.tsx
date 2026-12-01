@@ -182,8 +182,7 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
           <p className="mt-4 rounded-md border border-line bg-surface-2 px-3 py-2 text-sm text-ink-2">
             Cancelled
             {plan.cancelledAtMs === null ? "" : ` ${formatInstant(plan.cancelledAtMs, tz)}`}
-            {plan.cancelReason === null ? "" : ` — ${plan.cancelReason}`}. Its recorded history is
-            kept below.
+            {plan.cancelReason && <span className="mt-1 block">{plan.cancelReason}</span>}
           </p>
         ) : null}
       </Panel>

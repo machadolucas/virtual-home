@@ -432,6 +432,7 @@ export function ReopenButton({ occurrenceId }: { occurrenceId: string }) {
 }
 
 export interface TaskQuickActionsProps {
+  canRecord: boolean;
   occurrenceId: string;
   /** The task's own title, so one row's buttons are distinguishable from the next row's. */
   title: string;
@@ -443,17 +444,9 @@ export interface TaskQuickActionsProps {
   canSnooze: boolean;
 }
 
-/**
- * The row-level actions on Today: open the task, snooze a day, or postpone.
- *
- * Completing is deliberately **not** here. A completion asks who did it, when, and what was used;
- * a one-tap "done" on a list is how fake history gets written.
- *
- * Each control carries the task's title in its accessible name while keeping the short visible
- * label: a list of ten tasks otherwise offers thirty controls called "Open", "Snooze 1 day" and
- * "Postpone…", which is unusable by voice or by screen reader.
- */
+/** Quick links open the task or its completion form. Recording still requires an explicit save. */
 export function TaskQuickActions({
+  canRecord,
   occurrenceId,
   title,
   dueDate,
@@ -469,11 +462,11 @@ export function TaskQuickActions({
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       <Link
-        href={`/tasks/${occurrenceId}`}
-        aria-label={`Open ${title}`}
+        href={{ pathname: `/tasks/${occurrenceId}`, query: canRecord ? { view: "record-work" } : undefined }}
+        aria-label={canRecord ? `Record work for ${title}` : `Open ${title}`}
         className={buttonClasses({ variant: "secondary", size: "sm" })}
       >
-        Open
+        {canRecord ? "Record work…" : "Open"}
       </Link>
       {canSnoozeTomorrow ? (
         <Button

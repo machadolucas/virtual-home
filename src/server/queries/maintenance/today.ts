@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, between, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { readTx, type Db } from "@/db/client";
 import { conditionEpisode, conditionRule, conditionSignal, haEntity } from "@/db/schema/ha";
 import {
@@ -76,8 +76,16 @@ export function loadTodayWork(db: Db, today: LocalDate, viewerId: string, queue:
   const calendar = ne(t.source, "condition");
   const available = and(calendar, isNull(t.blockedReason), isNull(t.serviceBookingId));
   const condition = eq(t.source, "condition");
+  // An agreed visit can be much sooner than the maintenance deadline. A past booking or a
+  // proposed date does not bring distant work into Overview.
+  const scheduledVisit = exists(db.select({ id: serviceBooking.id }).from(serviceBooking).where(and(
+    eq(serviceBooking.id, t.serviceBookingId),
+    eq(serviceBooking.occurrenceId, t.id),
+    inArray(serviceBooking.status, ["confirmed", "rescheduled"]),
+    between(serviceBooking.scheduledLocalDate, today, horizon),
+  )));
   const queues = {
-    all: or(lte(t.dueDate, horizon), condition),
+    all: or(lte(t.dueDate, horizon), condition, scheduledVisit),
     attention: or(condition, and(available, lte(t.dueDate, today))),
     upcoming: and(available, gt(t.dueDate, today), lte(t.dueDate, horizon)),
     waiting: and(calendar, or(isNotNull(t.blockedReason), isNotNull(t.serviceBookingId))),

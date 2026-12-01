@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  canRecordFromToday,
   compareTasks,
   groupToday,
   ownerBucket,
@@ -158,4 +159,16 @@ describe("groupToday", () => {
   it("counts only what it actually placed", () => {
     expect(groups.total).toBe(8);
   });
+});
+
+it("offers the recording shortcut only for due or ready work with an active target", () => {
+  const due = { ...task({ id: "routine", dueDate: TODAY }), target: { active: true } };
+  expect(canRecordFromToday(due, TODAY)).toBe(true);
+  expect(canRecordFromToday({ ...due, dueDate: "2026-09-15" }, TODAY)).toBe(true);
+  for (const change of [
+    { dueDate: "2026-09-16" }, { blockedReason: "Waiting for parts" }, { serviceBookingId: "visit" },
+    { source: "condition" }, { status: "completed" }, { target: { active: false } }, { target: null },
+  ] as const) {
+    expect(canRecordFromToday({ ...due, ...change }, TODAY)).toBe(false);
+  }
 });

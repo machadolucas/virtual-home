@@ -14,6 +14,7 @@
  *     `requestId`.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
 import { AlertTriangle, Check, ChevronDown, PackageX } from "lucide-react";
 import {
   Button,
@@ -27,7 +28,7 @@ import {
 } from "@/ui";
 import type { ReplacementReason } from "@/db/schema/assets";
 import { isValidLocalDate, isValidLocalTime } from "@/domain/time";
-import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
+import { clearEditorDirty, markEditorDirty, recordHasUnsavedEdits } from "@/features/forms/unsaved";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import type { ButtonProps } from "@/ui/Button";
 import { completeTask } from "@/server/actions/maintenance/complete";
@@ -163,12 +164,23 @@ const REPLACEMENT_REASONS: { value: ReplacementReason; label: string }[] = [
 ];
 
 export function CompleteDialog({
-  trigger,
+  trigger, allowRecordLink = false,
   ...fields
-}: CompletionFields & { trigger: Pick<ButtonProps, "variant" | "size" | "className" | "icon" | "children"> }) {
+}: CompletionFields & { allowRecordLink?: boolean; trigger: Pick<ButtonProps, "variant" | "size" | "className" | "icon" | "children"> }) {
   const active = useRecordActivity();
   const [open, setOpen] = useState(false);
   const [hasDraft, setHasDraft] = useState(false);
+  const [recorded, setRecorded] = useState(false);
+  const pathname = usePathname();
+  const view = useSearchParams().get("view");
+  const taskHref = `/tasks/${fields.occurrenceId}`;
+  // The URL opens this form once the parent sheet is active. The canonical task title still opens
+  // its reading view, including when a draft from this shortcut is parked in the same record.
+  const linkedOpen = active && !recorded && allowRecordLink && pathname === taskHref && view === "record-work" &&
+    (hasDraft || !recordHasUnsavedEdits(taskHref));
+  // Retain the form before its first input. Updating this parent from the native field listener
+  // would rerender a controlled field before React receives the new value.
+  if (linkedOpen && !hasDraft) setHasDraft(true);
   const opener = useRef<HTMLButtonElement>(null);
   // The dialog portal unmounts on dismissal. Its draft belongs to the retained task record.
   const draftScope = useRef<HTMLSpanElement>(null);
@@ -181,12 +193,21 @@ export function CompleteDialog({
     return () => { if (scope) clearEditorDirty(scope); };
   }, []);
 
-  function close(discard: boolean) {
-    setOpen(false);
-    if (discard) {
-      if (draftScope.current) clearEditorDirty(draftScope.current);
-      setHasDraft(false);
+  function close(discard: boolean, completed = false) {
+    // The successful action refreshes this route. Replacing the URL at the same time can
+    // reload the task as a direct visit and lose the filtered list that opened it.
+    if (completed) setRecorded(true);
+    if (!completed && allowRecordLink) {
+      const url = new URL(window.location.href);
+      if (url.pathname === taskHref && url.searchParams.get("view") === "record-work") {
+        url.searchParams.delete("view");
+        const { vhRecord, vhEditorGuard } = window.history.state ?? {};
+        window.history.replaceState({ vhRecord, vhEditorGuard }, "", url);
+      }
     }
+    setOpen(false);
+    setHasDraft(!discard);
+    if (discard && draftScope.current) clearEditorDirty(draftScope.current);
   }
 
   return (
@@ -201,14 +222,14 @@ export function CompleteDialog({
           setOpen(true);
         }}
       />
-      {hasDraft ? (
+      {hasDraft || linkedOpen ? (
         <CompletionDraft
           {...fields}
-          open={active && open}
+          open={active && (open || linkedOpen)}
           returnFocusRef={opener}
           onEdit={markDraft}
           onDismiss={() => close(false)}
-          onFinish={() => close(true)}
+          onFinish={completed => close(true, completed)}
         />
       ) : null}
     </>
@@ -237,7 +258,7 @@ function CompletionDraft({
   returnFocusRef: RefObject<HTMLButtonElement | null>;
   onEdit: () => void;
   onDismiss: () => void;
-  onFinish: () => void;
+  onFinish: (completed: boolean) => void;
 }) {
   const trackFields = useCallback((fieldset: HTMLFieldSetElement | null) => {
     if (!fieldset) return;
@@ -281,7 +302,7 @@ function CompletionDraft({
   const { run, pending, failure, requestKey } = useAction(completeTask, {
     success: "Completion recorded.",
     inlineErrors: true,
-    onDone: onFinish,
+    onDone: () => onFinish(true),
   });
 
   const submitted = useRef<ReturnType<typeof completionInput> | null>(null);
@@ -449,7 +470,7 @@ function CompletionDraft({
       description={`${title} · Due ${formatDate(dueDate)}`}
       footer={
         <>
-          <Button variant="ghost" disabled={pending} onClick={onFinish}>
+          <Button variant="ghost" disabled={pending} onClick={() => onFinish(false)}>
             {unconfirmed ? "Discard draft" : "Cancel"}
           </Button>
           <Button

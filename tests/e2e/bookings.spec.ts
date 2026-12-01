@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { addDaysLocal, localDateOf } from "@/domain/time";
 import { formatDate } from "@/features/maintenance/dueDate";
 import { login, nextClientIp } from "./fixtures";
 import { disableServiceWorkerRegistration } from "./helpers/house";
@@ -476,4 +477,60 @@ test("Waiting distinguishes a proposal from an agreed visit and opens its task f
   await task.getByRole("button", { name: "Close", exact: true }).press("Enter");
   await expect(page).toHaveURL("/today?queue=waiting&scope=all");
   await expect(row).toHaveCount(0);
+});
+
+test("Today shows the time of a confirmed visit even when its task is due much later", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await disableServiceWorkerRegistration(page);
+  await login(page, "lucas", { next: "/providers/new" });
+  const providerName = `Visit desk ${info.project.name} ${Date.now()}`;
+  await page.getByLabel(/^Name/).fill(providerName);
+  await page.getByRole("button", { name: "Save provider", exact: true }).click();
+  await expect(page.getByRole("heading", { name: providerName, exact: true })).toBeVisible();
+
+  const today = localDateOf(Date.now(), "Europe/Helsinki");
+  const title = `Arrange filter service ${info.project.name} ${Date.now()}`;
+  await page.goto("/tasks/new");
+  const create = page.getByRole("dialog", { name: "Add work", exact: true });
+  await create.getByLabel(/^What needs doing/).fill(title);
+  await create.getByRole("combobox", { name: /^What it is attached to/ }).click();
+  await page.getByRole("option", { name: /Yard lamp/ }).click();
+  await create.getByLabel(/^Due date/).fill(addDaysLocal(today, 45));
+  await create.getByRole("button", { name: "Create task", exact: true }).click();
+  await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]+$/);
+  const path = new URL(page.url()).pathname;
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  await task.getByRole("button", { name: "Book a professional", exact: true }).click();
+  const book = page.getByRole("dialog", { name: "Book a professional", exact: true });
+  await book.getByRole("combobox", { name: /^Provider/ }).click();
+  await page.getByRole("option", { name: providerName, exact: true }).click();
+  await book.locator("summary").filter({ hasText: "Proposed date and notes" }).click();
+  await book.getByLabel("Proposed date", { exact: true }).fill(today);
+  await book.getByLabel("From (optional)", { exact: true }).fill("10:00");
+  await book.getByLabel("To (optional)", { exact: true }).fill("11:00");
+  await book.getByRole("button", { name: "Record request", exact: true }).click();
+  await expect(book).toBeHidden();
+
+  const link = page.getByRole("link", { name: title, exact: true });
+  await page.goto("/today");
+  await expect(link).toHaveCount(0);
+  await page.goto(path);
+  const editLabel = "Change or cancel the booking";
+  await task.getByRole("button", { name: editLabel }).click();
+  const edit = page.getByRole("dialog", { name: editLabel });
+  await edit.getByRole("combobox", { name: /^Where this booking stands/ }).click();
+  await page.getByRole("option", { name: /^Confirmed/ }).click();
+  await edit.getByRole("button", { name: "Save the booking", exact: true }).click();
+  await expect(edit).toBeHidden();
+
+  await page.goto("/today");
+  await expect(link).toHaveCount(1);
+  const row = page.getByRole("listitem").filter({ has: link });
+  await expect(page.getByRole("heading", { name: "Scheduled visits", exact: true })).toBeVisible();
+  await expect(row).toContainText(providerName);
+  await expect(row).toContainText("10:00");
+  await expect(row).toContainText("11:00");
+  await expect(link).toHaveAttribute("href", path);
+  await link.click();
+  await expect(task.getByRole("heading", { name: title, exact: true })).toBeVisible();
 });

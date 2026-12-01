@@ -74,6 +74,12 @@ export function sectionFor(task: GroupableTask, today: LocalDate): TodaySection 
   return offset <= UPCOMING_HORIZON_DAYS ? "upcoming" : "later";
 }
 
+/** A shortcut into the existing form is offered only for actionable calendar work. */
+export function canRecordFromToday(task: GroupableTask & { target: { active: boolean } | null }, today: LocalDate): boolean {
+  const section = sectionFor(task, today);
+  return task.target?.active === true && (section === "needs_attention" || section === "ready");
+}
+
 export type OwnerBucket = "mine" | "shared" | "partner";
 
 /**

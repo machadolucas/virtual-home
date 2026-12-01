@@ -26,6 +26,7 @@ import {
 import type { MaterialLine } from "./materials";
 
 export interface TaskActionBarProps {
+  allowRecordLink: boolean;
   occurrenceId: string;
   title: string;
   dueDate: string;
@@ -50,6 +51,7 @@ export interface TaskActionBarProps {
 }
 
 export function TaskActionBar({
+  allowRecordLink,
   occurrenceId,
   title,
   dueDate,
@@ -87,6 +89,7 @@ export function TaskActionBar({
       >
         <div className="flex flex-wrap items-center gap-2">
           <CompleteDialog
+            allowRecordLink={allowRecordLink}
             trigger={{
               variant: "primary",
               size: "lg",

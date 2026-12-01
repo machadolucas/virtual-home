@@ -197,8 +197,7 @@ test("a direct new plan can be cancelled or saved without a starting date for la
   await plan.getByRole("button", { name: "Cancel this plan", exact: true }).press("Enter");
   await cancel.getByLabel(/^Why/).fill("The fixture no longer needs this service");
   await cancel.getByRole("button", { name: "Cancel the plan", exact: true }).press("Enter");
-  await expect(page).toHaveURL(/\/plans$/);
-  await page.goto(planPath);
-  await expect(plan.getByText(/^Cancelled.*The fixture no longer needs this service/).first()).toBeVisible();
+  await expect(plan.getByText("The fixture no longer needs this service", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(url => url.pathname === planPath);
   await expect(plan.getByRole("button", { name: "Edit plan", exact: true })).toHaveCount(0);
 });

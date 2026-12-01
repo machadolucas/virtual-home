@@ -278,7 +278,8 @@ test("a skipped or cancelled task shows its own status, reason and reopen action
   await cancel.getByLabel(/^Why/).fill("This inspection is no longer scheduled.");
   await cancel.getByRole("button", { name: "Cancel the plan", exact: true }).click();
   await expect(cancel).toBeHidden();
-  await page.goto(taskPath);
+  await expect(plan.getByRole("banner").getByText("Cancelled", { exact: true })).toBeVisible();
+  await plan.locator(`a[href="${taskPath}"]:visible`).first().click();
   await expect(header.getByText("Cancelled", { exact: true })).toBeVisible();
   await expect(closure).toContainText("The maintenance plan was cancelled.");
   await expect(reopen).toBeVisible();

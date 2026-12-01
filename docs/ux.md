@@ -370,7 +370,7 @@ actions for every write, client components only where a decision needs a form.
 
 | Route | What it is |
 |---|---|
-| `/today` | The daily list. Sections, an honest health banner, two quick actions per row. |
+| `/today` | The daily list of work and scheduled visits, with shortcuts to the next action. |
 | `/tasks/[id]` | One task. The primary phone screen. |
 | `/plans`, `/plans/new`, `/plans/[id]` | The recurring obligations and the form that defines them. |
 | `/tasks/new` | Add one-time work from Today. Recurrence, instructions, assignment and materials are available under **Repeat or add details**. |
@@ -390,17 +390,18 @@ and the pure helpers in `src/features/maintenance/*`. The helpers are React-free
 CLAUDE.md rule 6 — **never fabricate maintenance history** — is a UI problem as much as a schema
 one, because every convenient shortcut is a way to write a lie. So, concretely:
 
-- **Nothing completes in one tap.** "Complete…" opens a dialog that asks when, who, and what was
-  used. There is no "done" button on a list row.
+- **Record work…** on a due or ready task opens its completion form. The task title opens the full record.
+  History and stock change only when the user confirms the completion.
 - **A schedule anchor is not a completion.** Plan setup and the plan page say so in words; History
   shows no row for it, and the task header spells out where the next date came from
   (`anchorWording`).
 - **A snooze is only a reminder.** The dialog says what it does not touch, and it is per person.
 - **A postpone keeps `original_due_date`**, and the row shows both dates.
 - **A skip requires a reason** and is labelled "skipped" everywhere, never "completed".
-- **A booking is not a completion**, and neither is a provider attending. Both stay under
-  "Blocked / waiting" with the task still open; moving the due date to the appointment is a
-  separate checkbox. Selecting a provider shows their saved phone and email beside the booking fields.
+- **Scheduled visits** lists agreed appointments in the next 30 days in date and time order.
+  A visit can appear before its task deadline enters the overview. Requests and concluded visits
+  remain accessible from the task. The task stays open until the user records its outcome.
+  Moving the due date to match an appointment is a separate choice. Selecting a provider shows their saved phone and email beside the booking fields.
   Closing a reschedule keeps the draft on the task. Loading a newer booking explicitly replaces
   the reviewed details if another member has changed the appointment.
 - **A recovered condition reading closes nothing.** §6.5's three choices are the only way out.

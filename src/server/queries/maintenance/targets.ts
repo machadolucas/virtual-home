@@ -13,6 +13,7 @@ import { mappedHouseLocations } from "@/server/queries/houseLocations";
  * three-way switch rather than a join soup.
  */
 export interface TaskTarget {
+  active: boolean;
   kind: "asset" | "system" | "location";
   id: string;
   name: string;
@@ -81,7 +82,7 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
     systemIds.length === 0
       ? []
       : db
-          .select({ id: system.id, name: system.name, kind: system.kind })
+          .select({ id: system.id, name: system.name, kind: system.kind, status: system.status })
           .from(system)
           .where(inArray(system.id, systemIds))
           .all();
@@ -110,6 +111,7 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
     const place = equipmentPlaces.get(row.id);
     const model = [row.manufacturer, row.modelName].filter((part) => part !== null).join(" ");
     out.set(`asset:${row.id}`, {
+      active: row.status === "installed",
       kind: "asset",
       id: row.id,
       name: row.name,
@@ -124,6 +126,7 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
 
   for (const row of systems) {
     out.set(`system:${row.id}`, {
+      active: row.status === "active",
       kind: "system",
       id: row.id,
       name: row.name,
@@ -140,6 +143,7 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
     const trail = locationTrail(locationById, id);
     const place = targetPlaces.get(id);
     out.set(`location:${id}`, {
+      active: true,
       kind: "location",
       id,
       name: row.name,

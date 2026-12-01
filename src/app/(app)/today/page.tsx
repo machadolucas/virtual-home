@@ -38,7 +38,14 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
   const queue: TodayQueue = TODAY_QUEUES.includes(rawQueue as TodayQueue) ? rawQueue as TodayQueue : "all";
   const mine = params.scope === "mine";
   const { counts, tasks, horizon } = loadTodayWork(db, today, viewerId, queue, mine);
-  const groups = groupToday(tasks, today, viewerId);
+  const visits = (queue === "all" || queue === "waiting" ? tasks : []).flatMap(task => {
+    const booking = task.booking;
+    if ((booking?.status !== "confirmed" && booking?.status !== "rescheduled") ||
+      !booking.scheduledLocalDate || booking.scheduledLocalDate < today || booking.scheduledLocalDate > horizon) return [];
+    return [{ task, date: booking.scheduledLocalDate, start: booking.scheduledStartMs ?? Number.MAX_SAFE_INTEGER }];
+  }).sort((a, b) => a.date.localeCompare(b.date) || a.start - b.start);
+  const scheduledIds = new Set(visits.map(visit => visit.task.id));
+  const groups = groupToday(tasks.filter(task => !scheduledIds.has(task.id)), today, viewerId);
   const health = loadMaintenanceHealth(db, nowMs);
   const openAlerts = countOpenAlerts(db);
   const needsSetup = loadPlansNeedingSetup(db);
@@ -107,6 +114,12 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
           ))}
         </Panel>
       ) : null}
+
+      {visits.length > 0 && (
+        <Panel title="Scheduled visits" subtitle="Agreed appointments in the next 30 days, earliest first." flush>
+          <ul>{visits.map(({ task }) => <TaskRow key={task.id} task={task} {...rowProps} compact visit />)}</ul>
+        </Panel>
+      )}
 
       {groups.ready.length > 0 ? (
         <Panel title="Ready to do" subtitle="Due inside the next seven days, nothing in the way." flush>

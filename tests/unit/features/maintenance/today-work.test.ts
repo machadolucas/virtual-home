@@ -84,3 +84,51 @@ it("counts the member's assigned and shared work, and finds blocked or booked wo
   expect(work("later", true).tasks.map(t => t.id)).toContain(blocked);
   expect(world.handle.db.select().from(completion).all()).toHaveLength(0);
 });
+
+it("includes an agreed visit in Overview by its own date and keeps ownership and Waiting intact", () => {
+  const db = world.handle.db;
+  const taskId = makeOccurrence(world, { dueDate: day31, assignmentMode: "user", assigneeUserId: world.marja.id });
+  const now = world.clock.now();
+  const booking = {
+    id: "fixture-appointment", providerId: "fixture-provider", occurrenceId: taskId,
+    requestedAtMs: now, createdAtMs: now, updatedAtMs: now,
+  };
+  writeTx(db, tx => {
+    tx.insert(serviceProvider).values({ id: booking.providerId, name: "Fixture repairer", createdAtMs: now, updatedAtMs: now }).run();
+    tx.insert(serviceBooking).values({ ...booking, status: "confirmed", scheduledLocalDate: today }).run();
+    tx.update(maintenanceOccurrence).set({ serviceBookingId: booking.id }).where(eq(maintenanceOccurrence.id, taskId)).run();
+  });
+  const changeVisit = (status: typeof serviceBooking.$inferSelect.status, scheduledLocalDate: string | null) =>
+    writeTx(db, tx => tx.update(serviceBooking).set({ status, scheduledLocalDate }).where(eq(serviceBooking.id, booking.id)).run());
+
+  expect(work("all").counts.all).toBe(1);
+  expect(work("all").tasks).toMatchObject([{ id: taskId, dueDate: day31, booking: { scheduledLocalDate: today } }]);
+  expect(work("all", true).tasks).toEqual([]);
+  expect(work("waiting").tasks.map(t => t.id)).toEqual([taskId]);
+
+  changeVisit("rescheduled", day30);
+  expect(work("all").tasks.map(t => t.id)).toEqual([taskId]);
+  changeVisit("rescheduled", day31);
+  expect(work("all").tasks).toEqual([]);
+  changeVisit("confirmed", null);
+  expect(work("all").tasks).toEqual([]);
+  for (const status of ["requested", "attended", "no_show", "cancelled"] as const) {
+    changeVisit(status, today);
+    expect(work("all").counts.all).toBe(0);
+  }
+  changeVisit("confirmed", "2026-09-07");
+  expect(work("all").tasks).toEqual([]);
+
+  // The due date continues to qualify independently, also when both dates are in range.
+  writeTx(db, tx => tx.update(maintenanceOccurrence).set({ dueDate: day30 }).where(eq(maintenanceOccurrence.id, taskId)).run());
+  expect(work("all").tasks.map(t => t.id)).toEqual([taskId]);
+  changeVisit("rescheduled", today);
+  expect(work("all").counts.all).toBe(1);
+  expect(work("all").tasks.map(t => t.id)).toEqual([taskId]);
+
+  // Cancellations disconnect the booking. Its old visit date cannot keep a distant task here.
+  writeTx(db, tx => tx.update(maintenanceOccurrence).set({ serviceBookingId: null, dueDate: day31 }).where(eq(maintenanceOccurrence.id, taskId)).run());
+  expect(work("all").tasks).toEqual([]);
+  expect(work("waiting").tasks).toEqual([]);
+  expect(work("later").tasks.map(t => t.id)).toEqual([taskId]);
+});

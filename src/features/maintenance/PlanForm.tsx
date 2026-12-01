@@ -717,8 +717,8 @@ export function PlanForm({
                     .then((result) => {
                       if (result === null) return;
                       if (formScope.current) clearEditorDirty(formScope.current);
-                      onSaved?.();
-                      router.push("/plans");
+                      if (onSaved) onSaved();
+                      else router.push("/plans");
                     })
                 }
               >
