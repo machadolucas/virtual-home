@@ -13,6 +13,8 @@ import {
   formatSignedQuantity,
   isWholeUnit,
   parseQuantityToMilli,
+  readLeadTimeDays,
+  readOptionalQuantity,
   readPrice,
   readRowQuantity,
   stockDisplay,
@@ -79,6 +81,19 @@ describe("parseQuantityToMilli", () => {
   it("accepts a comma, because a Finnish keyboard produces one", () => {
     expect(parseQuantityToMilli("0,75")).toBe(750);
     expect(parseQuantityToMilli("1,5")).toBe(1500);
+  });
+
+  it("accepts Finnish thousands groups with ordinary and nonbreaking spaces", () => {
+    for (const separator of [" ", "\u00a0", "\u202f"]) {
+      expect(parseQuantityToMilli(`1${separator}234${separator}567,5`)).toBe(1_234_567_500);
+      expect(parseQuantityToMilli(`-1${separator}234.5`)).toBe(-1_234_500);
+    }
+  });
+
+  it("rejects malformed or mixed grouping, unfinished decimals, and values outside the safe range", () => {
+    for (const raw of ["1 00", "1  000", "1\t000", "1 234\u202f567", "1,234.50", "1.234,50", "12,", "12.", "9007199254740991"]) {
+      expect(parseQuantityToMilli(raw)).toBeNull();
+    }
   });
 
   it("returns null for an empty or unparseable field rather than guessing zero", () => {
@@ -172,6 +187,32 @@ describe("readRowQuantity", () => {
       const reading = readRowQuantity(raw);
       expect(reading.qtyMilli).toBeNull();
       expect(reading.error).not.toBeNull();
+    }
+  });
+});
+
+describe("readOptionalQuantity", () => {
+  it("distinguishes an explicit clear from invalid text or out-of-range amounts", () => {
+    expect(readOptionalQuantity("")).toEqual({ qtyMilli: null, error: null });
+    expect(readOptionalQuantity("0")).toEqual({ qtyMilli: 0, error: null });
+    expect(readOptionalQuantity("1\u202f000,25")).toEqual({ qtyMilli: 1_000_250, error: null });
+    for (const invalid of [" ", "12,", "1 2", "-1"]) {
+      expect(readOptionalQuantity(invalid)).toMatchObject({ qtyMilli: null, error: expect.any(String) });
+    }
+    expect(readOptionalQuantity("0", "positive")).toMatchObject({ qtyMilli: null, error: expect.any(String) });
+    expect(readOptionalQuantity("", "positive")).toEqual({ qtyMilli: null, error: null });
+  });
+});
+
+describe("readLeadTimeDays", () => {
+  it("accepts a clear, same-day delivery and the full supported range", () => {
+    expect(readLeadTimeDays("")).toEqual({ days: null, error: null });
+    expect(readLeadTimeDays("0")).toEqual({ days: 0, error: null });
+    expect(readLeadTimeDays(" 3650 ")).toEqual({ days: 3650, error: null });
+  });
+  it("keeps an invalid entry visible instead of sending its integer prefix", () => {
+    for (const raw of ["3,5", "2.9", "2 days", "-1", "3651", "   "]) {
+      expect(readLeadTimeDays(raw)).toMatchObject({ days: null, error: expect.any(String) });
     }
   });
 });

@@ -109,6 +109,7 @@ export const setKitComponentsInput = z.object({
 });
 
 export const upsertSupplierInput = z.object({
+  requestId: z.string().min(8).max(200).optional(),
   partId: z.string().min(1),
   supplierId: z.string().min(1).nullable().optional(),
   supplierName: z.string().trim().min(1).max(200),

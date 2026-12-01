@@ -32,10 +32,16 @@ vi.mock("@/server/auth/session", () => {
   };
 });
 
-import { part, partLot, partSupplier, stockTransaction } from "@/db/schema";
+import { auditLog, idempotencyKey, part, partLot, partSupplier, stockTransaction } from "@/db/schema";
 import { getStock } from "@/domain/inventory";
+import { runOperation } from "@/server/operations/core";
+import { upsertSupplier as supplierOperation } from "@/server/operations/inventory/parts";
+import { IDEMPOTENCY_RETENTION_MS, runHousekeeping } from "@/worker/jobs/housekeeping";
+import { fakeClock } from "../../../helpers/clock";
+import { seedUser } from "../../../helpers/db";
 import {
   createPart,
+  removeSupplier,
   setKitComponents,
   setPartArchived,
   updatePart,
@@ -344,6 +350,7 @@ describe("explodeKit and undoExplode", () => {
     expect(getStock(world.handle.db, kitId).onHandMilli).toBe(0);
     expect(getStock(world.handle.db, filterId).onHandMilli).toBe(2000);
 
+    expect(expectRefusal(await undoExplode({ kitPartId: filterId, groupId }))).toBe("not_found");
     unwrap(await undoExplode({ kitPartId: kitId, groupId }));
     expect(getStock(world.handle.db, kitId).onHandMilli).toBe(1000);
     expect(getStock(world.handle.db, filterId).onHandMilli).toBe(0);
@@ -377,6 +384,9 @@ describe("correctTransaction", () => {
     const partId = seedPart(world);
     const { transactionId } = unwrap(await addPurchase({ partId, qtyMilli: 3000 }));
 
+    expect(expectRefusal(await correctTransaction({
+      partId: seedPart(world), transactionId, reason: "manual_correction", notes: "Different item",
+    }))).toBe("not_found");
     const correction = unwrap(
       await correctTransaction({
         partId,
@@ -500,6 +510,7 @@ describe("setEstimate", () => {
     expect(
       expectRefusal(await upsertLot({ partId, label: "unknown can", isOpen: true })),
     ).toBe("lot_initial_qty_missing");
+    expect(expectRefusal(await upsertLot({ partId, label: "Zero capacity", initialQtyMilli: 0 }))).toBe("lot_initial_qty_missing");
   });
 });
 
@@ -509,6 +520,93 @@ describe("part definition edits", () => {
     expect(expectRefusal(await upsertLot({ partId, label: "box" }))).toBe(
       "part_does_not_track_lots",
     );
+  });
+
+  it("replays a committed supplier when its response was lost, without reapplying preference", async () => {
+    const partId = seedPart(world);
+    const request = { partId, supplierId: null, requestId: "fixture-supplier-request", supplierName: "First supplier", isPreferred: true };
+    const accepted = runOperation(supplierOperation, request, { user: world.user }).data;
+    expect(unwrap(await upsertSupplier(request))).toEqual(accepted);
+    expect(expectRefusal(await upsertSupplier({ ...request, supplierName: "Edited after retry" }))).toBe("supplier_request_conflict");
+    const second = unwrap(await upsertSupplier({ ...request, requestId: "fixture-supplier-second", supplierName: "Second supplier" }));
+    expect(second.supplierId).not.toBe(accepted.supplierId);
+    // Replaying the first request must preserve the newer, independently recorded preference.
+    expect(unwrap(await upsertSupplier(request))).toEqual(accepted);
+    const suppliers = world.handle.db.select().from(partSupplier).where(eq(partSupplier.partId, partId)).all();
+    expect(suppliers).toHaveLength(2);
+    expect(suppliers.filter((row) => row.isPreferred).map((row) => row.id)).toEqual([second.supplierId]);
+    const audit = world.handle.db.select().from(auditLog).where(eq(auditLog.entityId, accepted.supplierId)).all();
+    expect(audit).toMatchObject([{ action: "created", entityTable: "part_supplier", actorUserId: world.user.id }]);
+  });
+
+  it("survives housekeeping after a supplier was created with an unconfirmed response", async () => {
+    const partId = seedPart(world);
+    const original = { partId, requestId: "housekeeping-create", supplierName: "Original supplier", isPreferred: true };
+    const accepted = runOperation(supplierOperation, original, { user: world.user }).data;
+    const edited = { ...original, supplierId: accepted.supplierId, requestId: "housekeeping-edit", supplierName: "Renamed supplier" };
+    unwrap(await upsertSupplier(edited));
+    const replacement = unwrap(await upsertSupplier({ partId, supplierName: "New preference", isPreferred: true }));
+    unwrap(await createPart({
+      name: "Generic receipt fixture",
+      trackingMode: "discrete",
+      unit: "pcs",
+      idempotencyKey: "housekeeping-other-action",
+    }));
+
+    const receiptTimes = world.handle.db.select({ at: idempotencyKey.createdAtMs }).from(idempotencyKey).all();
+    const clock = fakeClock(Math.max(...receiptTimes.map((receipt) => receipt.at)));
+    clock.advance(IDEMPOTENCY_RETENTION_MS + 1);
+    expect(runHousekeeping({ handle: world.handle, clock, checkpoint: false }).idempotencyDeleted).toBe(2);
+
+    expect(unwrap(await upsertSupplier(original))).toEqual(accepted);
+    expect(expectRefusal(await upsertSupplier({ ...edited, requestId: original.requestId }))).toBe("supplier_request_conflict");
+    const suppliers = () => world.handle.db.select().from(partSupplier).where(eq(partSupplier.partId, partId)).all();
+    expect(suppliers()).toHaveLength(2);
+    expect(suppliers().find((row) => row.id === accepted.supplierId)).toMatchObject({
+      supplierName: "Renamed supplier",
+      isPreferred: false,
+    });
+    expect(suppliers().find((row) => row.isPreferred)?.id).toBe(replacement.supplierId);
+
+    unwrap(await removeSupplier({ partId, supplierId: accepted.supplierId }));
+    expect(unwrap(await upsertSupplier(original))).toEqual(accepted);
+    expect(suppliers().map((row) => row.id)).toEqual([replacement.supplierId]);
+  });
+
+  it("isolates supplier replay from other users and actions using the same raw key", async () => {
+    const requestId = "fixture-raw-key";
+    const partData = { name: "Fixture part", trackingMode: "discrete", unit: "pcs", idempotencyKey: requestId };
+    for (const key of ["supplies.supplier-create:fixture", "SUPPLIES.SUPPLIER:fixture"]) {
+      expect(expectRefusal(await createPart({ ...partData, idempotencyKey: key }))).toBe("invalid_request");
+    }
+    const item = unwrap(await createPart(partData));
+    const request = { requestId, partId: item.partId, supplierName: "Fixture supplier" };
+    const first = unwrap(await upsertSupplier(request));
+    expect(unwrap(await createPart(partData))).toEqual(item);
+    const other = seedUser(world.handle, { username: "fixture-other", name: "Other household member" });
+    mocks.userId.current = other.id;
+    const second = unwrap(await upsertSupplier(request));
+    expect(second.supplierId).not.toBe(first.supplierId);
+    expect(unwrap(await upsertSupplier(request))).toEqual(second);
+    mocks.userId.current = world.user.id;
+    expect(unwrap(await upsertSupplier(request))).toEqual(first);
+    expect(world.handle.db.select().from(partSupplier).where(eq(partSupplier.partId, item.partId)).all()).toHaveLength(2);
+  });
+
+  it("keeps a supplier and a lot attached to the item where they were recorded", async () => {
+    const first = seedPart(world, { tracksLots: true });
+    const second = seedPart(world, { tracksLots: true });
+    const supplier = unwrap(await upsertSupplier({ partId: first, supplierName: "Original", isPreferred: true }));
+    const preferred = unwrap(await upsertSupplier({ partId: second, supplierName: "Second", isPreferred: true }));
+    const lot = unwrap(await upsertLot({ partId: first, label: "Batch 1", isOpen: true }));
+    expect(expectRefusal(await setEstimate({ partId: second, lotId: lot.lotId, estimatePct: 20 }))).toBe("lot_part_mismatch");
+    expect(expectRefusal(await upsertSupplier({ ...supplier, partId: second, supplierName: "Misfiled", isPreferred: true }))).toBe("not_found");
+    expect(expectRefusal(await removeSupplier({ ...supplier, partId: second }))).toBe("not_found");
+    expect(expectRefusal(await upsertLot({ ...lot, partId: second, label: "Misfiled", isOpen: false }))).toBe("not_found");
+    for (const [id, partId] of [[supplier.supplierId, first], [preferred.supplierId, second]] as const) {
+      expect(world.handle.db.select().from(partSupplier).where(eq(partSupplier.id, id)).get()).toMatchObject({ partId, isPreferred: true });
+    }
+    expect(world.handle.db.select().from(partLot).where(eq(partLot.id, lot.lotId)).get()).toMatchObject({ partId: first, label: "Batch 1", isOpen: true });
   });
 
   it("keeps exactly one preferred supplier per item", async () => {

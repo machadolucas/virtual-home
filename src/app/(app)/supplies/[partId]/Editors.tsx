@@ -5,7 +5,7 @@ import { useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import type { PartUnit } from "@/db/schema";
 import { Button, Checkbox, Dialog, Field, IconButton, Input, Select, Textarea } from "@/ui";
-import { parseQuantityToMilli, readPrice, readRowQuantity } from "@/features/inventory/units";
+import { readLeadTimeDays, readOptionalQuantity, readPrice, readRowQuantity } from "@/features/inventory/units";
 import { useAction } from "@/features/settings/actionClient";
 import {
   removeSupplier,
@@ -48,6 +48,8 @@ export function LotDialog({
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(initial);
   const editing = initial.lotId !== undefined;
+  const fullSize = readOptionalQuantity(draft.initialQty, needsInitialQty ? "positive" : "nonnegative");
+  const sizeMissing = needsInitialQty && fullSize.qtyMilli === null;
 
   const call = useAction(upsertLot, {
     successTitle: editing ? "Lot saved" : "Lot added",
@@ -84,7 +86,7 @@ export function LotDialog({
           </Button>
           <Button
             loading={call.pending}
-            disabled={draft.label.trim() === ""}
+            disabled={draft.label.trim() === "" || fullSize.error !== null || sizeMissing}
             onClick={() =>
               call.run({
                 partId,
@@ -94,7 +96,7 @@ export function LotDialog({
                 purchasedOn: draft.purchasedOn === "" ? null : draft.purchasedOn,
                 expiresOn: draft.expiresOn === "" ? null : draft.expiresOn,
                 openedOn: draft.openedOn === "" ? null : draft.openedOn,
-                initialQtyMilli: parseQuantityToMilli(draft.initialQty),
+                initialQtyMilli: fullSize.qtyMilli,
                 isOpen: draft.isOpen,
                 notes: draft.notes,
               })
@@ -184,7 +186,7 @@ export function LotDialog({
               ? `Required for an estimated item: “40 % left” needs to know 40 % of what. In ${unit}.`
               : `Optional. In ${unit}.`
           }
-          error={fieldError("initialQtyMilli")}
+          error={fullSize.error ?? fieldError("initialQtyMilli")}
         >
           {({ id, describedBy, invalid }) => (
             <Input
@@ -272,9 +274,13 @@ export function SupplierDialog({
   const editing = initial.supplierId !== undefined;
 
   const price = readPrice(draft.lastPrice);
+  const leadTime = readLeadTimeDays(draft.leadTimeDays);
+  const pack = readOptionalQuantity(draft.packQty, "positive");
 
   const call = useAction(upsertSupplier, {
     successTitle: editing ? "Supplier saved" : "Supplier added",
+    showErrorToast: false,
+    messages: { supplier_request_conflict: "The previous save may already have succeeded. Confirm it with the original details, or check the supplier list before starting over." },
     onSuccess: () => {
       setOpen(false);
       router.refresh();
@@ -289,7 +295,14 @@ export function SupplierDialog({
   return (
     <Dialog
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => {
+        if (call.pending) return;
+        if (next && !call.unconfirmed) {
+          setDraft(initial);
+          call.reset();
+        }
+        setOpen(next);
+      }}
       trigger={
         editing ? (
           <IconButton
@@ -309,11 +322,11 @@ export function SupplierDialog({
       footer={
         <>
           <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>
-            Cancel
+            {call.unconfirmed ? "Close" : "Cancel"}
           </Button>
           <Button
             loading={call.pending}
-            disabled={draft.supplierName.trim() === "" || price.error !== null}
+            disabled={draft.supplierName.trim() === "" || price.error !== null || pack.error !== null || leadTime.error !== null}
             onClick={() =>
               call.run({
                 partId,
@@ -323,20 +336,20 @@ export function SupplierDialog({
                 url: draft.url,
                 lastPriceCents: price.cents,
                 currency: draft.currency === "" ? null : draft.currency.toUpperCase(),
-                packQtyMilli: parseQuantityToMilli(draft.packQty),
-                leadTimeDays:
-                  draft.leadTimeDays === "" ? null : Number.parseInt(draft.leadTimeDays, 10),
+                packQtyMilli: pack.qtyMilli,
+                requestId: call.idempotencyKey,
+                leadTimeDays: leadTime.days,
                 isPreferred: draft.isPreferred,
                 note: draft.note,
               })
             }
           >
-            {editing ? "Save" : "Add"}
+            {call.unconfirmed ? "Confirm previous save" : editing ? "Save" : "Add"}
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-4">
+      <fieldset disabled={call.pending || call.unconfirmed} className="flex min-w-0 flex-col gap-4">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field
             label="Supplier"
@@ -422,7 +435,7 @@ export function SupplierDialog({
           <Field
             label="Pack size"
             help={`How much comes in one pack, in ${unit}.`}
-            error={fieldError("packQtyMilli")}
+            error={pack.error ?? fieldError("packQtyMilli")}
           >
             {({ id, describedBy, invalid, errorId }) => (
               <Input
@@ -441,7 +454,7 @@ export function SupplierDialog({
         <Field
           label="Lead time"
           help="Days from ordering to holding it."
-          error={fieldError("leadTimeDays")}
+          error={leadTime.error ?? fieldError("leadTimeDays")}
         >
           {({ id, describedBy, invalid, errorId }) => (
             <Input
@@ -463,13 +476,12 @@ export function SupplierDialog({
           label="This is where I usually buy it"
           hint="One per item. Setting this moves the previous preferred supplier aside in the same step."
         />
-
-        {call.error === null ? null : (
-          <p role="alert" className="text-sm font-medium text-overdue">
-            {call.error}
-          </p>
-        )}
-      </div>
+      </fieldset>
+      {call.error === null ? null : (
+        <p role="alert" className="mt-4 text-sm font-medium text-overdue">
+          {call.error}
+        </p>
+      )}
     </Dialog>
   );
 }

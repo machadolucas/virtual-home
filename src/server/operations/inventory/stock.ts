@@ -1,9 +1,7 @@
 import "server-only";
 
-import { eq } from "drizzle-orm";
 import { revalidatePath } from "@/server/operations/core";
 import { getDb, writeTx } from "@/db/client";
-import { partLot } from "@/db/schema";
 import {
   adjustStockTake,
   explodeKit as explodeKitDomain,
@@ -14,7 +12,7 @@ import {
   undoExplode as undoExplodeDomain,
   writeAudit,
 } from "@/domain/inventory";
-import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
+import { ValidationError } from "@/domain/errors";
 import { instantOf } from "@/domain/time";
 import { isWholeUnit } from "@/features/inventory/units";
 import { defineOperation as action } from "@/server/operations/core";
@@ -161,7 +159,7 @@ export const undoExplode = action(undoExplodeInput, (input, session) => {
   const result = mapDomainErrors(() =>
     writeTx(db, (tx) => {
       const ctx = userContext(session, tx);
-      return undoExplodeDomain(tx, ctx, input.groupId);
+      return undoExplodeDomain(tx, ctx, input.groupId, input.kitPartId);
     }),
   );
   revalidateFor(input.kitPartId);
@@ -179,7 +177,7 @@ export const correctTransaction = action(correctTransactionInput, (input, sessio
   const row = mapDomainErrors(() =>
     writeTx(db, (tx) => {
       const ctx = userContext(session, tx);
-      return reverseTransaction(tx, ctx, input.transactionId, input.reason, input.notes);
+      return reverseTransaction(tx, ctx, input.transactionId, input.reason, input.notes, input.partId);
     }),
   );
   revalidateFor(input.partId);
@@ -191,19 +189,7 @@ export const setEstimate = action(setEstimateInput, (input, session) => {
   const result = mapDomainErrors(() =>
     writeTx(db, (tx) => {
       const ctx = userContext(session, tx);
-      if (input.expectedLot) {
-        const lot = tx.select().from(partLot).where(eq(partLot.id, input.lotId)).get();
-        if (!lot) throw new NotFoundError("part_lot", input.lotId);
-        if (lot.partId !== input.partId)
-          throw new ValidationError("lot_part_mismatch", "The lot belongs to a different supply.");
-        if (!lot.isOpen || lot.updatedAtMs !== input.expectedLot.updatedAtMs || lot.estimatePct !== input.expectedLot.estimatePct)
-          throw new ConflictError("estimate_lot_changed", "The lot changed while its estimate was open.");
-      }
-      return setEstimateDomain(tx, ctx, {
-        lotId: input.lotId,
-        estimatePct: input.estimatePct,
-        notes: input.notes ?? null,
-      });
+      return setEstimateDomain(tx, ctx, input);
     }),
   );
   revalidateFor(input.partId);

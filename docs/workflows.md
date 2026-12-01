@@ -114,3 +114,6 @@ relate. Its collapsed state is remembered on the device; Trees, Tasks, Shopping 
 notifications, search and settings links remain available through their normal navigation. The work queue can show everyone or mine/shared, then all work, needs action, upcoming or
 waiting. Counts and task grouping use the same underlying records; filters do not change tasks.
 Supplies opens with Everything, with low-stock and other narrower views available as filters.
+If a supplier save loses its response, the dialog keeps the original details for confirmation.
+A confirmed creation replays the original result even after the usual 24-hour retry window or
+after the supplier has been removed. Supplier edits retain the ordinary 24-hour replay window.

@@ -98,7 +98,7 @@ export default async function PartDetailPage({
 
   const openEstimateLot =
     part.trackingMode === "estimated"
-      ? (detail.lots.find((lot) => lot.isOpen && lot.initialQtyMilli !== null) ?? null)
+      ? (detail.lots.find((lot) => lot.isOpen && (lot.initialQtyMilli ?? 0) > 0) ?? null)
       : null;
 
   return (

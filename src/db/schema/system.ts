@@ -49,10 +49,14 @@ export const eventCursor = sqliteTable(
   (t) => [check("ck_event_cursor_singleton", sql`${t.id} = 1`)],
 );
 
+/** Supplier creation receipts retain the original result even after the supplier is deleted. */
+export const SUPPLIER_CREATE_RECEIPT_PREFIX = "supplies.supplier-create:";
+export const SUPPLIER_EDIT_RECEIPT_PREFIX = "supplies.supplier:";
+
 /**
  * Server-action idempotency store. A mutating action carrying an `idempotencyKey` replays the
  * stored result instead of running twice; the client creates the key once per form instance, not
- * per submit. A reaper deletes keys older than 24 h.
+ * per submit. A reaper deletes ordinary keys older than 24 h.
  */
 export const idempotencyKey = sqliteTable(
   "idempotency_key",

@@ -113,6 +113,8 @@ export interface UseActionReturn<I, O> {
   /** Field-level messages from a zod failure, when the action returned `invalid_request`. */
   fieldErrors: Record<string, string[]>;
   data: O | null;
+  /** The server may have committed; retry the original input with the same key. */
+  unconfirmed: boolean;
   reset: () => void;
   /**
    * Pass into the action input so a double submit replays instead of repeating. Read it at submit
@@ -128,6 +130,7 @@ export function useAction<I, O>(
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [data, setData] = useState<O | null>(null);
   // State rather than a ref: the key is part of what the hook returns, and reading a ref during
   // render is exactly the pattern that makes a component miss an update.
@@ -138,6 +141,7 @@ export function useAction<I, O>(
     setError(null);
     setFieldErrors({});
     setData(null);
+    setUnconfirmed(false);
   }, []);
 
   const run = useCallback(
@@ -150,6 +154,7 @@ export function useAction<I, O>(
         try {
           result = await fn(input);
         } catch {
+          setUnconfirmed(true);
           const message = "The connection was interrupted. Your edits are kept; retry to confirm the save.";
           setError(message);
           options.onError?.(message);
@@ -158,6 +163,7 @@ export function useAction<I, O>(
           }
           return;
         }
+        setUnconfirmed(!result.ok && result.error === "internal");
         if (result.ok) {
           editorSaved();
           setData(result.data);
@@ -191,7 +197,7 @@ export function useAction<I, O>(
     [fn],
   );
 
-  return { run, pending, error, fieldErrors, data, reset, idempotencyKey };
+  return { run, pending, error, fieldErrors, data, unconfirmed, reset, idempotencyKey };
 }
 
 function freshKey(): string {

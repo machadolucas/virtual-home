@@ -9,7 +9,7 @@
  *
  *  - `event_outbox` older than 10 min — a transport, not a log. The cursor is deliberately left
  *    alone (`pruneOutbox`): rewinding it would make every connected browser resync.
- *  - `idempotency_key` older than 24 h — the replay window the client's per-form key needs.
+ *  - ordinary `idempotency_key` rows older than 24 h. Supplier creation receipts are retained.
  *  - terminal `ha_control_command` rows older than 7 days — short-lived transport receipts.
  *  - `session` rows past `expiresAt` — Better Auth checks expiry on read, so these are dead
  *    weight, and a table full of them makes the security page unreadable.
@@ -18,12 +18,12 @@
  *  - `PRAGMA wal_checkpoint(PASSIVE)` — PASSIVE, not TRUNCATE: it never blocks the web process's
  *    readers, and a checkpoint that cannot run right now runs on the next pass.
  */
-import { and, inArray, lt, lte } from "drizzle-orm";
+import { and, inArray, lt, lte, notLike } from "drizzle-orm";
 import { alignmentAttempt } from "@/db/schema/alignmentAttempts";
 import { ALIGNMENT_ATTEMPT_RETENTION_MS } from "@/server/alignment-attempts/retention";
 import { writeTx, type DbHandle } from "@/db/client";
 import { haControlCommand } from "@/db/schema/ha";
-import { idempotencyKey } from "@/db/schema/system";
+import { idempotencyKey, SUPPLIER_CREATE_RECEIPT_PREFIX } from "@/db/schema/system";
 import type { Clock } from "@/domain/time";
 import { deleteExpiredSessions, deleteExpiredVerifications } from "@/server/auth/expiry";
 import { pruneOutbox } from "@/server/events/outbox";
@@ -74,7 +74,10 @@ export function runHousekeeping(input: HousekeepingInput): HousekeepingResult {
   const idempotencyDeleted = writeTx(handle.db, (tx) => {
     const result = tx
       .delete(idempotencyKey)
-      .where(lt(idempotencyKey.createdAtMs, now - idempotencyRetentionMs))
+      .where(and(
+        lt(idempotencyKey.createdAtMs, now - idempotencyRetentionMs),
+        notLike(idempotencyKey.key, `${SUPPLIER_CREATE_RECEIPT_PREFIX}%`),
+      ))
       .run();
     return Number(result.changes ?? 0);
   });

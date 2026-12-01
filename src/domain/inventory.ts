@@ -500,7 +500,7 @@ export interface UndoExplodeResult {
 }
 
 /** The mirror-image group: the kit comes back, the components go away. */
-export function undoExplode(tx: Db, ctx: DomainContext, groupId: string): UndoExplodeResult {
+export function undoExplode(tx: Db, ctx: DomainContext, groupId: string, kitPartId?: string): UndoExplodeResult {
   const original = tx
     .select()
     .from(stockTransaction)
@@ -513,6 +513,9 @@ export function undoExplode(tx: Db, ctx: DomainContext, groupId: string): UndoEx
     });
   }
 
+  if (kitPartId !== undefined && !original.some((row) => row.partId === kitPartId && row.kind === "kit_explode_out")) {
+    throw new NotFoundError("stock_transaction group", groupId);
+  }
   const reversalGroupId = newId();
   const occurredAtMs = ctx.clock.now();
   const rows = original.map((row) =>
@@ -535,6 +538,8 @@ export function undoExplode(tx: Db, ctx: DomainContext, groupId: string): UndoEx
 
 export interface SetEstimateInput {
   lotId: string;
+  partId?: string;
+  expectedLot?: { updatedAtMs: number; estimatePct: number | null };
   /** 0…100. */
   estimatePct: number;
   occurredAtMs?: number;
@@ -567,6 +572,13 @@ export function setEstimate(
   }
   const lot = tx.select().from(partLot).where(eq(partLot.id, input.lotId)).get();
   if (!lot) throw new NotFoundError("part_lot", input.lotId);
+  if (input.partId !== undefined && lot.partId !== input.partId) {
+    throw new ValidationError("lot_part_mismatch", "The lot belongs to a different supply.");
+  }
+  const expected = input.expectedLot;
+  if (expected && (!lot.isOpen || lot.updatedAtMs !== expected.updatedAtMs || lot.estimatePct !== expected.estimatePct)) {
+    throw new ConflictError("estimate_lot_changed", "The lot changed while its estimate was open.");
+  }
   const partRow = getPart(tx, lot.partId);
   if (partRow.trackingMode !== "estimated") {
     throw new ValidationError("part_not_estimated", "only an estimated part carries a percentage", {
@@ -574,7 +586,7 @@ export function setEstimate(
       trackingMode: partRow.trackingMode,
     });
   }
-  if (lot.initialQtyMilli === null) {
+  if (lot.initialQtyMilli === null || lot.initialQtyMilli <= 0) {
     throw new ValidationError(
       "lot_initial_qty_missing",
       "a percentage needs the lot's initial quantity to mean anything",
@@ -619,13 +631,14 @@ export function reverseTransaction(
   txnId: string,
   reason: StockTransactionReason = "manual_correction",
   notes?: string | null,
+  partId?: string,
 ): StockTransactionRow {
   const original = tx
     .select()
     .from(stockTransaction)
     .where(eq(stockTransaction.id, txnId))
     .get();
-  if (!original) throw new NotFoundError("stock_transaction", txnId);
+  if (!original || (partId !== undefined && original.partId !== partId)) throw new NotFoundError("stock_transaction", txnId);
 
   return recordTransaction(tx, ctx, {
     partId: original.partId,

@@ -68,19 +68,19 @@ export function formatSignedQuantity(qtyMilli: number, unit: PartUnit, isKit = f
 }
 
 /**
- * Parse a human-typed amount into thousandths. Returns `null` for anything that is not a finite
- * number — the caller decides whether that is an error or an empty field.
+ * Parse a human-typed amount into safe integer thousandths. `null` covers empty or invalid input.
+ * Callers handling optional fields distinguish the two before saving.
  *
- * Accepts a comma as the decimal separator, because a Finnish keyboard produces one and refusing
- * it would be a papercut on every purchase form.
+ * A Finnish keyboard produces a decimal comma. Pasted quantities can also separate groups of
+ * three digits with regular, nonbreaking or narrow nonbreaking spaces.
  */
 export function parseQuantityToMilli(raw: string): number | null {
-  const trimmed = raw.trim().replace(",", ".");
-  if (trimmed === "") return null;
-  if (!/^-?\d*\.?\d*$/.test(trimmed)) return null;
-  const value = Number.parseFloat(trimmed);
-  if (!Number.isFinite(value)) return null;
-  return Math.round(value * MILLI);
+  const trimmed = raw.trim();
+  const plain = /^-?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(trimmed);
+  const grouped = /^-?[1-9]\d{0,2}([ \u00a0\u202f])\d{3}(?:\1\d{3})*(?:[.,]\d+)?$/.test(trimmed);
+  if (!plain && !grouped) return null;
+  const milli = Math.round(Number(trimmed.replace(/[ \u00a0\u202f]/g, "").replace(",", ".")) * MILLI);
+  return Number.isSafeInteger(milli) ? milli : null;
 }
 
 /** True when the value is a whole number of units — the invariant for a `discrete` part. */
@@ -178,4 +178,25 @@ export function readRowQuantity(raw: string): RowQuantity {
   if (qtyMilli === null) return { qtyMilli: null, error: "That is not an amount." };
   if (qtyMilli <= 0) return { qtyMilli: null, error: "Must be more than zero." };
   return { qtyMilli, error: null };
+}
+
+/** Empty optional fields clear the value. Invalid entries stay in the editor. */
+export function readOptionalQuantity(raw: string, minimum: "nonnegative" | "positive" = "nonnegative"): RowQuantity {
+  if (raw === "") return { qtyMilli: null, error: null };
+  const qtyMilli = parseQuantityToMilli(raw);
+  if (qtyMilli === null) return { qtyMilli: null, error: "Enter a valid quantity." };
+  if (minimum === "positive" && qtyMilli <= 0) return { qtyMilli: null, error: "Must be more than zero." };
+  if (qtyMilli < 0) return { qtyMilli: null, error: "Must be zero or more." };
+  return { qtyMilli, error: null };
+}
+
+/** An omitted lead time clears the estimate. A partial number should remain in the editor. */
+export function readLeadTimeDays(raw: string): { days: number | null; error: string | null } {
+  if (raw === "") return { days: null, error: null };
+  const digits = raw.trim();
+  const days = Number(digits);
+  if (!/^\d+$/.test(digits) || days > 3650) {
+    return { days: null, error: "Enter a whole number of days from 0 to 3650." };
+  }
+  return { days, error: null };
 }

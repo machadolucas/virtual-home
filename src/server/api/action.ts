@@ -2,7 +2,7 @@ import "server-only";
 import { z } from "zod";
 import { and, eq, gte } from "drizzle-orm";
 import { getDb, writeTx } from "@/db/client";
-import { idempotencyKey } from "@/db/schema";
+import { idempotencyKey, SUPPLIER_CREATE_RECEIPT_PREFIX, SUPPLIER_EDIT_RECEIPT_PREFIX } from "@/db/schema";
 import { log } from "@/server/log";
 import {
   requireFreshSession,
@@ -50,6 +50,11 @@ function actionWithSession<I extends z.ZodTypeAny, O>(
     const parsed = input.safeParse(raw);
     if (!parsed.success) return { ok: false, error: "invalid_request", details: parsed.error.flatten() };
     const key = (parsed.data as { idempotencyKey?: string }).idempotencyKey;
+    // These server-owned keys store operation receipts with a different response shape.
+    const normalizedKey = key?.toLowerCase();
+    if (normalizedKey?.startsWith(SUPPLIER_CREATE_RECEIPT_PREFIX) || normalizedKey?.startsWith(SUPPLIER_EDIT_RECEIPT_PREFIX)) {
+      return { ok: false, error: "invalid_request" };
+    }
     const { db } = getDb();
     if (key) {
       const hit = db

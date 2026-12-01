@@ -22,7 +22,11 @@ test("reopening uses the current lot estimate and an open stale draft cannot ove
   await page.getByRole("button", { name: "Add a lot", exact: true }).click();
   const lot = page.getByRole("dialog", { name: "Add a lot", exact: true });
   await lot.getByRole("textbox", { name: /^Label(?:\(required\))?$/ }).fill(lotName);
-  await lot.getByRole("textbox", { name: /^Full size/ }).fill("5");
+  const fullSize = lot.getByRole("textbox", { name: /^Full size/ });
+  await fullSize.fill("5,");
+  await expect(fullSize).toHaveAccessibleDescription(/Enter a valid quantity/);
+  await expect(lot.getByRole("button", { name: "Add the lot", exact: true })).toBeDisabled();
+  await fullSize.fill("5");
   await lot.getByRole("checkbox", { name: /^This one is open/ }).check();
   await lot.getByRole("button", { name: "Add the lot", exact: true }).click();
   await expect(lot).toBeHidden();

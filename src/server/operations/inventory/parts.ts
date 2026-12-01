@@ -1,19 +1,23 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
 import { revalidatePath } from "@/server/operations/core";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
 import {
+  idempotencyKey,
   kitComponent,
   part,
   partCompatibility,
   partLot,
   partSupplier,
   stockTransaction,
+  SUPPLIER_CREATE_RECEIPT_PREFIX,
+  SUPPLIER_EDIT_RECEIPT_PREFIX,
 } from "@/db/schema";
-import { ValidationError } from "@/domain/errors";
+import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { getPart, writeAudit } from "@/domain/inventory";
 import { defineOperation as action } from "@/server/operations/core";
 import { userContext } from "@/server/queries/settings/household";
@@ -328,16 +332,6 @@ export const upsertSupplier = action(upsertSupplierInput, (input, session) => {
   const { db } = getDb();
   const supplierId = mapDomainErrors(() =>
     writeTx(db, (tx) => {
-      const ctx = userContext(session, tx);
-      getPart(tx, input.partId);
-      // The partial unique index allows one preferred supplier per part, so demote the incumbent
-      // in the same transaction rather than letting the insert fail.
-      if (input.isPreferred) {
-        tx.update(partSupplier)
-          .set({ isPreferred: false })
-          .where(and(eq(partSupplier.partId, input.partId), eq(partSupplier.isPreferred, true)))
-          .run();
-      }
       const values = {
         partId: input.partId,
         supplierName: input.supplierName,
@@ -350,19 +344,62 @@ export const upsertSupplier = action(upsertSupplierInput, (input, session) => {
         isPreferred: input.isPreferred,
         note: input.note ?? null,
       };
-      let id = input.supplierId ?? null;
-      if (id === null) {
-        id = newId();
+      const targetId = input.supplierId ?? null;
+      // Keep the result with the mutation, scoped to this operation and actor. The same
+      // implementation serves the browser and the authenticated operation API.
+      const requestHash = input.requestId === undefined ? null : createHash("sha256")
+        .update(JSON.stringify([session.user.id, input.requestId])).digest("hex");
+      const payloadHash = requestHash === null ? null : createHash("sha256")
+        .update(JSON.stringify([targetId, values])).digest("hex");
+      if (requestHash !== null) {
+        const previous = tx.select({ response: idempotencyKey.responseJson }).from(idempotencyKey)
+          .where(and(
+            inArray(idempotencyKey.key, [
+              `${SUPPLIER_CREATE_RECEIPT_PREFIX}${requestHash}`, `${SUPPLIER_EDIT_RECEIPT_PREFIX}${requestHash}`,
+            ]),
+            eq(idempotencyKey.userId, session.user.id),
+          )).get();
+        if (previous) {
+          const saved = JSON.parse(previous.response) as { payloadHash?: string; supplierId?: string };
+          if (saved.payloadHash !== payloadHash || typeof saved.supplierId !== "string") {
+            throw new ConflictError("supplier_request_conflict", "This request already recorded different supplier details");
+          }
+          return saved.supplierId;
+        }
+      }
+      const ctx = userContext(session, tx);
+      getPart(tx, input.partId);
+      // The partial unique index allows one preferred supplier per part, so demote the incumbent
+      // in the same transaction rather than letting the insert fail.
+      if (input.isPreferred) {
+        tx.update(partSupplier)
+          .set({ isPreferred: false })
+          .where(and(eq(partSupplier.partId, input.partId), eq(partSupplier.isPreferred, true)))
+          .run();
+      }
+      const id = targetId ?? newId();
+      if (targetId === null) {
         tx.insert(partSupplier).values({ id, ...values }).run();
       } else {
-        tx.update(partSupplier).set(values).where(eq(partSupplier.id, id)).run();
+        const result = tx.update(partSupplier).set(values)
+          .where(and(eq(partSupplier.id, id), eq(partSupplier.partId, input.partId))).run();
+        if (result.changes === 0) throw new NotFoundError("supplier", id);
       }
       writeAudit(tx, ctx, {
         entityTable: "part_supplier",
         entityId: id,
-        action: input.supplierId === null ? "created" : "updated",
+        action: targetId === null ? "created" : "updated",
         summary: `supplier ${input.supplierName} for part ${input.partId}`,
       });
+      if (requestHash !== null) {
+        const prefix = targetId === null ? SUPPLIER_CREATE_RECEIPT_PREFIX : SUPPLIER_EDIT_RECEIPT_PREFIX;
+        tx.insert(idempotencyKey).values({
+          key: `${prefix}${requestHash}`,
+          userId: session.user.id,
+          responseJson: JSON.stringify({ payloadHash, supplierId: id }),
+          createdAtMs: nowMs(),
+        }).run();
+      }
       return id;
     }),
   );
@@ -375,7 +412,9 @@ export const removeSupplier = action(removeSupplierInput, (input, session) => {
   mapDomainErrors(() =>
     writeTx(db, (tx) => {
       const ctx = userContext(session, tx);
-      tx.delete(partSupplier).where(eq(partSupplier.id, input.supplierId)).run();
+      const result = tx.delete(partSupplier)
+        .where(and(eq(partSupplier.id, input.supplierId), eq(partSupplier.partId, input.partId))).run();
+      if (result.changes === 0) throw new NotFoundError("supplier", input.supplierId);
       writeAudit(tx, ctx, {
         entityTable: "part_supplier",
         entityId: input.supplierId,
@@ -401,7 +440,7 @@ export const upsertLot = action(upsertLotInput, (input, session) => {
           { partId: partRow.id },
         );
       }
-      if (partRow.trackingMode === "estimated" && (input.initialQtyMilli ?? null) === null) {
+      if (partRow.trackingMode === "estimated" && (input.initialQtyMilli ?? 0) <= 0) {
         throw new ValidationError(
           "lot_initial_qty_missing",
           "an estimated part needs the container's full size, or a percentage means nothing",
@@ -428,7 +467,9 @@ export const upsertLot = action(upsertLotInput, (input, session) => {
           .values({ id, ...values, createdAtMs: at, createdBy: ctx.actorUserId })
           .run();
       } else {
-        tx.update(partLot).set(values).where(eq(partLot.id, id)).run();
+        const result = tx.update(partLot).set(values)
+          .where(and(eq(partLot.id, id), eq(partLot.partId, input.partId))).run();
+        if (result.changes === 0) throw new NotFoundError("lot", id);
       }
       writeAudit(tx, ctx, {
         entityTable: "part_lot",

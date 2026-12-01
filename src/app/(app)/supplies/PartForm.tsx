@@ -22,8 +22,8 @@ import {
   MILLI,
   TRACKING_MODE_HELP,
   TRACKING_MODE_LABEL,
-  formatMilli,
-  parseQuantityToMilli,
+  readLeadTimeDays,
+  readOptionalQuantity,
   readRowQuantity,
 } from "@/features/inventory/units";
 import { useAction } from "@/features/settings/actionClient";
@@ -136,8 +136,15 @@ export function PartForm({
     !editing &&
     componentErrors.some((entry) => entry.part !== null || entry.qty !== null);
 
+  const leadTime = readLeadTimeDays(form.leadTimeDays);
+  const threshold = readOptionalQuantity(form.reorderThreshold);
+  const target = readOptionalQuantity(form.reorderTarget);
+  const targetError = target.error ?? (threshold.qtyMilli !== null && target.qtyMilli !== null && target.qtyMilli < threshold.qtyMilli
+    ? "Must be at least the reorder threshold." : null);
+  const invalidPolicy = threshold.error !== null || targetError !== null || leadTime.error !== null;
+
   const submit = (): void => {
-    if (componentsIncomplete) return;
+    if (componentsIncomplete || invalidPolicy) return;
     const base = {
       name: form.name,
       spec: form.spec,
@@ -149,9 +156,9 @@ export function PartForm({
       unit: form.unit,
       isKit: form.isKit,
       stocked: form.stocked,
-      reorderThresholdMilli: parseQuantityToMilli(form.reorderThreshold),
-      reorderTargetMilli: parseQuantityToMilli(form.reorderTarget),
-      leadTimeDays: form.leadTimeDays === "" ? null : Number.parseInt(form.leadTimeDays, 10),
+      reorderThresholdMilli: threshold.qtyMilli,
+      reorderTargetMilli: target.qtyMilli,
+      leadTimeDays: leadTime.days,
       defaultStoragePlaceId:
         form.defaultStoragePlaceId === "" ? null : form.defaultStoragePlaceId,
       tracksLots: form.tracksLots,
@@ -372,12 +379,14 @@ export function PartForm({
           <Field
             label="Reorder threshold"
             help={`Below this, the item shows as “to buy”. In ${form.unit}.`}
-            error={fieldError("reorderThresholdMilli")}
+            error={threshold.error ?? fieldError("reorderThresholdMilli")}
           >
-            {({ id, describedBy }) => (
+            {({ id, describedBy, invalid, errorId }) => (
               <Input
                 id={id}
                 aria-describedby={describedBy}
+                aria-invalid={invalid || undefined}
+                aria-errormessage={errorId}
                 value={form.reorderThreshold}
                 onChange={(event) => set("reorderThreshold", event.target.value)}
                 inputMode="decimal"
@@ -390,12 +399,14 @@ export function PartForm({
           <Field
             label="Reorder target"
             help="How much to have after buying. Must be at least the threshold."
-            error={fieldError("reorderTargetMilli")}
+            error={targetError ?? fieldError("reorderTargetMilli")}
           >
-            {({ id, describedBy }) => (
+            {({ id, describedBy, invalid, errorId }) => (
               <Input
                 id={id}
                 aria-describedby={describedBy}
+                aria-invalid={invalid || undefined}
+                aria-errormessage={errorId}
                 value={form.reorderTarget}
                 onChange={(event) => set("reorderTarget", event.target.value)}
                 inputMode="decimal"
@@ -408,7 +419,7 @@ export function PartForm({
           <Field
             label="Lead time"
             help="Days between ordering and having it in your hand. Shown on the shopping list."
-            error={fieldError("leadTimeDays")}
+            error={leadTime.error ?? fieldError("leadTimeDays")}
           >
             {({ id, describedBy, invalid, errorId }) => (
               <Input
@@ -717,7 +728,7 @@ export function PartForm({
       )}
 
       <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-line bg-surface/95 py-3 backdrop-blur">
-        <Button type="submit" loading={call.pending} disabled={componentsIncomplete}>
+        <Button type="submit" loading={call.pending} disabled={componentsIncomplete || invalidPolicy}>
           {editing ? "Save changes" : "Add the item"}
         </Button>
         <Button data-discard-editor type="button" variant="ghost" onClick={() => router.back()} disabled={call.pending}>
@@ -728,10 +739,9 @@ export function PartForm({
         </span>
       </div>
 
-      {form.reorderThreshold === "" ? null : (
+      {threshold.qtyMilli === null ? null : (
         <p className="vh-tnum text-xs text-ink-3">
-          Stored as {formatMilli(parseQuantityToMilli(form.reorderThreshold) ?? 0, form.unit)}{" "}
-          {form.unit} ({parseQuantityToMilli(form.reorderThreshold) ?? 0} thousandths of a{" "}
+          Stored as {threshold.qtyMilli / MILLI} {form.unit} ({threshold.qtyMilli} thousandths of a{" "}
           {form.unit}; {MILLI} = 1).
         </p>
       )}
