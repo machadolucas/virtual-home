@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Bell, TriangleAlert } from "lucide-react";
 import { Badge, Button, IconButton, Sheet } from "@/ui";
 import { acknowledgeAlert } from "@/server/actions/settings/household";
+import { subscribeHouseholdActivity } from "@/features/events/householdActivity";
 import type { NotificationSnapshot } from "@/server/queries/notifications";
 
 function useNotifications(page: number, includeAcknowledged: boolean, limit: number) {
@@ -15,9 +16,11 @@ function useNotifications(page: number, includeAcknowledged: boolean, limit: num
     const controller = new AbortController();
     let stopped = false;
     let running = false;
+    let queued = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = async () => {
-      if (running || stopped) return;
+      if (stopped) return;
+      if (running) { queued = true; return; }
       running = true;
       try {
         const response = await fetch(`/api/notifications?${new URLSearchParams({ page: String(page), limit: String(limit), includeAcknowledged: includeAcknowledged ? "1" : "0" })}`, { cache: "no-store", signal: controller.signal });
@@ -25,20 +28,18 @@ function useNotifications(page: number, includeAcknowledged: boolean, limit: num
         const next = await response.json() as NotificationSnapshot;
         if (!stopped) { setResult({ key: requestKey, data: next }); setFailedKey(null); }
       } catch { if (!stopped) setFailedKey(requestKey); }
-      finally { running = false; }
+      finally {
+        running = false;
+        if (queued && !stopped) { queued = false; void refresh(); }
+      }
     };
     const schedule = () => { if (!timer) timer = setTimeout(() => { timer = undefined; void refresh(); }, 1000); };
     void refresh();
     const interval = setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 30000);
-    const source = new EventSource("/api/events");
-    source.addEventListener("batch", (event) => {
-      try { const frame = JSON.parse((event as MessageEvent).data) as { items?: { topic?: string }[] }; if (frame.items?.some((item) => item.topic && !item.topic.startsWith("ha."))) schedule(); } catch { schedule(); }
-    });
-    source.addEventListener("open", schedule);
-    source.addEventListener("resync", schedule);
+    const unsubscribe = subscribeHouseholdActivity(schedule);
     window.addEventListener("focus", schedule);
     window.addEventListener("vh:notifications", schedule);
-    return () => { stopped = true; controller.abort(); clearInterval(interval); clearTimeout(timer); source.close(); window.removeEventListener("focus", schedule); window.removeEventListener("vh:notifications", schedule); };
+    return () => { stopped = true; controller.abort(); clearInterval(interval); clearTimeout(timer); unsubscribe(); window.removeEventListener("focus", schedule); window.removeEventListener("vh:notifications", schedule); };
   }, [page, includeAcknowledged, limit, requestKey]);
   return { data: result?.key === requestKey ? result.data : null, error: failedKey === requestKey };
 }

@@ -146,7 +146,7 @@ export function shoppingListAsText(list: ShoppingList): string {
     lines.push("");
   }
   lines.push(
-    "Quantities are what it takes to reach the reorder target after the tasks already scheduled in the horizon.",
+    "Quantities cover scheduled work and restore any reorder target or threshold you have set.",
   );
   return lines.join("\n");
 }

@@ -28,7 +28,6 @@ export const EVENTS_URL = "/api/events";
 
 /** 1 s → 2 s → 4 s → 8 s → 15 s cap, ±20 % jitter. */
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
-const MAX_QUIET_FAILURES = 3;
 
 interface BatchItem {
   topic: string;
@@ -83,6 +82,7 @@ export function connectHaSse(opts: HaSseOptions = {}): HaSseHandle {
   const ventilationKeys = [...ventilation].map(ventilationStateKey);
   let source: EventSource | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let probeRequest: AbortController | null = null;
   let failures = 0;
   let closed = false;
   let gaveUp = false;
@@ -158,7 +158,8 @@ export function connectHaSse(opts: HaSseOptions = {}): HaSseHandle {
     }
     if (hello) {
       const seen = new Set(events.map((event) => event.entityId));
-      haStore.getState().removeEntities(ventilationKeys.filter((key) => !seen.has(key)));
+      const tracked = wanted ? [...wanted, ...ventilationKeys] : Object.keys(haStore.getState().entities);
+      haStore.getState().removeEntities(tracked.filter((key) => !seen.has(key)));
     }
     if (typeof frame.seq === "number") haStore.getState().setSeq(frame.seq);
     if (events.length) haStore.getState().applyBatch(events);
@@ -172,32 +173,38 @@ export function connectHaSse(opts: HaSseOptions = {}): HaSseHandle {
     timer = setTimeout(open, jittered);
   };
 
-  /** `EventSource` hides the status code, so probe once to tell "missing" from "flaky". */
+  /** EventSource hides status codes. Only a confirmed permanent failure stops retries. */
   const probe = async (): Promise<void> => {
+    const request = new AbortController();
+    probeRequest = request;
     try {
       const res = await fetch(url, {
         method: "GET",
         headers: { Accept: "text/event-stream" },
         credentials: "same-origin",
+        signal: request.signal,
       });
       // Read nothing: we only want the status.
-      void res.body?.cancel();
+      void res.body?.cancel().catch(() => {});
+      if (request.signal.aborted) return;
       if (res.status === 404) {
         gaveUp = true;
-        haStore.getState().setConnection("closed");
         opts.onUnavailable?.("not_found");
-        return;
-      }
-      if (res.status === 401 || res.status === 403) {
+      } else if (res.status === 401 || res.status === 403) {
         gaveUp = true;
-        haStore.getState().setConnection("closed");
+        haStore.getState().reset();
         opts.onUnavailable?.("unauthorized");
-        return;
+      }
+      if (gaveUp) {
+        if (timer) clearTimeout(timer);
+        timer = null;
+        haStore.getState().setConnection("closed");
       }
     } catch {
-      // Network error: fall through to the normal backoff.
+      // The scheduled retry handles both an unreachable network and a slow probe.
+    } finally {
+      if (probeRequest === request) probeRequest = null;
     }
-    scheduleReconnect();
   };
 
   const reasonOf = (raw: string): string | null => {
@@ -226,22 +233,30 @@ export function connectHaSse(opts: HaSseOptions = {}): HaSseHandle {
   };
 
   const open = (): void => {
-    if (closed) return;
+    if (closed || gaveUp) return;
+    probeRequest?.abort();
+    timer = null;
     haStore.getState().setHaConnected(false);
     haStore.getState().setConnection(failures === 0 ? "connecting" : "retrying");
-    source = new EventSource(url, { withCredentials: true });
+    const current = new EventSource(url, { withCredentials: true });
+    source = current;
+    const listen = (type: string, handler: (event: Event) => void) => {
+      current.addEventListener(type, (event) => {
+        if (source === current) handler(event);
+      });
+    };
 
-    source.addEventListener("open", () => {
+    listen("open", () => {
       failures = 0;
       haStore.getState().setConnection("open");
     });
 
-    source.addEventListener("batch", (event) => {
+    listen("batch", (event) => {
       parse((event as MessageEvent<string>).data);
     });
 
     // Some servers emit the snapshot as `hello` before the first batch.
-    source.addEventListener("hello", (event) => {
+    listen("hello", (event) => {
       parse((event as MessageEvent<string>).data, true);
     });
 
@@ -250,7 +265,7 @@ export function connectHaSse(opts: HaSseOptions = {}): HaSseHandle {
      * answered by starting over: reconnect, take the `hello` snapshot again, and tell the caller so
      * it can re-fetch the data that does not travel on this stream.
      */
-    source.addEventListener("resync", (event) => {
+    listen("resync", (event) => {
       const reason = reasonOf((event as MessageEvent<string>).data);
       resyncs++;
       opts.onResync?.(reason);
@@ -260,21 +275,22 @@ export function connectHaSse(opts: HaSseOptions = {}): HaSseHandle {
     });
 
     /** A planned close. Not a failure: reconnect from the shortest delay, budget untouched. */
-    source.addEventListener("bye", (event) => {
+    listen("bye", (event) => {
       const reason = reasonOf((event as MessageEvent<string>).data);
       opts.onBye?.(reason);
       haStore.getState().setConnection("retrying");
       reopen(BACKOFF_MS[0] ?? 1000);
     });
 
-    source.addEventListener("error", () => {
+    listen("error", () => {
       const wasOpen = haStore.getState().connection === "open";
       source?.close();
       source = null;
       failures++;
-      haStore.getState().setConnection(failures >= MAX_QUIET_FAILURES ? "closed" : "retrying");
-      if (!wasOpen && failures === 1) void probe();
-      else if (failures < MAX_QUIET_FAILURES) scheduleReconnect();
+      haStore.getState().setHaConnected(false);
+      haStore.getState().setConnection("retrying");
+      scheduleReconnect();
+      if (!wasOpen && (failures <= 2 || failures % 5 === 0)) void probe();
     });
   };
 
@@ -283,6 +299,7 @@ export function connectHaSse(opts: HaSseOptions = {}): HaSseHandle {
   return {
     close() {
       closed = true;
+      probeRequest?.abort();
       if (timer) clearTimeout(timer);
       timer = null;
       source?.close();

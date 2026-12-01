@@ -10,6 +10,7 @@ import {
   getModelFix,
   listModelFixes,
   MODEL_FIX_SAVED_EVENT,
+  ModelFixRequestError,
   modelFixImageUrl,
   reopenModelFixView,
   saveModelFix,
@@ -23,6 +24,11 @@ import {
 } from "../modelFixTypes";
 import { requestEditSwitch } from "./edit/confirmSwitch";
 import { OPEN_ROOM_SURVEY } from "../roomSurveyApi";
+import type { HouseRuntime } from "../runtime";
+
+// The View popover unmounts. Retain unsaved notes only for the lifetime of this
+// signed-in house workspace, including when moving between two fixes.
+const descriptionDrafts = new WeakMap<HouseRuntime, Map<string, { original: string; text: string }>>();
 
 const source = { desktop: "Desktop", vr: "Virtual reality", mr: "Mixed reality overlay only" } as const;
 
@@ -44,6 +50,7 @@ export function HouseFixes() {
   const [refresh, setRefresh] = useState(0);
   const [fix, setFix] = useState<ModelFix | null>(null);
   const [description, setDescription] = useState("");
+  const [changedElsewhere, setChangedElsewhere] = useState(false);
   const [resolving, setResolving] = useState(false);
   const [resolutionKind, setResolutionKind] = useState<ModelFixResolution["kind"]>("model_revision");
   const [resolutionText, setResolutionText] = useState("");
@@ -56,6 +63,22 @@ export function HouseFixes() {
   const retry = useRef<{ requestId: string; capture: ModelFixCapture; fixId?: string } | null>(null);
   const [retryTarget, setRetryTarget] = useState<string | null | undefined>(undefined);
   const { base } = runtime;
+
+  const changeDescription = (text: string) => {
+    if (!fix) return;
+    let drafts = descriptionDrafts.get(runtime);
+    if (!drafts) { drafts = new Map(); descriptionDrafts.set(runtime, drafts); }
+    if (text === fix.description) drafts.delete(fix.id);
+    else drafts.set(fix.id, { original: drafts.get(fix.id)?.original ?? fix.description, text });
+    setDescription(text);
+  };
+
+  const showRecord = (record: ModelFix) => {
+    const draft = descriptionDrafts.get(runtime)?.get(record.id);
+    setFix(record);
+    setDescription(draft?.text ?? record.description);
+    setChangedElsewhere(!!draft && draft.original !== record.description && draft.text !== record.description);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -92,7 +115,7 @@ export function HouseFixes() {
     try {
       pending ??= { requestId: crypto.randomUUID(), capture: await captureDesktopModelFix(runtime), fixId };
       const stored = await saveModelFix(base, pending.capture, pending.requestId, pending.fixId);
-      if (fixId) setFix(stored);
+      if (fixId) showRecord(stored);
       const message = fixId ? "Screenshot added." : "Model fix captured.";
       setNotice(message);
       runtime.store.getState().announce(message);
@@ -113,8 +136,7 @@ export function HouseFixes() {
     setError(null);
     try {
       const record = await getModelFix(base, id);
-      setFix(record);
-      setDescription(record.description);
+      showRecord(record);
       setResolving(false);
     } catch (err) {
       setError(errorText(err));
@@ -127,6 +149,7 @@ export function HouseFixes() {
     if (!fix) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       const record = await editModelFix(base, fix.id, {
         expectedUpdatedAtMs: fix.updatedAtMs,
@@ -134,12 +157,18 @@ export function HouseFixes() {
         status: nextStatus,
         resolution,
       });
-      setFix(record);
-      setDescription(record.description);
+      descriptionDrafts.get(runtime)?.delete(record.id);
+      showRecord(record);
       setResolving(false);
       setRefresh((value) => value + 1);
+      setNotice("Model fix saved.");
     } catch (err) {
-      setError(errorText(err));
+      if (err instanceof ModelFixRequestError && err.code === "model_fix_changed") {
+        try {
+          showRecord(await getModelFix(base, fix.id));
+          setNotice("Loaded the latest version. Review the fix before saving again.");
+        } catch (reloadError) { setError(errorText(reloadError)); }
+      } else setError(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -152,7 +181,7 @@ export function HouseFixes() {
     setNotice(null);
     try {
       const record = await uploadQuestFixScreenshot(base, fix.id, file);
-      setFix(record);
+      showRecord(record);
       setNotice("Quest system screenshot attached.");
     } catch (err) {
       setError(errorText(err));
@@ -225,9 +254,17 @@ export function HouseFixes() {
             <label className="grid gap-1 font-medium text-ink">
               Description
               <textarea className="min-h-24 rounded-md border border-line bg-surface px-3 py-2 font-normal text-ink"
-                maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)} disabled={busy}
+                maxLength={4000} value={description} onChange={(event) => changeDescription(event.target.value)} disabled={busy}
                 placeholder="What needs to change in the model?" />
             </label>
+            {changedElsewhere && <section aria-label="Description saved elsewhere" className="grid gap-2 rounded-md border border-line bg-surface-2 p-3">
+              <p className="font-medium">Description saved elsewhere</p>
+              <p className="whitespace-pre-wrap text-sm">{fix.description || "No description"}</p>
+              <Button size="sm" className="w-fit" disabled={busy} onClick={() => {
+                changeDescription(fix.description);
+                setChangedElsewhere(false);
+              }}>Use saved description</Button>
+            </section>}
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="primary" disabled={busy || capturing || description.trim() === fix.description} onClick={() => void save()}>Save description</Button>
               {fix.status === "pending" ? (

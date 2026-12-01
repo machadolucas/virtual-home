@@ -148,6 +148,7 @@ export function ensureRecipientStates(tx: Db, ctx: DomainCtx, occ: OccurrenceRow
     if (wanted.includes(row.recipientUserId)) continue;
     if (row.state === "cleared" || row.state === "suppressed") continue;
     cancelOpenSlot(tx, row.id, "not_a_recipient");
+    enqueueClearCommands(tx, ctx, row);
     tx.update(notificationRecipientState)
       .set({ state: "suppressed", updatedAtMs: now })
       .where(eq(notificationRecipientState.id, row.id))
@@ -188,7 +189,7 @@ export function enqueueClearCommands(
         tag: state.tag,
         slotId: null,
         recipientStateId: state.id,
-        dedupeKey: `clear:${state.tag}:${now}`,
+        dedupeKey: `clear:${state.tag}:${now}:${device.notifyService}`,
         state: "queued",
         createdAtMs: now,
       })

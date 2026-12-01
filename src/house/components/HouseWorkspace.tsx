@@ -196,7 +196,10 @@ function WorkspaceBody({
     })),
   );
 
-  const focusSearch = useCallback(() => searchRef.current?.focus(), []);
+  const focusSearch = useCallback(() => {
+    setPanelCollapsed("tree", false);
+    requestAnimationFrame(() => searchRef.current?.focus());
+  }, []);
   const showHelp = useCallback(() => setHelpOpen((v) => !v), []);
   const handlers = useShortcutHandlers(runtime, focusSearch, showHelp);
   const immersive = useHouseStore((s) => s.immersiveMode);
@@ -844,14 +847,16 @@ function useRegionCycling(
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "F6") return;
       event.preventDefault();
-      const elements = regions.map((r) => r.current).filter((el): el is HTMLElement => !!el);
+      const elements = regions.map((r) => r.current)
+        .filter((el): el is HTMLElement => Boolean(el?.getClientRects().length));
       if (elements.length === 0) return;
       const active = document.activeElement as HTMLElement | null;
       const current = elements.findIndex((el) => el === active || el.contains(active));
       const delta = event.shiftKey ? -1 : 1;
-      const next = elements[(current + delta + elements.length) % elements.length];
+      const start = current < 0 && event.shiftKey ? 0 : current;
+      const next = elements[(start + delta + elements.length) % elements.length];
       if (!next) return;
-      const focusable = next.querySelector<HTMLElement>(
+      const focusable = next.tabIndex >= 0 ? next : next.querySelector<HTMLElement>(
         '[tabindex]:not([tabindex="-1"]), button:not([disabled]), input:not([disabled]), a[href]',
       );
       (focusable ?? next).focus();

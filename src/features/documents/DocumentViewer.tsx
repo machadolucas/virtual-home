@@ -66,7 +66,7 @@ function ActiveDocumentPreview({ document, compact = false }: { document: Previe
     let cancelled = false;
     let cancel: (() => void) | undefined;
     void pdf.getPage(page).then(async p => {
-      if (cancelled || !canvas.current || !container.current || !textLayer.current || container.current.clientWidth <= 24) return;
+      if (cancelled || !canvas.current || !container.current || container.current.clientWidth <= 24) return;
       const base = p.getViewport({ scale: 1, rotation });
       const scale = Math.min(2, (container.current.clientWidth - 24) / base.width) * zoom;
       const viewport = p.getViewport({ scale, rotation });
@@ -80,7 +80,7 @@ function ActiveDocumentPreview({ document, compact = false }: { document: Previe
       cancel = () => task.cancel();
       await task.promise;
       if (!cancelled) setError("");
-      if (cancelled || !textLayer.current) return;
+      if (cancelled || compact || !textLayer.current) return;
       textLayer.current.replaceChildren();
       const lib = await import("pdfjs-dist");
       const content = await p.getTextContent();
@@ -89,7 +89,7 @@ function ActiveDocumentPreview({ document, compact = false }: { document: Previe
       await new lib.TextLayer({ textContentSource: content, container: textLayer.current, viewport }).render();
     }).catch(e => { if (!cancelled && e.name !== "RenderingCancelledException") setError("This page could not be rendered."); });
     return () => { cancelled = true; cancel?.(); };
-  }, [pdf, page, zoom, rotation, width]);
+  }, [pdf, page, zoom, rotation, width, compact]);
   async function search() {
     if (!pdf || !query.trim()) return;
     setSearching(true); setSearchStatus("");
@@ -105,7 +105,7 @@ function ActiveDocumentPreview({ document, compact = false }: { document: Previe
       setSearchStatus("Text search could not read this document. You can still view its pages or download it.");
     } finally { setSearching(false); }
   }
-  return <FullscreenSurface className="[&[data-fullscreen]]:z-[80]"><div ref={container} className="flex h-full min-w-0 flex-col rounded-lg border border-line bg-surface">
+  const preview = <div ref={container} className="flex h-full min-w-0 flex-col rounded-lg border border-line bg-surface">
     {!compact && <div className="flex flex-wrap items-center gap-2 border-b border-line p-2">
       {pdf && <><Button size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</Button><span className="text-xs">Page {page} / {pdf.numPages}</span><Button size="sm" disabled={page >= pdf.numPages} onClick={() => setPage(page + 1)}>Next</Button></>}
       <Button size="sm" onClick={() => setZoom(z => Math.max(.25, z - .25))} aria-label="Zoom out">−</Button><Button size="sm" onClick={() => setZoom(z => Math.min(4, z + .25))} aria-label="Zoom in">+</Button>
@@ -120,9 +120,10 @@ function ActiveDocumentPreview({ document, compact = false }: { document: Previe
       onPointerUp={()=>{pan.current=null;}} onPointerCancel={()=>{pan.current=null;}}>
       {mime.startsWith("image/") ? <div>{ /* Private images use the authenticated route. */ }
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img onError={()=>setError("This image could not be displayed. Download the original to open it.")} draggable={false} src={document.hasWebCopy || mime.includes("heic") || mime.includes("heif") ? `${url}?v=web` : url} alt={document.caption ?? document.originalFilename ?? "Document"} style={{ width: `${zoom * 100}%`, maxWidth: "none", transform: `rotate(${rotation}deg)` }} /></div> : mime.includes("pdf") ? <div className="relative w-fit"><canvas ref={canvas} aria-label={`PDF page ${page}`} /><div ref={textLayer} className="textLayer" />{!pdf && !error && <p role="status">Loading PDF…</p>}</div> : !error && <p className="p-3 text-sm">{mime ? "Preview unavailable for this format." : "Loading document…"}</p>}
+      <img onError={()=>setError("This image could not be displayed. Download the original to open it.")} draggable={false} src={document.hasWebCopy || mime.includes("heic") || mime.includes("heif") ? `${url}?v=web` : url} alt={document.caption ?? document.originalFilename ?? "Document"} style={{ width: `${zoom * 100}%`, maxWidth: "none", transform: `rotate(${rotation}deg)` }} /></div> : mime.includes("pdf") ? <div className="relative w-fit"><canvas ref={canvas} aria-label={`PDF page ${page}`} />{!compact && <div ref={textLayer} className="textLayer" />}{!pdf && !error && <p role="status">Loading PDF…</p>}</div> : !error && <p className="p-3 text-sm">{mime ? "Preview unavailable for this format." : "Loading document…"}</p>}
     </div>
-  </div></FullscreenSurface>;
+  </div>;
+  return compact ? preview : <FullscreenSurface className="[&[data-fullscreen]]:z-[80]">{preview}</FullscreenSurface>;
 }
 
 export function DocumentLink({ document, children, className, gallery }: { document: PreviewDocument; children?: ReactNode; className?: string; gallery?: PreviewDocument[] }) {
@@ -131,13 +132,18 @@ export function DocumentLink({ document, children, className, gallery }: { docum
   return <Link scroll={false} href={(`/documents/${encodeURIComponent(document.id)}${suffix}`) as Route} className={className ?? "text-left text-sm font-medium text-accent-text underline"}>{children ?? document.caption ?? document.originalFilename ?? "View document"}</Link>;
 }
 
-/** Defer PDF parsing until its thumbnail actually approaches the visible scroll area. */
+/** Keep thumbnail renderers and their PDF workers close to the visible scroll area. */
 export function DocumentThumbnail({ document }: { document: PreviewDocument }) {
-  const root = useRef<HTMLDivElement>(null); const [visible,setVisible] = useState(false);
-  useEffect(()=>{
-    if(!root.current)return;
-    const observer=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting)){setVisible(true);observer.disconnect();}},{rootMargin:"100px"});
-    observer.observe(root.current);return()=>observer.disconnect();
-  },[]);
-  return <div ref={root} className="h-36 w-full overflow-hidden rounded border border-line bg-surface-2" aria-hidden="true">{visible ? <DocumentPreview document={document} compact /> : <span className="block p-3 text-xs text-ink-3">Preview</span>}</div>;
+  const root = useRef<HTMLDivElement>(null);
+  const [nearViewport, setNearViewport] = useState(false);
+  useEffect(() => {
+    if (!root.current) return;
+    const observer = new IntersectionObserver(
+      (entries) => setNearViewport(entries.at(-1)?.isIntersecting ?? false),
+      { rootMargin: "100px" },
+    );
+    observer.observe(root.current);
+    return () => observer.disconnect();
+  }, []);
+  return <div ref={root} className="h-36 w-full overflow-hidden rounded border border-line bg-surface-2" aria-hidden="true">{nearViewport ? <DocumentPreview document={document} compact /> : <span className="block p-3 text-xs text-ink-3">Preview</span>}</div>;
 }

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { ListTree, SlidersHorizontal, Info } from "lucide-react";
 import { Button, Sheet } from "@/ui";
 import { FullscreenButton } from "@/ui/FullscreenSurface";
+import { RecordActivityProvider, useRecordActivity } from "@/features/records/RecordActivity";
 import { useHouseRuntime, useHouseStore, useShallow } from "../../hooks/useHouseStore";
 import { FloorControls } from "../ViewToolbar";
 import { HouseCanvasLazy } from "../HouseCanvasLazy";
@@ -22,6 +23,7 @@ import { RoutePath3D } from "../routeEditor/RoutePath3D";
 
 type Panel="browse"|"details"|"view"|null;
 export function PhoneHouse({workspaceRef}:{workspaceRef:RefObject<HTMLDivElement|null>}){
+ const active=useRecordActivity();
  const runtime=useHouseRuntime();const [panel,setPanel]=useState<Panel>(null);
  const panelRef=useRef<Panel>(null);useEffect(()=>{panelRef.current=panel;},[panel]);
  const browseButton=useRef<HTMLButtonElement>(null),detailsButton=useRef<HTMLButtonElement>(null),viewButton=useRef<HTMLButtonElement>(null);
@@ -41,7 +43,8 @@ export function PhoneHouse({workspaceRef}:{workspaceRef:RefObject<HTMLDivElement
   <nav aria-label="House tools" className="grid shrink-0 grid-cols-3 gap-1 border-t border-line bg-surface px-2 py-1"><Button ref={browseButton} variant="ghost" icon={<ListTree/>} onClick={()=>setPanel("browse")}>Browse / Add</Button><Button ref={detailsButton} variant="ghost" icon={<Info/>} onClick={()=>setPanel("details")}>Details</Button><Button ref={viewButton} variant="ghost" icon={<SlidersHorizontal/>} onClick={()=>setPanel("view")}>View</Button></nav>
   <Sheet keepMounted returnFocusRef={browseButton} open={panel==="browse"} onOpenChange={open=>{if(!open)setPanel(null);}} title="Browse and add" description="Find a place or add an item to your house."><ScopedBrowser onInspect={()=>setPanel("details")}/></Sheet>
   <Sheet keepMounted returnFocusRef={detailsButton} open={panel==="details"} onOpenChange={open=>{if(!open&&!state.saving)setPanel(null);}} title="Selected item" description={editing?"Close to keep this draft; Save or Cancel finishes it.":"Inspect the selection or open its full record."}>
-   {equipmentId&&!state.editing?<LocateSheet placementId={equipmentId}/>:null}<SelectionDetails/>
+   {equipmentId&&!state.editing?<LocateSheet placementId={equipmentId}/>:null}
+   <RecordActivityProvider active={active&&panel==="details"}><SelectionDetails/></RecordActivityProvider>
    {!editing&&(state.selection||furnishings.selectedId)?<Button variant="ghost" onClick={()=>{runtime.select(null);furnishings.select(null);setPanel(null);}}>Deselect</Button>:null}
   </Sheet>
   <Sheet keepMounted returnFocusRef={viewButton} open={panel==="view"} onOpenChange={open=>{if(!open)setPanel(null);}} title="View settings" description="Change how the house is shown."><FloorControls inline/><ViewSettings phone/><DownloadImageButton/></Sheet>

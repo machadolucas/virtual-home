@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { login, nextClientIp } from "./fixtures";
+import { disableServiceWorkerRegistration } from "./helpers/house";
 
 test("canonical record URLs render a closable modal over their hub, including unavailable records",async({page})=>{
   await page.context().setExtraHTTPHeaders({"x-forwarded-for":nextClientIp()});
@@ -41,6 +42,38 @@ test("mouse wheel scrolls the page inside a maintenance record overlay", async (
   await expect(page.locator("main")).toContainText("Maintenance plans");
 });
 
+test("a select-only supply draft survives Close while reselecting its value stays clean", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/supplies" });
+  const record = page.getByRole("dialog", { name: "New supply", exact: true });
+  const unit = record.getByRole("combobox", { name: /^Unit/ });
+  const draft = page.getByText("1 unsaved draft", { exact: true });
+  const openNewSupply = () => page.getByRole("link", { name: "Add an item", exact: true }).click();
+
+  await openNewSupply();
+  await unit.click();
+  await page.getByRole("option", { name: "pcs", exact: true }).click();
+  await record.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(record).toBeHidden();
+  await expect(draft).toHaveCount(0);
+
+  await openNewSupply();
+  await unit.press("Space");
+  const search = page.getByRole("searchbox", { name: "Search options", exact: true });
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await expect(unit).toHaveText("l");
+  await record.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(record).toBeHidden();
+  await draft.click();
+  await page.getByRole("link", { name: "New supply", exact: true }).click();
+  await expect(unit).toHaveText("l");
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await record.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(draft).toHaveCount(0);
+});
+
 test("equipment editing stays local to its record and has explicit save and discard actions", async ({ page }) => {
   await page.context().setExtraHTTPHeaders({"x-forwarded-for":nextClientIp()});
   await login(page,"lucas",{next:"/equipment/new"});
@@ -70,6 +103,40 @@ test("equipment editing stays local to its record and has explicit save and disc
   await record.getByRole("button",{name:"Save changes",exact:true}).first().click();
   await expect(record.getByRole("heading",{name:"Saved equipment name",exact:true})).toBeVisible();
   await expect(page).toHaveURL(recordPath);
+});
+
+test("parked equipment records stop polling device controls and refresh when reopened", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await disableServiceWorkerRegistration(page);
+  await page.clock.install();
+  await login(page, "lucas", { next: "/equipment/new" });
+  const name = `Device polling fixture ${Date.now()}`;
+  const create = page.getByRole("dialog", { name: "New equipment", exact: true });
+  await create.getByRole("textbox", { name: /^Name/ }).first().fill(name);
+  await create.getByRole("button", { name: "Add the equipment", exact: true }).first().click();
+  await expect(page).toHaveURL(/\/equipment\/[0-9a-f-]+$/);
+  const href = new URL(page.url()).pathname;
+  const controlsUrl = `/api${href}/controls`;
+  let polls = 0;
+  await page.route(controlsUrl, (route) => {
+    polls += 1;
+    return route.fulfill({ json: { connected: true, entities: [] } });
+  });
+  await page.goto("/equipment");
+  const link = page.getByRole("link").and(page.locator(`[href="${href}"]`));
+  const record = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await link.click();
+  await record.getByRole("tab", { name: "Connections", exact: true }).click();
+  await expect.poll(() => polls).toBe(1);
+  await record.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(record).toBeHidden();
+  await page.clock.runFor(11_000);
+  // Wait for this later request so the route handler has observed any polling requests sent above.
+  await page.evaluate(() => fetch("/api/health"));
+  expect(polls).toBe(1);
+  await link.click();
+  await expect(record.getByRole("tab", { name: "Connections", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect.poll(() => polls, { timeout: 2_000 }).toBe(2);
 });
 
 test("legacy completion URLs retain access through the canonical modal route",async({page})=>{

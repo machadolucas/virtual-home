@@ -7,6 +7,10 @@ import { WalkWorld } from "@/house/xr/walkWorld";
 import { landFacing, WalkElevation } from "@/house/xr/navigation";
 import { FrameBudget, WalkAppearance } from "@/house/xr/visuals";
 import { HouseSession } from "@/house/xr/session";
+import {
+  discardPendingHeadsetCapture, getPendingHeadsetCapture, getPendingHeadsetImage, retryHeadsetCapture, stageHeadsetCapture, subscribeHeadsetCapture,
+} from "@/house/xr/headsetCapture";
+import type { ModelFixCapture } from "@/house/modelFixTypes";
 import { createRuntime } from "@/house/runtime";
 import { createHouseStore } from "@/house/store/createHouseStore";
 import { createMemoryDataApi } from "@/house/store/dataApi";
@@ -83,12 +87,8 @@ function sessionFixture(configure?: (layout: ReturnType<typeof flat>) => void, m
     }),
     getPose: () => ({ transform: { matrix } }),
   };
-  const active = new HouseSession(
-    runtime,
-    inputs as unknown as XRSession,
-    mode,
-    new EventTarget() as XRReferenceSpace,
-  );
+  const space = new EventTarget() as XRReferenceSpace;
+  const active = new HouseSession(runtime, inputs as unknown as XRSession, mode, space);
   let time = 2000;
   vi.spyOn(performance, "now").mockImplementation(() => time);
   const render = (dt = 0.014) => {
@@ -99,13 +99,140 @@ function sessionFixture(configure?: (layout: ReturnType<typeof flat>) => void, m
       fans: "",
     });
   };
-  return { active, render, axes, inputs, source, frame, scene, index };
+  return { active, render, axes, inputs, source, frame, scene, index, runtime, space };
 }
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 describe("Quest motion and pointing", () => {
+  it("keeps the head, floor, tracked input and capture pose aligned across VR origin resets", () => {
+    const { active, render, frame, source, space } = sessionFixture();
+    render();
+    const previousHead = active["worldHead"].clone();
+    const previousOrientation = active["orientation"].clone();
+    const oldInput = new T.Matrix4().fromArray(frame.getPose().transform.matrix);
+    active["rayFrom"](frame as unknown as XRFrame, source as unknown as XRInputSource);
+    const oldRay = active["ray"].ray.clone();
+    const move = new T.Matrix4().makeRotationY(.8).setPosition(2, .35, -1.6);
+    const inverse = move.clone().invert();
+    const h = new T.Vector3(0, 1.7, 0).applyMatrix4(inverse);
+    const q = new T.Quaternion().setFromRotationMatrix(inverse);
+    frame.getViewerPose = () => ({ transform: { position: h, orientation: q }, views: [] });
+    frame.getPose = () => ({ transform: { matrix: oldInput.clone().premultiply(inverse).toArray() } });
+    space.dispatchEvent(Object.assign(new Event("reset"), { transform: { matrix: new Float32Array(move.elements) } }));
+    render();
+    active["rayFrom"](frame as unknown as XRFrame, source as unknown as XRInputSource);
+    expect(active["worldHead"].distanceTo(previousHead)).toBeLessThan(1e-6);
+    expect(active["orientation"].angleTo(previousOrientation)).toBeLessThan(1e-6);
+    expect(active["ray"].ray.origin.distanceTo(oldRay.origin)).toBeLessThan(1e-6);
+    expect(active["ray"].ray.direction.distanceTo(oldRay.direction)).toBeLessThan(1e-6);
+    expect(active.camera.parent).toBe(active["inputHints"]!.group.parent);
+    expect(active.camera.parent!.matrixWorld.determinant()).toBeCloseTo(1);
+    expect(active["head"].y).toBeCloseTo(1.7);
+    space.dispatchEvent(Object.assign(new Event("reset"), { transform: null }));
+    h.set(1.2, 1.4, -2.6);
+    q.setFromAxisAngle(new T.Vector3(0, 1, 0), -.6);
+    active["start"]({ frame, inputSource: source } as unknown as XRInputSourceEvent);
+    expect(active["presses"].size).toBe(0);
+    render();
+    expect(active["worldHead"].distanceTo(previousHead)).toBeLessThan(1e-6);
+    expect(active["orientation"].angleTo(previousOrientation)).toBeLessThan(1e-6);
+    expect(active["panel"].mesh.visible).toBe(true);
+    active.dispose();
+    expect(active.rig.parent).toBeNull();
+  });
+
+  it("cancels a queued frame before a hidden VR session can capture a later viewpoint", () => {
+    const { active, frame, inputs, render, space, runtime } = sessionFixture();
+    render();
+    active["queueCapture"]();
+    expect(active["queuedCapture"]).toBe(true);
+    inputs.visibilityState = "hidden";
+    inputs.dispatchEvent(new Event("visibilitychange"));
+    inputs.visibilityState = "visible";
+    const movedViewer = frame.getViewerPose();
+    movedViewer.transform.position.x = 2;
+    frame.getViewerPose = () => movedViewer;
+    render();
+    expect(active["queuedCapture"]).toBe(false);
+    expect(active["notice"]).toContain("Select Capture again");
+    expect(getPendingHeadsetCapture(runtime)).toBeNull();
+    active["queueCapture"]();
+    space.dispatchEvent(Object.assign(new Event("reset"), { transform: null }));
+    expect(active["queuedCapture"]).toBe(false);
+    active.dispose();
+  });
+
+  it("keeps an encoded measured capture after XR exit and retries its original request bytes", async () => {
+    const { active, runtime } = sessionFixture();
+    runtime.userId = "fixture-account";
+    runtime.store.setState({ modelId: "fixture", fingerprint: "12345678" });
+    vi.stubGlobal("window", new EventTarget());
+    const sent: FormData[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      expect(new Headers(init.headers).get("x-vh-model-fix-account")).toBe("fixture-account");
+      sent.push(init.body as FormData);
+      return sent.length < 3 ? Response.json({}, { status: 503 }) : Response.json({ id: "fixture-fix" });
+    }));
+    const status = vi.fn();
+    const unsubscribe = subscribeHeadsetCapture(runtime, status);
+    const view: Omit<ModelFixCapture, "images"> = {
+      fingerprint: "12345678",
+      viewpoint: { mode: "mr", overlay: "ducts", camera: { position: [1, 1.7, 1], target: [1, 1.7, 0], projection: "perspective" },
+        routeMeasurement: { routeId: "duct", floorId: "floor", roomId: "room", position: [1, 2.4, 1],
+          selectedSpan: [[0, 2.4, 1], [1, 2.4, 1]], method: "two_aims", registrationErrorM: .01 } },
+    };
+    const image = new Blob(["encoded synthetic overlay"], { type: "image/png" });
+    const attempt = stageHeadsetCapture(runtime, view, Promise.resolve(image));
+    expect(getPendingHeadsetCapture(runtime)?.status).toBe("encoding");
+    active.dispose();
+    await expect(attempt).rejects.toThrow();
+    expect(getPendingHeadsetCapture(runtime)?.status).toBe("retry");
+    const different = createRuntime({ userId: "another-account", base: runtime.base, store: runtime.store, dataApi: runtime.dataApi });
+    await expect(retryHeadsetCapture(different)).resolves.toBeNull();
+    await expect(retryHeadsetCapture(runtime)).resolves.toMatchObject({ id: "fixture-fix" });
+    expect(getPendingHeadsetCapture(runtime)).toBeNull();
+    expect(status).toHaveBeenCalledTimes(5);
+    expect(sent).toHaveLength(3);
+    expect(new Set(sent.map(form => form.get("metadata"))).size).toBe(1);
+    for (const form of sent) expect(await (form.get("image") as Blob).text()).toBe(await image.text());
+    unsubscribe();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: "stale_fingerprint" }, { status: 409 })));
+    const rejected = stageHeadsetCapture(runtime, view, Promise.resolve(image));
+    expect(discardPendingHeadsetCapture(runtime)).toBe(false);
+    await Promise.resolve();
+    expect(getPendingHeadsetCapture(runtime)?.status).toBe("saving");
+    expect(discardPendingHeadsetCapture(runtime)).toBe(false);
+    await expect(rejected).rejects.toThrow("model changed");
+    expect(getPendingHeadsetImage(runtime)).toBe(image);
+    expect(discardPendingHeadsetCapture(runtime)).toBe(true);
+    expect(getPendingHeadsetCapture(runtime)).toBeNull();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ id: "another-fix" })));
+    await expect(stageHeadsetCapture(runtime, view, Promise.resolve(image))).resolves.toMatchObject({ id: "another-fix" });
+  });
+
+  it("offers capture recovery while other MR work is paused for an alignment check", async () => {
+    const { active, runtime } = sessionFixture(undefined, "mr");
+    runtime.userId = "fixture-account";
+    runtime.store.setState({ modelId: "fixture", fingerprint: "12345678" });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: "stale_fingerprint" }, { status: 409 })));
+    await expect(stageHeadsetCapture(runtime, {
+      fingerprint: "12345678",
+      viewpoint: { mode: "mr", camera: { position: [1, 1.7, 1], target: [1, 1.7, 0], projection: "perspective" } },
+    }, Promise.resolve(new Blob(["synthetic overlay"])))).rejects.toThrow("model changed");
+    const room = active["mixed"]!.rooms[0]!;
+    active["pausedWork"] = { room, label: "Fit planner", walking: false, menuVisible: true };
+    const menu = () => active["menu"]({ motion: false, rates: { supply: 0, extract: 0 }, fans: "" });
+    expect(menu().lines.join(" ")).toContain("Fit planner is paused");
+    expect(menu().rows.some(row => row.label === "Retry saving capture")).toBe(true);
+    menu().rows.find(row => row.label === "Discard unsaved capture…")!.act!(0);
+    expect(menu().title).toBe("Discard unsaved headset capture?");
+    menu().rows.find(row => row.label === "Discard capture")!.act!(0);
+    expect(getPendingHeadsetCapture(runtime)).toBeNull();
+    expect(active["pausedWork"]?.room).toBe(room);
+    active.dispose();
+  });
   it("undoes completed teleports one at a time with right B and preserves the original heading", () => {
     const { active, source, render, axes, inputs, frame } = sessionFixture();
     const buttons = Array.from({length: 6}, () => ({pressed: false}));

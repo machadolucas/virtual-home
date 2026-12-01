@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Lightbulb, Power, RefreshCw, SlidersHorizontal, Thermometer, Palette } from "lucide-react";
 import type { EquipmentHaControlsResponse, HaControlEntity, HaControlCommand } from "@/domain/haControl";
+import { useRecordActivity } from "@/features/records/RecordActivity";
 import { Button, Switch } from "@/ui";
 
 import { request, sendEquipmentCommand } from "./equipmentControlClient";
@@ -11,12 +12,14 @@ type Command = HaControlCommand;
 
 /** Same controls in the equipment page and viewer. State is observed from HA, never guessed on send. */
 export function EquipmentHaControls({ assetId }: { assetId: string }) {
+  const active = useRecordActivity();
   const [data, setData] = useState<EquipmentHaControlsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
   const requestSequence = useRef(0);
   const base = `/api/equipment/${encodeURIComponent(assetId)}/controls`;
   const refresh = useCallback(async () => {
+    if (!mounted.current) return;
     const sequence = ++requestSequence.current;
     try {
       const value = await request<EquipmentHaControlsResponse>(base);
@@ -27,12 +30,13 @@ export function EquipmentHaControls({ assetId }: { assetId: string }) {
   }, [base]);
 
   useEffect(() => {
+    if (!active) return;
     mounted.current = true;
     const sequenceRef = requestSequence;
     const start = setTimeout(() => void refresh(), 0);
     const timer = setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 5_000);
     return () => { mounted.current = false; sequenceRef.current++; clearTimeout(start); clearInterval(timer); };
-  }, [refresh]);
+  }, [active, refresh]);
 
   if (data?.entities.length === 0 && !error) return null;
   return (

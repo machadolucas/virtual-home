@@ -13,7 +13,9 @@ The local CLI remains the recovery and first-owner bootstrap path. Every mutatio
 - Private files (model package, attachments, exports, backups) live under `VH_DATA_DIR`, never `public/`,
   and are served only by authenticated handlers with `Cache-Control: private`, sniffed content types,
   `nosniff`, RFC 5987 dispositions and path containment (`safeJoin`: no `..`, separators, NUL, symlinks).
-- SSE requires a session; client count is capped.
+- SSE checks the active member and session before sending the opening snapshot. Open streams
+  recheck both on writes every 30 seconds or at session expiry, including during idle keep-alives.
+  Cancelling the response releases its slot in the client cap immediately.
 - HA long-lived token: server-side only (`secrets/vh.env`, 0600). Never in client bundles, URLs or logs
   (pino redaction + CI grep of the built bundle).
 - Notification actions: nonce + recipient + occurrence + offered-actions validation; replay blocked by a

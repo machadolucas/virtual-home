@@ -72,8 +72,10 @@ missing.
 ### House workspace controls
 
 The left Property browser owns discovery and creation. Spatial breadcrumbs scope short lists;
-search covers the property. Selecting a row inspects it, its chevron browses into it, and Frame is
-an explicit camera action. Add opens equipment, furniture, tree, route, endpoint or annotation
+search covers the property and matches equipment and furniture by their assigned room. Selecting
+a row inspects it, its chevron browses into it, and Frame is an explicit camera action. The Outside
+row opens its browse scope directly. The search shortcut expands a collapsed browser, and F6 cycles
+the visible regions. Add opens equipment, furniture, tree, route, endpoint or annotation
 creation in that same pane. Trees are documented assets and appear under Outside → Trees.
 Creation fields remain beside Add; existing-object edits belong to the floating right inspector.
 Closing the inspector clears a read-only selection or preserves an active edit for Resume details.
@@ -410,7 +412,8 @@ the typed timeline, and earlier work on the same plan or unit.
 
 - **Instructions come from the occurrence's frozen `procedure_version_id`**, never from the
   procedure's current version. Progress is stored per step and per checklist item, and the runner
-  opens at the first step that is neither done nor skipped.
+  opens at the first step that is neither done nor skipped. It advances after the server confirms
+  the save and keeps typed readings when a step is collapsed.
 - **Materials** show the ledger balance — the same number the completion transaction checks — with
   a one-click "waiting for materials" that writes a block whose reason names the parts.
 - **Photos** post to `/api/upload` (which sniffs the type and strips GPS) and are then linked by a
@@ -420,7 +423,8 @@ the typed timeline, and earlier work on the same plan or unit.
 - **Insufficient stock** (§5.3) is handled inside the completion dialog: the response comes back
   with its lines, every field the user typed stays, each short line gets *Adjust stock up /
   Consume what's there / Note the discrepancy*, and resubmitting reuses the same `requestId` so a
-  lost response cannot double-complete.
+  lost response cannot double-complete. The dialog stays open during submission. Escape and Close
+  hide it and keep its draft and request ID. Cancel discards the draft.
 
 ### 10.4 `/plans`
 
@@ -872,8 +876,8 @@ and projects. Unlinking retains the original. Service-record deletion removes it
 requires a fresh session and explicit confirmation, and never deletes the attachment itself.
 
 PDF.js and its worker are installed locally. `/api/pdf-worker` serves the installed worker bytes
-behind session authentication; no CDN is contacted. Lazy thumbnails render only when near the
-viewport. The full viewer renders the current page with a selectable text layer, page search,
+behind session authentication; no CDN is contacted. Thumbnails release their renderers when they
+leave the viewport's nearby area. The full viewer renders the current page with a selectable text layer, page search,
 zoom, rotation and fit-to-width. Images support zoom and drag-to-pan. The viewer uses the shared
 fullscreen surface and overlay scope so dialogs stay usable inside native or fallback fullscreen.
 The original file is a secondary download action. Encrypted/invalid PDFs retain a download fallback.
@@ -895,7 +899,8 @@ Phones keep the canvas mounted and use Browse, Details and View bottom sheets. C
 
 Fullscreen expands the existing workspace using native fullscreen when supported and a fixed viewport fallback otherwise. The canvas, camera and draft stores are not recreated. An exit button remains visible. Dialog, sheet, popover and document-viewer portals use the active fullscreen container.
 
-Equipment detail separates Overview, Maintenance, Documents, Connections and History. The global notification bell shows unresolved unseen alerts and pending AI review requests; acknowledging means seen, not repaired. Event/reconnection refresh and a bounded visible-page poll keep the drawer current, including worker health when the worker cannot emit events.
+Equipment detail separates Overview, Maintenance, Documents, Connections and History. Device
+controls pause polling when their record is parked and refresh when it reopens. The global notification bell shows unresolved unseen alerts and pending AI review requests; acknowledging means seen, not repaired. Event/reconnection refresh and a bounded visible-page poll keep the drawer current, including worker health when the worker cannot emit events.
 
 Phone workspace sheets use `keepMounted`: their content is kept in an inert, hidden parking element
 and moved back through a stable portal when opened. Radix's actual modal content still unmounts, so

@@ -13,7 +13,7 @@
  *     and each short line gets the three honest choices. Submitting again carries the same
  *     `requestId`.
  */
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type RefObject } from "react";
 import { AlertTriangle, Check, PackageX } from "lucide-react";
 import {
   Badge,
@@ -27,6 +27,8 @@ import {
   Textarea,
 } from "@/ui";
 import type { ReplacementReason } from "@/db/schema/assets";
+import { useRecordActivity } from "@/features/records/RecordActivity";
+import type { ButtonProps } from "@/ui/Button";
 import { completeTask } from "@/server/actions/maintenance/complete";
 import { messageFor, useAction } from "./useAction";
 import { formatDate } from "./dueDate";
@@ -54,9 +56,7 @@ export interface CompleteDialogProvider {
   trade: string | null;
 }
 
-export interface CompleteDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+interface CompletionFields {
   occurrenceId: string;
   title: string;
   dueDate: string;
@@ -156,8 +156,48 @@ const REPLACEMENT_REASONS: { value: ReplacementReason; label: string }[] = [
 ];
 
 export function CompleteDialog({
+  trigger,
+  ...fields
+}: CompletionFields & { trigger: Pick<ButtonProps, "variant" | "size" | "className" | "icon" | "children"> }) {
+  const active = useRecordActivity();
+  const [open, setOpen] = useState(false);
+  const [hasDraft, setHasDraft] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+
+  function close(discard: boolean) {
+    setOpen(false);
+    if (discard) setHasDraft(false);
+  }
+
+  return (
+    <>
+      <Button
+        {...trigger}
+        ref={opener}
+        aria-haspopup="dialog"
+        onClick={() => {
+          setHasDraft(true);
+          setOpen(true);
+        }}
+      />
+      {hasDraft ? (
+        <CompletionDraft
+          {...fields}
+          open={active && open}
+          returnFocusRef={opener}
+          onDismiss={() => close(false)}
+          onFinish={() => close(true)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function CompletionDraft({
   open,
-  onOpenChange,
+  returnFocusRef,
+  onDismiss,
+  onFinish,
   occurrenceId,
   title,
   dueDate,
@@ -169,7 +209,12 @@ export function CompleteDialog({
   estimatedMinutes,
   assetName,
   isConditionTask,
-}: CompleteDialogProps) {
+}: CompletionFields & {
+  open: boolean;
+  returnFocusRef: RefObject<HTMLButtonElement | null>;
+  onDismiss: () => void;
+  onFinish: () => void;
+}) {
   const [whenMode, setWhenMode] = useState<"now" | "date">("now");
   const [date, setDate] = useState(today);
   const [time, setTime] = useState("12:00");
@@ -199,7 +244,7 @@ export function CompleteDialog({
   // second completion of a reopened task must not replay the first one.
   const { run, pending, failure, requestKey } = useAction(completeTask, {
     success: "Completion recorded.",
-    onDone: () => onOpenChange(false),
+    onDone: onFinish,
   });
 
   const serverShortLines = useMemo(
@@ -320,19 +365,23 @@ export function CompleteDialog({
   return (
     <Dialog
       open={open}
-      onOpenChange={onOpenChange}
+      returnFocusRef={returnFocusRef}
+      onOpenChange={(next) => {
+        if (!next && !pending) onDismiss();
+      }}
+      hideClose={pending}
       size="lg"
       title="Record this as done"
       description={`“${title}”, due ${formatDate(dueDate)}. This writes a completion: the factual record that the work happened, the stock that left the shelf, and the anchor the next due date is computed from.`}
       footer={
         <>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+          <Button variant="ghost" disabled={pending} onClick={onFinish}>
             Cancel
           </Button>
           <Button
             variant="primary"
             loading={pending}
-            disabled={blocked}
+            disabled={blocked || pending}
             icon={<Check aria-hidden="true" />}
             onClick={submit}
           >
@@ -341,9 +390,9 @@ export function CompleteDialog({
         </>
       }
     >
-      <div className="flex flex-col gap-5">
+      <fieldset disabled={pending} className="flex flex-col gap-5">
         {serverShortLines.length > 0 ? (
-          <div className="rounded-lg border border-blocked/45 bg-blocked-soft px-3 py-3">
+          <div role="alert" className="rounded-lg border border-blocked/45 bg-blocked-soft px-3 py-3">
             <p className="flex items-center gap-2 text-sm font-medium text-blocked">
               <PackageX aria-hidden="true" className="size-4" />
               Not enough stock for {serverShortLines.length}{" "}
@@ -654,7 +703,7 @@ export function CompleteDialog({
         ) : null}
 
         {failure !== null && failure.error !== "insufficient_stock" ? (
-          <p className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
+          <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
             {messageFor(failure)}
           </p>
         ) : null}
@@ -668,7 +717,7 @@ export function CompleteDialog({
             Submitting twice is safe — the same form only ever produces one completion.
           </Badge>
         </p>
-      </div>
+      </fieldset>
     </Dialog>
   );
 }

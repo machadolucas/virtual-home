@@ -87,7 +87,8 @@ export class MixedPilot {
   private survey: RoomSurveyPilot | null = null;
   private wallInspector: WallInspector | null = null;
   private routeFix: RouteFixMeasurement | null = null;
-  get measuringRoute() { return !!this.routeFix; }
+  private get roomRouteFix() { return this.routeFix?.room.id === this.room?.id ? this.routeFix : null; }
+  get measuringRoute() { return !!this.roomRouteFix; }
   get measuredRoute() { return this.routeFix?.measurement ?? null; }
   private readonly hand = new HandConfirmation();
   private readonly samplePoint = new THREE.Vector3();
@@ -568,15 +569,20 @@ export class MixedPilot {
       return this.wallInspector.menu(state.errorM, () => this.closeWallInspector());
     if (this.betweenRooms)
       return {title: "Between rooms", lines: ["Walk into a modeled room to see its equipment and routes."], rows: [change]};
-    if (this.routeFix) return this.routeFix.menu(capture, () => this.closeRouteMeasurement());
+    const draft = this.roomRouteFix;
+    if (draft) return draft.menu(capture, () => this.closeRouteMeasurement());
+    const paused = this.routeFix;
     const focused = this.overlay?.focusedId != null;
     const registration = this.checkedRoom && this.checkedRoom.id !== room.id
       ? "Alignment checked in " + this.checkedRoom.name : error;
     return { title: room.name, lines: [registration + (state.persistence === "saved" ? " · Anchor saved" : " · Session alignment"),
-      ...(this.registrationNote ? [this.registrationNote] : []), fans, focused ? this.selectedRoute?.label ?? "Tracing one route" : "Trigger a pipe or duct to follow it. Twin bands mark approximate paths.",
+      ...(this.registrationNote ? [this.registrationNote] : []),
+      ...(paused ? [`Measured point paused in ${paused.room.name}. Return there to resume.`] : []),
+      fans, focused ? this.selectedRoute?.label ?? "Tracing one route" : "Trigger a pipe or duct to follow it. Twin bands mark approximate paths.",
       ...(focused && this.selectedRoute?.sizeDetail ? [this.selectedRoute.sizeDetail] : [])],
       rows: [
-        ...(this.selectedRoute && this.checkedRoom?.id === room.id ? [{label: "Measure real position",
+        ...(paused ? [{label: "Discard paused measurement", act: () => { if (this.routeFix === paused) this.closeRouteMeasurement(); }}] : []),
+        ...(!paused && this.selectedRoute && this.checkedRoom?.id === room.id ? [{label: "Measure real position",
           detail: "Point at the visible fitting from here", style: "primary" as const,
           act: () => {
             const fingerprint = this.runtime.store.getState().fingerprint;
@@ -753,7 +759,7 @@ export class MixedPilot {
       const route = state.routes.find(r => r.id === draft.route.id);
       if (state.fingerprint !== draft.fingerprint || !route || !isActivePipeOrDuct(route) || route.needsReconciliation)
         this.closeRouteMeasurement();
-      else draft.frame(frame, !this.betweenRooms && this.checkedRoom?.id === draft.room.id ? matrix : null, this.calibration.state.errorM);
+      else draft.frame(frame, !this.betweenRooms && this.roomRouteFix === draft && this.checkedRoom?.id === draft.room.id ? matrix : null, this.calibration.state.errorM);
     }
     this.comparison?.frame(this.betweenRooms ? null : matrix);
     this.drawScanFeedback(frame, delta);
@@ -771,7 +777,8 @@ export class MixedPilot {
   }
   private walkInto(room: Room) {
     if (!this.calibration || !this.room || !this.overlay) return;
-    this.closeRouteMeasurement();
+    if (this.routeFix?.measurement) this.routeFix.pause();
+    else this.closeRouteMeasurement();
     this.clearWallComparison();
     this.wallInspector?.dispose();
     // Keep a whole-floor route followed through a doorway. A wall patch belongs to its room.
@@ -796,7 +803,7 @@ export class MixedPilot {
   }
   probePosition(frame: XRFrame, source: XRInputSource, target: THREE.Vector3): THREE.Vector3 | null {
     if (!this.calibration) return null;
-    if (this.routeFix && this.calibration.state.phase === "ready") return this.routeFix.preview(frame, source, target);
+    if (this.roomRouteFix && this.calibration.state.phase === "ready") return this.roomRouteFix.preview(frame, source, target);
     if (this.survey?.aiming && this.calibration.state.phase === "ready") return this.survey.previewAim(frame, source, target);
     if (this.inspectingWall && this.readyTransform) {
       const ray = this.rays.trackedRay(frame, source, this.aimingRay);
@@ -836,9 +843,9 @@ export class MixedPilot {
       return calibration.state.phase === "ready";
     }
     if (phase === "ready" && this.overlay) {
-      if (this.routeFix)
+      if (this.roomRouteFix)
         return this.readyTransform && !this.betweenRooms && this.checkedRoom?.id === this.room?.id
-          ? this.routeFix.select(frame, source) : false;
+          ? this.roomRouteFix.select(frame, source) : false;
       if (this.inspectingWall && this.readyTransform) {
         const tracked = this.rays.trackedRay(frame, source, this.aimingRay);
         return !!tracked && this.wallInspector!.confirm(tracked, this.readyTransform);

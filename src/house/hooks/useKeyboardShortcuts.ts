@@ -57,8 +57,9 @@ export function useKeyboardShortcuts(
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isTypingTarget(event.target)) return;
       if (event.key === "Escape" && (event.target as Element | null)?.closest?.('[role="dialog"], [data-radix-popper-content-wrapper]')) return;
-      // Native root listeners run before React/Radix handlers: leave widget keys alone.
-      if (event.key !== "Escape" && (event.target as HTMLElement | null)?.closest(
+      // Native root listeners run before React/Radix handlers. Leave widget keys alone,
+      // but let Slash reach property search after F6 focuses a region's first button.
+      if (event.key !== "Escape" && event.key !== "/" && (event.target as HTMLElement | null)?.closest(
         'button, a[href], [role="tab"], [role="radio"], [role="slider"], [role="switch"], [role="combobox"]',
       )) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;

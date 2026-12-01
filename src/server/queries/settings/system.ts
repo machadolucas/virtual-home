@@ -1,6 +1,6 @@
 import "server-only";
 import fs from "node:fs";
-import { and, asc, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { getDb, type Db } from "@/db/client";
 import { loadEnv } from "@/env";
 import {
@@ -16,6 +16,7 @@ import {
 } from "@/db/schema";
 import { readIntegrationStatus, workerAlive, type IntegrationStatusRow } from "@/server/ha/status";
 import type { MetricSample } from "@/features/settings/format";
+import { SUPERSEDED_COMMAND } from "@/domain/notify/outbox";
 
 /**
  * A size the filesystem either gave us, told us does not exist, or refused.
@@ -182,9 +183,14 @@ export function readSystemHealth(tx: Db, nowMs = Date.now()): SystemHealth {
     failed: 0,
     abandoned: 0,
   };
+  const reportableNotifications = or(
+    isNull(haNotifyCommand.lastError),
+    ne(haNotifyCommand.lastError, SUPERSEDED_COMMAND),
+  );
   for (const row of tx
     .select({ state: haNotifyCommand.state, n: sql<number>`count(*)` })
     .from(haNotifyCommand)
+    .where(reportableNotifications)
     .groupBy(haNotifyCommand.state)
     .all()) {
     notifyStateCounts[row.state] = row.n;
@@ -204,7 +210,7 @@ export function readSystemHealth(tx: Db, nowMs = Date.now()): SystemHealth {
     // Both terminal failure states, because the headline counts both. Querying only `failed` left
     // "Failed or given up: 1" sitting above an empty list — and nothing in the codebase ever
     // writes `failed` on this table, so the list was empty whatever the count said.
-    .where(inArray(haNotifyCommand.state, ["failed", "abandoned"]))
+    .where(and(inArray(haNotifyCommand.state, ["failed", "abandoned"]), reportableNotifications))
     .orderBy(desc(haNotifyCommand.createdAtMs))
     .limit(10)
     .all();

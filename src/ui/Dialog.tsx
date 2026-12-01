@@ -2,7 +2,7 @@
 
 import { Dialog as RadixDialog } from "radix-ui";
 import { X } from "lucide-react";
-import { useRef, type ReactNode } from "react";
+import { useRef, type ReactNode, type RefObject } from "react";
 import { useOverlayContainer } from "./OverlayContainer";
 import { cn } from "./cn";
 import { IconButton } from "./IconButton";
@@ -21,6 +21,7 @@ export interface DialogProps {
   size?: "sm" | "md" | "lg";
   /** Hide the corner close button (confirm-or-cancel dialogs). */
   hideClose?: boolean;
+  returnFocusRef?: RefObject<HTMLElement | null>;
   className?: string;
 }
 
@@ -52,6 +53,7 @@ export function Dialog({
   footer,
   size = "md",
   hideClose = false,
+  returnFocusRef,
   className,
 }: DialogProps) {
   const contentRef = useRef<HTMLDivElement>(null);
@@ -63,6 +65,13 @@ export function Dialog({
         <RadixDialog.Overlay className={dialogOverlay} />
         <RadixDialog.Content
           ref={contentRef}
+          onCloseAutoFocus={(event) => {
+            const target = returnFocusRef?.current;
+            if (target?.getClientRects().length) {
+              event.preventDefault();
+              target.focus();
+            }
+          }}
           className={cn(
             "fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2",
             "flex max-h-[calc(100dvh-3rem)] flex-col overflow-hidden",

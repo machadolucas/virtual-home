@@ -940,8 +940,8 @@ Within a continuous tracked play area, walk through a doorway to continue in the
 room. The app follows your tracked head, changes the equipment context and displays the current
 floor's routes. The menu names the room where alignment was
 checked. Doorways allow a short transition, and routes hide if the app cannot place you in a
-modeled room. You can walk back to resume a room-specific placement draft or pinned step.
-**Survey room** records measurements in the room you selected.
+modeled room. You can walk back to resume a room-specific placement draft or pinned step. A confirmed fitting measurement also waits in its original room and
+can be saved once you return. **Survey room** records measurements in the room you selected.
 
 Quest can hide the browser when you leave the system play boundary, even after House has
 verified alignment. Use **Quick controls → Boundary → Roomscale** to draw a clear play area on
@@ -982,8 +982,11 @@ In the desktop House view, open **View** and choose **Capture model fix**. In th
 **Capture model fix**. Find the entry under **View → Model fixes**, add a description and
 reopen the captured viewpoint from a compatible model revision. The MR in-app capture
 shows the overlay only. To include the physical room, take a Quest system screenshot
-and attach the file to the same entry. Screenshots and descriptions belong to the household's
-private installation. The public repository only contains synthetic fixtures.
+and attach the file to the same entry. If the headset capture was sampled but failed to save,
+retry or discard it in the headset menu or use the capture controls in the House toolbar after
+exiting immersive mode. The toolbar also offers a download of the captured image. Keep the House
+page open until the upload finishes. Screenshots and descriptions belong to the
+household's private installation. The public repository only contains synthetic fixtures.
 
 For an offset vent or pipe fitting, align in that room, select its modeled route and open the
 grip menu. Choose **Measure real position**. From where you stand, aim at the centre of the real

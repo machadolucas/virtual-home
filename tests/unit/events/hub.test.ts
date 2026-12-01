@@ -141,6 +141,57 @@ function build(options?: { maxFrameBytes?: number }): {
 }
 
 describe("event hub", () => {
+  it("sends a single payload-free invalidation to activity subscribers and no sensor updates", () => {
+    const { hub, append } = build();
+    const client = fakeClient();
+    hub.add({ userId: "shell", activityOnly: true, write: client.write, close: client.close });
+    append("ha.state", "sensor.fixture", { state: "on" });
+    hub.tick();
+    expect(frames(client).map(frame => frame.event)).toEqual(["hello"]);
+    append("occurrence.changed", "task", { details: "fixture" });
+    const seq = append("ha.state", "sensor.fixture", { state: "off" });
+    hub.tick();
+    expect(frames(client).at(-1)).toEqual({ event: "activity", id: seq, data: {} });
+  });
+
+  it("invalidates rather than stopping halfway through a bounded backlog", () => {
+    const { source, append } = fakeSource();
+    const hub = new Hub({ source: { ...source, eventsAfter: seq => source.eventsAfter(seq).slice(0, 2) } });
+    const client = fakeClient();
+    try {
+      hub.add({ userId: "fixture", write: client.write, close: client.close });
+      append("ha.state", "sensor.one");
+      append("ha.state", "sensor.two");
+      const seq = append("task.changed", "task.fixture");
+      hub.tick();
+      expect(frames(client).at(-1)).toEqual({ event: "resync", id: null, data: { seq, reason: "gap" } });
+    } finally { hub.shutdown(); }
+  });
+
+  it("delivers pending changes to existing viewers when another viewer joins between ticks", () => {
+    const { hub, append } = build();
+    const first = fakeClient();
+    hub.add({ userId: "a", write: first.write, close: first.close });
+    hub.tick();
+    const seq = append("ha.state", "sensor.fixture");
+    const second = fakeClient();
+    hub.add({ userId: "b", write: second.write, close: second.close, helloSeq: seq });
+    hub.tick();
+    expect(batches(first).map(frame => frame.seq)).toEqual([seq]);
+    expect(batches(second)).toEqual([]);
+  });
+
+  it("delivers a worker change committed after the hello snapshot was read", () => {
+    const { hub, append } = build();
+    const snapshotSeq = append("ha.state", "sensor.before");
+    const updateSeq = append("ha.state", "sensor.after");
+    const client = fakeClient();
+    hub.add({ userId: "new", write: client.write, close: client.close, helloSeq: snapshotSeq });
+    expect(frames(client)[0]?.id).toBe(snapshotSeq);
+    hub.tick();
+    expect(batches(client)).toMatchObject([{ seq: updateSeq, items: [{ key: "sensor.after" }] }]);
+  });
+
   it("greets a new client with retry + hello carrying the current seq and the snapshot", () => {
     const { hub, append } = build();
     append("ha.state", "sensor.a");

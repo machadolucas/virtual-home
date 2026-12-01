@@ -70,7 +70,7 @@ export function TaskActionBar({
   requiresProfessional,
 }: TaskActionBarProps) {
   const [open, setOpen] = useState<
-    "complete" | "postpone" | "snooze" | "skip" | "block" | "book" | null
+    "postpone" | "snooze" | "skip" | "block" | "book" | null
   >(null);
 
   return (
@@ -82,15 +82,26 @@ export function TaskActionBar({
         )}
       >
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="primary"
-            size="lg"
-            className="flex-1 sm:flex-none"
-            icon={<Check aria-hidden="true" />}
-            onClick={() => setOpen("complete")}
-          >
-            Complete…
-          </Button>
+          <CompleteDialog
+            trigger={{
+              variant: "primary",
+              size: "lg",
+              className: "flex-1 sm:flex-none",
+              icon: <Check aria-hidden="true" />,
+              children: "Complete…",
+            }}
+            occurrenceId={occurrenceId}
+            title={title}
+            dueDate={dueDate}
+            today={today}
+            viewerId={viewerId}
+            members={members}
+            providers={providers}
+            materials={materials}
+            estimatedMinutes={estimatedMinutes}
+            assetName={assetName}
+            isConditionTask={isConditionTask}
+          />
           {canSnooze ? (
             <Button
               variant="secondary"
@@ -141,24 +152,6 @@ export function TaskActionBar({
           </Button>
         </div>
       </div>
-
-      {open === "complete" ? (
-        <CompleteDialog
-          open
-          onOpenChange={(next) => setOpen(next ? "complete" : null)}
-          occurrenceId={occurrenceId}
-          title={title}
-          dueDate={dueDate}
-          today={today}
-          viewerId={viewerId}
-          members={members}
-          providers={providers}
-          materials={materials}
-          estimatedMinutes={estimatedMinutes}
-          assetName={assetName}
-          isConditionTask={isConditionTask}
-        />
-      ) : null}
 
       {open === "postpone" ? (
         <PostponeDialog

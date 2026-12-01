@@ -25,6 +25,34 @@ test("PDF documents stay inline with page search, zoom and fullscreen", async ({
   await expect(record.getByRole("heading",{name:"Synthetic searchable manual",exact:true})).toBeVisible();
 });
 
+test("the documents library unloads offscreen PDF thumbnails and recreates them on return", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/documents" });
+  const prefix = `Viewport manual ${Date.now()}`;
+  for (let index = 1; index <= 10; index++) {
+    const response = await page.request.post("/api/upload", {
+      multipart: {
+        file: { name: `${prefix} ${index}.pdf`, mimeType: "application/pdf", buffer: syntheticPdf([`${prefix} ${index}`]) },
+      },
+    });
+    expect(response.ok()).toBe(true);
+  }
+  await page.goto(`/documents?q=${encodeURIComponent(prefix)}`);
+  const top = page.getByRole("link", { name: `${prefix} 10.pdf PDF`, exact: true });
+  const bottom = page.getByRole("link", { name: `${prefix} 1.pdf PDF`, exact: true });
+  const topCanvas = top.locator("canvas");
+  const bottomCanvas = bottom.locator("canvas");
+  await top.scrollIntoViewIfNeeded();
+  await expect(topCanvas).toHaveAttribute("width", /^\d+$/);
+  await expect(top.locator(".textLayer")).toHaveCount(0);
+  await bottom.scrollIntoViewIfNeeded();
+  await expect(bottomCanvas).toHaveAttribute("width", /^\d+$/);
+  await expect(topCanvas).toHaveCount(0);
+  await top.scrollIntoViewIfNeeded();
+  await expect(topCanvas).toHaveAttribute("width", /^\d+$/);
+  await expect(bottomCanvas).toHaveCount(0);
+});
+
 test("record documents retain drafts through close and browser history", async ({page})=>{
   await page.context().setExtraHTTPHeaders({"x-forwarded-for":nextClientIp()});
   await login(page,"lucas",{next:"/documents"});

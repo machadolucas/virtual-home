@@ -308,8 +308,48 @@ describe("haSse control frames", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     delete (globalThis as unknown as { EventSource?: unknown }).EventSource;
     haStore.getState().setConnection("closed");
+  });
+
+  it("recovers after a long network outage and removes readings missing from the new snapshot", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+    const handle = connectHaSse({ entityIds: ["sensor.fixture"] });
+    const initial = sources[0]!;
+    initial.emit("open");
+    initial.emit("hello", JSON.stringify({ items: [{ topic: "ha.state", key: "sensor.fixture", payload: { state: "on" } }] }));
+    for (let attempt = 0; attempt < 5; attempt++) {
+      sources.at(-1)!.emit("error");
+      await vi.advanceTimersByTimeAsync(20_000);
+    }
+    expect(sources).toHaveLength(6);
+    sources.at(-1)!.emit("open");
+    sources.at(-1)!.emit("hello", JSON.stringify({ items: [] }));
+    initial.emit("error"); // Queued event from a replaced socket.
+    expect(haStore.getState().connection).toBe("open");
+    expect(haStore.getState().entities["sensor.fixture"]).toBeUndefined();
+    handle.close();
+  });
+
+  it("stops reconnecting on confirmed sign-out and ignores a retired status probe", async () => {
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue(new Response(null, { status: 401 })));
+    const unavailable = vi.fn();
+    const handle = connectHaSse({ onUnavailable: unavailable });
+    sources[0]!.emit("error");
+    handle.reconnect();
+    sources[1]!.emit("open");
+    finish(new Response(null, { status: 403 }));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(unavailable).not.toHaveBeenCalled();
+    handle.reconnect();
+    sources[2]!.emit("error");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(unavailable).toHaveBeenCalledWith("unauthorized");
+    expect(sources).toHaveLength(3);
+    handle.close();
   });
 
   it("re-opens on `resync` so the `hello` snapshot arrives again, without a failure", () => {

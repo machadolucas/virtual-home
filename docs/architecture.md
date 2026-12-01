@@ -12,6 +12,10 @@ Both processes open the same SQLite file (WAL). The worker writes HA state chang
 to `event_outbox`; the web `Hub` polls `event_cursor` every second and streams batches to browsers via
 `/api/events` (SSE). The browser never talks to HA.
 
+The browser shell shares one activity stream between the editor and notifications. It receives
+an invalidation when a household record or integration status changes. House viewers subscribe
+separately for sensor values, starting from a snapshot and cursor read in one SQLite transaction.
+
 ## Layers
 - `src/domain` — pure logic (time, recurrence, occurrence lifecycle, completion + inventory, notification slots, conditions, model reconciliation). Injected `Clock`. Unit-tested with fake time.
 - `src/db` — Drizzle schema, migrations, client (`writeTx` = BEGIN IMMEDIATE).

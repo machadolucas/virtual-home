@@ -52,7 +52,6 @@ export function ConditionChoices({
   complete,
 }: ConditionChoicesProps) {
   const [confirming, setConfirming] = useState(false);
-  const [completing, setCompleting] = useState(false);
   const { run, pending, failure, requestKey } = useAction(closeConditionWithoutMaintenance, {
     success: "Closed without maintenance. No completion was recorded.",
     onDone: () => setConfirming(false),
@@ -86,13 +85,16 @@ export function ConditionChoices({
         </dl>
 
         <div className="flex flex-wrap gap-2">
-          <Button
-            variant="primary"
-            icon={<BatteryCharging aria-hidden="true" />}
-            onClick={() => setCompleting(true)}
-          >
-            Record a replacement
-          </Button>
+          <CompleteDialog
+            trigger={{
+              variant: "primary",
+              icon: <BatteryCharging aria-hidden="true" />,
+              children: "Record a replacement",
+            }}
+            occurrenceId={occurrenceId}
+            {...complete}
+            isConditionTask
+          />
           <Button
             variant="secondary"
             icon={<CircleSlash aria-hidden="true" />}
@@ -104,24 +106,6 @@ export function ConditionChoices({
         <p className="text-sm text-ink-3">
           Or leave it open — nothing happens, and the reminders resume after the snooze runs out.
         </p>
-
-        {completing ? (
-          <CompleteDialog
-            open
-            onOpenChange={setCompleting}
-            occurrenceId={occurrenceId}
-            title={complete.title}
-            dueDate={complete.dueDate}
-            today={complete.today}
-            viewerId={complete.viewerId}
-            members={complete.members}
-            providers={complete.providers}
-            materials={complete.materials}
-            estimatedMinutes={complete.estimatedMinutes}
-            assetName={complete.assetName}
-            isConditionTask
-          />
-        ) : null}
 
         <Dialog
           open={confirming}

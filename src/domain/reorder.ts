@@ -66,9 +66,9 @@ export interface ReorderOptions {
 /** `2000` → `"2 pcs"`; a kit counts in kits, which is what the user sees on the shelf. */
 function quantityLabel(qtyMilli: number, unit: PartUnit, isKit: boolean): string {
   const amount = qtyMilli / 1000;
-  const rounded = Number.isInteger(amount) ? String(amount) : amount.toFixed(2).replace(/0+$/, "");
-  if (!isKit) return `${rounded} ${unit}`;
-  return Math.abs(amount) === 1 ? `${rounded} kit` : `${rounded} kits`;
+  const singular = Math.abs(amount) === 1;
+  if (isKit) return `${amount} ${singular ? "kit" : "kits"}`;
+  return `${amount} ${unit === "pcs" && singular ? "pc" : unit}`;
 }
 
 /**
@@ -134,7 +134,7 @@ export function reorderSuggestions(tx: Db, options: ReorderOptions): ReorderSugg
     const suggest =
       threshold === null ? projectedBalanceMilli < 0 : projectedBalanceMilli < threshold;
 
-    const target = row.reorderTargetMilli ?? threshold ?? expectedDemandMilli;
+    const target = row.reorderTargetMilli ?? threshold ?? 0;
     const suggestedOrderMilli = suggest ? Math.max(0, target - projectedBalanceMilli) : 0;
 
     const fragments: string[] = [
@@ -142,8 +142,9 @@ export function reorderSuggestions(tx: Db, options: ReorderOptions): ReorderSugg
     ];
     if (demandSources.length > 0) {
       const taskWord = demandSources.length === 1 ? "task" : "tasks";
+      const need = demandSources.length === 1 ? "needs" : "need";
       fragments.push(
-        `${demandSources.length} ${taskWord} in ${horizonDays} days need ` +
+        `${demandSources.length} ${taskWord} in ${horizonDays} days ${need} ` +
           quantityLabel(expectedDemandMilli, row.unit, row.isKit),
       );
     }

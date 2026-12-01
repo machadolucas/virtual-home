@@ -2,7 +2,11 @@ import * as THREE from "three";
 import type { HouseRuntime } from "../runtime";
 import type { Room, Selection, Vec3 } from "../model/types";
 import type { ImmersiveMode } from "./presentation";
-import { saveModelFix, snapshotModelFixView } from "../modelFixApi";
+import { snapshotModelFixView } from "../modelFixApi";
+import {
+  discardPendingHeadsetCapture, getPendingHeadsetCapture, pendingHeadsetMeasurement,
+  retryHeadsetCapture, stageHeadsetCapture,
+} from "./headsetCapture";
 import type { RouteMeasurement } from "../modelFixTypes";
 import { pointInFootprint } from "../model/geometry2d";
 import { captureEye } from "./captureEye";
@@ -60,6 +64,13 @@ type Press = {
 export class HouseSession {
   readonly rig = new THREE.Group();
   readonly camera = new THREE.PerspectiveCamera(65, 1, 0.05, 350);
+  private readonly trackedOrigin = new THREE.Group();
+  private readonly rawHead = new THREE.Vector3();
+  private readonly rawOrientation = new THREE.Quaternion();
+  private readonly originForward = new THREE.Vector3();
+  private readonly up = new THREE.Vector3(0, 1, 0);
+  private haveTrackedHead = false;
+  private reconcileOrigin = false;
   private readonly head = new THREE.Vector3();
   private readonly orientation = new THREE.Quaternion();
   private readonly poseMatrix = new THREE.Matrix4();
@@ -139,10 +150,10 @@ export class HouseSession {
   private firstPose = true;
   private placeMenu = true;
   private queuedCapture = false;
+  private confirmingCaptureDiscard = false;
   private queuedMeasurement: RouteMeasurement | undefined;
   private panelClickSource: XRInputSource | null = null;
-  private uploading = false;
-  private retrySave: (() => Promise<unknown>) | null = null;
+
   private notice = "";
   private page: Page;
   private alive = true;
@@ -159,7 +170,7 @@ export class HouseSession {
     this.page = mode === "vr" ? "home" : "mixed";
     this.budget = new FrameBudget(session);
     this.inputHints = mode === "vr" ? new HandHints() : null;
-    if (this.inputHints) this.ui.add(this.inputHints.group);
+    if (this.inputHints) this.trackedOrigin.add(this.inputHints.group);
     try {
       this.walkEnabled = localStorage.getItem("vh.xr.stickWalking") !== "off";
       this.turnMode = localStorage.getItem("vh.xr.turnMode") === "snap" ? "snap" : "smooth";
@@ -190,7 +201,8 @@ export class HouseSession {
       const position = roomLanding(room);
       return position ? [{ room, position }] : [];
     });
-    this.rig.add(this.camera, this.ui);
+    this.trackedOrigin.add(this.camera);
+    this.rig.add(this.trackedOrigin, this.ui);
     this.ui.add(this.panel.mesh, this.beams.group, this.fade, this.statusCard.mesh);
     this.fade.renderOrder = 10000;
     this.fade.visible = false;
@@ -203,8 +215,8 @@ export class HouseSession {
     session.addEventListener("select", this.select);
     session.addEventListener("selectend", this.end);
     session.addEventListener("inputsourceschange", this.resetInput);
-    session.addEventListener("visibilitychange", this.resetInput);
-    space.addEventListener?.("reset", this.resetInput);
+    session.addEventListener("visibilitychange", this.visibilityChanged);
+    space.addEventListener?.("reset", this.referenceReset);
     session.addEventListener("squeeze", this.toggleMenu);
   }
 
@@ -362,32 +374,64 @@ export class HouseSession {
   }
   private capture = () => this.queueCapture();
   private queueCapture = (measurement?: RouteMeasurement) => {
-    if (this.uploading || this.queuedCapture) return;
-    if (this.retrySave) {
-      if (measurement) this.tell("Retry the previous capture before saving another point.");
-      else void this.save(this.retrySave);
+    if (this.queuedCapture) return;
+    const pending = getPendingHeadsetCapture(this.runtime);
+    if (pending) {
+      if (pending.status === "retry") {
+        if (measurement) this.tell("Retry the previous capture before saving another point.");
+        else void this.retryCapture();
+      }
       return;
     }
     if (measurement && !this.mixed?.canCapturePoint(measurement)) return;
     this.queuedMeasurement = measurement;
     this.queuedCapture = true;
   };
-  private async save(upload: () => Promise<unknown>) {
-    this.uploading = true;
-    this.notice = "Saving capture…";
+  private async retryCapture() {
+    const measurement = pendingHeadsetMeasurement(this.runtime);
     try {
-      await upload();
-      this.retrySave = null;
-      this.notice = "Capture saved to pending model fixes.";
+      const saved = await retryHeadsetCapture(this.runtime);
+      if (saved && this.alive) {
+        if (measurement && this.mixed?.measuredRoute === measurement)
+          this.mixed.closeRouteMeasurement();
+        this.tell("Capture saved to pending model fixes.");
+      }
     } catch (error) {
-      this.retrySave = upload;
-      this.notice = `${error instanceof Error ? error.message : "Capture upload failed"}. Select Capture to retry.`;
-    } finally {
-      this.uploading = false;
-      this.lastMenu = 0;
+      if (this.alive) this.tell(error instanceof Error ? error.message : "Could not save the headset capture.");
     }
   }
+  private cancelQueuedCapture() {
+    if (!this.queuedCapture) return false;
+    this.queuedCapture = false;
+    this.queuedMeasurement = undefined;
+    this.notice = "Tracking changed before the frame was captured. Select Capture again.";
+    this.recall();
+    return true;
+  }
   private menu(options: FrameOptions): PanelPage {
+    const pendingCapture = getPendingHeadsetCapture(this.runtime);
+    if (this.confirmingCaptureDiscard && pendingCapture?.status === "retry") {
+      const back = () => { this.confirmingCaptureDiscard = false; };
+      return { title: "Discard unsaved headset capture?", lines: ["You can take another capture after discarding this one."],
+        back, rows: [
+          { label: "Keep capture", style: "primary", act: back },
+          { label: "Discard capture", act: () => {
+            back();
+            if (discardPendingHeadsetCapture(this.runtime)) this.tell("Unsaved headset capture discarded.");
+          } },
+        ] };
+    }
+    this.confirmingCaptureDiscard = false;
+    const menu = this.navigationMenu(options);
+    if (pendingCapture?.status === "retry") menu.rows.unshift(
+      {label: "Retry saving capture", act: this.capture},
+      {label: "Discard unsaved capture…", act: () => { this.confirmingCaptureDiscard = true; }},
+    );
+    if (pendingCapture) menu.lines.unshift(pendingCapture.message);
+    else if (this.notice) menu.lines.unshift(this.notice);
+    return menu;
+  }
+  private navigationMenu(options: FrameOptions): PanelPage {
     if (this.pausedWork && this.mixed) {
       const { room, label } = this.pausedWork;
       if (this.mixed.readyTransform && this.mixed.room && (this.mixed.room.id !== room.id || this.mixed.betweenRooms)) {
@@ -607,8 +651,6 @@ export class HouseSession {
       (this.page === "destinations" || this.page === "comfort")
     )
       menu.back = this.home;
-    if (this.retrySave) menu.rows.unshift({label: "Retry saving capture", act: this.capture});
-    if (this.notice) menu.lines.unshift(this.notice);
     return menu;
   }
   private turn(sign: number) {
@@ -637,7 +679,7 @@ export class HouseSession {
   private rayFrom(frame: XRFrame, source: XRInputSource) {
     const pose = frame.getPose(source.targetRaySpace, this.space);
     if (!pose || pose.emulatedPosition) return false;
-    this.poseMatrix.fromArray(pose.transform.matrix).premultiply(this.rig.matrixWorld);
+    this.poseMatrix.fromArray(pose.transform.matrix).premultiply(this.trackedOrigin.matrixWorld);
     this.ray.ray.origin.setFromMatrixPosition(this.poseMatrix);
     this.ray.ray.direction.set(0, 0, -1).transformDirection(this.poseMatrix);
     return true;
@@ -717,6 +759,39 @@ export class HouseSession {
     this.blink(stop.feet, stop.heading, true, stop, onArrival);
   }
 
+  private visibilityChanged = () => {
+    if (this.session.visibilityState !== "visible") this.cancelQueuedCapture();
+    this.resetInput();
+  };
+  private referenceReset = (event: Event) => {
+    this.cancelQueuedCapture();
+    this.resetInput();
+    if (this.mixed) return;
+    const transform = (event as XRReferenceSpaceEvent).transform;
+    const m = transform?.matrix;
+    if (!m?.every(Number.isFinite) || Math.hypot(m[8]!, m[10]!) < 0.0001) {
+      this.reconcileOrigin = this.haveTrackedHead;
+      return;
+    }
+    if (this.reconcileOrigin) return;
+    // WebXR reports the new origin in the previous tracking coordinates.
+    // Follow its translation and yaw while staying upright at 1:1 scale.
+    const translation = this.originForward.set(m[12]!, m[13]!, m[14]!).applyQuaternion(this.trackedOrigin.quaternion);
+    this.trackedOrigin.position.add(translation);
+    this.trackedOrigin.rotation.y += Math.atan2(m[8]!, m[10]!);
+    this.trackedOrigin.updateWorldMatrix(true, true);
+  };
+  private rebaseToLastHead() {
+    const yaw = (orientation: THREE.Quaternion) => {
+      this.originForward.set(0, 0, -1).applyQuaternion(orientation);
+      return Math.atan2(-this.originForward.x, -this.originForward.z);
+    };
+    this.trackedOrigin.quaternion.setFromAxisAngle(this.up, yaw(this.orientation) - yaw(this.rawOrientation));
+    this.trackedOrigin.position.copy(this.head).sub(this.originForward.copy(this.rawHead).applyQuaternion(this.trackedOrigin.quaternion));
+    this.trackedOrigin.updateWorldMatrix(true, true);
+    this.reconcileOrigin = false;
+    this.recall();
+  }
   private resetInput = () => {
     this.map?.cancel();
     this.mixed?.cancelWallTrace();
@@ -761,6 +836,7 @@ export class HouseSession {
     if (
       !this.alive ||
       this.session.visibilityState !== "visible" ||
+      this.reconcileOrigin ||
       (this.needsFreshPanel && this.panel.mesh.visible) ||
       this.stickSource ||
       [...this.presses.values()].some(
@@ -1074,7 +1150,7 @@ export class HouseSession {
     if (!wrist.visible) return;
     if (pose && !pose.emulatedPosition && hands.length > 1) {
       const p = pose.transform.position;
-      wrist.position.set(p.x, p.y + 0.06, p.z);
+      wrist.position.set(p.x, p.y + 0.06, p.z).applyMatrix4(this.trackedOrigin.matrix);
     } else wrist.position.set(-0.2, -0.24, -0.58).applyQuaternion(this.orientation).add(this.head);
     wrist.quaternion.copy(this.orientation);
     wrist.updateWorldMatrix(true, false);
@@ -1114,6 +1190,7 @@ export class HouseSession {
       const { line, dot, label } = slot;
       this.poseMatrix
         .fromArray(pose.transform.matrix)
+        .premultiply(this.trackedOrigin.matrix)
         .decompose(line.position, line.quaternion, line.scale);
       const hit = this.panel.hit(this.ray);
       if (hit) {
@@ -1248,8 +1325,7 @@ export class HouseSession {
     this.planner?.transform(null);
     this.pinSpace.visible = false;
     this.guide.group.visible = false;
-    this.queuedCapture = false;
-    this.queuedMeasurement = undefined;
+    this.cancelQueuedCapture();
     if (!this.alignedRoom) return;
     if (walking && !this.pausedWork && !this.planner && !this.pinned && !this.tasks.active) {
       this.equipment?.dispose();
@@ -1370,6 +1446,7 @@ export class HouseSession {
     const viewer = frame.getViewerPose(this.space);
     if (!viewer || this.session.visibilityState !== "visible" || viewer.emulatedPosition) {
       if (this.mixed) this.suspendAlignment();
+      else this.cancelQueuedCapture();
       this.resetInput();
       this.statusCard.hide();
       this.beams.clear();
@@ -1377,8 +1454,12 @@ export class HouseSession {
       return;
     }
     const { position, orientation } = viewer.transform;
-    this.head.set(position.x, position.y, position.z);
-    this.orientation.set(orientation.x, orientation.y, orientation.z, orientation.w);
+    this.rawHead.set(position.x, position.y, position.z);
+    this.rawOrientation.set(orientation.x, orientation.y, orientation.z, orientation.w);
+    if (this.reconcileOrigin) this.rebaseToLastHead();
+    this.head.copy(this.rawHead).applyMatrix4(this.trackedOrigin.matrix);
+    this.orientation.copy(this.rawOrientation).premultiply(this.trackedOrigin.quaternion);
+    this.haveTrackedHead = true;
     const now = performance.now(),
       dt = Math.min(Math.max(delta, 0), 0.05);
     this.syncWorld();
@@ -1520,10 +1601,12 @@ export class HouseSession {
       this.queuedMeasurement = undefined;
       const view = viewer.views[0];
       if (view && (!measurement || this.mixed?.canCapturePoint(measurement))) this.takeCapture(gl, view, measurement);
+      else this.tell("Could not capture this view. Verify tracking and select Capture again.");
     }
     gl.render(this.scene, this.camera);
   }
   private takeCapture(gl: THREE.WebGLRenderer, view: XRView, measurement?: RouteMeasurement) {
+    if (getPendingHeadsetCapture(this.runtime)) return;
     if (this.mixed && !this.mixed.overlay?.group.visible) {
       this.notice = "Verify alignment before capturing the overlay.";
       return;
@@ -1531,7 +1614,7 @@ export class HouseSession {
     const eye = new THREE.PerspectiveCamera();
     eye.projectionMatrix.fromArray(view.projectionMatrix);
     eye.projectionMatrixInverse.copy(eye.projectionMatrix).invert();
-    const pose = new THREE.Matrix4().fromArray(view.transform.matrix).premultiply(this.rig.matrixWorld);
+    const pose = new THREE.Matrix4().fromArray(view.transform.matrix).premultiply(this.trackedOrigin.matrixWorld);
     pose.decompose(eye.position, eye.quaternion, eye.scale);
     eye.updateMatrixWorld();
     const routeId = measurement?.routeId ?? this.mixed?.selectedRoute?.id;
@@ -1555,34 +1638,33 @@ export class HouseSession {
           Math.abs(room.floorElevation - this.elevation.floor) < 0.45 &&
           pointInFootprint(pos.x, pos.z, room.footprint),
       )?.room;
-    const snapshot = snapshotModelFixView(this.runtime, this.mode === "vr" ? "vr" : "mr", camera, {
-      selection,
-      routeMeasurement: measurement,
-      overlay: this.mixed?.filter,
-      floorId: room?.floorId ?? this.equipment?.placement.floorId,
-      roomId: room?.id ?? this.equipment?.placement.roomId,
-    });
-    const requestId = crypto.randomUUID();
     const arcVisible = this.arc.group.visible;
     this.arc.group.visible = false;
     this.ui.visible = false;
+    if (this.inputHints) this.inputHints.group.visible = false;
     try {
+      const snapshot = snapshotModelFixView(this.runtime, this.mode === "vr" ? "vr" : "mr", camera, {
+        selection,
+        routeMeasurement: measurement,
+        overlay: this.mixed?.filter,
+        floorId: room?.floorId ?? this.equipment?.placement.floorId,
+        roomId: room?.id ?? this.equipment?.placement.roomId,
+      });
       // The image and model-space pose are sampled in the same XR animation frame.
-      const blob = captureEye(gl, this.scene, eye);
-      this.uploading = true;
-      void blob
-        .then((image) => {
+      void stageHeadsetCapture(this.runtime, snapshot, captureEye(gl, this.scene, eye))
+        .then(saved => {
+          if (!saved || !this.alive) return;
           if (measurement && this.mixed?.measuredRoute === measurement) this.mixed.closeRouteMeasurement();
-          return this.save(() => saveModelFix(this.runtime.base, { ...snapshot, images: [image] }, requestId));
+          this.tell("Capture saved to pending model fixes.");
         })
-        .catch(() => {
-          this.notice = "Image encoding failed. Capture again.";
-          this.uploading = false;
+        .catch((error: unknown) => {
+          if (this.alive) this.tell(error instanceof Error ? error.message : "Could not save the headset capture.");
         });
     } catch {
-      this.notice = "Could not capture this frame. Try again.";
+      this.tell("Could not capture this frame. Try again.");
     } finally {
       this.ui.visible = true;
+      if (this.inputHints) this.inputHints.group.visible = true;
       this.arc.group.visible = arcVisible;
     }
   }
@@ -1590,14 +1672,19 @@ export class HouseSession {
   dispose() {
     if (!this.alive) return;
     this.alive = false;
+    if (this.queuedCapture) {
+      this.queuedCapture = false;
+      this.queuedMeasurement = undefined;
+      this.runtime.store.getState().announce("Headset session ended before the capture was sampled.");
+    }
     this.haptics.reset();
     this.session.removeEventListener("select", this.select);
     this.session.removeEventListener("selectstart", this.start);
     this.session.removeEventListener("selectend", this.end);
     this.session.removeEventListener("squeeze", this.toggleMenu);
     this.session.removeEventListener("inputsourceschange", this.resetInput);
-    this.session.removeEventListener("visibilitychange", this.resetInput);
-    this.space.removeEventListener?.("reset", this.resetInput);
+    this.session.removeEventListener("visibilitychange", this.visibilityChanged);
+    this.space.removeEventListener?.("reset", this.referenceReset);
     this.tasks.dispose();
     this.pinCard.dispose();
     this.pinSpace.removeFromParent();

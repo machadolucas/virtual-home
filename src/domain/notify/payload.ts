@@ -228,7 +228,7 @@ export function buildDigestPayload(
 ): { title: string; message: string; data: Record<string, unknown> } {
   return {
     title: "Maintenance catch-up",
-    message: `${count} ${count === 1 ? "task is" : "tasks are"} overdue`,
+    message: digestMessage(count),
     data: {
       tag: `vh:digest:${userId}`,
       url: `${baseUrl}/tasks`,
@@ -237,4 +237,8 @@ export function buildDigestPayload(
       actions: [{ action: ACTION_URI, title: "Open", uri: `${baseUrl}/tasks` }],
     },
   };
+}
+
+export function digestMessage(count: number): string {
+  return `${count} ${count === 1 ? "task is" : "tasks are"} overdue`;
 }

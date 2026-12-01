@@ -121,6 +121,10 @@ export function Select({
   const choose = (option: SelectOption) => {
     if (option.disabled) return;
     if (value === undefined) setUncontrolledValue(option.value);
+    // The popup is portalled. Notify the editor containing the trigger, not the popup.
+    if (option.value !== selectedValue) {
+      triggerRef.current?.dispatchEvent(new Event("change", { bubbles: true }));
+    }
     onValueChange?.(option.value);
     close();
   };

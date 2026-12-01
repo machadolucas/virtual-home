@@ -64,7 +64,11 @@ adapters; that split is what lets the whole engine be tested with a fake clock a
   in an unknown state is worse than a restart.
 - **HA down is not an error.** `SendOutcome` distinguishes `ha_unavailable` (retry soon) from
   `ha_error` (something is wrong with us) and `timeout`. Clears jump the queue, so a completed task
-  stops nagging as soon as HA comes back.
+  stops nagging as soon as HA comes back. Every active device gets its own clear. Before sending a
+  queued reminder, the drain checks that its task and recipient are still due. A clear waiting to
+  retry holds only reminders for that same device and tag. Catch-up digests recalculate their count
+  from the original slots that still apply to the recipient. Older queued digests use a general
+  overdue reminder if the recipient still has due work.
 - **Nothing in an HA event handler throws.** `actions.ts` and `conditions.ts` catch everything: an
   exception crossing the `EventEmitter` boundary would take the process down over one bad payload.
 - **SIGTERM / SIGINT**: stop the job timers, stop the scheduler (handing both leases back so a

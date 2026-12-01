@@ -3,6 +3,17 @@
 import type * as THREE from "three";
 import type { HouseBackground } from "./model/background";
 
+export function downloadHouseImage(image: Blob, name: "house-view" | "headset-view") {
+  const url = URL.createObjectURL(image);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${name}-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export interface CaptureHouseViewOptions {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;

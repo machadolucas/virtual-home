@@ -65,6 +65,7 @@ describe("reorderSuggestions", () => {
       expect(all[0]?.reason).toBe("4 pcs left");
       // A part nobody has ever bought is still listed — at zero, which is the point.
       expect(all[1]?.onHandMilli).toBe(0);
+      expect(all[1]?.suggestedOrderMilli).toBe(0);
     });
 
     it("skips a not_stocked kit (a pure bill of materials) and an archived part", () => {
@@ -91,10 +92,30 @@ describe("reorderSuggestions", () => {
       expect(line.projectedBalanceMilli).toBe(-1_000);
       expect(line.suggest).toBe(true);
       // No target and no threshold: buy enough to serve the horizon.
-      expect(line.suggestedOrderMilli).toBe(3_000);
-      expect(line.reason).toContain("1 pcs left");
-      expect(line.reason).toContain("1 task in 30 days need 2 pcs");
-      expect(line.reason).toContain("short by 1 pcs");
+      expect(line.suggestedOrderMilli).toBe(1_000);
+      expect(line.reason).toContain("1 pc left");
+      expect(line.reason).toContain("1 task in 30 days needs 2 pcs");
+      expect(line.reason).toContain("short by 1 pc");
+    });
+
+    it("buys only the missing quantity when nothing is in stock", () => {
+      const partId = f.addPart({ name: "Filter" });
+      const planId = f.addPlan({ title: "Change both filters" });
+      f.addPlanMaterial(planId, partId, 2_000);
+      f.addOccurrence({ planId, title: "Change both filters", dueDate: "2026-06-20" });
+
+      expect(row(partId).suggestedOrderMilli).toBe(2_000);
+    });
+
+    it("preserves fractional demand and shortfalls", () => {
+      const partId = f.addPart({ name: "Oil", unit: "l", trackingMode: "measured" });
+      f.tx((tx) => purchase(tx, f.ctx, { partId, qtyMilli: 1_000 }));
+      const planId = f.addPlan({ title: "Change the oil" });
+      f.addPlanMaterial(planId, partId, 1_005);
+      f.addOccurrence({ planId, title: "Change the oil", dueDate: "2026-06-20" });
+
+      expect(row(partId).suggestedOrderMilli).toBe(5);
+      expect(row(partId).reason).toContain("short by 0.005 l");
     });
 
     it("with a threshold, buys back up to the target and names the lead time", () => {
@@ -242,7 +263,7 @@ describe("reorderSuggestions", () => {
       const line = row(kitId);
       expect(line.isKit).toBe(true);
       expect(line.reason).toContain("1 kit left");
-      expect(line.reason).toContain("need 2 kits");
+      expect(line.reason).toContain("needs 2 kits");
       expect(line.reason).toContain("short by 1 kit");
     });
   });

@@ -12,7 +12,8 @@ export const MODEL_FIX_SAVED_EVENT = "virtual-home:model-fix-saved";
 
 const messages: Record<string, string> = {
   unknown_route_measurement_target: "This room or active route has changed. Reopen the house and select it again.",
-  model_fix_changed: "Someone changed this fix. Reopen it and try again.",
+  model_fix_changed: "This fix changed since you opened it. Review the latest version before saving.",
+  model_fix_account_changed: "The signed-in account changed. This capture can only be saved by the account that took it.",
   stale_fingerprint: "The house model changed. Reload the house view and capture again.",
   model_fix_request_too_large: "The screenshot is too large to save.",
   model_fix_screenshot_limit: "This fix already has the maximum number of screenshots.",
@@ -23,10 +24,16 @@ const messages: Record<string, string> = {
   unauthorized: "Your session expired. Reopen the house after signing in.",
 };
 
+export class ModelFixRequestError extends Error {
+  constructor(readonly code: string) {
+    super(messages[code] ?? "Could not complete the model fix request.");
+  }
+}
+
 async function responseJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;
-    throw new Error(messages[body?.error ?? ""] ?? "Could not complete the model fix request.");
+    throw new ModelFixRequestError(body?.error ?? "");
   }
   return response.json() as Promise<T>;
 }
@@ -59,11 +66,11 @@ export async function editModelFix(base: string, id: string, patch: ModelFixPatc
   }));
 }
 
-export async function saveModelFix(base: string, capture: ModelFixCapture, requestId = crypto.randomUUID(), fixId?: string): Promise<ModelFix> {
+export async function saveModelFix(base: string, capture: ModelFixCapture, requestId = crypto.randomUUID(), fixId?: string, expectedUserId?: string): Promise<ModelFix> {
   const form = new FormData();
   form.set("metadata", JSON.stringify({ requestId, fingerprint: capture.fingerprint, viewpoint: capture.viewpoint }));
   for (const image of capture.images) form.append("image", image, "capture");
-  return await postScreenshot(base, fixId ? `${fixUrl(base, fixId)}/screenshots` : `${base}/fixes`, form);
+  return await postScreenshot(base, fixId ? `${fixUrl(base, fixId)}/screenshots` : `${base}/fixes`, form, expectedUserId);
 }
 
 export async function uploadQuestFixScreenshot(base: string, fixId: string, file: File, requestId = crypto.randomUUID()) {
@@ -73,9 +80,11 @@ export async function uploadQuestFixScreenshot(base: string, fixId: string, file
   return await postScreenshot(base, `${fixUrl(base, fixId)}/screenshots/quest`, form);
 }
 
-async function postScreenshot(base: string, url: string, form: FormData) {
+async function postScreenshot(base: string, url: string, form: FormData, expectedUserId?: string) {
+  const headers = new Headers({ "x-vh-model-fix": "1" });
+  if (expectedUserId) headers.set("x-vh-model-fix-account", expectedUserId);
   const send = () => fetch(url, {
-    method: "POST", headers: { "x-vh-model-fix": "1" }, body: form,
+    method: "POST", headers, body: form,
   });
   let response = await send().catch(() => null);
   // An identical retry also covers a response lost after the transaction committed.

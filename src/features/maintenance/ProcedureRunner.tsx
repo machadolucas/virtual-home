@@ -9,7 +9,7 @@
  * Progress is persisted per step and per checklist item (`occurrence_progress_item`), so the phone
  * locking itself, a navigation, or a server restart all resume at the first unfinished step.
  */
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, SkipForward, TriangleAlert } from "lucide-react";
 import { Badge, Button, Checkbox, Field, Input, Panel, ProgressBar, cn } from "@/ui";
 import { setChecklistProgress, setStepProgress } from "@/server/actions/maintenance/progress";
@@ -52,10 +52,12 @@ export interface ProcedureRunnerProps {
   steps: readonly RunnerStep[];
   looseChecklist: readonly RunnerChecklistItem[];
   tools: readonly { id: string; name: string; isRequired: boolean; notes: string | null }[];
-  progress: readonly ProgressLike[];
+  progress: readonly SavedProgress[];
   /** Closed tasks show the same instructions, read-only, with what was recorded. */
   readOnly: boolean;
 }
+
+type SavedProgress = ProgressLike & { id: string; changedAtMs: number };
 
 export function ProcedureRunner({
   occurrenceId,
@@ -70,17 +72,68 @@ export function ProcedureRunner({
   progress,
   readOnly,
 }: ProcedureRunnerProps) {
-  const index = indexProgress(progress);
-  const resumeAt = firstUnfinishedStepId(steps, progress);
-  const summary = summariseProgress(steps, looseChecklist, progress);
+  const [updates, setUpdates] = useState<Map<string, SavedProgress>>(() => new Map());
+  const currentProgress = useMemo(() => {
+    const rows = new Map(progress.map((row) => [row.id, row]));
+    for (const [id, row] of updates) {
+      const current = rows.get(id);
+      if (!current || row.changedAtMs > current.changedAtMs) rows.set(id, row);
+    }
+    return [...rows.values()];
+  }, [progress, updates]);
+  const index = indexProgress(currentProgress);
+  const resumeAt = firstUnfinishedStepId(steps, currentProgress);
+  const summary = summariseProgress(steps, looseChecklist, currentProgress);
   const [openStepId, setOpenStepId] = useState<string | null>(resumeAt ?? steps[0]?.id ?? null);
-  // Which control is waiting for the server. `pending` on the hook is global to the hook, so
-  // without this every visible step's buttons spin while one step is being ticked — on a phone,
-  // in a plant room, that reads as "the whole list is busy" rather than "this one is saving".
-  const [pendingKey, setPendingKey] = useState<string | null>(null);
+  const [pendingChecklistId, setPendingChecklistId] = useState<string | null>(null);
+  const [stepOperation, setStepOperation] = useState<string | null>(null);
+  const savingStep = useRef(false);
+  const stepNavigation = useRef(0);
+  const stepButtons = useRef(new Map<string, HTMLButtonElement>());
 
-  const stepAction = useAction(setStepProgress, { refresh: true });
-  const checkAction = useAction(setChecklistProgress, { refresh: true });
+  const stepAction = useAction(setStepProgress, { refresh: false });
+  const checkAction = useAction(setChecklistProgress, { refresh: false });
+
+  function showSavedProgress(row: SavedProgress) {
+    setUpdates((previous) => new Map(previous).set(row.id, row));
+  }
+
+  async function saveChecklist(itemId: string, stepId: string | null, change: ChecklistChange) {
+    setPendingChecklistId(itemId);
+    const saved = await checkAction.run({ occurrenceId, checklistItemId: itemId, stepId, ...change });
+    if (saved) showSavedProgress(saved);
+  }
+
+  async function saveStep(
+    button: HTMLButtonElement,
+    stepId: string,
+    operation: "done" | "skipped",
+    current: ProgressLike["state"] | undefined,
+    nextStepId: string | undefined,
+  ) {
+    if (savingStep.current) return;
+    savingStep.current = true;
+    setStepOperation(`${operation}:${stepId}`);
+    const navigation = stepNavigation.current;
+    const state = current === operation ? "todo" : operation;
+    const result = await stepAction.run({ occurrenceId, stepId, state });
+    savingStep.current = false;
+    setStepOperation(null);
+    if (!result) return;
+    showSavedProgress(result);
+
+    // A later expansion choice or a closed record takes precedence over auto-advance.
+    if (
+      state === "todo" ||
+      !nextStepId ||
+      navigation !== stepNavigation.current ||
+      !button.getClientRects().length
+    ) return;
+    const focused = document.activeElement;
+    if (focused && focused !== button && button.closest("li")?.contains(focused)) return;
+    if (focused === button) stepButtons.current.get(nextStepId)?.focus();
+    setOpenStepId(nextStepId);
+  }
 
   return (
     <Panel
@@ -158,10 +211,17 @@ export function ProcedureRunner({
                   )}
                 >
                   <button
+                    ref={(button) => {
+                      if (button) stepButtons.current.set(step.id, button);
+                      else stepButtons.current.delete(step.id);
+                    }}
                     type="button"
                     aria-expanded={isOpen}
                     className="flex w-full items-start gap-3 px-3 py-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                    onClick={() => setOpenStepId(isOpen ? null : step.id)}
+                    onClick={() => {
+                      stepNavigation.current += 1;
+                      setOpenStepId(isOpen ? null : step.id);
+                    }}
                   >
                     <span
                       className={cn(
@@ -201,88 +261,66 @@ export function ProcedureRunner({
                     />
                   </button>
 
-                  {isOpen ? (
-                    <div className="border-t border-line px-3 py-3">
-                      {step.warning !== null && step.warning.trim() !== "" ? (
-                        <p className="mb-3 flex items-start gap-2 rounded-md border border-due/45 bg-due-soft px-2.5 py-2 text-sm text-due">
-                          <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-                          <span className="text-ink">{step.warning}</span>
-                        </p>
-                      ) : null}
-                      {step.bodyMd !== null && step.bodyMd.trim() !== "" ? (
-                        <p className="whitespace-pre-wrap text-sm leading-6 text-ink-2">
-                          {step.bodyMd}
-                        </p>
-                      ) : null}
+                  <div hidden={!isOpen} className="border-t border-line px-3 py-3">
+                    {step.warning !== null && step.warning.trim() !== "" ? (
+                      <p className="mb-3 flex items-start gap-2 rounded-md border border-due/45 bg-due-soft px-2.5 py-2 text-sm text-due">
+                        <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                        <span className="text-ink">{step.warning}</span>
+                      </p>
+                    ) : null}
+                    {step.bodyMd !== null && step.bodyMd.trim() !== "" ? (
+                      <p className="whitespace-pre-wrap text-sm leading-6 text-ink-2">
+                        {step.bodyMd}
+                      </p>
+                    ) : null}
 
-                      {step.checklist.length > 0 ? (
-                        <ul className="mt-3 flex flex-col gap-2">
-                          {step.checklist.map((item) => (
-                            <ChecklistRow
-                              key={item.id}
-                              item={item}
-                              state={index.checklistState.get(item.id)}
-                              recorded={index.checklistValue.get(item.id)}
-                              readOnly={readOnly}
-                              pending={checkAction.pending && pendingKey === `check:${item.id}`}
-                              onChange={(next) => {
-                                setPendingKey(`check:${item.id}`);
-                                void checkAction.run({
-                                  occurrenceId,
-                                  checklistItemId: item.id,
-                                  stepId: step.id,
-                                  state: next.state,
-                                  valueText: next.valueText,
-                                  valueNumber: next.valueNumber,
-                                });
-                              }}
-                            />
-                          ))}
-                        </ul>
-                      ) : null}
+                    {step.checklist.length > 0 ? (
+                      <ul className="mt-3 flex flex-col gap-2">
+                        {step.checklist.map((item) => (
+                          <ChecklistRow
+                            key={item.id}
+                            item={item}
+                            state={index.checklistState.get(item.id)}
+                            recorded={index.checklistValue.get(item.id)}
+                            readOnly={readOnly}
+                            pending={checkAction.pending && pendingChecklistId === item.id}
+                            onChange={(next) => void saveChecklist(item.id, step.id, next)}
+                          />
+                        ))}
+                      </ul>
+                    ) : null}
 
-                      {readOnly ? null : (
-                        <div className="mt-3 flex flex-wrap gap-2">
-                          <Button
-                            variant={state === "done" ? "secondary" : "primary"}
-                            size="sm"
-                            loading={stepAction.pending && pendingKey === `done:${step.id}`}
-                            icon={<Check aria-hidden="true" />}
-                            onClick={() => {
-                              setPendingKey(`done:${step.id}`);
-                              void stepAction.run({
-                                occurrenceId,
-                                stepId: step.id,
-                                state: state === "done" ? "todo" : "done",
-                              });
-                              const next = steps[position + 1];
-                              if (state !== "done" && next) setOpenStepId(next.id);
-                            }}
-                          >
-                            {state === "done" ? "Mark not done" : "Step done"}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            loading={stepAction.pending && pendingKey === `skip:${step.id}`}
-                            icon={<SkipForward aria-hidden="true" />}
-                            onClick={() => {
-                              setPendingKey(`skip:${step.id}`);
-                              void stepAction.run({
-                                occurrenceId,
-                                stepId: step.id,
-                                state: state === "skipped" ? "todo" : "skipped",
-                              });
-                              const next = steps[position + 1];
-                              if (state !== "skipped" && next) setOpenStepId(next.id);
-                            }}
-                          >
-                            {state === "skipped" ? "Un-skip" : "Skip this step"}
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  ) : null}
+                    {readOnly ? null : (
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <Button
+                          variant={state === "done" ? "secondary" : "primary"}
+                          size="sm"
+                          loading={stepOperation === `done:${step.id}`}
+                          disabled={false}
+                          aria-disabled={stepOperation !== null}
+                          icon={<Check aria-hidden="true" />}
+                          onClick={(event) =>
+                            void saveStep(event.currentTarget, step.id, "done", state, steps[position + 1]?.id)
+                          }
+                        >
+                          {state === "done" ? "Mark not done" : "Step done"}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          loading={stepOperation === `skipped:${step.id}`}
+                          disabled={false}
+                          aria-disabled={stepOperation !== null}
+                          icon={<SkipForward aria-hidden="true" />}
+                          onClick={(event) =>
+                            void saveStep(event.currentTarget, step.id, "skipped", state, steps[position + 1]?.id)
+                          }
+                        >
+                          {state === "skipped" ? "Un-skip" : "Skip this step"}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
                 </li>
               );
             })}
@@ -300,18 +338,8 @@ export function ProcedureRunner({
                   state={index.checklistState.get(item.id)}
                   recorded={index.checklistValue.get(item.id)}
                   readOnly={readOnly}
-                  pending={checkAction.pending && pendingKey === `check:${item.id}`}
-                  onChange={(next) => {
-                    setPendingKey(`check:${item.id}`);
-                    void checkAction.run({
-                      occurrenceId,
-                      checklistItemId: item.id,
-                      stepId: null,
-                      state: next.state,
-                      valueText: next.valueText,
-                      valueNumber: next.valueNumber,
-                    });
-                  }}
+                  pending={checkAction.pending && pendingChecklistId === item.id}
+                  onChange={(next) => void saveChecklist(item.id, null, next)}
                 />
               ))}
             </ul>
@@ -363,7 +391,10 @@ function ChecklistRow({
   const done = state === "done";
 
   return (
-    <li className="flex min-h-11 flex-col gap-2 rounded-md border border-line bg-surface px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+    <li
+      data-unsaved={!readOnly && (item.requiresValue === "text" || item.requiresValue === "number") ? "" : undefined}
+      className="flex min-h-11 flex-col gap-2 rounded-md border border-line bg-surface px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
+    >
       <Checkbox
         checked={done}
         disabled={readOnly || pending}

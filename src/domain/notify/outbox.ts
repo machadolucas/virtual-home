@@ -8,12 +8,16 @@
  * `sent` means HA accepted the service call. It is never "delivered" (§4.9) — HA → APNs → phone is
  * not observable to us, and nothing in the scheduling logic depends on it.
  */
-import { and, asc, eq, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lte, notExists, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/sqlite-core";
 import { writeTx, type Db, type DbHandle } from "@/db/client";
 import { newId } from "@/db/ids";
+import { maintenanceOccurrence } from "@/db/schema/maintenance";
 import {
+  SLOT_OPEN_STATES,
   deliveryAttempt,
   haNotifyCommand,
+  notificationRecipientState,
   reminderSlot,
   type DeliveryOutcome,
 } from "@/db/schema/notifications";
@@ -21,6 +25,8 @@ import { loadHousehold, type DomainCtx, type HouseholdSettings } from "../occurr
 import type { Clock } from "../time";
 import { raiseAppAlert } from "./alerts";
 import { DEFAULT_LEASE_TTL_MS, LEASE_OUTBOX_DRAIN, acquireLease, holdsLease } from "./lease";
+import { digestMessage } from "./payload";
+import { activeDevices, LIVE_RECIPIENT_STATES } from "./recipients";
 import type { NotifyCommandRow } from "./recipients";
 import { advanceSeriesAfterSend } from "./series";
 
@@ -32,6 +38,9 @@ export const BACKOFF_MS = [30_000, 60_000, 120_000, 300_000, 900_000, 1_800_000]
 
 /** After this many failed attempts a command is abandoned and the owner is alerted. */
 export const MAX_ATTEMPTS = 200;
+
+/** Obsolete commands stay in the ledger without appearing as worker delivery failures. */
+export const SUPERSEDED_COMMAND = "superseded";
 
 export function backoffFor(attemptCount: number): number {
   const index = Math.min(Math.max(attemptCount, 1), BACKOFF_MS.length) - 1;
@@ -70,6 +79,7 @@ function ctxFor(clock: Clock, settings: HouseholdSettings): DomainCtx {
 
 /** Queued commands that are due for an attempt, clears first, then oldest first. */
 function claimable(tx: Db, now: number, limit: number): NotifyCommandRow[] {
+  const pendingClear = alias(haNotifyCommand, "pending_clear");
   return tx
     .select()
     .from(haNotifyCommand)
@@ -77,12 +87,95 @@ function claimable(tx: Db, now: number, limit: number): NotifyCommandRow[] {
       and(
         eq(haNotifyCommand.state, "queued"),
         or(isNull(haNotifyCommand.nextAttemptAtMs), lte(haNotifyCommand.nextAttemptAtMs, now)),
+        or(
+          eq(haNotifyCommand.kind, "clear"),
+          // A clear may be backing off. Keep a newer reminder for this exact device and tag
+          // behind it, or a later retry can erase the newer reminder.
+          notExists(tx.select({ id: pendingClear.id }).from(pendingClear).where(and(
+            eq(pendingClear.kind, "clear"),
+            eq(pendingClear.tag, haNotifyCommand.tag),
+            eq(pendingClear.notifyService, haNotifyCommand.notifyService),
+            inArray(pendingClear.state, ["queued", "claimed"]),
+          ))),
+        ),
       ),
     )
     // Clears jump the queue: a stale "you still have a task" push is worse than a late reminder.
     .orderBy(sql`(${haNotifyCommand.kind} = 'clear') DESC`, asc(haNotifyCommand.createdAtMs))
     .limit(limit)
     .all();
+}
+
+function reminderStillDue(tx: Db, command: NotifyCommandRow): boolean {
+  if (command.slotId === null) return false;
+  return tx.select({ id: reminderSlot.id }).from(reminderSlot)
+    .innerJoin(notificationRecipientState, eq(notificationRecipientState.id, reminderSlot.recipientStateId))
+    .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, notificationRecipientState.occurrenceId))
+    .where(and(
+      eq(reminderSlot.id, command.slotId),
+      inArray(reminderSlot.state, [...SLOT_OPEN_STATES]),
+      eq(notificationRecipientState.tag, command.tag),
+      inArray(notificationRecipientState.state, [...LIVE_RECIPIENT_STATES]),
+      eq(maintenanceOccurrence.status, "due"),
+      eq(notificationRecipientState.anchorDate, maintenanceOccurrence.dueDate),
+    ))
+    .get() !== undefined;
+}
+
+/**
+ * Catch-up digests contain no action nonce. Recent commands retain their source slots so each
+ * retry can reflect the work that still belongs to this recipient. Older commands carry only a
+ * link and a count, so they can be sent with generic copy while overdue work exists.
+ */
+function currentDigestPayload(tx: Db, command: NotifyCommandRow): string | null {
+  const prefix = "vh:digest:";
+  const userId = command.tag.slice(prefix.length);
+  if (!activeDevices(tx, userId).some((device) => device.notifyService === command.notifyService)) return null;
+
+  let stored: unknown;
+  try {
+    stored = JSON.parse(command.payloadJson);
+  } catch {
+    // Let the sender account for a damaged payload through its usual failed-attempt path.
+    return command.payloadJson;
+  }
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return command.payloadJson;
+  const { digestSlotIds, ...payload } = stored as Record<string, unknown>;
+  const dueForRecipient = and(
+    eq(notificationRecipientState.recipientUserId, userId),
+    eq(notificationRecipientState.state, "active"),
+    eq(maintenanceOccurrence.status, "due"),
+    eq(notificationRecipientState.anchorDate, maintenanceOccurrence.dueDate),
+  );
+  if (digestSlotIds === undefined) {
+    const due = tx.select({ id: notificationRecipientState.id }).from(notificationRecipientState)
+      .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, notificationRecipientState.occurrenceId))
+      .where(dueForRecipient)
+      .get();
+    return due ? JSON.stringify({ ...payload, message: "Review your overdue maintenance tasks" }) : null;
+  }
+  if (!Array.isArray(digestSlotIds) || !digestSlotIds.every((id) => typeof id === "string")) return null;
+  const count = tx.select({ id: reminderSlot.id }).from(reminderSlot)
+    .innerJoin(notificationRecipientState, eq(notificationRecipientState.id, reminderSlot.recipientStateId))
+    .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, notificationRecipientState.occurrenceId))
+    .where(and(
+      inArray(reminderSlot.id, digestSlotIds),
+      eq(reminderSlot.state, "sent"),
+      eq(notificationRecipientState.lastSentAtMs, reminderSlot.sentAtMs),
+      eq(notificationRecipientState.updatedAtMs, reminderSlot.sentAtMs),
+      eq(notificationRecipientState.lastSentSlotIndex, reminderSlot.slotIndex),
+      dueForRecipient,
+    ))
+    .all().length;
+  return count > 0 ? JSON.stringify({ ...payload, message: digestMessage(count) }) : null;
+}
+
+function currentPayload(tx: Db, command: NotifyCommandRow): string | null {
+  if (command.kind === "clear") return command.payloadJson;
+  if (command.slotId === null && command.tag.startsWith("vh:digest:")) {
+    return currentDigestPayload(tx, command);
+  }
+  return reminderStillDue(tx, command) ? command.payloadJson : null;
 }
 
 export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxResult> {
@@ -126,13 +219,22 @@ export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxR
 
   const batch = writeTx(db, (tx) => claimable(tx, clock.now(), limit));
 
-  for (const command of batch) {
+  for (const { id } of batch) {
     const now = clock.now();
-    const attemptNo = command.attemptCount + 1;
-
-    const claimed = writeTx(db, (tx) => {
-      const changed = tx
-        .update(haNotifyCommand)
+    const command = writeTx(db, (tx) => {
+      if (!holdsLease(tx, LEASE_OUTBOX_DRAIN, workerId, fence)) return null;
+      const current = tx.select().from(haNotifyCommand).where(eq(haNotifyCommand.id, id)).get();
+      if (!current || current.state !== "queued") return null;
+      const payloadJson = currentPayload(tx, current);
+      if (payloadJson === null) {
+        tx.update(haNotifyCommand)
+          .set({ state: "abandoned", nextAttemptAtMs: null, lastError: SUPERSEDED_COMMAND })
+          .where(eq(haNotifyCommand.id, id))
+          .run();
+        return null;
+      }
+      const attemptNo = current.attemptCount + 1;
+      tx.update(haNotifyCommand)
         .set({
           state: "claimed",
           claimedBy: workerId,
@@ -140,22 +242,22 @@ export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxR
           claimExpiresAtMs: now + 120_000,
           attemptCount: attemptNo,
         })
-        .where(and(eq(haNotifyCommand.id, command.id), eq(haNotifyCommand.state, "queued")))
+        .where(eq(haNotifyCommand.id, id))
         .run();
-      if (changed.changes !== 1) return false;
       tx.insert(deliveryAttempt)
         .values({
           id: newId(),
-          commandId: command.id,
+          commandId: id,
           attemptNo,
           startedAtMs: now,
           workerId,
         })
         .onConflictDoNothing()
         .run();
-      return true;
+      return { ...current, payloadJson, attemptCount: attemptNo };
     });
-    if (!claimed) continue;
+    if (!command) continue;
+    const attemptNo = command.attemptCount;
 
     result.attempted += 1;
     result.order.push(command.id);
@@ -163,7 +265,7 @@ export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxR
     let outcome: SendOutcome;
     let error: string | null = null;
     try {
-      outcome = await sender({ ...command, attemptCount: attemptNo });
+      outcome = await sender(command);
     } catch (err) {
       outcome = "ha_error";
       error = err instanceof Error ? err.message : String(err);
@@ -179,17 +281,24 @@ export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxR
         .run();
 
       // Fence check: a worker that lost the lease mid-flight must not write `sent`.
+      const ownClaim = and(
+        eq(haNotifyCommand.id, command.id),
+        eq(haNotifyCommand.state, "claimed"),
+        eq(haNotifyCommand.claimedBy, workerId),
+        eq(haNotifyCommand.claimFence, fence),
+        eq(haNotifyCommand.attemptCount, attemptNo),
+      );
       if (!holdsLease(tx, LEASE_OUTBOX_DRAIN, workerId, fence)) {
         tx.update(haNotifyCommand)
           .set({ state: "queued", claimedBy: null, claimFence: null, claimExpiresAtMs: null })
-          .where(eq(haNotifyCommand.id, command.id))
+          .where(ownClaim)
           .run();
         return;
       }
 
       if (outcome !== "accepted") {
         const abandon = attemptNo >= MAX_ATTEMPTS;
-        tx.update(haNotifyCommand)
+        const changed = tx.update(haNotifyCommand)
           .set({
             state: abandon ? "abandoned" : "queued",
             claimedBy: null,
@@ -198,8 +307,9 @@ export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxR
             nextAttemptAtMs: abandon ? null : finishedAt + backoffFor(attemptNo),
             lastError: error ?? outcome,
           })
-          .where(eq(haNotifyCommand.id, command.id))
+          .where(ownClaim)
           .run();
+        if (changed.changes !== 1) return;
         if (abandon) {
           result.abandoned += 1;
           raiseAppAlert(tx, ctx, {
@@ -217,7 +327,7 @@ export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxR
         return;
       }
 
-      tx.update(haNotifyCommand)
+      const changed = tx.update(haNotifyCommand)
         .set({
           state: "sent",
           sentAtMs: finishedAt,
@@ -227,8 +337,9 @@ export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxR
           nextAttemptAtMs: null,
           lastError: null,
         })
-        .where(eq(haNotifyCommand.id, command.id))
+        .where(ownClaim)
         .run();
+      if (changed.changes !== 1) return;
       result.sent += 1;
 
       if (command.kind !== "notify" || command.slotId === null) return;

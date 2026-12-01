@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Camera } from "lucide-react";
+import { downloadHouseImage } from "../capture";
 import { useHouseRuntime, useHouseStore } from "../hooks/useHouseStore";
 
 export function DownloadImageButton() {
@@ -16,15 +17,7 @@ export function DownloadImageButton() {
     try {
       if (!runtime.captureImage) throw new Error("The 3D view is not ready for capture.");
       const blob = await runtime.captureImage();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `house-view-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      // Leave the object URL alive long enough for browsers to start reading the download.
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadHouseImage(blob, "house-view");
       runtime.store.getState().announce("House image downloaded.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not capture the house view.");

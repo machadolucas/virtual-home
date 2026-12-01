@@ -18,9 +18,9 @@ import { completion, maintenanceOccurrence } from "@/db/schema/maintenance";
 import { haNotifyCommand, reminderSlot } from "@/db/schema/notifications";
 import { stockTransaction } from "@/db/schema/inventory";
 import { CLAIM_TTL_MS } from "@/domain/notify/tick";
-import { BACKOFF_MS } from "@/domain/notify/outbox";
+import { BACKOFF_MS, SUPERSEDED_COMMAND } from "@/domain/notify/outbox";
 import { DEFAULT_LEASE_TTL_MS, LEASE_OUTBOX_DRAIN, acquireLease } from "@/domain/notify/lease";
-import { digestTagFor, tagFor } from "@/domain/notify/recipients";
+import { digestTagFor, ensureRecipientStates, tagFor } from "@/domain/notify/recipients";
 import { loadOccurrence, markCompleted, postpone } from "@/domain/occurrence";
 import { instantOf, localTimeOf } from "@/domain/time";
 import type { RecurrenceRule } from "@/domain/recurrence";
@@ -99,6 +99,16 @@ function soloTask(w: TestWorld, dueDate = "2027-01-04"): { planId: string; occId
 
 function allSlots(w: TestWorld) {
   return w.handle.db.select().from(reminderSlot).all();
+}
+
+function complete(w: TestWorld, occurrenceId: string, completedLocalDate = "2027-01-04"): void {
+  const completionId = makeCompletion(w, { occurrenceId, completedLocalDate });
+  writeTx(w.handle.db, (tx) => markCompleted(tx, w.ctx, {
+    occurrenceId,
+    completionId,
+    completedLocalDate,
+    completedAtMs: w.clock.now(),
+  }));
 }
 
 describe("the due-date notification", () => {
@@ -399,7 +409,10 @@ describe("restart catch-up", () => {
   });
 
   // 57
-  it("sends one digest instead of six pushes when a recipient is over the threshold", async () => {
+  it.each([
+    { format: "current", message: "1 task is overdue" },
+    { format: "legacy", message: "Review your overdue maintenance tasks" },
+  ])("rechecks tasks still due before sending a $format digest", async ({ format, message }) => {
     const w = open("2027-01-01T10:00:00Z");
     makeDevice(w, w.lucas.id, { label: "lucas-phone" });
     const sender = fakeHaSender();
@@ -448,9 +461,24 @@ describe("restart catch-up", () => {
       expect(events[0]!.via).toBe("digest");
     }
 
-    const drained = await drain(w, sender);
-    expect(drained.sent).toBe(1);
-    expect(sender.calls).toHaveLength(1);
+    sender.connected = false;
+    await drain(w, sender);
+    if (format === "legacy") {
+      const { digestSlotIds, ...legacyPayload } = JSON.parse(queued[0]!.payloadJson);
+      expect(digestSlotIds).toHaveLength(6);
+      writeTx(w.handle.db, (tx) => tx.update(haNotifyCommand)
+        .set({ payloadJson: JSON.stringify(legacyPayload) })
+        .where(eq(haNotifyCommand.id, queued[0]!.id))
+        .run());
+    }
+    for (const occId of occIds.slice(0, 5)) complete(w, occId, "2027-01-05");
+    w.clock.advance(BACKOFF_MS[0]);
+    sender.connected = true;
+    await drain(w, sender);
+    const digest = sender.calls.find((command) => command.tag === digestTagFor(w.lucas.id));
+    expect(digest).toBeDefined();
+    expect(JSON.parse(digest!.payloadJson)).toMatchObject({ message });
+    expect(JSON.parse(digest!.payloadJson)).not.toHaveProperty("digestSlotIds");
   });
 });
 
@@ -503,14 +531,14 @@ describe("two workers", () => {
       return undefined;
     };
     const drained = await drain(w, sender, "w1");
-    expect(drained.attempted).toBeGreaterThan(0);
+    expect(drained.attempted).toBe(1);
     expect(drained.sent).toBe(0);
     for (const command of notifyCommands(w)) {
       expect(command.state).toBe("queued");
       expect(command.sentAtMs).toBeNull();
-      // HA did accept the call — the attempt log says so; the fence is what stopped the write.
-      expect(attemptsOf(w, command.id).some((a) => a.outcome === "accepted")).toBe(true);
     }
+    // The HA attempt is still recorded, and the old worker never starts the next call.
+    expect(attemptsOf(w, drained.order[0]!).map((attempt) => attempt.outcome)).toEqual(["accepted"]);
     expect(allSlots(w).every((s) => s.state !== "sent")).toBe(true);
   });
 
@@ -606,11 +634,12 @@ describe("the transport outbox", () => {
   });
 
   // 61
-  it("drains a clear queued during the outage before any pending notify", async () => {
+  it("clears every device after completing during an outage without replaying the old push", async () => {
     const w = open("2027-01-04T07:00:00Z");
     const { occId } = sharedTask(w);
+    makeDevice(w, w.lucas.id, { label: "lucas-tablet" });
     tick(w);
-    expect(notifyCommands(w)).toHaveLength(2);
+    expect(notifyCommands(w)).toHaveLength(3);
 
     const sender = fakeHaSender();
     sender.connected = false;
@@ -618,36 +647,98 @@ describe("the transport outbox", () => {
     expect(failed.sent).toBe(0);
 
     // A completion lands while HA is still down.
-    const completionId = makeCompletion(w, {
-      occurrenceId: occId,
-      completedLocalDate: "2027-01-04",
-    });
-    writeTx(w.handle.db, (t) =>
-      markCompleted(t, w.ctx, {
-        occurrenceId: occId,
-        completionId,
-        completedLocalDate: "2027-01-04",
-        completedAtMs: w.clock.now(),
-      }),
+    complete(w, occId);
+    expect(clearCommands(w).map((command) => command.notifyService).sort()).toEqual(
+      notifyCommands(w).map((command) => command.notifyService).sort(),
     );
-    expect(clearCommands(w)).toHaveLength(2);
     expect(clearCommands(w).every((c) => c.state === "queued")).toBe(true);
 
     w.clock.advance(BACKOFF_MS[0]!);
     sender.connected = true;
     const drained = await drain(w, sender);
-    expect(drained.sent).toBe(4);
+    expect(drained.sent).toBe(3);
 
     const kindById = new Map(commands(w).map((c) => [c.id, c.kind]));
     expect(drained.order.map((id) => kindById.get(id))).toEqual([
       "clear",
       "clear",
-      "notify",
-      "notify",
+      "clear",
     ]);
-    // The clear survived the outage; the stale notify still went out and is a no-op on the phone.
     expect(clearCommands(w).every((c) => c.state === "sent")).toBe(true);
     expect(drained.slotsSent).toBe(0);
+    await drain(w, sender);
+    expect(notifyCommands(w).every((c) => c.state === "abandoned" && c.lastError === SUPERSEDED_COMMAND)).toBe(true);
+    expect(sender.calls.map((command) => command.kind)).toEqual(["clear", "clear", "clear"]);
+  });
+
+  it.each(["accepted", "timeout"] as const)(
+    "clears a reminder whose in-flight call returned %s during completion",
+    async (outcome) => {
+      const w = open("2027-01-04T07:00:00Z");
+      const { occId } = soloTask(w);
+      tick(w);
+      const sender = fakeHaSender();
+      sender.onSend = () => {
+        complete(w, occId);
+        return outcome;
+      };
+      await drain(w, sender);
+      sender.onSend = undefined;
+      w.clock.advance(BACKOFF_MS[0]);
+      await drain(w, sender);
+      await drain(w, sender);
+
+      expect(sender.calls.map((command) => command.kind)).toEqual(
+        outcome === "accepted" ? ["notify", "clear"] : ["clear"],
+      );
+      const reminder = notifyCommands(w)[0]!;
+      expect(attemptsOf(w, reminder.id).map((attempt) => attempt.outcome)).toEqual([outcome]);
+      expect(reminder.state).toBe(outcome === "accepted" ? "sent" : "abandoned");
+      expect(openSlot(w, stateOf(w, occId, w.lucas.id).id)).toBeUndefined();
+    },
+  );
+
+  it("suppresses only the removed assignee's queued reminder", async () => {
+    const w = open("2027-01-04T07:00:00Z");
+    const { occId } = sharedTask(w);
+    tick(w);
+    writeTx(w.handle.db, (tx) => {
+      const current = tx.update(maintenanceOccurrence)
+        .set({ assignmentMode: "user", assigneeUserId: w.marja.id })
+        .where(eq(maintenanceOccurrence.id, occId))
+        .returning()
+        .get();
+      ensureRecipientStates(tx, w.ctx, current);
+    });
+
+    const sender = fakeHaSender();
+    await drain(w, sender);
+    await drain(w, sender);
+    expect(sender.calls.map(({ kind, tag }) => ({ kind, tag }))).toEqual([
+      { kind: "clear", tag: tagFor(occId, w.lucas.id) },
+      { kind: "notify", tag: tagFor(occId, w.marja.id) },
+    ]);
+  });
+
+  it("holds the next reminder behind a clear that is backing off for its tag and device", async () => {
+    const w = open("2027-01-04T07:00:00Z");
+    const { occId } = soloTask(w);
+    const sender = fakeHaSender();
+    await tickAndDrain(w, sender);
+    writeTx(w.handle.db, (tx) => postpone(tx, w.ctx, occId, "2027-01-05", "waiting for filters"));
+    w.clock.set(instantOf("2027-01-05", "09:00", TZ));
+    tick(w);
+    sender.onSend = (command) => command.kind === "clear" ? "timeout" : undefined;
+    const first = await drain(w, sender);
+    expect(first.requeued).toBe(1);
+    expect((await drain(w, sender)).attempted).toBe(0);
+    expect(sender.calls.map((command) => command.kind)).toEqual(["notify"]);
+
+    sender.onSend = undefined;
+    w.clock.advance(BACKOFF_MS[0]);
+    await drain(w, sender);
+    await drain(w, sender);
+    expect(sender.calls.map((command) => command.kind)).toEqual(["notify", "clear", "notify"]);
   });
 
   // 62

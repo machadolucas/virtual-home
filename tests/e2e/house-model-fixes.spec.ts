@@ -61,6 +61,21 @@ test("a household member can review a captured fix and attach a headset screensh
   await expect(page.getByRole("textbox",{name:"Description"})).toHaveValue(name);
   await expect(page.getByText("Measured route position", {exact:true})).toBeVisible();
   await expect(page.getByText(/Two controller aims.*2.5 cm/)).toBeVisible();
+  const description = page.getByRole("textbox", { name: "Description" });
+  await description.fill("Local fixture note");
+  await page.getByRole("button", { name: "All fixes" }).click();
+  await page.getByRole("button", { name: new RegExp(name) }).click();
+  await expect(description).toHaveValue("Local fixture note");
+  const concurrent = await page.request.patch(base + "/fixes/" + fix.id, { headers: { "x-vh-model-fix": "1" },
+    data: { expectedUpdatedAtMs: (await edited.json()).updatedAtMs, description: "Note from the headset" } });
+  expect(concurrent.ok()).toBe(true);
+  await page.getByRole("button", { name: "Save description" }).click();
+  const comparison = page.getByRole("region", { name: "Description saved elsewhere" });
+  await expect(comparison).toContainText("Note from the headset");
+  await expect(description).toHaveValue("Local fixture note");
+  await comparison.getByRole("button", { name: "Use saved description" }).click();
+  await expect(description).toHaveValue("Note from the headset");
+  await expect(comparison).toHaveCount(0);
   const picker = page.locator('input[type="file"][accept*="image"]').last();
   await picker.setInputFiles({name:"synthetic-headset.png",mimeType:"image/png",buffer:png});
   await expect.poll(async () => (await (await page.request.get(base + "/fixes/" + fix.id)).json()).screenshots.length).toBe(2);

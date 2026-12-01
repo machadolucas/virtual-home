@@ -87,6 +87,10 @@ export interface HubClientInit {
   lastEventId?: number;
   /** Items carried in the `hello` frame so the browser can render before the first change. */
   helloItems?: readonly HubBatchItem[];
+  /** SQLite cursor read in the same transaction as the snapshot. */
+  helloSeq?: number;
+  /** Shell views need an invalidation, without receiving sensor readings or record payloads. */
+  activityOnly?: boolean;
   /** Returns false when the consumer is not draining (`controller.desiredSize <= 0`). */
   write(chunk: string): boolean;
   close(): void;
@@ -103,6 +107,7 @@ export interface HubClient {
 }
 
 interface InternalClient extends HubClient {
+  activityOnly: boolean;
   write(chunk: string): boolean;
   close(): void;
   lastWriteAt: number;
@@ -207,10 +212,11 @@ export class Hub {
    */
   add(init: HubClientInit): HubClient {
     const now = this.#timers.now();
-    const seq = this.#source.cursorSeq();
+    const seq = init.helloSeq ?? this.#source.cursorSeq();
     const client: InternalClient = {
       id: this.#nextClientId++,
       userId: init.userId,
+      activityOnly: init.activityOnly === true,
       lastSeq: seq,
       stalled: 0,
       connectedAt: now,
@@ -219,7 +225,6 @@ export class Hub {
       close: init.close,
     };
     this.#clients.add(client);
-    this.#knownSeq = seq;
 
     this.#send(client, `retry: ${this.#retryMs}\n\n`);
     this.#sendFrame(client, "hello", seq, {
@@ -233,7 +238,7 @@ export class Hub {
       const oldest = this.#source.oldestSeq();
       if (oldest !== null && oldest <= resumeFrom + 1) {
         client.lastSeq = resumeFrom;
-        this.#flush(client, this.#source.eventsAfter(resumeFrom));
+        this.#flush(client, this.#source.eventsAfter(resumeFrom), seq);
       } else {
         // The rows this client missed have been pruned: it must refetch rather than guess.
         this.#resync(client, seq, "gap");
@@ -270,7 +275,7 @@ export class Hub {
       for (const client of this.#clients) minSeq = Math.min(minSeq, client.lastSeq);
       if (Number.isFinite(minSeq) && minSeq < seq) {
         const rows = this.#source.eventsAfter(minSeq);
-        for (const client of [...this.#clients]) this.#flush(client, rows);
+        for (const client of [...this.#clients]) this.#flush(client, rows, seq);
       }
     }
 
@@ -326,7 +331,24 @@ export class Hub {
   }
 
   /** Send the coalesced tail of `rows` that this client has not seen. */
-  #flush(client: InternalClient, rows: readonly OutboxRow[]): void {
+  #flush(client: InternalClient, rows: readonly OutboxRow[], through: number): void {
+    if (client.lastSeq >= through) return;
+    // The outbox reader is bounded. A partial replay cannot be advertised as current,
+    // even if the worker has gone quiet and won't publish another cursor change.
+    if ((rows.at(-1)?.seq ?? 0) < through) {
+      client.lastSeq = through;
+      this.#resync(client, through, "gap");
+      return;
+    }
+    if (client.activityOnly) {
+      const changed = rows.some(row => row.seq > client.lastSeq && row.topic !== "ha.state");
+      client.lastSeq = rows.at(-1)!.seq;
+      if (changed) {
+        this.#sendFrame(client, "activity", client.lastSeq, {});
+        this.#escalate(client);
+      }
+      return;
+    }
     const mine = rows.filter((row) => row.seq > client.lastSeq);
     if (mine.length === 0) return;
 
@@ -395,7 +417,7 @@ export class Hub {
 export function coalesceRows(rows: readonly OutboxRow[]): HubBatchItem[] {
   const latest = new Map<string, HubBatchItem>();
   for (const row of rows) {
-    latest.set(`${row.topic} ${row.key ?? ""}`, {
+    latest.set(`${row.topic}\u0000${row.key ?? ""}`, {
       seq: row.seq,
       topic: row.topic,
       key: row.key,

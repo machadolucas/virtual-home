@@ -8,12 +8,28 @@
  * step" survive a phone locking itself, a navigation, or a server restart.
  */
 import { z } from "zod";
+import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
-import { PROGRESS_STATES } from "@/db/schema/maintenance";
+import { occurrenceProgressItem, PROGRESS_STATES } from "@/db/schema/maintenance";
 import { upsertProgress } from "@/server/operations/maintenance/progress";
 import { action } from "@/server/api/action";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
-import { domainCall, id, revalidateMaintenance } from "./shared";
+import { domainCall, id } from "./shared";
+
+// Only the procedure runner reads these rows. Return the committed state so it can update the
+// active task in place without reloading its intercepted route and losing the open form or focus.
+function savedProgress(tx: Parameters<typeof upsertProgress>[0], id: string) {
+  return tx.select({
+    id: occurrenceProgressItem.id,
+    itemKind: occurrenceProgressItem.itemKind,
+    stepId: occurrenceProgressItem.stepId,
+    checklistItemId: occurrenceProgressItem.checklistItemId,
+    state: occurrenceProgressItem.state,
+    valueText: occurrenceProgressItem.valueText,
+    valueNumber: occurrenceProgressItem.valueNumber,
+    changedAtMs: occurrenceProgressItem.changedAtMs,
+  }).from(occurrenceProgressItem).where(eq(occurrenceProgressItem.id, id)).get()!;
+}
 
 export const setStepProgress = action(
   z.object({
@@ -21,20 +37,19 @@ export const setStepProgress = action(
     stepId: id,
     state: z.enum(PROGRESS_STATES),
   }),
-  async (input, session) => {
+  (input, session) => {
     const { handle, nowMs } = maintenanceContext(session.user.id);
-    const rowId = domainCall("step_progress", () =>
-      writeTx(handle.db, (tx) =>
-        upsertProgress(tx, input.occurrenceId, session.user.id, nowMs, {
+    return domainCall("step_progress", () =>
+      writeTx(handle.db, (tx) => {
+        const rowId = upsertProgress(tx, input.occurrenceId, session.user.id, nowMs, {
           itemKind: "step",
           stepId: input.stepId,
           checklistItemId: null,
           state: input.state,
-        }),
-      ),
+        });
+        return savedProgress(tx, rowId);
+      }),
     );
-    revalidateMaintenance(input.occurrenceId);
-    return { id: rowId, state: input.state };
   },
 );
 
@@ -52,11 +67,11 @@ export const setChecklistProgress = action(
     valueNumber: z.number().finite().nullish(),
     attachmentId: id.nullish(),
   }),
-  async (input, session) => {
+  (input, session) => {
     const { handle, nowMs } = maintenanceContext(session.user.id);
-    const rowId = domainCall("checklist_progress", () =>
-      writeTx(handle.db, (tx) =>
-        upsertProgress(tx, input.occurrenceId, session.user.id, nowMs, {
+    return domainCall("checklist_progress", () =>
+      writeTx(handle.db, (tx) => {
+        const rowId = upsertProgress(tx, input.occurrenceId, session.user.id, nowMs, {
           itemKind: "checklist",
           stepId: input.stepId ?? null,
           checklistItemId: input.checklistItemId,
@@ -66,10 +81,9 @@ export const setChecklistProgress = action(
           valueText: input.valueText,
           valueNumber: input.valueNumber,
           attachmentId: input.attachmentId,
-        }),
-      ),
+        });
+        return savedProgress(tx, rowId);
+      }),
     );
-    revalidateMaintenance(input.occurrenceId);
-    return { id: rowId, state: input.state };
   },
 );

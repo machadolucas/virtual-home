@@ -178,7 +178,7 @@ export const haNotifyCommand = sqliteTable(
       () => notificationRecipientState.id,
       { onDelete: "set null" },
     ),
-    /** `'notify:' || slot_id || ':' || notify_service` / `'clear:' || tag || ':' || cleared_at_ms` */
+    /** Both reminder and clear keys include the device's notify service. */
     dedupeKey: text("dedupe_key").notNull(),
     state: text("state").$type<NotifyCommandState>().notNull().default("queued"),
     attemptCount: integer("attempt_count").notNull().default(0),

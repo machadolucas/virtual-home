@@ -1,10 +1,15 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { retryAlignmentAttempts } from "../alignmentAttemptApi";
 import { FrameTiming } from "./FrameTiming";
+import { downloadHouseImage } from "../capture";
 import { Button } from "@/ui";
 import { useHouseRuntime, useHouseStore } from "../hooks/useHouseStore";
 import { probeModes, type ImmersiveMode } from "./presentation";
+import {
+  discardPendingHeadsetCapture, getPendingHeadsetCapture, getPendingHeadsetImage,
+  retryHeadsetCapture, subscribeHeadsetCapture,
+} from "./headsetCapture";
 
 export function EntryButtons() {
   const runtime = useHouseRuntime();
@@ -12,6 +17,18 @@ export function EntryButtons() {
   const [supported, setSupported] = useState({ vr: false, mr: false });
   const [error, setError] = useState("");
   const [starting, setStarting] = useState(false);
+  const [captureNotice, setCaptureNotice] = useState("");
+  const pendingCapture = useSyncExternalStore(
+    useCallback(listener => subscribeHeadsetCapture(runtime, listener), [runtime]),
+    useCallback(() => getPendingHeadsetCapture(runtime), [runtime]),
+    () => null,
+  );
+  const retryCapture = async () => {
+    setCaptureNotice("");
+    try {
+      if (await retryHeadsetCapture(runtime)) setCaptureNotice("Headset capture saved to Model fixes.");
+    } catch { /* The pending capture keeps its image and reports the failure inline. */ }
+  };
   useEffect(() => {
     let live = true;
     const xr = navigator.xr;
@@ -28,7 +45,7 @@ export function EntryButtons() {
     return () => window.removeEventListener("online", retry);
   }, [runtime.base, runtime.userId]);
   const enter = async (mode: ImmersiveMode) => {
-    setError(""); setStarting(true);
+    setError(""); setCaptureNotice(""); setStarting(true);
     try {
       if (!runtime.enterImmersive) throw new Error("The 3D scene is still loading.");
       await runtime.enterImmersive(mode);
@@ -36,7 +53,7 @@ export function EntryButtons() {
     finally { setStarting(false); }
   };
   const loading = starting || !["interactive", "enriching", "ready", "degraded"].includes(phase);
-  if (!supported.vr && !supported.mr && !error) return null;
+  if (!supported.vr && !supported.mr && !error && !pendingCapture && !captureNotice) return null;
   return <div className="flex min-w-0 flex-wrap items-center gap-1" aria-label="Headset modes">{supported.vr && <Button size="sm" disabled={loading} onClick={() => void enter("vr")}>Enter VR</Button>}
     {supported.mr && <Button size="sm" disabled={loading} onClick={() => void enter("mr")}>Enter mixed reality</Button>}
     {supported.mr && <Button size="sm" disabled={loading} onClick={() => void enter("survey")}>Survey room</Button>}
@@ -45,5 +62,23 @@ export function EntryButtons() {
       {supported.mr && <p className="max-w-64 p-1"><strong>Walking in mixed reality.</strong> Quest controls the play boundary. Use Quick controls → Boundary → Roomscale to draw a clear play area on one level. For another play area, open mixed reality there and let House recheck alignment.</p>}
     </details>}
     {(supported.vr || supported.mr) && <FrameTiming userId={runtime.userId} />}
+    {(pendingCapture || captureNotice) && <p role="status" className="text-xs text-ink-2">{pendingCapture?.message ?? captureNotice}</p>}
+    {pendingCapture?.status === "retry" && <>
+      <Button size="sm" onClick={() => void retryCapture()}>Retry headset capture</Button>
+      <details className="text-xs"><summary className="cursor-pointer px-1">Capture options</summary>
+        <div className="flex flex-wrap gap-1 py-1">
+          <Button size="sm" onClick={() => {
+            const image = getPendingHeadsetImage(runtime);
+            if (image) downloadHouseImage(image, "headset-view");
+          }}>Download captured image</Button>
+          <Button size="sm" variant="ghost" onClick={() => {
+            if (window.confirm("Discard this unsaved headset capture?")) {
+              discardPendingHeadsetCapture(runtime);
+              setCaptureNotice("");
+            }
+          }}>Discard capture</Button>
+        </div>
+      </details>
+    </>}
     {error && <p role="alert" className="text-xs text-overdue">{error}</p>}</div>;
 }

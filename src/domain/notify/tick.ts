@@ -333,6 +333,13 @@ export function runNotificationTick(input: RunTickInput): TickResult {
     const digest = result.inCatchUp && entries.length > settings.catchupDigestThreshold && devices.length > 0;
     if (digest) {
       writeTx(db, (tx) => {
+        const digestSlotIds = entries.flatMap((entry) => {
+          if (!claimSlot(tx, entry.slot.id, workerId, fence, now, null)) return [];
+          // Keep the cadence, and retain the source slots so the drain can check the count later.
+          advanceSeriesAfterSend(tx, ctx, settings, entry.slot.id, "digest");
+          return [entry.slot.id];
+        });
+        if (digestSlotIds.length === 0) return;
         const commandIds: string[] = [];
         for (const device of devices) {
           const id = newId();
@@ -342,9 +349,10 @@ export function runNotificationTick(input: RunTickInput): TickResult {
               id,
               kind: "notify",
               notifyService: device.notifyService,
-              payloadJson: JSON.stringify(
-                buildDigestPayload(userId, entries.length, settings.appBaseUrl),
-              ),
+              payloadJson: JSON.stringify({
+                ...buildDigestPayload(userId, digestSlotIds.length, settings.appBaseUrl),
+                digestSlotIds,
+              }),
               tag: digestTagFor(userId),
               slotId: null,
               recipientStateId: null,
@@ -358,14 +366,6 @@ export function runNotificationTick(input: RunTickInput): TickResult {
         }
         result.commandsQueued += commandIds.length;
         result.digestsSent += 1;
-        // Each underlying slot is still advanced, so the weekly rhythm continues and nothing is
-        // lost. `reminder_slot` has no `sent_via` column: the digest is recorded on the
-        // `occurrence_event('notified')` detail instead.
-        for (const entry of entries) {
-          const claimed = claimSlot(tx, entry.slot.id, workerId, fence, now, null);
-          if (!claimed) continue;
-          advanceSeriesAfterSend(tx, ctx, settings, entry.slot.id, "digest");
-        }
       });
       continue;
     }

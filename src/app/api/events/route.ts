@@ -12,10 +12,14 @@
  * The `hello` frame carries a snapshot of the cached HA states the workspace renders, so a cold
  * page load paints the markers immediately instead of waiting for the first entity to change.
  */
-import { getDb } from "@/db/client";
+import { and, eq } from "drizzle-orm";
+import { getDb, readTx, type Db } from "@/db/client";
+import { session as sessions } from "@/db/schema/auth";
+import { isActiveMember } from "@/domain/memberAccess";
 import { loadEnv } from "@/env";
 import { authed } from "@/server/api/handler";
-import { getHub, type HubBatchItem } from "@/server/events/hub";
+import { UnauthorizedError } from "@/server/auth/session";
+import { getHub, type HubBatchItem, type HubClient } from "@/server/events/hub";
 import { EVENT_TOPICS, readCursorSeq } from "@/server/events/outbox";
 import { readSnapshot, renderableEntityIds } from "@/server/ha/stateCache";
 import { readIntegrationStatus } from "@/server/ha/status";
@@ -38,8 +42,7 @@ function parseLastEventId(req: Request): number {
  * battery entities — shaped exactly like a `ha.state` batch item so the client's existing parser
  * handles `hello` and `batch` with the same code path.
  */
-function helloSnapshot(seq: number): HubBatchItem[] {
-  const db = getDb().db;
+function helloSnapshot(db: Db, seq: number): HubBatchItem[] {
   const rows = readSnapshot(db, renderableEntityIds(db));
   const items: HubBatchItem[] = rows.map((row) => ({
     seq,
@@ -84,17 +87,40 @@ export const GET = authed(async (session, req) => {
   }
 
   const lastEventId = parseLastEventId(req);
-  const items = helloSnapshot(readCursorSeq(getDb().db));
+  const db = getDb().db;
+  // Open streams can outlive a login or its revocation. Check on writes (including
+  // keep-alives), capped at one lookup per 30 s, and again at the actual session expiry.
+  let validUntil = 0;
+  const checkSession = () => {
+    const now = Date.now();
+    if (now < validUntil) return;
+    const row = db.select({ expiresAt: sessions.expiresAt }).from(sessions)
+      .where(and(eq(sessions.id, session.session.id), eq(sessions.userId, session.user.id))).get();
+    if (!row || row.expiresAt.getTime() <= now || !isActiveMember(db, session.user.id)) {
+      throw new UnauthorizedError();
+    }
+    validUntil = Math.min(row.expiresAt.getTime(), now + 30_000);
+  };
+  checkSession();
+  const activityOnly = new URL(req.url).searchParams.get("view") === "activity";
+  const snapshot = readTx(db, (tx) => {
+    const seq = readCursorSeq(tx);
+    return { helloSeq: seq, helloItems: activityOnly ? [] : helloSnapshot(tx, seq) };
+  });
   const encoder = new TextEncoder();
+  let client: HubClient | undefined;
+  const disconnect = () => { if (client) hub.remove(client); };
 
   const stream = new ReadableStream<Uint8Array>(
     {
       start(controller) {
-        const client = hub.add({
+        client = hub.add({
           userId: session.user.id,
           lastEventId,
-          helloItems: items,
+          ...snapshot,
+          activityOnly,
           write: (chunk) => {
+            checkSession();
             controller.enqueue(encoder.encode(chunk));
             // With the byte-length strategy below, `desiredSize` is "bytes of headroom left".
             // It only goes non-positive once a consumer has let a whole frame's worth of data
@@ -102,6 +128,7 @@ export const GET = authed(async (session, req) => {
             return (controller.desiredSize ?? 1) > 0;
           },
           close: () => {
+            req.signal.removeEventListener("abort", disconnect);
             try {
               controller.close();
             } catch {
@@ -112,16 +139,10 @@ export const GET = authed(async (session, req) => {
 
         // The abort fires on navigation, tab close, and on the client's own
         // `EventSource.close()`.
-        if (req.signal.aborted) hub.remove(client);
-        else
-          req.signal.addEventListener(
-            "abort",
-            () => {
-              hub.remove(client);
-            },
-            { once: true },
-          );
+        if (req.signal.aborted) disconnect();
+        else req.signal.addEventListener("abort", disconnect, { once: true });
       },
+      cancel: disconnect,
     },
     // Count-based queuing (the default `highWaterMark: 1`) would report backpressure after every
     // single chunk, including the `retry:` + `hello` pair written synchronously on connect. Byte

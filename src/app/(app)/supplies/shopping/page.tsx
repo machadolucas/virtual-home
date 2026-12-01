@@ -29,7 +29,7 @@ export default async function ShoppingListPage() {
       <PageHeader
         eyebrow="Supplies"
         title="Shopping list"
-        description={`Everything that will not cover the next ${household.reorderHorizonDays} days, grouped by the supplier you usually buy it from. Amounts are what it takes to reach the reorder target after the tasks already scheduled.`}
+        description={`Supplies to buy for the next ${household.reorderHorizonDays} days, grouped by supplier. Amounts cover scheduled work and restore any reorder target or threshold you have set.`}
         actions={
           <Link href="/supplies" className={buttonClasses({ variant: "secondary" })}>
             <ArrowLeft aria-hidden="true" className="size-4" />

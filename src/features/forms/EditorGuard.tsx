@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { captureEditorInteraction, confirmDiscardEdits, editorScope, hasUnsavedEdits, markEditorDirty, subscribeUnsaved } from "./unsaved";
 import { isRecordPath } from "@/features/records/navigation";
+import { subscribeHouseholdActivity } from "@/features/events/householdActivity";
 /** Protect marked editors and defer remote refreshes until locally typed work has been saved. */
 export function EditorGuard() {
   const router = useRouter();
@@ -11,7 +12,12 @@ export function EditorGuard() {
     let sentinel = false; let consuming = false;
     const flush = () => {
       if (hasUnsavedEdits()) {deferredRefresh=true;return;}
-      deferredRefresh=false; clearTimeout(refreshTimer); refreshTimer=setTimeout(()=>router.refresh(),250);
+      deferredRefresh=false;
+      clearTimeout(refreshTimer);
+      refreshTimer=setTimeout(() => {
+        if (hasUnsavedEdits()) deferredRefresh=true;
+        else router.refresh();
+      },250);
     };
     const dirtyChanged = () => {
       if (hasUnsavedEdits(true) && !sentinel) {
@@ -55,16 +61,11 @@ export function EditorGuard() {
       if(confirmDiscardEdits()){sentinel=false;history.back();}
       else {consuming=true;history.forward();}
     };
-    const source = new EventSource("/api/events"); let connectedOnce=false;
-    source.addEventListener("open",()=>{if(connectedOnce)flush();connectedOnce=true;});
-    source.addEventListener("resync",flush);
-    source.addEventListener("batch",event=>{
-      try {const payload=JSON.parse((event as MessageEvent).data) as {items?: {topic?:string}[]}; if(payload.items?.some(item=>item.topic && item.topic!=="ha.state"))flush();}catch{/* Ignore malformed transport frames. */}
-    });
+    const unsubscribeActivity = subscribeHouseholdActivity(flush);
     window.addEventListener("beforeunload",beforeUnload);
     window.addEventListener("popstate",pop,true);
     document.addEventListener("submit",interacted,true); document.addEventListener("input",changed,true); document.addEventListener("change",changed,true); document.addEventListener("click",click,true);
-    return () => {unsub();source.close();clearTimeout(refreshTimer);window.removeEventListener("beforeunload",beforeUnload);window.removeEventListener("popstate",pop,true);document.removeEventListener("submit",interacted,true); document.removeEventListener("input",changed,true);document.removeEventListener("change",changed,true);document.removeEventListener("click",click,true);};
+    return () => {unsub();unsubscribeActivity();clearTimeout(refreshTimer);window.removeEventListener("beforeunload",beforeUnload);window.removeEventListener("popstate",pop,true);document.removeEventListener("submit",interacted,true); document.removeEventListener("input",changed,true);document.removeEventListener("change",changed,true);document.removeEventListener("click",click,true);};
   },[router]);
   return null;
 }

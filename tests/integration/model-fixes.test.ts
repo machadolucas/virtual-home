@@ -65,7 +65,7 @@ afterEach(() => {
   handle.close();
 });
 
-function captureRequest(input: { id?: string; screenshot?: Buffer; stale?: boolean; second?: Buffer; viewpoint?: object } = {}) {
+function captureRequest(input: { id?: string; screenshot?: Buffer; stale?: boolean; second?: Buffer; viewpoint?: object; expectedUserId?: string } = {}) {
   const form = new FormData();
   form.set("metadata", JSON.stringify({
     requestId: input.id ?? randomUUID(), fingerprint: input.stale ? "1".repeat(64) : fingerprint, viewpoint: input.viewpoint ?? viewpoint,
@@ -73,7 +73,9 @@ function captureRequest(input: { id?: string; screenshot?: Buffer; stale?: boole
   const append = (buffer: Buffer) => form.append("image", new Blob([new Uint8Array(buffer)]), "fixture.png");
   append(input.screenshot ?? image);
   if (input.second) append(input.second);
-  return new Request(endpoint, { method: "POST", headers: { "x-vh-model-fix": "1" }, body: form });
+  const headers = new Headers({ "x-vh-model-fix": "1" });
+  if (input.expectedUserId) headers.set("x-vh-model-fix-account", input.expectedUserId);
+  return new Request(endpoint, { method: "POST", headers, body: form });
 }
 
 async function capture() {
@@ -98,6 +100,19 @@ function questRequest(id = randomUUID()) {
 }
 
 describe("private model fixes", () => {
+  it("binds a retained capture to the account that took it across a browser sign-in change", async () => {
+    const nextAccount = seedUser(handle, { username: "other-reviewer", name: "Other Reviewer" }).id;
+    const id = randomUUID();
+    const send = () => CREATE(captureRequest({ id, expectedUserId: actor }), context);
+    vi.mocked(requireSession).mockResolvedValueOnce({ user: { id: nextAccount } } as Awaited<ReturnType<typeof requireSession>>);
+    const blocked = await send();
+    expect(blocked.status).toBe(403);
+    expect(await blocked.json()).toEqual({ error: "model_fix_account_changed" });
+    expect(handle.db.select().from(modelFix).all()).toHaveLength(0);
+    expect(handle.db.select().from(attachment).all()).toHaveLength(0);
+    expect((await send()).status).toBe(200);
+    expect(handle.db.select().from(modelFixScreenshot).all()).toMatchObject([{ createdBy: actor, requestId: id }]);
+  });
   it("saves a checked observation of an active route from a prior revision exactly once, without moving its geometry", async () => {
     const current = handle.db.select().from(modelRevision).get()!;
     const route = "fixture-supply", floor = "f-ground", room = "r-fixture";

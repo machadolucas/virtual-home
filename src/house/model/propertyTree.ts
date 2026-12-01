@@ -25,6 +25,8 @@ export interface PropertyTreeNode {
   kind: PropertyTreeNodeKind;
   selection: Selection | null;
   furnishingId?: string;
+  roomId?: string;
+  tree?: boolean;
   children: string[];
   parent: string | null;
   floorId?: string;
@@ -138,6 +140,8 @@ export function buildPropertyTree({
         depth: depth + 1,
         kind: "equipment",
         selection: { kind: "equipment", id: placement.id },
+        roomId: placement.roomId ?? undefined,
+        tree: placement.symbol === "tree",
         children: [],
         parent: equipmentId,
         floorId,
@@ -187,6 +191,7 @@ export function buildPropertyTree({
         kind: "furnishing",
         selection: null,
         furnishingId: item.id,
+        roomId: item.roomId ?? undefined,
         children: [],
         parent: furnitureId,
         floorId,
@@ -281,6 +286,7 @@ export function buildPropertyTree({
         depth: 1,
         kind: "equipment",
         selection: { kind: "equipment", id: placement.id },
+        tree: placement.symbol === "tree",
         children: [],
         parent: "outside",
         floorId: placement.floorId,
