@@ -40,6 +40,7 @@ export interface ProjectLinkView {
 }
 
 export interface ProjectAttachmentView {
+  linkId: string;
   attachmentId: string;
   role: string | null;
   seq: number;
@@ -132,6 +133,7 @@ export function readProject(db: Db, projectId: string): ProjectDetail | null {
 
   const attachments = db
     .select({
+      linkId: attachmentLink.id,
       attachmentId: attachmentLink.attachmentId,
       role: attachmentLink.role,
       seq: attachmentLink.seq,
@@ -188,7 +190,7 @@ export function readProject(db: Db, projectId: string): ProjectDetail | null {
     links,
     attachments,
     timeline,
-    routeIds: linkRows.filter((l) => l.entityKind === "infra_route").map((l) => l.entityId),
+    routeIds: links.filter((link) => link.entityKind === "infra_route" && link.href).map((link) => link.entityId),
   };
 }
 

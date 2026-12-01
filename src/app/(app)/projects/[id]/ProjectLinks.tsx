@@ -3,10 +3,11 @@ import type { Route } from "next";
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ProjectLinkEntityKind } from "@/db/schema/infrastructure";
 import { PROJECT_LINK_KINDS } from "@/features/projects/wire";
 import { PROJECT_LINK_LABEL } from "@/features/projects/labels";
+import { clearEditorDirty, confirmDiscardEdits, markEditorDirty } from "@/features/forms/unsaved";
 import { useAction } from "@/features/settings/actionClient";
 import { RecordPicker, type RecordCandidate } from "@/features/projects/RecordPicker";
 import type { ProjectLinkView } from "@/server/queries/infrastructure/projects";
@@ -26,11 +27,16 @@ import { Badge, Button, Field, Input, Panel, Select } from "@/ui";
 export function ProjectLinks({
   projectId,
   links,
+  managing,
+  onDone,
 }: {
   projectId: string;
   links: readonly ProjectLinkView[];
+  managing: boolean;
+  onDone: () => void;
 }) {
   const router = useRouter();
+  const formRef = useRef<HTMLFormElement>(null);
   const [kind, setKind] = useState<ProjectLinkEntityKind>("asset");
   const [record, setRecord] = useState<RecordCandidate | null>(null);
   const [role, setRole] = useState("");
@@ -42,6 +48,7 @@ export function ProjectLinks({
       not_found: "Nothing with that id exists, so the link was not created.",
     },
     onSuccess: () => {
+      if (formRef.current) clearEditorDirty(formRef.current);
       setRecord(null);
       setRole("");
       router.refresh();
@@ -52,11 +59,22 @@ export function ProjectLinks({
     onSuccess: () => router.refresh(),
   });
 
+  if (!managing && links.length === 0) return null;
+
+  // Search text is a filter. Only the kind, selected record and role make a link draft.
+  const markDraft = () => { if (formRef.current) markEditorDirty(formRef.current); };
+  const finish = () => {
+    if (!confirmDiscardEdits(formRef.current)) return;
+    add.reset();
+    setKind("asset");
+    setRecord(null);
+    setRole("");
+    onDone();
+  };
 
   return (
     <Panel
-      title="Links"
-      subtitle="Nothing here is created by the project — these point at records that already exist."
+      title="Linked records"
       footer={
         add.error ? (
           <span role="alert" className="text-overdue">
@@ -65,9 +83,7 @@ export function ProjectLinks({
         ) : null
       }
     >
-      {links.length === 0 ? (
-        <p className="text-sm text-ink-2">Nothing linked yet.</p>
-      ) : (
+      {links.length > 0 && (
         <ul className="flex flex-col divide-y divide-line">
           {links.map((link) => (
             <li key={link.id} className="flex items-center justify-between gap-3 py-2">
@@ -91,21 +107,21 @@ export function ProjectLinks({
                   {link.role ? ` · ${link.role}` : ""}
                 </p>
               </div>
-              <Button
+              {managing && <Button
                 size="sm"
                 variant="ghost"
                 loading={remove.pending}
                 onClick={() => remove.run({ linkId: link.id })}
               >
                 Unlink
-              </Button>
+              </Button>}
             </li>
           ))}
         </ul>
       )}
 
-      <form
-        className="mt-4 flex flex-col gap-3 border-t border-line pt-4"
+      {managing && <form ref={formRef} data-project-editor
+        className={links.length ? "mt-4 border-t border-line pt-4" : undefined}
         onSubmit={(event) => {
           event.preventDefault();
           if (!record) return;
@@ -117,47 +133,53 @@ export function ProjectLinks({
           });
         }}
       >
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="What kind">
-            {({ id }) => (
-              <Select
-                id={id}
-                value={kind}
-                onValueChange={(v) => {
-                  if (v === kind) return;
-                  setKind(v as ProjectLinkEntityKind);
-                  setRecord(null);
-                }}
-                options={PROJECT_LINK_KINDS.map((k) => ({
-                  value: k,
-                  label: PROJECT_LINK_LABEL[k],
-                }))}
-              />
-            )}
-          </Field>
-          <Field label="Which record">{({ id }) => <RecordPicker id={id} kind={kind} value={record} onChange={setRecord} />}</Field>
-          <Field label="Role" help="Optional: “replaced”, “inspected”, “paid for”.">
-            {({ id }) => (
-              <Input
-                id={id}
-                value={role}
-                onChange={(e) => setRole(e.target.value)}
-                maxLength={60}
-              />
-            )}
-          </Field>
-        </div>
-        <Button
-          type="submit"
-          variant="secondary"
-          size="sm"
-          className="self-start"
-          loading={add.pending}
-          disabled={!record}
-        >
-          Add link
-        </Button>
-      </form>
+        <fieldset disabled={add.pending} className="flex min-w-0 flex-col gap-3">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field label="What kind">
+              {({ id }) => (
+                <Select
+                  id={id}
+                  value={kind}
+                  onValueChange={(v) => {
+                    if (v === kind) return;
+                    markDraft();
+                    setKind(v as ProjectLinkEntityKind);
+                    setRecord(null);
+                  }}
+                  options={PROJECT_LINK_KINDS.map((k) => ({
+                    value: k,
+                    label: PROJECT_LINK_LABEL[k],
+                  }))}
+                />
+              )}
+            </Field>
+            <Field label="Which record">{({ id }) => <RecordPicker id={id} kind={kind} value={record} onChange={(value) => { markDraft(); setRecord(value); }} />}</Field>
+            <Field label="Role" help="Optional: “replaced”, “inspected”, “paid for”.">
+              {({ id }) => (
+                <Input
+                  id={id}
+                  value={role}
+                  onChange={(e) => { markDraft(); setRole(e.target.value); }}
+                  maxLength={60}
+                />
+              )}
+            </Field>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="submit"
+              variant="secondary"
+              size="sm"
+              className="self-start"
+              loading={add.pending}
+              disabled={!record}
+            >
+              Add link
+            </Button>
+            <Button variant="ghost" size="sm" onClick={finish}>Done linking</Button>
+          </div>
+        </fieldset>
+      </form>}
     </Panel>
   );
 }

@@ -19,7 +19,11 @@ export function DeleteProject({ projectId, name }: { projectId: string; name: st
   const [armed, setArmed] = useState(false);
   const remove = useAction(deleteProject, {
     successTitle: "Project deleted",
-    onSuccess: () => router.push("/projects"),
+    onSuccess: () => {
+      // A deleted container cannot keep an unfinished editor in this tab.
+      window.dispatchEvent(new CustomEvent("vh-record-discard", { detail: `/projects/${projectId}` }));
+      router.push("/projects");
+    },
   });
 
   if (!armed)

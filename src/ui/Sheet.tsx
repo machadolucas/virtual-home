@@ -17,6 +17,7 @@ export interface SheetProps {
   onCloseAutoFocus?: (event: Event) => void;
   trigger?: ReactNode;
   title: ReactNode;
+  titleAs?: "h1" | "h2";
   description?: ReactNode;
   children?: ReactNode;
   footer?: ReactNode;
@@ -44,6 +45,7 @@ export function Sheet({
   onCloseAutoFocus,
   trigger,
   title,
+  titleAs: TitleHeading = "h2",
   description,
   children,
   footer,
@@ -137,8 +139,10 @@ export function Sheet({
           ) : null}
           <div className="flex items-start gap-3 border-b border-line px-4 py-3.5 sm:px-5">
             <div className="min-w-0 flex-1">
-              <RadixDialog.Title className="text-base font-semibold tracking-[-0.01em] text-ink">
-                {title}
+              <RadixDialog.Title asChild>
+                <TitleHeading className="text-base font-semibold tracking-[-0.01em] text-ink">
+                  {title}
+                </TitleHeading>
               </RadixDialog.Title>
               {description ? (
                 <RadixDialog.Description className="mt-1 text-sm leading-6 text-ink-2">

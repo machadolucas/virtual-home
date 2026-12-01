@@ -66,7 +66,7 @@ function RetainedRecord({entry,active,close}:{entry:Entry;active:boolean;close:(
   useEffect(()=>{returnFocusRef.current=entry.opener;},[entry.opener]);
   const width = entry.compact ? "sm:!w-[min(48rem,calc(100vw-3rem))]" : "sm:!w-[min(76rem,calc(100vw-3rem))]";
   return <Sheet open={active} onOpenChange={open=>{if(!open)close();}} keepMounted scrollBody={false}
-    returnFocusRef={returnFocusRef} title={entry.title} side="right"
+    returnFocusRef={returnFocusRef} title={entry.title} titleAs={entry.compact ? "h1" : "h2"} side="right"
     description={entry.compact ? "Close keeps your draft in this tab." : "Close to return to your starting view. Unfinished edits are kept until you save or cancel."}
     className={`!inset-y-0 !right-0 !max-h-dvh !w-screen !rounded-none ${width}`}>
     <div data-record-scope={entry.href} className="record-content h-full min-h-0"><RecordActivityProvider active={active}>{entry.children}</RecordActivityProvider></div>

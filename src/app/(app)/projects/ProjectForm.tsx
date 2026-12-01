@@ -1,12 +1,13 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import type { ProjectKind, ProjectStatus } from "@/db/schema/infrastructure";
 // The enum *values* come from the client-safe mirrors, so drizzle stays out of the browser bundle.
 import { PROJECT_KINDS, PROJECT_STATUSES } from "@/features/projects/wire";
 import { readPrice } from "@/features/inventory/units";
+import { confirmDiscardEdits } from "@/features/forms/unsaved";
 import { useAction } from "@/features/settings/actionClient";
 import {
   PROJECT_KIND_LABEL,
@@ -18,6 +19,7 @@ import { Button, Field, Input, Panel, Select, Textarea } from "@/ui";
 
 export interface ProjectFormValues {
   id?: string;
+  currency: string;
   name: string;
   kind: ProjectKind;
   status: ProjectStatus;
@@ -30,6 +32,7 @@ export interface ProjectFormValues {
 }
 
 export const EMPTY_PROJECT: ProjectFormValues = {
+  currency: "EUR",
   name: "",
   kind: "renovation",
   status: "idea",
@@ -52,11 +55,14 @@ export const EMPTY_PROJECT: ProjectFormValues = {
 export function ProjectForm({
   initial,
   submitLabel,
+  onFinish,
 }: {
   initial: ProjectFormValues;
   submitLabel: string;
+  onFinish?: () => void;
 }) {
   const router = useRouter();
+  const formRef = useRef<HTMLFormElement>(null);
   const [values, setValues] = useState<ProjectFormValues>(initial);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsId = useId();
@@ -75,7 +81,10 @@ export function ProjectForm({
   });
   const update = useAction(updateProject, {
     successTitle: "Project saved",
-    onSuccess: () => router.refresh(),
+    onSuccess: () => {
+      onFinish?.();
+      router.refresh();
+    },
   });
   const active = editing ? update : create;
   const showDetails = editing || detailsOpen;
@@ -96,7 +105,7 @@ export function ProjectForm({
       endedOn: values.endedOn === "" ? null : values.endedOn,
       budgetCents: budget.cents,
       actualCostCents: actualCost.cents,
-      currency: "EUR",
+      currency: initial.currency,
       summary: values.summary,
       notes: values.notes,
     };
@@ -109,7 +118,7 @@ export function ProjectForm({
   return (
     <Panel
       title={editing ? "Details" : undefined}
-      subtitle={editing ? "Costs are in euros. Dates are household calendar dates." : undefined}
+      subtitle={editing ? `Costs in ${initial.currency} · Household calendar dates` : undefined}
       footer={
         active.error ? (
           <span role="alert" className="text-overdue">
@@ -118,7 +127,7 @@ export function ProjectForm({
         ) : null
       }
     >
-      <form data-unsaved
+      <form data-unsaved ref={formRef}
         className="flex flex-col gap-4"
         onSubmit={(event) => {
           event.preventDefault();
@@ -130,6 +139,7 @@ export function ProjectForm({
             <Input
               id={id}
               value={values.name}
+              disabled={active.pending}
               onChange={(e) => set("name", e.target.value)}
               aria-describedby={describedBy}
               aria-invalid={invalid}
@@ -147,6 +157,7 @@ export function ProjectForm({
             variant="secondary"
             size="lg"
             fullWidth
+            disabled={active.pending}
             aria-expanded={detailsOpen}
             aria-controls={detailsId}
             onClick={() => setDetailsOpen(!detailsOpen)}
@@ -161,10 +172,11 @@ export function ProjectForm({
         {hiddenDetailsError && (
           <p role="alert" className="text-sm text-overdue">Open Project details to review the highlighted fields.</p>
         )}
-        <div
+        <fieldset
+          disabled={active.pending}
           id={detailsId}
           hidden={!showDetails}
-          className="space-y-4"
+          className="min-w-0 space-y-4"
           onInvalidCapture={() => setDetailsOpen(true)}
         >
           <div className="grid gap-4 sm:grid-cols-2">
@@ -249,7 +261,7 @@ export function ProjectForm({
                   inputMode="decimal"
                   value={values.budget}
                   onChange={(e) => set("budget", e.target.value)}
-                  trailing={<span className="text-xs text-ink-3">€</span>}
+                  trailing={<span className="text-xs text-ink-3">{initial.currency === "EUR" ? "€" : initial.currency}</span>}
                   placeholder="4 500,00"
                 />
               )}
@@ -264,7 +276,7 @@ export function ProjectForm({
                   inputMode="decimal"
                   value={values.actualCost}
                   onChange={(e) => set("actualCost", e.target.value)}
-                  trailing={<span className="text-xs text-ink-3">€</span>}
+                  trailing={<span className="text-xs text-ink-3">{initial.currency === "EUR" ? "€" : initial.currency}</span>}
                   placeholder="4 812,40"
                 />
               )}
@@ -300,18 +312,22 @@ export function ProjectForm({
               />
             )}
           </Field>
-        </div>
+        </fieldset>
 
         <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-line bg-surface/95 py-3 backdrop-blur">
           <Button type="submit" variant="primary" loading={active.pending} disabled={Boolean(budget.error || actualCost.error)}>
             {submitLabel}
           </Button>
-          <Button data-discard-editor type="button" variant="ghost" onClick={() => router.back()}>
-            Cancel
+          <Button data-discard-editor={onFinish ? undefined : true} type="button" variant="ghost" disabled={active.pending}
+            onClick={() => {
+              if (!onFinish) router.back();
+              else if (confirmDiscardEdits(formRef.current)) onFinish();
+            }}>
+            {onFinish ? "Discard changes" : "Cancel"}
           </Button>
           {showDetails && budget.cents !== null ? (
             <span className="text-xs text-ink-3">
-              Budget · {formatCents(budget.cents)}
+              Budget · {formatCents(budget.cents, initial.currency)}
             </span>
           ) : null}
         </div>

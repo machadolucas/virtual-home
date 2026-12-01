@@ -17,6 +17,7 @@ test("Enter in a project link search keeps the selection without adding a link",
   await page.getByRole("button", { name: "Create project", exact: true }).click();
   await expect(page.getByRole("heading", { name: project, exact: true })).toBeVisible();
 
+  await page.getByRole("button", { name: "Link record", exact: true }).press("Enter");
   const search = page.getByRole("searchbox", { name: "Search records", exact: true });
   await search.fill("Yard lamp");
   await choose(page, "Matching record", "Yard lamp");
@@ -85,6 +86,7 @@ test("record pickers retain the draft across timeouts and search changes", async
     await route.fulfill({ json: { candidates, hasMore: query === "slow search" && offset === "0" } });
   });
   await page.reload();
+  await page.getByRole("button", { name: "Link record", exact: true }).click();
   await choose(page, "Matching record", "Fixture lamp");
   const search = page.getByRole("searchbox", { name: "Search records", exact: true });
   const submit = page.getByRole("button", { name: "Add link", exact: true });
@@ -116,6 +118,8 @@ test("record pickers retain the draft across timeouts and search changes", async
   await page.getByRole("option", { name: "Current supply", exact: true }).click();
   await expect(submit).toBeEnabled();
 
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", { name: "Done linking", exact: true }).click();
   await page.goto("/plans/new");
   await page.getByLabel(/^What needs doing/).fill(task);
   await page.getByRole("combobox", { name: /^What it is attached to/ }).click();

@@ -6,8 +6,7 @@ import {
   PROJECT_KIND_LABEL,
   PROJECT_STATUS_LABEL,
   PROJECT_STATUS_TONE,
-  costVariance,
-  formatCents,
+  projectCostSummary,
 } from "@/features/projects/labels";
 import { requireSessionPage } from "@/server/auth/session";
 import { listProjects } from "@/server/queries/infrastructure/projects";
@@ -50,18 +49,12 @@ export default async function ProjectsPage() {
       ) : (
         <ul className="flex flex-col gap-3">
           {projects.map((p) => {
-            const variance = costVariance(p.budgetCents, p.actualCostCents);
+            const costs = projectCostSummary(p);
             const details = [
               p.startedOn && `Started ${p.startedOn}`,
               p.endedOn && `Ended ${p.endedOn}`,
               p.linkCount > 0 && `${p.linkCount} ${p.linkCount === 1 ? "link" : "links"}`,
               p.photoCount > 0 && `${p.photoCount} ${p.photoCount === 1 ? "file" : "files"}`,
-            ].filter(Boolean);
-            const costs = [
-              p.budgetCents !== null && `Budget ${formatCents(p.budgetCents, p.currency ?? "EUR")}`,
-              p.actualCostCents !== null && `Actual ${formatCents(p.actualCostCents, p.currency ?? "EUR")}`,
-              variance && (variance.deltaCents === 0 ? "On budget" :
-                `${formatCents(variance.deltaCents, p.currency ?? "EUR")} ${variance.overspend ? "over" : "under"} budget`),
             ].filter(Boolean);
             return (
               <li key={p.id}>
@@ -74,7 +67,7 @@ export default async function ProjectsPage() {
                     </div>
                     <p className="mt-1 text-xs text-ink-2">{[PROJECT_KIND_LABEL[p.kind], ...details].join(" · ")}</p>
                     {p.summary && <p className="mt-2 text-sm text-ink-2">{p.summary}</p>}
-                    {costs.length > 0 && <p className="mt-2 text-sm tabular-nums text-ink-2">{costs.join(" · ")}</p>}
+                    {costs && <p className="mt-2 text-sm tabular-nums text-ink-2">{costs}</p>}
                   </div>
                   <ChevronRight className="size-4 shrink-0 text-ink-3" aria-hidden="true" />
                 </Link>

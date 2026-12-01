@@ -125,6 +125,24 @@ export function costVariance(
   return { overspend: deltaCents > 0, deltaCents: Math.abs(deltaCents) };
 }
 
+export function projectCostSummary(project: {
+  budgetCents: number | null;
+  actualCostCents: number | null;
+  currency: string | null;
+}): string {
+  const { budgetCents, actualCostCents } = project;
+  const currency = project.currency ?? "EUR";
+  const costs: string[] = [];
+  if (budgetCents !== null) costs.push(`Budget ${formatCents(budgetCents, currency)}`);
+  if (actualCostCents !== null) costs.push(`Actual ${formatCents(actualCostCents, currency)}`);
+  const variance = costVariance(budgetCents, actualCostCents);
+  if (variance) {
+    costs.push(variance.deltaCents === 0 ? "On budget" :
+      `${formatCents(variance.deltaCents, currency)} ${variance.overspend ? "over" : "under"} budget`);
+  }
+  return costs.join(" · ");
+}
+
 /**
  * The "Show in house" target.
  *

@@ -112,6 +112,7 @@ test("project links and booking changes work by named records, without copied ID
   await expect(page).toHaveURL(/\/documents\/[0-9a-f-]+$/);
 
   await gotoSettled(page, projectUrl);
+  await page.getByRole("button", { name: "Link record", exact: true }).click();
   for (const [kind, query] of [["Task", task], ["Completed work", task], ["Service document", doc]]) {
     await choose(page, "What kind", kind!);
     await page.getByRole("searchbox", { name: "Search records", exact: true }).fill(query!);
@@ -121,6 +122,8 @@ test("project links and booking changes work by named records, without copied ID
   }
   await expect(page.getByRole("link", { name: task, exact: true }).first()).toBeVisible();
   await expect(page.getByRole("link", { name: new RegExp(doc) })).toBeVisible();
+  await page.getByRole("button", { name: "Done linking", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Timeline", exact: true })).toBeVisible();
   const completedLink = page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: "Project", exact: true }) }).locator('a[href^="/history/completions/"], a[href^="/history?completion="]').first();
   await completedLink.click();
   await expect(page.getByRole("dialog", { name: "Recorded completion", exact: true })).toBeVisible();

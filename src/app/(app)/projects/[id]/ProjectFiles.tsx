@@ -30,9 +30,13 @@ import { Button, Field, Panel, Select } from "@/ui";
 export function ProjectFiles({
   projectId,
   attachments,
+  managing,
+  onDone,
 }: {
   projectId: string;
   attachments: readonly ProjectAttachmentView[];
+  managing: boolean;
+  onDone: () => void;
 }) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -78,109 +82,84 @@ export function ProjectFiles({
     }
   };
 
-  const grouped = PROJECT_ATTACHMENT_ROLES.map((r) => ({
-    role: r,
-    files: attachments.filter((a) => a.role === r),
-  }));
-  const unroled = attachments.filter(
-    (a) => a.role === null || !PROJECT_ATTACHMENT_ROLES.includes(a.role as Role),
-  );
+  if (!managing && attachments.length === 0) return null;
+
+  const groups = [
+    ...PROJECT_ATTACHMENT_ROLES.map((role) => ({
+      role, label: ROLE_LABEL[role], files: attachments.filter((file) => file.role === role),
+    })),
+    {
+      role: null, label: "Other files",
+      files: attachments.filter((file) => !PROJECT_ATTACHMENT_ROLES.some((role) => role === file.role)),
+    },
+  ];
 
   return (
-    <Panel
-      title="Photos and documents"
-      subtitle="Household files, served only to signed-in members — never from a public folder."
-      footer={
-        uploadError ?? attach.error ? (
-          <span role="alert" className="text-overdue">
-            {uploadError ?? attach.error}
-          </span>
-        ) : null
-      }
-    >
+    <Panel title="Photos and documents" footer={(uploadError ?? attach.error) && (
+      <span role="alert" className="text-overdue">{uploadError ?? attach.error}</span>
+    )}>
       <div className="flex flex-col gap-4">
-        {grouped.map(({ role: r, files }) =>
-          files.length === 0 ? null : (
-            <section key={r} className="flex flex-col gap-2">
-              <h3 className="text-xs font-medium uppercase tracking-wide text-ink-3">
-                {ROLE_LABEL[r]}
-              </h3>
-              <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                {files.map((file) => (
-                  <li key={`${file.attachmentId}-${r}`} className="flex flex-col gap-1">
-                    <DocumentLink document={{id:file.attachmentId, originalFilename:file.originalFilename, caption:file.caption, mime:file.mime}}
-                      className="block overflow-hidden rounded-md border border-line"
-                    >
+        {managing && (
+          <div data-project-editor className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Attach as" help={ROLE_HELP[role]}>
+                {({ id }) => (
+                  <Select id={id} value={role} disabled={uploading || attach.pending}
+                    onValueChange={(v) => setRole(v as Role)}
+                    options={PROJECT_ATTACHMENT_ROLES.map((r) => ({ value: r, label: ROLE_LABEL[r] }))}
+                  />
+                )}
+              </Field>
+              <Field label="File" help="Choose a photo, PDF or scan to attach it.">
+                {({ id }) => (
+                  <input id={id} ref={inputRef} type="file" disabled={uploading || attach.pending}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) void upload(file);
+                    }}
+                    className="block w-full text-sm file:mr-3 file:min-h-9 file:rounded-md file:border file:border-line file:bg-surface-2 file:px-3 file:text-sm"
+                  />
+                )}
+              </Field>
+            </div>
+            <Button variant="ghost" size="sm" disabled={uploading || attach.pending} onClick={() => {
+              setUploadError(null);
+              attach.reset();
+              onDone();
+            }}>Done attaching</Button>
+          </div>
+        )}
+        {groups.filter((group) => group.files.length > 0).map((group) => (
+          <section key={group.label} className="flex flex-col gap-2">
+            <h3 className="text-xs font-medium uppercase tracking-wide text-ink-3">{group.label}</h3>
+            <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {group.files.map((file) => {
+                const role = group.role;
+                const doc = { id: file.attachmentId, originalFilename: file.originalFilename, caption: file.caption, mime: file.mime };
+                return (
+                  <li key={file.linkId} className="flex min-w-0 flex-col gap-1">
+                    <DocumentLink document={doc} className="block rounded-md border border-line p-2 text-sm text-accent-text hover:underline">
                       {file.mime.startsWith("image/") ? (
-                        // eslint-disable-next-line @next/next/no-img-element -- private authed route, no loader
-                        <img
-                          src={`/api/attachments/${file.attachmentId}?v=web`}
-                          alt={file.caption ?? file.originalFilename}
-                          className="aspect-[4/3] w-full object-cover"
-                        />
-                      ) : (
-                        <DocumentThumbnail document={{id:file.attachmentId,mime:file.mime,originalFilename:file.originalFilename}} />
+                        // eslint-disable-next-line @next/next/no-img-element -- private authenticated route
+                        <img src={`/api/attachments/${file.attachmentId}?v=web`} alt=""
+                          className="aspect-[4/3] w-full rounded-sm object-cover" />
+                      ) : <DocumentThumbnail document={doc} />}
+                      <span className="mt-1 block break-words">{file.caption || file.originalFilename}</span>
+                      {file.caption && file.caption !== file.originalFilename && (
+                        <span className="block break-words text-xs text-ink-3">{file.originalFilename}</span>
                       )}
                     </DocumentLink>
-                    <span className="truncate text-xs text-ink-3">{file.originalFilename}</span>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      loading={detach.pending}
-                      onClick={() =>
-                        detach.run({ projectId, attachmentId: file.attachmentId, role: r })
-                      }
-                    >
-                      Remove
-                    </Button>
+                    {managing && role && (
+                      <Button size="sm" variant="ghost" loading={detach.pending} onClick={() =>
+                        detach.run({ projectId, attachmentId: file.attachmentId, role })
+                      }>Remove</Button>
+                    )}
                   </li>
-                ))}
-              </ul>
-            </section>
-          ),
-        )}
-
-        {unroled.length > 0 ? (
-          <p className="text-xs text-ink-3">
-            {unroled.length} more {unroled.length === 1 ? "file" : "files"} attached with a role
-            this screen does not use.
-          </p>
-        ) : null}
-
-        {attachments.length === 0 ? (
-          <p className="text-sm text-ink-2">No files yet.</p>
-        ) : null}
-
-        <div className="grid gap-3 border-t border-line pt-4 sm:grid-cols-2">
-          <Field label="Attach as" help={ROLE_HELP[role]}>
-            {({ id }) => (
-              <Select
-                id={id}
-                value={role}
-                onValueChange={(v) => setRole(v as Role)}
-                options={PROJECT_ATTACHMENT_ROLES.map((r) => ({
-                  value: r,
-                  label: ROLE_LABEL[r],
-                }))}
-              />
-            )}
-          </Field>
-          <Field label="File" help="Photos, PDFs and scans. Up to the configured upload limit.">
-            {({ id }) => (
-              <input
-                id={id}
-                ref={inputRef}
-                type="file"
-                disabled={uploading || attach.pending}
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  if (file) void upload(file);
-                }}
-                className="block w-full text-sm file:mr-3 file:min-h-9 file:rounded-md file:border file:border-line file:bg-surface-2 file:px-3 file:text-sm"
-              />
-            )}
-          </Field>
-        </div>
+                );
+              })}
+            </ul>
+          </section>
+        ))}
       </div>
     </Panel>
   );
