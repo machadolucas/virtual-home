@@ -45,7 +45,7 @@ export default async function EquipmentPage({
         description={
           trash
             ? "Out-of-service records. Unused records can be permanently deleted; anything tied to history or another part of the house is kept."
-            : "Everything the house is made of that can be serviced, replaced or run out of something: appliances, ventilation, valves, alarms, the car. Grouped by where it is."
+            : "Find equipment by room to see its readings, manuals and maintenance."
         }
         actions={
           trash ? (
@@ -54,13 +54,10 @@ export default async function EquipmentPage({
             </Link>
           ) : (
             <>
-              <Link
-                href="/settings/home-assistant"
-                className={buttonClasses({ variant: "secondary" })}
-              >
-                <Radio aria-hidden="true" className="size-4" />
-                Import from Home Assistant
-              </Link>
+            <Link href="/equipment/new" className={buttonClasses({ variant: "primary" })}>
+              <Plus aria-hidden="true" className="size-4" />
+              Add equipment
+            </Link>
             <Link href="/equipment/systems" className={buttonClasses({ variant: "secondary" })}>
               Systems
             </Link>
@@ -71,9 +68,9 @@ export default async function EquipmentPage({
               <Trash2 aria-hidden="true" className="size-4" />
               Trash
             </Link>
-            <Link href="/equipment/new" className={buttonClasses({ variant: "primary" })}>
-              <Plus aria-hidden="true" className="size-4" />
-              Add equipment
+            <Link href="/settings/home-assistant" className={buttonClasses({ variant: "secondary" })}>
+              <Radio aria-hidden="true" className="size-4" />
+              Import from Home Assistant
             </Link>
             </>
           )

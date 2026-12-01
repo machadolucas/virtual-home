@@ -6,7 +6,10 @@
  * "what should I buy?", "what is about to go off?", "which boxes are still sealed?", "show me
  * everything".
  */
+import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 import type { SupplyFilter } from "./labels";
+
+export { normaliseSearchText as normaliseQuery } from "@/features/search/terms";
 
 /** The shape the list needs. A superset lives in `@/server/queries/inventory/list`. */
 export interface FilterableSupply {
@@ -30,37 +33,15 @@ export interface FilterableSupply {
  */
 export const EXPIRY_HORIZON_DAYS = 60;
 
-/** Case- and diacritic-insensitive haystack for one row. */
-function haystack(row: FilterableSupply): string {
-  return [
-    row.name,
-    row.spec ?? "",
-    row.manufacturer ?? "",
-    row.productCode ?? "",
-    row.storagePlaceName ?? "",
-    ...row.compatibleAssetNames,
-  ]
-    .join(" ")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase();
-}
-
-/** Normalise a search box value the same way the haystack is normalised. */
-export function normaliseQuery(raw: string): string {
-  return raw
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .trim();
-}
-
 export function matchesQuery(row: FilterableSupply, query: string): boolean {
-  const needle = normaliseQuery(query);
-  if (needle === "") return true;
-  const hay = haystack(row);
-  // Every whitespace-separated term must appear, so "hepa garage" finds the filter on that shelf.
-  return needle.split(/\s+/).every((term) => hay.includes(term));
+  return matchesSearchTerms(searchTerms(query), [
+    row.name,
+    row.spec,
+    row.manufacturer,
+    row.productCode,
+    row.storagePlaceName,
+    ...row.compatibleAssetNames,
+  ]);
 }
 
 /**

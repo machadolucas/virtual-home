@@ -1,0 +1,72 @@
+import { expect, test } from "@playwright/test";
+import { login, nextClientIp } from "./fixtures";
+import { disableServiceWorkerRegistration } from "./helpers/house";
+
+test("equipment combines search clues and selects only the filtered rows", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await disableServiceWorkerRegistration(page);
+  await login(page, "lucas", { next: "/equipment" });
+  const filter = page.getByRole("searchbox", { name: "Filter equipment", exact: true });
+  const eave = page.getByRole("link", { name: /^Eave spot\b/ });
+  const yard = page.getByRole("link", { name: /^Yard lamp\b/ });
+  const select = page.getByRole("button", { name: "Select equipment", exact: true });
+  const done = page.getByRole("button", { name: "Done selecting", exact: true });
+  const remove = page.getByRole("button", { name: "Remove selected", exact: true });
+
+  for (const name of ["Add equipment", "Systems", "Trash", "Import from Home Assistant"]) {
+    await expect(page.getByRole("link", { name, exact: true })).toBeInViewport({ ratio: 1 });
+  }
+  await expect(select).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("checkbox", { name: "Select Eave spot", exact: true })).toHaveCount(0);
+  await expect(remove).toHaveCount(0);
+
+  // Seeded equipment has Outdoor as its category, outside its name or model fields.
+  await filter.fill("outdoor");
+  await expect(eave).toBeVisible();
+  await expect(yard).toBeVisible();
+  await filter.fill("outdoor eave");
+  await expect(eave).toBeVisible();
+  await expect(yard).toHaveCount(0);
+  await filter.fill("  Éave   OUTDOOR  ");
+  await expect(eave).toBeVisible();
+  await expect(yard).toHaveCount(0);
+
+  await select.press("Enter");
+  await expect(done).toHaveAttribute("aria-expanded", "true");
+  await page.getByRole("checkbox", { name: "Select all filtered", exact: true }).check();
+  await expect(page.getByText("1 shown · 1 selected", { exact: true })).toBeVisible();
+
+  await filter.fill("outdoor yard");
+  await expect(page.getByText("1 shown · 1 selected · 1 hidden by the filter", { exact: true })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Select Yard lamp", exact: true })).not.toBeChecked();
+  await remove.click();
+  const confirm = page.getByRole("dialog", { name: "Remove 1 equipment unit?", exact: true });
+  await expect(confirm.getByText("Eave spot · Hidden by the filter", { exact: true })).toBeVisible();
+  await expect(confirm.getByText("Yard lamp", { exact: true })).toHaveCount(0);
+  await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(confirm).toBeHidden();
+  await expect(remove).toBeFocused();
+
+  await filter.fill("  Éave   OUTDOOR  ");
+  await eave.click();
+  const record = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await expect(record.getByRole("heading", { name: "Eave spot", exact: true })).toBeVisible();
+  await record.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(filter).toHaveValue("  Éave   OUTDOOR  ");
+  await expect(eave).toBeVisible();
+  await expect(yard).toHaveCount(0);
+
+  await filter.fill("no equipment with this combination");
+  await expect(page.getByRole("status").filter({ hasText: "No equipment matches" })).toBeVisible();
+  await page.getByRole("button", { name: "Clear filter", exact: true }).press("Enter");
+  await expect(filter).toBeFocused();
+  await expect(filter).toHaveValue("");
+  await expect(page.getByRole("checkbox", { name: "Select Eave spot", exact: true })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "Select Yard lamp", exact: true })).not.toBeChecked();
+  await done.press("Enter");
+  await expect(page.getByRole("checkbox", { name: "Select Eave spot", exact: true })).toHaveCount(0);
+  await expect(remove).toHaveCount(0);
+  await select.click();
+  await expect(page.getByRole("checkbox", { name: "Select Eave spot", exact: true })).not.toBeChecked();
+  await expect(remove).toBeDisabled();
+});

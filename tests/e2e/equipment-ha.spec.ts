@@ -125,6 +125,7 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
   }
   const dialog = page.getByRole("dialog");
   await page.getByRole("searchbox", { name: "Filter equipment" }).fill(name);
+  await page.getByRole("button", { name: "Select equipment", exact: true }).click();
   await page.getByRole("checkbox", { name: "Select all filtered", exact: true }).check();
   await page.getByRole("button", { name: "Remove selected", exact: true }).click();
   await expect(dialog).toContainText(name);
@@ -154,10 +155,12 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
   await page.getByRole("link", { name: "All equipment", exact: true }).click();
   await page.getByRole("link", { name: "Trash", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Equipment trash", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delete permanently", exact: true })).toHaveCount(0);
   await page.getByRole("searchbox", { name: "Filter equipment" }).fill(name);
+  await page.getByRole("button", { name: "Select equipment", exact: true }).click();
   await page.getByRole("checkbox", { name: "Select all filtered", exact: true }).check();
   if (!testInfo.project.use.isMobile) await page.setViewportSize({ width: 1000, height: 850 });
-  const selectionSummary = page.getByText(/shown · .* selected · up to/);
+  const selectionSummary = page.getByText(/shown · \d+ selected/);
   const deleteButton = page.getByRole("button", { name: "Delete permanently", exact: true });
   const summaryBox = await selectionSummary.boundingBox();
   const buttonBox = await deleteButton.boundingBox();
