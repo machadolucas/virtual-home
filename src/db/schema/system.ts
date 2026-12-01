@@ -52,6 +52,9 @@ export const eventCursor = sqliteTable(
 /** Purchase receipts stay with the movement so an interrupted form can confirm it later. */
 export const PURCHASE_RECEIPT_PREFIX = "supplies.purchase:";
 
+/** A service-record confirmation retains the first document ID and saved revision. */
+export const SERVICE_RECORD_RECEIPT_PREFIX = "documents.service-record:";
+
 /** Supplier creation receipts retain the original result even after the supplier is deleted. */
 export const SUPPLIER_CREATE_RECEIPT_PREFIX = "supplies.supplier-create:";
 export const SUPPLIER_EDIT_RECEIPT_PREFIX = "supplies.supplier:";

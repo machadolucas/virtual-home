@@ -894,7 +894,9 @@ files explicitly marked as manuals or attached to equipment as manuals. Uploadin
 classifies the file even when the library already has the same bytes. In Equipment → Documents,
 File type defaults to Document and offers Manual and Nameplate. Linking an existing library file
 to equipment offers the same choices. Under Linked records, the file type next to each unit can be changed independently. A service record must
-reference equipment, a booking or a completion; a report may contain authored notes without a file.
+reference equipment, a booking or completed work. Each record type uses the same searchable related-record
+picker and can retain one of each relationship. A file, number and notes are optional. More details contains
+the provider, dates, amount and currency, and opens when editing an existing record.
 The detail page previews private PDF/image bytes inline, edits metadata, and links/unlinks equipment
 and projects. Unlinking retains the original. Service-record deletion removes its polymorphic links,
 requires a fresh session and explicit confirmation, and never deletes the attachment itself.

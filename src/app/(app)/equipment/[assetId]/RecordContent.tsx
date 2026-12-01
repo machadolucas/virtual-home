@@ -27,6 +27,7 @@ import { formatQuantity } from "@/features/inventory/units";
 import { EquipmentHaControls } from "@/features/assets/EquipmentHaControls";
 import { AssetCloseUpPhotos } from "@/features/assets/AssetCloseUpPhotos";
 import { AssetDocuments } from "@/features/assets/AssetDocuments";
+import { ServiceRecordCreator } from "@/features/documents/ServiceRecordCreator";
 import type { EquipmentFormInitial } from "../EquipmentForm";
 import { EquipmentEditButton, EquipmentEditContent, EquipmentEditMode } from "../EquipmentEditMode";
 import { EquipmentTabs } from "../EquipmentTabs";
@@ -385,7 +386,7 @@ export default async function EquipmentDetailPage({
           </Panel>
 
           </TabsPanel>
-          <TabsPanel value="documents" className="flex flex-col gap-4 pt-4">
+          <TabsPanel value="documents" forceMount className="flex flex-col gap-4 pt-4 data-[state=inactive]:hidden">
           <Panel
             title="Manuals & documents"
             subtitle="Read manuals, view photos and keep service paperwork with this equipment."
@@ -401,9 +402,9 @@ export default async function EquipmentDetailPage({
               }))}
             />
           </Panel>
-          {detail.serviceDocuments.length > 0 && (
             <Panel title="Service records">
-              <ul className="divide-y divide-line">
+              <ServiceRecordCreator equipmentId={asset.id} />
+              {detail.serviceDocuments.length > 0 && <ul className="mt-3 divide-y divide-line">
                 {detail.serviceDocuments.map((document) => {
                   const kind = document.kind.replaceAll("_", " ");
                   return (
@@ -421,9 +422,8 @@ export default async function EquipmentDetailPage({
                     </li>
                   );
                 })}
-              </ul>
+              </ul>}
             </Panel>
-          )}
 
           </TabsPanel>
           <TabsPanel value="connections" className="flex flex-col gap-4 pt-4">

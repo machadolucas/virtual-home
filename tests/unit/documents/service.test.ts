@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 import { eq } from "drizzle-orm";
 import { writeTx, type DbHandle } from "@/db/client";
-import { asset, attachment, attachmentLink, serviceDocument } from "@/db/schema";
+import { asset, attachment, attachmentLink, completion, maintenanceOccurrence, serviceBooking, serviceProvider, SERVICE_DOCUMENT_KINDS, serviceDocument } from "@/db/schema";
 import { documentText } from "@/db/schema/documentText";
-import { documentMetadataInput, changeEquipmentFileType, linkDocument, markDocumentManual, saveServiceDocument, updateDocumentMetadata } from "@/server/documents/service";
+import { documentMetadataInput, changeEquipmentFileType, linkDocument, markDocumentManual, saveServiceDocument, serviceRecordTargets, updateDocumentMetadata } from "@/server/documents/service";
 import { EXTRACTOR_VERSION, readDocumentText } from "@/server/documents/text";
 import { readDocumentLibrary } from "@/server/queries/documents";
 import { searchRecords } from "@/server/queries/search";
@@ -71,6 +71,36 @@ describe("document authoring", () => {
     expect(links()).toEqual(retained);
     expect(manuals()).toEqual([]);
     expect(handle.db.select().from(attachment).all()).toMatchObject([{ id: "manual", kind: "pdf", originalFilename: "Manual.pdf" }]);
+  });
+  it("requires the same related record for every document type and preserves an unknown currency on a legacy edit", () => {
+    const input = { attachmentId: null, assetId: null, bookingId: null, completionId: null, providerId: null };
+    for (const kind of SERVICE_DOCUMENT_KINDS) {
+      expect(() => writeTx(handle.db, db => saveServiceDocument(db, actor, { kind, ...input }))).toThrow();
+      const saved = writeTx(handle.db, db => saveServiceDocument(db, actor, { kind, ...input, assetId: "unit" }));
+      const row = handle.db.select().from(serviceDocument).where(eq(serviceDocument.id, saved.id)).get()!;
+      expect(row).toMatchObject({ kind, currency: "EUR", assetId: "unit", attachmentId: null, amountCents: null });
+    }
+    const row = handle.db.select().from(serviceDocument).get()!;
+    writeTx(handle.db, db => {
+      db.update(serviceDocument).set({ currency: null }).where(eq(serviceDocument.id, row.id)).run();
+      saveServiceDocument(db, actor, { ...input, id: row.id, kind: row.kind, expectedUpdatedAtMs: row.updatedAtMs, assetId: "unit", notes: "Filed" });
+    });
+    expect(handle.db.select().from(serviceDocument).where(eq(serviceDocument.id, row.id)).get()).toMatchObject({ notes: "Filed", currency: null });
+  });
+  it("names visits and completed work with the task, provider, reference and known date precision", () => {
+    const audit = { createdAtMs: 1, updatedAtMs: 1 };
+    writeTx(handle.db, db => {
+      db.insert(serviceProvider).values({ id: "crew", name: "Fixture Repairs", ...audit }).run();
+      db.insert(maintenanceOccurrence).values({ id: "visit-task", title: "Check the lamp", source: "manual", status: "due",
+        assetId: "unit", dueDate: "2026-03-15", originalDueDate: "2026-03-15", assignmentMode: "shared", ...audit }).run();
+      db.insert(serviceBooking).values({ id: "visit", occurrenceId: "visit-task", providerId: "crew", requestedAtMs: 1,
+        scheduledLocalDate: "2026-03-15", reference: "VISIT-42", status: "confirmed", ...audit }).run();
+      db.insert(completion).values({ id: "done", requestId: "req", occurrenceId: "visit-task", performedByUserId: actor,
+        completedLocalDate: "2026-03-15", completedAtMs: 1, completedAtPrecision: "month", outcome: "partial", ...audit }).run();
+    });
+    const targets = serviceRecordTargets(handle.db);
+    expect(targets.bookings).toEqual([{ id: "visit", name: "Check the lamp · Fixture Repairs · VISIT-42 · 15 Mar 2026 · confirmed" }]);
+    expect(targets.completions).toEqual([{ id: "done", name: "Check the lamp · Mar 2026 · Partly done" }]);
   });
   it("requires a real service association and never creates completion", () => {
     const input = {kind:"invoice" as const,attachmentId:"manual",providerId:null,assetId:null,bookingId:null,completionId:null};

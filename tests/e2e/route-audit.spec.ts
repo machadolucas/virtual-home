@@ -109,7 +109,9 @@ test("project links and booking changes work by named records, without copied ID
   await open(page, "/documents");
   await page.getByRole("button", { name: "New service record", exact: true }).click();
   await page.getByLabel("Document number", { exact: true }).fill(doc);
-  await page.getByRole("main").locator("select[name=assetId]").selectOption({ label: "Yard lamp" });
+  await choose(page, /^Equipment, booking or completed work/, /^Yard lamp Equipment\b/);
+  await choose(page, "Add another related record", new RegExp(`^${task}.*Booking$`));
+  await choose(page, "Add another related record", new RegExp(`^${task}.*Completed work$`));
   await page.getByRole("button", { name: "Save service record", exact: true }).click();
   await expect(page).toHaveURL(/\/documents\/[0-9a-f-]+$/);
 

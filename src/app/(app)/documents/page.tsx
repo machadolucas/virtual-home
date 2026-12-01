@@ -4,7 +4,6 @@ import { getDb } from "@/db/client";
 import { DocumentThumbnail } from "@/features/documents/DocumentViewer";
 import { LibraryControls } from "@/features/documents/LibraryControls";
 import { requireSessionPage } from "@/server/auth/session";
-import { documentTargets } from "@/server/documents/service";
 import { readDocumentLibrary } from "@/server/queries/documents";
 import { Badge, Button, EmptyState } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
@@ -50,7 +49,7 @@ export default async function DocumentsPage({ searchParams }: {
           </Link>
         ))}
       </nav>
-      <LibraryControls key={manualsOnly ? "manuals" : "all"} serviceTargets={manualsOnly ? null : documentTargets(db)} />
+      <LibraryControls key={manualsOnly ? "manuals" : "all"} manualsOnly={manualsOnly} />
       <form action="/documents" className="flex flex-wrap gap-2">
         {manualsOnly ? <input type="hidden" name="category" value="manuals" /> : null}
         <input

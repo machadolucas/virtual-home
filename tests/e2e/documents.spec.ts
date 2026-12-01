@@ -1,6 +1,17 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { login, nextClientIp } from "./fixtures";
 import { syntheticPdf } from "../helpers/pdf";
+async function chooseServiceEquipment(page: Page) {
+  const picker = page.getByRole("combobox", { name: /^Equipment, booking or completed work/ });
+  await picker.focus();
+  await picker.press("Enter");
+  const search = page.getByRole("searchbox", { name: "Search options", exact: true });
+  await search.fill("Yard lamp");
+  await expect(page.getByRole("option", { name: /^Yard lamp Equipment\b/ })).toBeVisible();
+  await search.press("Enter");
+  await expect(page.getByRole("list", { name: "Linked records" })).toContainText("Yard lamp");
+}
+
 test("PDF documents stay inline with page search, zoom and fullscreen", async ({page}) => {
   await page.context().setExtraHTTPHeaders({"x-forwarded-for":nextClientIp()});
   await login(page,"lucas",{next:"/documents"});
@@ -68,9 +79,17 @@ test("equipment documents link back to a fileless service record", async ({ page
   await login(page, "lucas", { next: "/documents" });
   const documentNumber = `Service note ${Date.now()}`;
   const note = "Checked the fixture and recorded the result without an attachment.";
-  await page.getByRole("button", { name: "New service record", exact: true }).click();
+  await page.getByRole("button", { name: "New service record", exact: true }).press("Enter");
+  await expect(page.getByRole("combobox", { name: /^Equipment, booking or completed work/ })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Upload document", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Attach file", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Amount", { exact: true })).toBeHidden();
+  await page.getByLabel("Record type", { exact: true }).selectOption("report");
+  await page.getByRole("button", { name: "Save service record", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: /^Equipment, booking or completed work/ })).toBeFocused();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("Choose equipment, a booking or completed work");
   await page.getByLabel("Document number", { exact: true }).fill(documentNumber);
-  await page.getByRole("main").locator("select[name=assetId]").selectOption({ label: "Yard lamp" });
+  await chooseServiceEquipment(page);
   await page.getByLabel("Notes", { exact: true }).fill(note);
   await page.getByRole("button", { name: "Save service record", exact: true }).click();
   const service = page.getByRole("dialog", { name: "Document", exact: true });
@@ -92,7 +111,7 @@ test("a service record waits for its attached file before saving", async ({ page
   await page.getByRole("button", { name: "New service record", exact: true }).click();
   const number = page.getByLabel("Document number", { exact: true });
   await number.fill(documentNumber);
-  await page.getByRole("main").locator("select[name=assetId]").selectOption({ label: "Yard lamp" });
+  await chooseServiceEquipment(page);
   const save = page.getByRole("button", { name: "Save service record", exact: true });
 
   const upload = Promise.withResolvers<void>();
@@ -118,6 +137,69 @@ test("a service record waits for its attached file before saving", async ({ page
   const service = page.getByRole("dialog", { name: "Document", exact: true });
   await expect(service.getByRole("heading", { name: documentNumber, exact: true })).toBeVisible();
   await expect(service.getByText("Page 1 / 1", { exact: true })).toBeVisible();
+});
+
+test("a household invoice confirms a lost reply once and returns to the saved details after editing", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja", { next: "/documents" });
+  const number = `Fixture invoice ${Date.now()}`;
+  await page.getByRole("button", { name: "New service record", exact: true }).click();
+  await page.getByLabel("Document number", { exact: true }).fill(number);
+  await chooseServiceEquipment(page);
+  const more = page.getByText("More details", { exact: true });
+  await more.press("Enter");
+  const amount = page.getByLabel("Amount", { exact: true });
+  await amount.fill("invalid");
+  const save = page.getByRole("button", { name: "Save service record", exact: true });
+  await more.press("Enter");
+  await save.click();
+  await expect(amount).toBeFocused();
+  await expect(amount).toHaveAttribute("aria-invalid", "true");
+  await amount.fill("27,45");
+  await page.getByLabel("Currency", { exact: true }).fill("USD");
+  await page.getByLabel("Issued on", { exact: true }).fill("2026-03-15");
+  await more.press("Enter");
+
+  const posts: string[] = [];
+  await page.route(url => url.pathname === "/documents", async route => {
+    const req = route.request();
+    if (req.method() !== "POST" || !req.headers()["next-action"]) return route.continue();
+    posts.push(req.postData() ?? "");
+    if (posts.length !== 1) return route.continue();
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    await route.abort();
+  });
+  await save.click();
+  const confirm = page.getByRole("button", { name: "Confirm previous save", exact: true });
+  await expect(confirm).toBeVisible();
+  await expect(page.getByLabel("Document number", { exact: true })).toBeDisabled();
+  const observer = await page.context().newPage();
+  try {
+    await observer.goto(`/documents?q=${encodeURIComponent(number)}`);
+    const match = observer.getByRole("link", { name: new RegExp(`^${number}`) });
+    await expect(match).toHaveCount(1);
+    const href = await match.getAttribute("href");
+    await confirm.click();
+    await expect(page).toHaveURL(url => url.pathname === href);
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toBe(posts[0]);
+    await observer.reload();
+    await expect(match).toHaveCount(1);
+  } finally { await observer.close(); }
+
+  const record = page.getByRole("dialog", { name: "Document", exact: true });
+  await expect(record.getByText("27.45 USD", { exact: true })).toBeVisible();
+  await record.getByRole("button", { name: "Edit service record", exact: true }).click();
+  await expect(record.getByLabel("Amount", { exact: true })).toHaveValue("27.45");
+  await record.getByLabel("Notes", { exact: true }).fill("Filed the fixture invoice.");
+  await record.getByText("More details", { exact: true }).press("Enter");
+  await record.getByRole("button", { name: "Save service record", exact: true }).click();
+  await expect(record.getByRole("button", { name: "Edit service record", exact: true })).toBeVisible();
+  await expect(record.getByText("Filed the fixture invoice.", { exact: true })).toBeVisible();
+  await expect(record.getByText("27.45 USD", { exact: true })).toBeVisible();
+  await expect(record.getByText("2026-03-15", { exact: true })).toBeVisible();
+  await expect(record.getByRole("link", { name: "Yard lamp", exact: true })).toBeVisible();
 });
 
 test("record documents retain drafts through close and browser history", async ({page})=>{
@@ -310,7 +392,7 @@ test("uploading in Manuals reuses the original file and links it to equipment by
   await record.getByText("Link to equipment or project", { exact: true }).click();
   await record.getByRole("combobox", { name: "Equipment or project", exact: true }).click();
   await page.getByRole("searchbox", { name: "Search options", exact: true }).fill("Yard lamp");
-  await page.getByRole("option", { name: "Yard lamp Equipment", exact: true }).click();
+  await page.getByRole("option", { name: /^Yard lamp Equipment\b/ }).click();
   await expect(record.getByRole("combobox", { name: "File type", exact: true })).toHaveText("Manual");
   await record.getByRole("combobox", { name: "File type", exact: true }).click();
   await page.getByRole("option", { name: "Document", exact: true }).click();

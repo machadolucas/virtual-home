@@ -1,12 +1,13 @@
-import { and, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
-import { attachment, attachmentLink, asset, project, projectLink, serviceBooking, serviceDocument, serviceProvider, completion, SERVICE_DOCUMENT_KINDS } from "@/db/schema";
+import { attachment, attachmentLink, asset, location, project, projectLink, serviceBooking, serviceDocument, serviceProvider, completion, maintenanceOccurrence, SERVICE_DOCUMENT_KINDS } from "@/db/schema";
 import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
 import { newId } from "@/db/ids";
 import { HttpError } from "@/server/api/handler";
 import { publish, EVENT_TOPICS } from "@/server/events/outbox";
-import { localDateOf } from "@/domain/time";
+import { formatDate, formatInstant } from "@/features/maintenance/dueDate";
+import { recordedOutcome, recordedWhen } from "@/features/maintenance/recordedWork";
 import { loadHousehold } from "@/domain/occurrence";
 import { auditLog } from "@/db/schema/household";
 const id = z.string().min(1).max(200);
@@ -20,7 +21,7 @@ export const equipmentFileTypeInput = z.strictObject({
   idempotencyKey: z.string().min(8).max(200).optional(),
 });
 export type EquipmentFileTypeChange = z.infer<typeof equipmentFileTypeInput>;
-export const serviceDocumentInput = z.strictObject({ id: id.optional(), expectedUpdatedAtMs: z.number().int().optional(), kind: z.enum(SERVICE_DOCUMENT_KINDS), attachmentId: id.nullable(), providerId: id.nullable(), assetId: id.nullable(), bookingId: id.nullable(), completionId: id.nullable(), documentNo: nullableText, notes: nullableText, issuedOn: z.iso.date().nullable().optional(), validUntil: z.iso.date().nullable().optional(), amountCents: z.number().int().min(0).nullable().optional(), currency: z.string().regex(/^[A-Z]{3}$/).default("EUR") }).refine(v => v.assetId || v.bookingId || v.completionId, "Choose equipment, a booking or a completion for this service document.");
+export const serviceDocumentInput = z.strictObject({ id: id.optional(), expectedUpdatedAtMs: z.number().int().optional(), kind: z.enum(SERVICE_DOCUMENT_KINDS), attachmentId: id.nullable(), providerId: id.nullable(), assetId: id.nullable(), bookingId: id.nullable(), completionId: id.nullable(), documentNo: nullableText, notes: nullableText, issuedOn: z.iso.date().nullable().optional(), validUntil: z.iso.date().nullable().optional(), amountCents: z.number().int().min(0).nullable().optional(), currency: z.string().regex(/^[A-Z]{3}$/).optional() }).refine(v => v.assetId || v.bookingId || v.completionId, "Choose equipment, a booking or a completion for this service document.");
 export function auditDocument(db: Db, userId: string, table: string, entityId: string, action: string) {
   publish(db, [{topic:EVENT_TOPICS.documentChanged,entityKey:entityId,payload:{id:entityId,table,action}}]);
   db.insert(auditLog).values({ id: newId(), atMs: Date.now(), actorKind: "user", actorUserId: userId, entityTable: table, entityId, action, summary: `${action} document` }).run();
@@ -97,13 +98,50 @@ export function saveServiceDocument(db: Db, userId: string, raw: z.input<typeof 
     if (!old) throw new HttpError(404, "document_not_found");
     if (old.updatedAtMs !== expectedUpdatedAtMs) throw new HttpError(409, "document_changed");
     db.update(serviceDocument).set({ ...values, updatedBy: userId, updatedAtMs: Math.max(now, old.updatedAtMs + 1) }).where(eq(serviceDocument.id, existingId)).run();
-  } else db.insert(serviceDocument).values({ id: documentId, ...values, createdAtMs: now, updatedAtMs: now, createdBy: userId, updatedBy: userId }).run();
+  } else db.insert(serviceDocument).values({ id: documentId, ...values, currency: values.currency ?? "EUR", createdAtMs: now, updatedAtMs: now, createdBy: userId, updatedBy: userId }).run();
   auditDocument(db, userId, "service_document", documentId, existingId ? "updated" : "created");
   return { id: documentId };
 }
-export function documentTargets(db: Db) {
+function equipmentTargets(db: Db) {
+  return db.select({ id: asset.id, name: asset.name, room: location.name, manufacturer: asset.manufacturer, model: asset.modelName })
+      .from(asset).leftJoin(location, eq(location.id, asset.locationId))
+      .orderBy(asc(asset.name), asc(location.name), asc(asset.modelName), asc(asset.id)).all()
+      .map(({ id, name, room, manufacturer, model }) => ({
+        id, name, detail: [room, [manufacturer, model].filter(Boolean).join(" ")].filter(Boolean).join(" · "),
+      }));
+}
+
+export function serviceRecordTargets(db: Db) {
   const tz = loadHousehold(db).timezone;
-  return { equipment: db.select({ id: asset.id, name: asset.name }).from(asset).all(), projects: db.select({ id: project.id, name: project.name }).from(project).all(), providers: db.select({ id: serviceProvider.id, name: serviceProvider.name }).from(serviceProvider).all(), bookings: db.select().from(serviceBooking).all().map(b => ({id:b.id,name:b.scheduledStartMs ? `Booking ${localDateOf(b.scheduledStartMs,tz)}` : `Booking ${b.id.slice(0,8)}`})), completions: db.select().from(completion).all().map(c => ({id:c.id,name:`Completion ${localDateOf(c.completedAtMs,tz)}`})) };
+  const bookings = db.select({
+    id: serviceBooking.id, title: maintenanceOccurrence.title, provider: serviceProvider.name,
+    reference: serviceBooking.reference, date: serviceBooking.scheduledLocalDate, atMs: serviceBooking.scheduledStartMs,
+    status: serviceBooking.status,
+  }).from(serviceBooking)
+    .innerJoin(serviceProvider, eq(serviceProvider.id, serviceBooking.providerId))
+    .leftJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, serviceBooking.occurrenceId))
+    .orderBy(desc(serviceBooking.requestedAtMs), asc(serviceBooking.id)).all();
+  const completions = db.select({
+    id: completion.id, title: maintenanceOccurrence.title, precision: completion.completedAtPrecision,
+    date: completion.completedLocalDate, atMs: completion.completedAtMs, outcome: completion.outcome, voidedAtMs: completion.voidedAtMs,
+  }).from(completion).innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, completion.occurrenceId))
+    .orderBy(desc(completion.completedAtMs), asc(completion.id)).all();
+  return {
+    equipment: equipmentTargets(db),
+    providers: db.select({ id: serviceProvider.id, name: serviceProvider.name }).from(serviceProvider).orderBy(asc(serviceProvider.name)).all(),
+    bookings: bookings.map(b => ({
+      id: b.id,
+      name: [b.title, b.provider, b.reference, b.atMs !== null ? formatInstant(b.atMs, tz) : b.date ? formatDate(b.date) : "Date not set",
+        b.status.replaceAll("_", " ")].filter(Boolean).join(" · "),
+    })),
+    completions: completions.map(c => ({
+      id: c.id, name: [c.title, recordedWhen(c.precision, c.date, c.atMs, tz), recordedOutcome(c.outcome, c.voidedAtMs)].join(" · "),
+    })),
+  };
+}
+
+export function documentLinkTargets(db: Db, equipment = equipmentTargets(db)) {
+  return { equipment, projects: db.select({ id: project.id, name: project.name }).from(project).orderBy(asc(project.name)).all() };
 }
 
 /** Caller authenticates and owns writeTx; shared by fresh browser actions and approved MCP requests. */

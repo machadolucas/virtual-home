@@ -55,6 +55,11 @@ The Projects list shows work in progress and planned work first, followed by ide
 projects. When the list reaches six projects, typing part of a name filters it immediately.
 Closing a project returns to that filtered list.
 
+On an equipment record, **Documents → New service record** starts a report linked to that unit.
+Starting from **Documents → New service record** opens an invoice and lets you choose equipment,
+a booking or completed work. Both entry points offer all six record types. A file is optional.
+**More details** contains the provider, dates, cost and currency.
+
 `/history?completion=<id>` isolates a completion, including a voided entry belonging to a task
 that has since reopened. This avoids navigating to a newer completion on the same task. The
 ordinary history page uses expandable rows on phones and the detailed table on larger screens.

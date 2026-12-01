@@ -1,8 +1,11 @@
 "use server";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { getDb, writeTx } from "@/db/client";
+import { idempotencyKey, serviceDocument, SERVICE_RECORD_RECEIPT_PREFIX } from "@/db/schema";
+import { HttpError } from "@/server/api/handler";
 import { documentText } from "@/db/schema/documentText";
 import { action, freshAction } from "@/server/api/action";
 import { equipmentFileTypeInput, changeEquipmentFileType, documentMetadataInput, documentLinkInput, serviceDocumentInput, updateDocumentMetadata, linkDocument, saveServiceDocument,detachDocumentRecord,removeServiceDocumentRecord } from "@/server/documents/service";
@@ -20,10 +23,40 @@ export const setEquipmentFileType = action(equipmentFileTypeInput, (input, sessi
   revalidatePath(`/equipment/${input.equipmentId}`);
   return { ...result, role: input.role };
 });
-export const editServiceDocument = action(serviceDocumentInput, (input, session) => {
-  const result = writeTx(getDb().db, db => saveServiceDocument(db, session.user.id, input));
+const requestIdInput = z.string().min(8).max(200).optional();
+const serviceFormInput = serviceDocumentInput.safeExtend({
+  requestId: requestIdInput,
+  idempotencyKey: requestIdInput,
+}).refine(input => !input.requestId || !input.idempotencyKey || input.requestId === input.idempotencyKey)
+  // Older forms used idempotencyKey. Only the transaction below owns this operation's receipt.
+  .transform(({ requestId, idempotencyKey, ...values }) => ({ values, requestId: requestId ?? idempotencyKey }));
+
+export const editServiceDocument = action(serviceFormInput, ({ values, requestId }, session) => {
+  const result = writeTx(getDb().db, tx => {
+    const key = requestId && SERVICE_RECORD_RECEIPT_PREFIX + createHash("sha256")
+      .update(JSON.stringify([session.user.id, requestId])).digest("hex");
+    const payloadHash = key && createHash("sha256").update(JSON.stringify(values)).digest("hex");
+    if (key) {
+      const row = tx.select({ response: idempotencyKey.responseJson }).from(idempotencyKey)
+        .where(eq(idempotencyKey.key, key)).get();
+      if (row) {
+        const saved = JSON.parse(row.response) as { payloadHash: string; id: string; updatedAtMs: number };
+        if (saved.payloadHash !== payloadHash) throw new HttpError(409, "service_record_request_conflict");
+        return { id: saved.id, updatedAtMs: saved.updatedAtMs };
+      }
+    }
+    const { id } = saveServiceDocument(tx, session.user.id, values);
+    const { updatedAtMs } = tx.select({ updatedAtMs: serviceDocument.updatedAtMs }).from(serviceDocument)
+      .where(eq(serviceDocument.id, id)).get()!;
+    if (key) tx.insert(idempotencyKey).values({
+      key, userId: session.user.id, createdAtMs: Date.now(), responseJson: JSON.stringify({ payloadHash, id, updatedAtMs }),
+    }).run();
+    return { id, updatedAtMs };
+  });
   revalidatePath("/equipment/[assetId]", "page");
-  revalidatePath("/documents", "layout"); if (input.providerId) revalidatePath(`/providers/${input.providerId}`); return result;
+  revalidatePath("/documents", "layout");
+  if (values.providerId) revalidatePath(`/providers/${values.providerId}`);
+  return result;
 });
 export const detachDocument = freshAction(z.object({ linkId: z.string().min(1) }), (input, session) => {
   const result=writeTx(getDb().db, db => detachDocumentRecord(db,session.user.id,input.linkId)); revalidatePath("/documents", "layout"); return result;

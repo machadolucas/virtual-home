@@ -19,7 +19,7 @@ function DocumentLinkForm({ fileId, defaultRole, targets }: { fileId: string; de
   const [chosenRole, setChosenRole] = useState<AssetDocumentRole | null>(null);
   const role = chosenRole ?? defaultRole;
   const options = [
-    ...targets.equipment.map(item => ({ value: `asset:${item.id}`, label: item.name, hint: "Equipment", kind: "asset" as const, id: item.id })),
+    ...targets.equipment.map(item => ({ value: `asset:${item.id}`, label: item.name, hint: ["Equipment", item.detail].filter(Boolean).join(" · "), kind: "asset" as const, id: item.id })),
     ...targets.projects.map(item => ({ value: `project:${item.id}`, label: item.name, hint: "Project", kind: "project" as const, id: item.id })),
   ];
   const target = options.find(option => option.value === selected);
