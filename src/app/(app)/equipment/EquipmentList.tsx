@@ -144,7 +144,7 @@ export function EquipmentList({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             disabled={pending}
-            placeholder="Name, room, category…"
+            placeholder="Name or room"
             aria-label="Filter equipment"
             icon={<Search aria-hidden="true" />}
             className="w-full sm:max-w-sm"

@@ -15,10 +15,13 @@ import "server-only";
  *    would need a second count query per table to be true, and "there are more" is the only part
  *    the reader can act on.
  */
-import { asc, like, or, sql, type SQL } from "drizzle-orm";
+import { asc, desc, eq, like, or, sql, type SQL } from "drizzle-orm";
 import { findWorkDestination } from "@/ui/shell/workDestinations";
 import type { Db } from "@/db/client";
 import { EXTRACTOR_VERSION } from "@/server/documents/text";
+import { loadMembers } from "@/server/queries/maintenance/context";
+import { householdTimezone } from "@/server/queries/settings/household";
+import { recordedOutcome, recordedWhen, recordedWho } from "@/features/maintenance/recordedWork";
 import { ASSET_STATUS_LABEL } from "@/features/assets/labels";
 import { asset, location, maintenancePlan, maintenanceOccurrence, completion, part, procedure, project, serviceProvider } from "@/db/schema";
 
@@ -243,7 +246,27 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
   );
 
   push("tasks", "Tasks", db.select({ id: maintenanceOccurrence.id, title: maintenanceOccurrence.title, date: maintenanceOccurrence.dueDate, status: maintenanceOccurrence.status }).from(maintenanceOccurrence).where(contains(maintenanceOccurrence.title, query)).orderBy(asc(maintenanceOccurrence.title), asc(maintenanceOccurrence.id)).limit(limit + 1).offset(offset).all().map((r) => ({ id: r.id, label: r.title, secondary: `${r.date} · ${r.status}`, href: `/tasks/${r.id}` })));
-  push("history", "Completed work", db.select({ id: completion.id, occurrenceId: completion.occurrenceId, title: maintenanceOccurrence.title, date: completion.completedLocalDate, voided: completion.voidedAtMs }).from(completion).innerJoin(maintenanceOccurrence, sql`${maintenanceOccurrence.id} = ${completion.occurrenceId}`).where(or(contains(maintenanceOccurrence.title, query), contains(completion.notes, query))).orderBy(asc(completion.completedLocalDate), asc(completion.id)).limit(limit + 1).offset(offset).all().map((r) => ({ id: r.id, label: r.title, secondary: `${r.date}${r.voided !== null ? " · Voided" : ""}`, href: `/history?completion=${encodeURIComponent(r.id)}` })));
+  const completedWork = db.select({
+    id: completion.id, title: maintenanceOccurrence.title,
+    date: completion.completedLocalDate, atMs: completion.completedAtMs, precision: completion.completedAtPrecision,
+    outcome: completion.outcome, voidedAtMs: completion.voidedAtMs,
+    performerId: completion.performedByUserId, providerName: serviceProvider.name, recorderId: completion.recordedBy,
+  }).from(completion)
+    .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, completion.occurrenceId))
+    .leftJoin(serviceProvider, eq(serviceProvider.id, completion.performedByProviderId))
+    .where(or(contains(maintenanceOccurrence.title, query), contains(completion.notes, query)))
+    .orderBy(desc(completion.completedAtMs), asc(completion.id)).limit(limit + 1).offset(offset).all();
+  if (completedWork.length && (!options.kind || options.kind === "history")) {
+    const tz = householdTimezone(db);
+    const members = loadMembers(db, { includeInactive: true });
+    push("history", "Completed work", completedWork.map((row) => ({
+      id: row.id, label: row.title, href: `/history/completions/${row.id}`,
+      secondary: [
+        recordedOutcome(row.outcome, row.voidedAtMs), recordedWhen(row.precision, row.date, row.atMs, tz),
+        recordedWho(members, row.performerId, row.providerName, row.recorderId),
+      ].join(" · "),
+    })));
+  }
   push("providers", "Providers", db
     .select({ id: serviceProvider.id, name: serviceProvider.name, trade: serviceProvider.trade, archivedAtMs: serviceProvider.archivedAtMs })
     .from(serviceProvider)

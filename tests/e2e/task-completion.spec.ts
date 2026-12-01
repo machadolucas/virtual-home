@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { addDaysLocal, localDateOf } from "@/domain/time";
-import { formatDate } from "@/features/maintenance/dueDate";
+import { formatDate, formatMonth } from "@/features/maintenance/dueDate";
 import { login, nextClientIp } from "./fixtures";
 
 test.use({ serviceWorkers: "block" });
@@ -74,17 +74,19 @@ test("stock and partial work on an earlier date are reviewed before saving", asy
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/providers/new" });
   const suffix = `${info.project.name} ${Date.now()}`;
-  const provider = `Inspection service ${suffix}`;
+  const provider = `Inspection service and fixture maintenance crew ${suffix}`;
   await page.getByLabel(/^Name/).first().fill(provider);
   await page.getByRole("button", { name: "Save provider", exact: true }).click();
   await expect(page.getByRole("heading", { name: provider, exact: true })).toBeVisible();
+  const providerPath = new URL(page.url()).pathname;
 
   await page.goto("/supplies/new");
   const part = `Filter sample ${suffix}`;
   await page.getByLabel(/^Name/).fill(part);
   await page.getByRole("button", { name: "Add the item", exact: true }).click();
   await expect(page.getByRole("heading", { name: part, exact: true })).toBeVisible();
-  const { task, dialog, details, due } = await openDueTask(page, `Inspect fixture ${suffix}`, part);
+  const title = `Inspect fixture ${suffix}`;
+  const { task, dialog, details, due } = await openDueTask(page, title, part);
   await expect(details).toHaveAttribute("aria-expanded", "false");
   const used = dialog.getByRole("spinbutton", { name: `Quantity of ${part} used, in pcs`, exact: true });
   await expect(used).toHaveValue("1");
@@ -126,11 +128,84 @@ test("stock and partial work on an earlier date are reviewed before saving", asy
   await page.getByRole("option", { name: "That day", exact: true }).click();
   await details.click();
   await expect(dialog.getByText(`Partly done · ${formatDate(date)} · ${provider} · 12 min`, { exact: true })).toBeVisible();
+  await details.click();
+  await precision.click();
+  await page.getByRole("option", { name: "Sometime that month", exact: true }).click();
+  await details.click();
+  const month = formatMonth(date);
+  await expect(dialog.getByText(`Partly done · ${month} · ${provider} · 12 min`, { exact: true })).toBeVisible();
   await save.click();
   const receipt = task.locator("section").filter({ has: page.getByRole("heading", { name: "Recorded work", exact: true }) });
-  await expect(receipt.getByText(formatDate(date), { exact: true })).toBeVisible();
+  await expect(receipt.getByText(month, { exact: true })).toBeVisible();
   await expect(receipt.getByText(`${provider} · logged by Lucas`, { exact: true })).toBeVisible();
   await expect(receipt.getByText("Partly done", { exact: true })).toBeVisible();
   await expect(receipt.getByText("12 min", { exact: true })).toBeVisible();
   await expect(receipt.getByText(`${part}: 0 pcs (expected 1 pcs)`, { exact: true })).toBeVisible();
+
+  const taskPath = new URL(page.url()).pathname;
+  const sameMonth = date.slice(0, 8) + (date.endsWith("-01") ? "02" : "01");
+  const historyPath = `/history?type=completions&from=${sameMonth}&to=${sameMonth}`;
+  await page.goto(historyPath);
+  const titleLink = page.getByRole("link", { name: title, exact: true });
+  const entry = page.getByRole("row").or(page.getByRole("listitem")).filter({ has: titleLink });
+  for (const text of ["Partly done", month, `${provider} · logged by Lucas`]) {
+    await expect(entry).toContainText(text);
+  }
+  await expect(entry).not.toContainText(formatDate(date));
+  const destination = await titleLink.getAttribute("href");
+  const completionPath = new URL(destination!, page.url()).pathname;
+  const completionId = completionPath.split("/").pop();
+  expect(completionPath).toMatch(/^\/history\/completions\/[^/]+$/);
+  await titleLink.press("Enter");
+  const recorded = page.getByRole("dialog", { name: "Recorded completion", exact: true });
+  await expect(recorded).toContainText("Partly done");
+  await expect(recorded).toContainText(month);
+  await expect(recorded).not.toContainText(formatDate(date));
+  await expect(recorded).toContainText(`${provider} · logged by Lucas`);
+  await expect(recorded.getByRole("link", { name: "Open maintenance task" })).toHaveAttribute("href", `${taskPath}#completion-${completionId}`);
+  await recorded.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page).toHaveURL(historyPath);
+
+  const search = page.getByRole("combobox", { name: "Search the house", exact: true });
+  const narrow = await page.evaluate(() => matchMedia("(max-width: 767px)").matches);
+  if (narrow) await expect(search).toHaveAttribute("placeholder", "Search");
+  await search.fill(title);
+  const summary = `Partly done · ${month} · ${provider} · logged by Lucas`;
+  const result = page.getByRole("group", { name: "Completed work", exact: true }).getByRole("option");
+  await expect(result).toHaveAccessibleName(`${title} ${summary}`);
+  const visual = await result.getByText(summary, { exact: true }).evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const box = element.getBoundingClientRect();
+    const lines = [...range.getClientRects()];
+    return { lines: lines.length, fits: lines.every(line => line.left >= box.left - 1 && line.right <= box.right + 1
+      && line.top >= box.top - 1 && line.bottom <= box.bottom + 1) };
+  });
+  expect(visual.fits).toBe(true);
+  if (narrow) expect(visual.lines).toBeGreaterThan(1);
+  await page.getByRole("option", { name: "View all results", exact: true }).click();
+  const hit = page.getByRole("main").getByRole("link", { name: `${title} ${summary}`, exact: true });
+  await expect(hit).toHaveAttribute("href", completionPath);
+  await hit.press("Enter");
+  await expect(recorded).toBeVisible();
+  await recorded.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page).toHaveURL((url) => url.pathname === "/search" && url.searchParams.get("q") === title);
+
+  await page.goto(providerPath);
+  const providerWork = page.getByRole("dialog", { name: "Provider", exact: true }).getByRole("listitem")
+    .filter({ has: page.getByRole("link", { name: title, exact: true }) });
+  await expect(providerWork).toContainText(month);
+  await expect(providerWork).not.toContainText(formatDate(date));
+  await expect(providerWork).toContainText("Partly done");
+  await expect(providerWork.getByRole("link")).toHaveAttribute("href", completionPath);
+  await page.goto("/equipment");
+  await page.getByRole("main").getByRole("link").filter({ has: page.getByText("Yard lamp", { exact: true }) }).click();
+  const equipment = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await equipment.getByRole("tab", { name: "History", exact: true }).click();
+  const work = equipment.getByRole("listitem").filter({ has: page.getByRole("link", { name: title, exact: true }) });
+  await expect(work).toContainText(month);
+  await expect(work).not.toContainText(formatDate(date));
+  await expect(work).toContainText("Partly done");
+  await expect(work).toContainText(`${provider} · logged by Lucas`);
+  await expect(work.getByRole("link")).toHaveAttribute("href", completionPath);
 });

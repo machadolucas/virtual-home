@@ -10,11 +10,13 @@ import { Badge, EmptyState, Panel, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { formatDate, formatInstant, formatMinutes } from "@/features/maintenance/dueDate";
 import { formatQty } from "@/features/maintenance/materials";
+import { recordedOutcome, recordedWhen, recordedWho } from "@/features/maintenance/recordedWork";
 import { HistoryFilters } from "@/features/maintenance/HistoryFilters";
 import { loadMembers, maintenanceContext } from "@/server/queries/maintenance/context";
 import {
   loadHistory,
   loadHistoryTargets,
+  historyFilterQuery,
   parseHistoryFilters,
   type HistoryRow,
 } from "@/server/queries/maintenance/history";
@@ -50,9 +52,21 @@ export default async function HistoryPage(props: {
     else if (value !== undefined) params.set(key, value);
   }
   const filters = parseHistoryFilters(params);
-  const rows = loadHistory(db, filters);
+  const listQuery = historyFilterQuery(search);
   const targets = loadHistoryTargets(db);
   const members = loadMembers(db, { includeInactive: true });
+  const rows = loadHistory(db, filters).map((row) => {
+    const badge = TYPE_BADGE[row.type];
+    return {
+      ...row,
+      label: row.outcome === null ? badge.label : recordedOutcome(row.outcome, row.voidedAtMs),
+      tone: row.type === "completions" && row.outcome !== "done" ? "neutral" as const : badge.tone,
+      when: row.precision !== null ? recordedWhen(row.precision, row.date, row.atMs, tz)
+        : row.date ? formatDate(row.date) : "No date agreed",
+      who: row.outcome !== null ? recordedWho(members, row.actorUserId, row.actorProviderName, row.recordedByUserId)
+        : row.actorProviderName ?? members.find((member) => member.id === row.actorUserId)?.name,
+    };
+  });
 
   return (
     <PageScroll>
@@ -79,7 +93,7 @@ export default async function HistoryPage(props: {
         }
       />
 
-      {filters.completionId && <p className="text-sm text-ink-2">Showing one recorded completion. <Link href="/history" className="text-accent-text underline">View all history</Link>{rows[0]?.occurrenceId && <> · <Link href={`/tasks/${rows[0].occurrenceId}#completion-${filters.completionId}`} className="text-accent-text underline">Open maintenance task</Link></>}</p>}
+      {filters.completionId && <p className="text-sm text-ink-2">Showing one recorded completion. <Link href={`/history${listQuery}` as Route} className="text-accent-text underline">{listQuery ? "View filtered history" : "View all history"}</Link>{rows[0]?.occurrenceId && <> · <Link href={`/tasks/${rows[0].occurrenceId}#completion-${filters.completionId}`} className="text-accent-text underline">Open maintenance task</Link></>}</p>}
       {!filters.completionId && <HistoryFilters
         targets={targets}
         from={filters.from}
@@ -117,7 +131,7 @@ export default async function HistoryPage(props: {
           flush
           footer={`${rows.length} entries${rows.length === 300 ? " (showing the most recent 300)" : ""}`}
         >
-          <ul className="divide-y divide-line md:hidden">{rows.map((row) => <li key={`${row.type}-${row.id}`} className="p-4"><div className="flex items-center justify-between gap-2"><Badge tone={TYPE_BADGE[row.type].tone} size="sm">{TYPE_BADGE[row.type].label}</Badge><time className="text-xs text-ink-3">{row.date ? formatDate(row.date) : "No date agreed"}</time></div><p className="mt-2 font-medium">{row.occurrenceId ? <Link href={(row.type === "completions" || row.type === "voided" ? `/history/completions/${row.id}` : `/tasks/${row.occurrenceId}`) as Route} className="text-accent-text">{row.title}</Link> : row.title}</p><p className="mt-1 text-sm text-ink-2">{[row.actorProviderName ?? members.find((member) => member.id === row.actorUserId)?.name, row.target?.name].filter(Boolean).join(" · ")}</p><details className="mt-2 text-sm"><summary className="cursor-pointer py-2 text-ink-2">Entry details</summary><div className="space-y-2 pb-2">{row.bookingStatus && <p>Booking: {row.bookingStatus.replaceAll("_", " ")}</p>}{row.voidReason && <p className="text-overdue">Voided: {row.voidReason}</p>}{row.reason && <p>{row.reason}</p>}{row.notes && <p className="whitespace-pre-wrap">{row.notes}</p>}{row.effortMinutes !== null && <p>{formatMinutes(row.effortMinutes)}</p>}{row.materials.map((line, i) => <p key={i}>{line.partName} · {formatQty(line.actualQtyMilli, line.unit)}{line.shortfallMilli > 0 ? ` · ${formatQty(line.shortfallMilli, line.unit)} short` : ""}</p>)}<div className="flex flex-wrap gap-2">{row.photoIds.map((id, i) => <DocumentLink key={id} document={{id}}>Photo {i + 1}</DocumentLink>)}</div>{row.type === "completions" || row.type === "voided" ? <AddToProject entityKind="completion" entityId={row.id} /> : row.occurrenceId && <AddToProject entityKind="occurrence" entityId={row.occurrenceId} />}</div></details></li>)}</ul>
+          <ul className="divide-y divide-line md:hidden">{rows.map((row) => <li key={`${row.type}-${row.id}`} className="p-4"><div className="flex items-center justify-between gap-2"><Badge tone={row.tone} size="sm">{row.label}</Badge><time className="text-xs text-ink-3">{row.when}</time></div><p className="mt-2 font-medium">{row.occurrenceId ? <Link href={(row.type === "completions" || row.type === "voided" ? `/history/completions/${row.id}${listQuery}` : `/tasks/${row.occurrenceId}`) as Route} className="text-accent-text">{row.title}</Link> : row.title}</p><p className="mt-1 text-sm text-ink-2">{[row.who, row.target?.name].filter(Boolean).join(" · ")}</p><details className="mt-2 text-sm"><summary className="cursor-pointer py-2 text-ink-2">Entry details</summary><div className="space-y-2 pb-2">{row.bookingStatus && <p>Booking: {row.bookingStatus.replaceAll("_", " ")}</p>}{row.voidReason && <p className="text-overdue">Voided: {row.voidReason}</p>}{row.reason && <p>{row.reason}</p>}{row.notes && <p className="whitespace-pre-wrap">{row.notes}</p>}{row.effortMinutes !== null && <p>{formatMinutes(row.effortMinutes)}</p>}{row.materials.map((line, i) => <p key={i}>{line.partName} · {formatQty(line.actualQtyMilli, line.unit)}{line.shortfallMilli > 0 ? ` · ${formatQty(line.shortfallMilli, line.unit)} short` : ""}</p>)}<div className="flex flex-wrap gap-2">{row.photoIds.map((id, i) => <DocumentLink key={id} document={{id}}>Photo {i + 1}</DocumentLink>)}</div>{row.type === "completions" || row.type === "voided" ? <AddToProject entityKind="completion" entityId={row.id} /> : row.occurrenceId && <AddToProject entityKind="occurrence" entityId={row.occurrenceId} />}</div></details></li>)}</ul>
           <div className="hidden overflow-x-auto md:block">
             <table className="w-full min-w-[48rem] border-collapse text-sm">
               <caption className="sr-only">Recorded maintenance history</caption>
@@ -145,19 +159,18 @@ export default async function HistoryPage(props: {
               </thead>
               <tbody>
                 {rows.map((row) => {
-                  const badge = TYPE_BADGE[row.type];
                   return (
                     <tr key={`${row.type}-${row.id}`} className="border-b border-line last:border-b-0">
                       <td className="px-4 py-2.5 align-top">
                         <div className="flex flex-col gap-1">
-                          <Badge tone={badge.tone} size="sm">
-                            {badge.label}
+                          <Badge tone={row.tone} size="sm">
+                            {row.label}
                           </Badge>
                           {row.occurrenceId === null ? (
                             <span className="text-ink">{row.title}</span>
                           ) : (
                             <Link
-                              href={(row.type === "completions" || row.type === "voided" ? `/history/completions/${row.id}` : `/tasks/${row.occurrenceId}`) as Route}
+                              href={(row.type === "completions" || row.type === "voided" ? `/history/completions/${row.id}${listQuery}` : `/tasks/${row.occurrenceId}`) as Route}
                               className="text-ink hover:text-accent-text hover:underline"
                             >
                               {row.title}
@@ -175,11 +188,7 @@ export default async function HistoryPage(props: {
                         </div>
                       </td>
                       <td className="vh-tnum px-4 py-2.5 align-top text-ink-2">
-                        {row.date === "" ? (
-                          <span className="text-ink-3">no date agreed</span>
-                        ) : (
-                          formatDate(row.date)
-                        )}
+                        {row.when}
                         {row.voidedAtMs !== null ? (
                           <span className="block text-xs text-overdue">
                             voided {formatInstant(row.voidedAtMs, tz)}
@@ -187,17 +196,7 @@ export default async function HistoryPage(props: {
                         ) : null}
                       </td>
                       <td className="px-4 py-2.5 align-top text-ink-2">
-                        {row.actorProviderName ??
-                          members.find((member) => member.id === row.actorUserId)?.name ??
-                          "—"}
-                        {row.recordedByUserId !== null &&
-                        row.recordedByUserId !== row.actorUserId ? (
-                          <span className="block text-xs text-ink-3">
-                            logged by{" "}
-                            {members.find((member) => member.id === row.recordedByUserId)?.name ??
-                              "another member"}
-                          </span>
-                        ) : null}
+                        {row.who ?? "—"}
                         {formatMinutes(row.effortMinutes) === null ? null : (
                           <span className="vh-tnum block text-xs text-ink-3">
                             {formatMinutes(row.effortMinutes)}

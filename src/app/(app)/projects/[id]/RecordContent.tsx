@@ -95,23 +95,13 @@ export default async function ProjectPage({ params }: PageProps<"/projects/[id]"
             <ol className="flex flex-col divide-y divide-line">
               {detail.timeline.map((entry) => (
                 <li key={entry.completionId} className="flex items-baseline gap-3 py-2">
-                  <time dateTime={entry.completedLocalDate} className="w-24 shrink-0 tabular-nums text-xs text-ink-3">
-                    {entry.completedLocalDate}
-                  </time>
+                  <span className="w-28 shrink-0 tabular-nums text-xs text-ink-3">
+                    {entry.when}
+                  </span>
                   <div className="min-w-0">
                     <p className="text-sm">
-                      <Link className="text-accent-text hover:underline" href={(detail.links.find((link) => link.entityKind === "completion" && link.entityId === entry.completionId)?.href ?? "/history") as Route}>{entry.title}</Link>
-                      {entry.voided ? (
-                        <>
-                          {" "}
-                          <Badge tone="overdue">Voided</Badge>
-                        </>
-                      ) : entry.outcome !== "done" ? (
-                        <>
-                          {" "}
-                          <Badge tone="neutral">{entry.outcome}</Badge>
-                        </>
-                      ) : null}
+                      <Link className="text-accent-text hover:underline" href={entry.href}>{entry.title}</Link>
+                      {" "}<Badge tone={entry.voided ? "overdue" : "neutral"}>{entry.status}</Badge>
                     </p>
                     {entry.notes ? <p className="text-xs text-ink-2">{entry.notes}</p> : null}
                   </div>

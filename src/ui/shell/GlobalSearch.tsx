@@ -3,6 +3,7 @@ import type { Route } from "next";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { useIsPhone } from "@/house/hooks/useReducedMotion";
 import { Search, X } from "lucide-react";
 import { confirmEditorNavigation } from "@/features/forms/unsaved";
 import { cn } from "../cn";
@@ -57,6 +58,7 @@ const EMPTY_GROUPS: SearchGroup[] = [];
  * than showing something plausible.
  */
 export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
+  const phone = useIsPhone();
   const [query, setQuery] = useState("");
   const [groups, setGroups] = useState<SearchGroup[]>([]);
   /** The query `groups` belongs to, so a stale list is never shown as this query's answer. */
@@ -221,12 +223,12 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
         // fires when focus really leaves the search.
         onBlur={() => setDismissed(true)}
         onKeyDown={onKeyDown}
-        placeholder="Search rooms, equipment, supplies…"
+        placeholder={phone ? "Search" : "Search rooms, equipment, supplies…"}
         aria-label="Search the house"
         aria-describedby={hintId}
         autoComplete="off"
         enterKeyHint="search"
-        className={cn(fieldSurface, "h-9 pl-8 pr-16 text-sm")}
+        className={cn(fieldSurface, "h-9 pl-8 text-sm md:pr-9", open ? "pr-11" : "pr-2")}
       />
       <span className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-1">
         {open ? (
@@ -255,7 +257,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
           role="listbox"
           aria-label="Search results"
           className={cn(
-            "absolute left-0 right-0 top-full z-50 mt-1.5 max-h-[70vh] overflow-y-auto rounded-md border border-line",
+            "fixed inset-x-2 top-topbar z-50 mt-1.5 max-h-[70dvh] md:absolute md:inset-x-0 md:top-full overflow-y-auto rounded-md border border-line",
             "bg-surface p-1.5 text-sm leading-6 text-ink-2 shadow-pop",
             "animate-[vh-pop-in_120ms_var(--vh-ease-out)]",
           )}
@@ -312,12 +314,13 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
                             // 44 px on a phone, where this is a finger target; the compact 32 px
                             // row is for pointer-sized screens only.
                             "flex min-h-11 w-full items-baseline gap-2 rounded px-1.5 text-left md:min-h-8",
+                            group.kind === "history" && "flex-col items-start justify-center gap-0 py-1.5",
                             isActive ? "bg-surface-3 text-ink" : "text-ink hover:bg-surface-3",
                           )}
                         >
-                          <span className="min-w-0 flex-1 truncate">{hit.label}</span>
+                          <span className={group.kind === "history" ? "w-full whitespace-normal [overflow-wrap:anywhere]" : "min-w-0 flex-1 truncate"}>{hit.label}</span>
                           {hit.secondary ? (
-                            <span className="max-w-[45%] truncate text-xs text-ink-3">{hit.secondary}</span>
+                            <span className={cn("text-xs text-ink-3", group.kind === "history" ? "w-full whitespace-normal [overflow-wrap:anywhere]" : "max-w-[45%] truncate")}>{hit.secondary}</span>
                           ) : null}
                         </button>
                       </li>

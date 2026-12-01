@@ -1,11 +1,13 @@
 import "server-only";
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, or, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { attachment, attachmentLink } from "@/db/schema/attachments";
 import { part } from "@/db/schema/inventory";
 import {
   completion,
   completionMaterial,
+  type CompletionOutcome,
+  type CompletionPrecision,
   maintenanceOccurrence,
   serviceBooking,
   serviceProvider,
@@ -57,6 +59,23 @@ export function parseHistoryFilters(params: URLSearchParams): HistoryFilters {
   };
 }
 
+/** Forward just the supported list filters through direct and legacy completion URLs. */
+export function historyFilterQuery(search: Record<string, string | string[] | undefined>): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(search)) {
+    if (!["from", "to", "target", "type"].includes(key) || value === undefined) continue;
+    for (const item of Array.isArray(value) ? value : [value]) params.append(key, item);
+  }
+  const filters = parseHistoryFilters(params);
+  const query = new URLSearchParams();
+  if (filters.from) query.set("from", filters.from);
+  if (filters.to) query.set("to", filters.to);
+  if (filters.target) query.set("target", filters.target);
+  const requestedTypes = params.getAll("type").flatMap((value) => value.split(","));
+  for (const type of filters.types) if (requestedTypes.includes(type)) query.append("type", type);
+  return query.size ? `?${query}` : "";
+}
+
 export interface HistoryRow {
   id: string;
   type: HistoryType;
@@ -72,7 +91,8 @@ export interface HistoryRow {
   recordedByUserId: string | null;
   notes: string | null;
   effortMinutes: number | null;
-  outcome: string | null;
+  outcome: CompletionOutcome | null;
+  precision: CompletionPrecision | null;
   materials: HistoryMaterial[];
   photoIds: string[];
   voidedAtMs: number | null;
@@ -101,6 +121,7 @@ export interface HistoryMaterial {
  * Skips and cancellations are here for the same reason, and they never look like completions.
  */
 export function loadHistory(db: Db, filters: HistoryFilters, limit = 300): HistoryRow[] {
+  if (filters.from && filters.to && filters.from > filters.to) return [];
   const rows: HistoryRow[] = [];
   const wantCompletions = filters.types.includes("completions");
   const wantVoided = filters.types.includes("voided");
@@ -108,8 +129,10 @@ export function loadHistory(db: Db, filters: HistoryFilters, limit = 300): Histo
   if (wantCompletions || wantVoided) {
     const conditions: SQL[] = [];
     if (filters.completionId) conditions.push(eq(completion.id, filters.completionId));
-    if (filters.from !== null) conditions.push(gte(completion.completedLocalDate, filters.from));
-    if (filters.to !== null) conditions.push(lte(completion.completedLocalDate, filters.to));
+    // A month-only record represents the entire month; its stored day is the scheduling anchor.
+    const sameMonth = (bound: LocalDate) => sql`(${completion.completedAtPrecision} = 'month' AND substr(${completion.completedLocalDate}, 1, 7) = ${bound.slice(0, 7)})`;
+    if (filters.from !== null) conditions.push(sql`(${completion.completedLocalDate} >= ${filters.from} OR ${sameMonth(filters.from)})`);
+    if (filters.to !== null) conditions.push(sql`(${completion.completedLocalDate} <= ${filters.to} OR ${sameMonth(filters.to)})`);
     if (wantCompletions && !wantVoided) conditions.push(isNull(completion.voidedAtMs));
     if (wantVoided && !wantCompletions) conditions.push(isNotNull(completion.voidedAtMs));
     const targetFilter = completionTargetFilter(filters.target);
@@ -121,6 +144,7 @@ export function loadHistory(db: Db, filters: HistoryFilters, limit = 300): Histo
         occurrenceId: completion.occurrenceId,
         completedAtMs: completion.completedAtMs,
         completedLocalDate: completion.completedLocalDate,
+        precision: completion.completedAtPrecision,
         performedByUserId: completion.performedByUserId,
         performedByProviderId: completion.performedByProviderId,
         recordedBy: completion.recordedBy,
@@ -167,6 +191,7 @@ export function loadHistory(db: Db, filters: HistoryFilters, limit = 300): Histo
         notes: row.notes,
         effortMinutes: row.effortMinutes,
         outcome: row.outcome,
+        precision: row.precision,
         materials: materials.get(row.id) ?? [],
         photoIds: photos.get(row.id) ?? [],
         voidedAtMs: row.voidedAtMs,
@@ -226,6 +251,7 @@ export function loadHistory(db: Db, filters: HistoryFilters, limit = 300): Histo
         notes: null,
         effortMinutes: null,
         outcome: null,
+        precision: null,
         materials: [],
         photoIds: [],
         voidedAtMs: null,
@@ -288,6 +314,7 @@ export function loadHistory(db: Db, filters: HistoryFilters, limit = 300): Histo
           .join(" · ") || null,
         effortMinutes: null,
         outcome: null,
+        precision: null,
         materials: [],
         photoIds: [],
         voidedAtMs: null,

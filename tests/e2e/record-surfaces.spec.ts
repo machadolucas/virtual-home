@@ -142,12 +142,17 @@ test("parked equipment records stop polling device controls and refresh when reo
 test("legacy completion URLs retain access through the canonical modal route",async({page})=>{
   await page.context().setExtraHTTPHeaders({"x-forwarded-for":nextClientIp()});
   await login(page,"lucas",{next:"/history"});
-  await page.goto("/history?completion=missing-completion&from=2026-01-01");
-  await expect(page).toHaveURL(/\/history\/completions\/missing-completion\?from=2026-01-01$/);
+  const filters = "from=2026-01-01&to=2026-01-31&type=skipped&type=voided";
+  await page.goto(`/history?completion=missing-completion&${filters}`);
+  await expect(page).toHaveURL(`/history/completions/missing-completion?${filters}`);
   const dialog=page.getByRole("dialog",{name:"Recorded completion",exact:true});
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button",{name:"Close",exact:true}).click();
-  await expect(page).toHaveURL(/\/history$/);
+  await expect(page).toHaveURL(`/history?${filters}`);
+  await expect(page.getByLabel("From", { exact: true })).toHaveValue("2026-01-01");
+  await expect(page.getByRole("checkbox", { name: "Skipped", exact: true })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "Voided completions", exact: true })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "Completions", exact: true })).not.toBeChecked();
 });
 
 test("opening a house equipment record preserves its canvas, selection and camera",async({browser},info)=>{

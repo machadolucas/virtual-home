@@ -12,6 +12,8 @@ import {
   addDaysLocal,
   compareLocalDate,
   daysBetweenLocal,
+  localDateOf,
+  localTimeOf,
   parseLocalDate,
   type LocalDate,
 } from "@/domain/time";
@@ -53,18 +55,7 @@ export function formatDateShort(date: LocalDate, today: LocalDate): string {
 
 /** An instant as `8 Sep 2026, 14:05` in the household zone. */
 export function formatInstant(atMs: number, tz: string): string {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: tz,
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(new Date(atMs));
-  const get = (type: Intl.DateTimeFormatPartTypes): string =>
-    parts.find((p) => p.type === type)?.value ?? "";
-  return `${get("day")} ${get("month")} ${get("year")}, ${get("hour")}:${get("minute")}`;
+  return `${formatDate(localDateOf(atMs, tz))}, ${localTimeOf(atMs, tz)}`;
 }
 
 /** Signed day offset from `today` to `dueDate`: negative = in the past. */

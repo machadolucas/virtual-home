@@ -14,10 +14,10 @@ import {
   describeWindow,
   formatDate,
   formatInstant,
-  formatMonth,
   formatMinutes,
   occurrenceStatusKind,
 } from "@/features/maintenance/dueDate";
+import { recordedOutcome, recordedWhen, recordedWho } from "@/features/maintenance/recordedWork";
 import { BookingControls } from "@/features/maintenance/BookingControls";
 import { ConditionChoices } from "@/features/maintenance/ConditionChoices";
 import { PhotoUploader } from "@/features/maintenance/PhotoUploader";
@@ -423,23 +423,13 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
             <div>
               <dt className="text-ink-3">When</dt>
               <dd className="vh-tnum text-ink">
-                {task.liveCompletion.precision === "exact"
-                  ? formatInstant(task.liveCompletion.completedAtMs, tz)
-                  : task.liveCompletion.precision === "day"
-                    ? formatDate(task.liveCompletion.completedLocalDate)
-                    : formatMonth(task.liveCompletion.completedLocalDate)}
+                {recordedWhen(task.liveCompletion.precision, task.liveCompletion.completedLocalDate, task.liveCompletion.completedAtMs, tz)}
               </dd>
             </div>
             <div>
               <dt className="text-ink-3">Who</dt>
               <dd className="text-ink">
-                {task.liveCompletion.performedByProviderName ??
-                  historicalMembers.find((m) => m.id === task.liveCompletion?.performedByUserId)?.name ??
-                  "Not recorded"}
-                {task.liveCompletion.recordedBy !== null &&
-                task.liveCompletion.recordedBy !== task.liveCompletion.performedByUserId
-                  ? ` · logged by ${historicalMembers.find((m) => m.id === task.liveCompletion?.recordedBy)?.name ?? "another member"}`
-                  : ""}
+                {recordedWho(historicalMembers, task.liveCompletion.performedByUserId, task.liveCompletion.performedByProviderName, task.liveCompletion.recordedBy)}
               </dd>
             </div>
             {task.liveCompletion.effortMinutes !== null ? (
@@ -453,11 +443,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
             <div>
               <dt className="text-ink-3">Outcome</dt>
               <dd className="text-ink">
-                {task.liveCompletion.outcome === "done"
-                  ? "Done"
-                  : task.liveCompletion.outcome === "done_with_issues"
-                    ? "Done, with something to watch"
-                    : "Partly done"}
+                {recordedOutcome(task.liveCompletion.outcome, task.liveCompletion.voidedAtMs)}
                 {task.liveCompletion.stockResolution === "none" ||
                 task.liveCompletion.stockResolution === "sufficient"
                   ? ""

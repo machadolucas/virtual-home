@@ -3,6 +3,7 @@ import { TabsPanel } from "@/ui/Tabs";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowLeft, MapPin } from "lucide-react";
+import { recordedOutcome, recordedWhen } from "@/features/maintenance/recordedWork";
 import { requireSessionPage } from "@/server/auth/session";
 import { Badge, EmptyState, Panel, StatusBadge, StatusDot, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
@@ -536,20 +537,15 @@ export default async function EquipmentDetailPage({
                     className="flex flex-col gap-1 border-b border-line px-4 py-3 last:border-b-0 sm:flex-row sm:items-baseline sm:gap-4"
                   >
                     <span className="vh-tnum w-28 shrink-0 text-sm text-ink-2">
-                      {entry.completedLocalDate}
+                      {recordedWhen(entry.completedAtPrecision, entry.completedLocalDate, entry.completedAtMs, household.timezone)}
                     </span>
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm text-ink">
-                          {entry.outcome === "done"
-                            ? "Done"
-                            : entry.outcome === "done_with_issues"
-                              ? "Done, with issues"
-                              : "Partly done"}
-                        </span>
-                        <span className="text-xs text-ink-3">
-                          {entry.performedByName ?? "a professional"}
-                        </span>
+                        <Link className="text-sm text-accent-text hover:underline" href={`/history/completions/${entry.id}`}>{entry.title}</Link>
+                        <Badge tone={entry.voidedAtMs !== null ? "overdue" : "neutral"} size="sm">
+                          {recordedOutcome(entry.outcome, entry.voidedAtMs)}
+                        </Badge>
+                        <span className="text-xs text-ink-3">{entry.who}</span>
                         {entry.viaChain ? (
                           <Badge tone="neutral" size="sm">
                             On an earlier unit

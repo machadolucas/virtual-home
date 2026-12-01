@@ -53,6 +53,12 @@ records. Users do not need to copy database IDs. Tasks and completed history ent
 `/history?completion=<id>` isolates a completion, including a voided entry belonging to a task
 that has since reopened. This avoids navigating to a newer completion on the same task. The
 ordinary history page uses expandable rows on phones and the detailed table on larger screens.
+History and completed-work search show the recorded outcome and performer. A separate recorder
+is named when someone logged the work for another person or provider. Exact times use the
+household time zone. Day-only and month-only entries keep their recorded precision. Completed-work
+search lists the most recent records first and opens the corresponding completion. A date range
+includes a month-only completion whenever the range overlaps that month. Opening a filtered
+completion directly and closing it restores the dates, target and row types from the link.
 
 Equipment, supply and project metadata loaders authenticate before reading private record names.
 A parent layout's session check is not relied upon to protect parallel metadata work.

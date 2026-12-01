@@ -1,5 +1,7 @@
 import "server-only";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { householdTimezone } from "@/server/queries/settings/household";
+import { completionLinkFields, describeCompletionLink } from "@/server/queries/maintenance/completionLinks";
 import type { Db } from "@/db/client";
 import {
   asset,
@@ -51,7 +53,7 @@ export interface ProjectAttachmentView {
   byteSize: number;
 }
 
-export interface ProjectTimelineEntry {
+export interface ProjectTimelineEntry extends ReturnType<typeof describeCompletionLink> {
   completionId: string;
   completedLocalDate: string;
   completedAtMs: number;
@@ -119,18 +121,6 @@ export function readProject(db: Db, projectId: string): ProjectDetail | null {
     .where(eq(projectLink.projectId, projectId))
     .all();
 
-  const links = linkRows.map((link): ProjectLinkView => {
-    const resolved = resolveLink(db, link.entityKind, link.entityId);
-    return {
-      id: link.id,
-      entityKind: link.entityKind,
-      entityId: link.entityId,
-      role: link.role,
-      label: resolved.label,
-      href: resolved.href,
-    };
-  });
-
   const attachments = db
     .select({
       linkId: attachmentLink.id,
@@ -152,18 +142,14 @@ export function readProject(db: Db, projectId: string): ProjectDetail | null {
   const completionIds = linkRows
     .filter((l) => l.entityKind === "completion")
     .map((l) => l.entityId);
+  const tz = householdTimezone(db);
   const timeline: ProjectTimelineEntry[] =
     completionIds.length === 0
       ? []
       : db
           .select({
-            completionId: completion.id,
-            completedLocalDate: completion.completedLocalDate,
-            completedAtMs: completion.completedAtMs,
-            outcome: completion.outcome,
+            ...completionLinkFields,
             notes: completion.notes,
-            voidedAtMs: completion.voidedAtMs,
-            title: maintenanceOccurrence.title,
           })
           .from(completion)
           .innerJoin(
@@ -174,9 +160,10 @@ export function readProject(db: Db, projectId: string): ProjectDetail | null {
           .orderBy(desc(completion.completedAtMs))
           .all()
           .map((c) => ({
-            completionId: c.completionId,
-            completedLocalDate: c.completedLocalDate,
-            completedAtMs: c.completedAtMs,
+            ...describeCompletionLink(c, tz),
+            completionId: c.id,
+            completedLocalDate: c.date,
+            completedAtMs: c.atMs,
             title: c.title,
             outcome: c.outcome,
             notes: c.notes,
@@ -184,6 +171,19 @@ export function readProject(db: Db, projectId: string): ProjectDetail | null {
             // history; hiding it would make the correction invisible.
             voided: c.voidedAtMs !== null,
           }));
+
+  const completions = new Map(timeline.map((entry) => [entry.completionId, entry]));
+  const links = linkRows.map((link): ProjectLinkView => {
+    const resolved = resolveLink(db, link.entityKind, link.entityId, completions);
+    return {
+      id: link.id,
+      entityKind: link.entityKind,
+      entityId: link.entityId,
+      role: link.role,
+      label: resolved.label,
+      href: resolved.href,
+    };
+  });
 
   return {
     project: row,
@@ -203,6 +203,7 @@ function resolveLink(
   db: Db,
   kind: ProjectLinkEntityKind,
   id: string,
+  completions: ReadonlyMap<string, ProjectTimelineEntry>,
 ): { label: string | null; href: string | null } {
   switch (kind) {
     case "asset": {
@@ -226,13 +227,8 @@ function resolveLink(
       return { label: row?.title ?? null, href: row ? `/tasks/${id}` : null };
     }
     case "completion": {
-      const row = db
-        .select({ date: completion.completedLocalDate, title: maintenanceOccurrence.title, occurrenceId: completion.occurrenceId })
-        .from(completion)
-        .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, completion.occurrenceId))
-        .where(eq(completion.id, id))
-        .get();
-      return { label: row ? `${row.date} · ${row.title}` : null, href: row ? `/history?completion=${encodeURIComponent(id)}` : null };
+      const entry = completions.get(id);
+      return { label: entry?.label ?? null, href: entry?.href ?? null };
     }
     case "service_document": {
       const row = db

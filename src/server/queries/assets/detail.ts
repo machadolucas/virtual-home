@@ -21,6 +21,7 @@ import {
   part,
   partStock,
   serviceDocument,
+  serviceProvider,
   system,
   systemAsset,
   user,
@@ -30,6 +31,7 @@ import {
   type HaLinkRole,
   type HaLinkState,
 } from "@/db/schema";
+import { recordedWho } from "@/features/maintenance/recordedWork";
 import { assetHistory, type AssetHistory } from "@/domain/assets";
 import { batteryDisplay, type BatteryDisplay } from "@/features/assets/battery";
 import { suggestRelinks, type CandidateEntity, type RelinkSuggestion } from "@/features/assets/haLink";
@@ -90,9 +92,12 @@ export interface CompletionEntry {
   assetId: string | null;
   completedLocalDate: string;
   completedAtMs: number;
-  outcome: string;
+  completedAtPrecision: (typeof completion.$inferSelect)["completedAtPrecision"];
+  outcome: (typeof completion.$inferSelect)["outcome"];
+  voidedAtMs: number | null;
   notes: string | null;
-  performedByName: string | null;
+  title: string;
+  who: string;
   /** True when the completion belongs to a different unit in the replacement chain. */
   viaChain: boolean;
 }
@@ -266,20 +271,23 @@ export function readAssetDetail(
     .all();
 
   const history = assetHistory(tx, assetId);
-  const performers = new Map(
-    tx.select({ id: user.id, name: user.name }).from(user).all().map((r) => [r.id, r.name]),
-  );
-  const completions: CompletionEntry[] = history.chainCompletions.map((entry) => ({
-    id: entry.id,
-    assetId: entry.assetId,
-    completedLocalDate: entry.completedLocalDate,
-    completedAtMs: entry.completedAtMs,
-    outcome: entry.outcome,
-    notes: entry.notes,
-    performedByName:
-      entry.performedByUserId === null ? null : (performers.get(entry.performedByUserId) ?? null),
-    viaChain: entry.assetId !== assetId,
-  }));
+  const members = tx.select({ id: user.id, name: user.name }).from(user).all();
+  const names = new Map(tx.select({ id: completion.id, title: maintenanceOccurrence.title, provider: serviceProvider.name })
+    .from(completion)
+    .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, completion.occurrenceId))
+    .leftJoin(serviceProvider, eq(serviceProvider.id, completion.performedByProviderId))
+    .where(inArray(completion.assetId, history.chain)).all().map(row => [row.id, row]));
+  const completions: CompletionEntry[] = history.chainCompletions.map((entry) => {
+    const named = names.get(entry.id);
+    return {
+      id: entry.id, assetId: entry.assetId, title: named?.title ?? "Recorded completion",
+      completedLocalDate: entry.completedLocalDate, completedAtMs: entry.completedAtMs,
+      completedAtPrecision: entry.completedAtPrecision, outcome: entry.outcome, voidedAtMs: entry.voidedAtMs,
+      notes: entry.notes,
+      who: recordedWho(members, entry.performedByUserId, named?.provider ?? null, entry.recordedBy),
+      viaChain: entry.assetId !== assetId,
+    };
+  });
 
   const chainNames = history.chain.length <= 1
     ? []

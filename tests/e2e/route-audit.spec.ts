@@ -126,12 +126,17 @@ test("project links and booking changes work by named records, without copied ID
   await expect(page.getByRole("link", { name: new RegExp(doc) })).toBeVisible();
   await page.getByRole("button", { name: "Done linking", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Timeline", exact: true })).toBeVisible();
-  const completedLink = page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: "Project", exact: true }) }).locator('a[href^="/history/completions/"], a[href^="/history?completion="]').first();
+  const projectRecord = page.getByRole("dialog", { name: "Project", exact: true });
+  const timeline = projectRecord.locator("section").filter({ has: page.getByRole("heading", { name: "Timeline", exact: true }) });
+  const completedLink = timeline.getByRole("link", { name: task, exact: true });
+  await expect(timeline.getByText("Done", { exact: true })).toBeVisible();
+  await expect(timeline).toContainText(/\d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}/);
+  const completedPath = await completedLink.getAttribute("href");
+  expect(completedPath).toMatch(/^\/history\/completions\/[^/]+$/);
+  await expect(projectRecord.getByRole("link", { name: new RegExp(`^${task} · .+ · Done$`) })).toHaveAttribute("href", completedPath!);
   await completedLink.click();
   await expect(page.getByRole("dialog", { name: "Recorded completion", exact: true })).toBeVisible();
-  // The project links to the legacy `/history?completion=` URL; the server redirects it to the
-  // canonical record, which is where the next navigation (gotoSettled) may race the app.
-  await page.waitForURL(/\/history\/completions\//);
+  await expect(page).toHaveURL(completedPath!);
   await gotoSettled(page, taskUrl);
   await expect(page.getByRole("heading", { name: task, exact: true })).toBeVisible();
 
