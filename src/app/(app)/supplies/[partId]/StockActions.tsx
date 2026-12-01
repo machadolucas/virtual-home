@@ -26,6 +26,8 @@ import { useRecordActivity } from "@/features/records/RecordActivity";
 import { PurchaseDialog } from "../PurchaseDialog";
 
 export interface StockActionsProps {
+  accountId: string;
+  request: { version: string; remainingMilli: number } | null;
   partId: string;
   partName: string;
   unit: PartUnit;

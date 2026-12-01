@@ -90,7 +90,7 @@ it("reports recorded precision, outcome and performer across History and newest-
     expect(searchLinkCandidates(h.handle.db, "completion", title).candidates).toContainEqual({ id, label });
   }
   expect(searchLinkCandidates(h.handle.db, "completion", "2026-09-08").candidates).toEqual([]);
-  const equipment = readAssetDetail(h.handle.db, assetId, { nowMs: Date.parse("2026-11-01T12:00Z"), batteryThresholdPct: 20, batteryStaleHours: 24 });
+  const equipment = readAssetDetail(h.handle.db, assetId, { today: "2026-11-01", nowMs: Date.parse("2026-11-01T12:00Z"), batteryThresholdPct: 20, batteryStaleHours: 24 });
   expect(equipment?.completions.find(row => row.id === "month")).toMatchObject({ title, completedAtPrecision: "month", who: "Fixture service · logged by Test User", outcome: "partial" });
   expect(equipment?.completions.find(row => row.id === "void")?.voidedAtMs).not.toBeNull();
 

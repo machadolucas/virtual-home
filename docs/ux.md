@@ -511,7 +511,7 @@ quantities, battery levels and health figures.
 |---|---|
 | `/supplies` | What is on the shelf, and what to buy. Filter chips (`To buy · Expiring · Kits · Everything`) and the search live in the URL, so a filtered list is a link. |
 | `/supplies/new`, `/supplies/[partId]` | Define an item; see its ledger. `?edit=1` on the detail page swaps the panels for the form. |
-| `/supplies/shopping` | Reorder suggestions grouped by supplier, with copy-as-text and **Record arrival** on each line. Only confirming actual receipt adds stock. |
+| `/supplies/shopping` | One-time requests and reorder suggestions grouped by supplier, with copy-as-text and **Record arrival** on each line. Only confirming actual receipt adds stock. |
 | `/equipment` | Every unit, grouped by location, with battery, HA link state and open-task count. |
 | `/equipment/new`, `/equipment/[assetId]` | Add a unit; see one unit's whole record. `?edit=1` as above. |
 | `/equipment/systems` | The groupings that span rooms: ventilation, water, electrical, network. |
@@ -533,6 +533,14 @@ Everything is integer thousandths in the database and unit-aware on screen
 - A **negative** balance renders as negative, with an `overdue` glyph and a "reconcile" call to
   action. It is how a noticed discrepancy is recorded honestly (§1.8), and clamping it to zero
   would hide exactly the row somebody needs to see.
+
+Shopping accepts a one-time quantity from the list or from a stocked supply record. It shows
+the larger of that request and the forecast restock amount, since one purchase covers both.
+Recording an arrival reduces the reviewed request by the quantity actually received. A partial
+arrival leaves the rest on the list. A future delivery can be entered on the supply record and
+leaves the request outstanding. An arrival can also be recorded as stock only. Removing a request
+keeps any automatic suggestion. The equipment consumables list uses the same household date as
+the supply record when showing what is on hand.
 
 ### 10.3 The kit rule, said out loud
 

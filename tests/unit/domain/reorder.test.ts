@@ -8,7 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { maintenanceOccurrence, part } from "@/db/schema";
+import { maintenanceOccurrence, part, shoppingRequest } from "@/db/schema";
 import { ValidationError } from "@/domain/errors";
 import { instantOf } from "@/domain/time";
 import { purchase } from "@/domain/inventory";
@@ -67,6 +67,17 @@ describe("reorderSuggestions", () => {
       // A part nobody has ever bought is still listed — at zero, which is the point.
       expect(all[1]?.onHandMilli).toBe(0);
       expect(all[1]?.suggestedOrderMilli).toBe(0);
+    });
+
+    it("buys enough for the request and forecast without counting the same purchase twice", () => {
+      const partId = f.addPart({ name: "Synthetic bulb", reorderThresholdMilli: 3000, reorderTargetMilli: 5000 });
+      f.tx(tx => tx.insert(shoppingRequest).values({ partId, remainingMilli: 2000, version: "first", createdAtMs: 1, updatedAtMs: 1 }).run());
+      expect(row(partId)).toMatchObject({ suggest: true, suggestedOrderMilli: 5000, projectedBalanceMilli: 0,
+        request: { remainingMilli: 2000, version: "first" }, reason: expect.stringContaining("One-time request for 2 pcs") });
+      f.tx(tx => tx.update(shoppingRequest).set({ remainingMilli: 8000, version: "second" }).where(eq(shoppingRequest.partId, partId)).run());
+      expect(row(partId).suggestedOrderMilli).toBe(8000);
+      f.tx(tx => purchase(tx, f.ctx, { partId, qtyMilli: 12000 }));
+      expect(row(partId)).toMatchObject({ onHandMilli: 12000, suggestedOrderMilli: 8000 });
     });
 
     it("skips a not_stocked kit (a pure bill of materials) and an archived part", () => {

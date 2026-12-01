@@ -142,8 +142,19 @@ export const upsertLotInput = z.object({
   notes: optionalText,
 });
 
+const shoppingVersion = z.string().min(1).max(200);
+export const setShoppingRequestInput = z.object({
+  partId: z.string().min(1),
+  remainingMilli: milli.nonnegative(),
+  expectedVersion: shoppingVersion.nullable(),
+  expectedAccountId: z.string().min(1),
+  requestId: z.string().min(8).max(200),
+});
+
 export const addPurchaseInput = z.object({
   requestId: z.string().min(8).max(200).optional(),
+  expectedAccountId: z.string().min(1).optional(),
+  shoppingRequestVersion: shoppingVersion.optional(),
   partId: z.string().min(1),
   qtyMilli: positiveMilli,
   lotId: z.string().min(1).nullable().optional(),
@@ -158,6 +169,8 @@ export const addPurchaseInput = z.object({
   occurredOn: localDate.optional(),
   notes: optionalText,
   idempotencyKey: z.string().min(8).max(200).optional(),
+}).refine(input => input.shoppingRequestVersion === undefined || (input.expectedAccountId && (input.requestId || input.idempotencyKey)), {
+  message: "Fulfilling a shopping request requires the reviewed account and a receipt identifier.",
 });
 
 export const recordUseInput = z.object({
@@ -218,6 +231,7 @@ export const archivePartInput = z.object({
 
 export type CreatePartInput = z.infer<typeof createPartInput>;
 export type UpdatePartInput = z.infer<typeof updatePartInput>;
+export type SetShoppingRequestInput = z.infer<typeof setShoppingRequestInput>;
 export type AddPurchaseInput = z.infer<typeof addPurchaseInput>;
 export type StockTakeInput = z.infer<typeof stockTakeInput>;
 export type ExplodeKitInput = z.infer<typeof explodeKitInput>;

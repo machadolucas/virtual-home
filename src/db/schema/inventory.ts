@@ -84,6 +84,18 @@ export const part = sqliteTable(
   ],
 );
 
+/** Outstanding one-time purchase quantity. Edits and receipts compare the version the member saw. */
+export const shoppingRequest = sqliteTable(
+  "shopping_request",
+  {
+    partId: text("part_id").primaryKey().references(() => part.id, { onDelete: "cascade" }),
+    remainingMilli: integer("remaining_milli").notNull(),
+    version: text("version").notNull(),
+    ...auditQuad(),
+  },
+  () => [check("ck_shopping_request_positive", positive("remaining_milli"))],
+);
+
 /**
  * Bill-of-materials metadata only. Used for "you have 1 unopened kit containing the 2 filters you
  * need — explode it?" and for compatibility inference. Never for availability arithmetic.

@@ -85,6 +85,7 @@ const BASE_MESSAGES: Record<string, string> = {
   part_does_not_track_lots: "Turn on lot tracking for this item before adding a lot.",
 
   // Equipment and Home Assistant
+  part_has_shopping_request: "Clear this supply’s one-time shopping request before changing how it is counted.",
   already_replaced: "This unit has already been replaced. Its successor holds the record now.",
   replacement_is_same_asset: "A unit cannot replace itself.",
   replacement_cycle: "That unit is already part of this replacement chain.",

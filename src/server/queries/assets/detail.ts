@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNull, ne, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import type { Db } from "@/db/client";
 import {
@@ -20,7 +20,7 @@ import {
   maintenanceOccurrence,
   maintenancePlan,
   part,
-  partStock,
+  stockTransaction,
   serviceProvider,
   system,
   systemAsset,
@@ -31,6 +31,7 @@ import {
   type HaLinkRole,
   type HaLinkState,
 } from "@/db/schema";
+import type { LocalDate } from "@/domain/time";
 import { describeStoredRule } from "@/domain/recurrence";
 import { equipmentServicePaperwork } from "../documents";
 import { loadClosedOneTimeTasks, type ClosedOneTimeTask } from "../maintenance/plans";
@@ -166,6 +167,7 @@ export interface AssetDetail {
 }
 
 export interface ReadAssetOptions {
+  today: LocalDate;
   nowMs: number;
   batteryThresholdPct: number;
   batteryStaleHours: number;
@@ -206,16 +208,19 @@ export function readAssetDetail(
       qtyMilli: assetConsumable.qtyMilli,
       unit: part.unit,
       isKit: part.isKit,
-      onHandMilli: partStock.onHandMilli,
+      onHandMilli: sql<number>`coalesce(sum(${stockTransaction.qtyMilli}), 0)`,
       notes: assetConsumable.notes,
     })
     .from(assetConsumable)
     .innerJoin(part, eq(part.id, assetConsumable.partId))
-    .leftJoin(partStock, eq(partStock.partId, assetConsumable.partId))
+    .leftJoin(stockTransaction, and(
+      eq(stockTransaction.partId, assetConsumable.partId),
+      lte(stockTransaction.occurredLocalDate, options.today),
+    ))
     .where(eq(assetConsumable.assetId, assetId))
+    .groupBy(assetConsumable.id)
     .orderBy(asc(assetConsumable.role), asc(part.name))
-    .all()
-    .map((entry) => ({ ...entry, onHandMilli: entry.onHandMilli ?? 0 }));
+    .all();
 
   const systems = tx
     .select({

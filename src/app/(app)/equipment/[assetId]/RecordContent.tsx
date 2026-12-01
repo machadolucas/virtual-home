@@ -75,6 +75,7 @@ export default async function EquipmentDetailPage({
 
   const { db, household, today, nowMs } = pageContext();
   const detail = readAssetDetail(db, assetId, {
+    today,
     nowMs,
     batteryThresholdPct: household.batteryThresholdPct,
     batteryStaleHours: household.batteryStaleHours,

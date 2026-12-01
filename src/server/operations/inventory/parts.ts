@@ -13,6 +13,7 @@ import {
   part,
   partCompatibility,
   partSupplier,
+  shoppingRequest,
   stockTransaction,
   SUPPLIER_CREATE_RECEIPT_PREFIX,
   SUPPLIER_EDIT_RECEIPT_PREFIX,
@@ -241,6 +242,14 @@ export const updatePart = action(updatePartInput, (input, session) => {
           { from: before.trackingMode, to: input.trackingMode },
         );
       }
+      const stockMode = stockModeOf(input.isKit, input.stocked);
+      if (unitChanged || goingDiscrete || stockMode !== before.stockMode) {
+        const request = tx.select({ remaining: shoppingRequest.remainingMilli }).from(shoppingRequest)
+          .where(eq(shoppingRequest.partId, before.id)).get();
+        if (request && (unitChanged || stockMode === "not_stocked" || (goingDiscrete && request.remaining % 1000 !== 0))) {
+          throw new ConflictError("part_has_shopping_request", "Clear the one-time shopping request before changing how this item is counted.");
+        }
+      }
       const next = {
         name: input.name,
         spec: input.spec ?? null,
@@ -250,7 +259,7 @@ export const updatePart = action(updatePartInput, (input, session) => {
         ean: input.ean ?? null,
         trackingMode: input.trackingMode,
         unit: input.unit,
-        stockMode: stockModeOf(input.isKit, input.stocked),
+        stockMode,
         reorderThresholdMilli: input.reorderThresholdMilli ?? null,
         reorderTargetMilli: input.reorderTargetMilli ?? null,
         leadTimeDays: input.leadTimeDays ?? null,

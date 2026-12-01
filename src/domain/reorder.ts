@@ -20,6 +20,7 @@ import {
   maintenanceOccurrence,
   part,
   stockTransaction,
+  shoppingRequest,
   type PartUnit,
 } from "@/db/schema";
 import { ValidationError } from "@/domain/errors";
@@ -52,6 +53,8 @@ export interface ReorderSuggestion {
   suggest: boolean;
   /** How much to buy to get back to the target (0 when nothing is suggested). */
   suggestedOrderMilli: number;
+  /** A one-time quantity to buy, independent of the recurring stock policy. */
+  request: { remainingMilli: number; version: string } | null;
   /** Human sentence for the UI, e.g. "1 kit left, 2 tasks in 90 days need 2 kits". */
   reason: string;
   demandSources: DemandSource[];
@@ -133,6 +136,7 @@ export function reorderSuggestions(tx: Db, options: ReorderOptions): ReorderSugg
   }
   const parts = tx.select().from(part).orderBy(asc(part.name), asc(part.id)).all();
 
+  const requests = new Map(tx.select().from(shoppingRequest).all().map(row => [row.partId, row]));
   const out: ReorderSuggestion[] = [];
   for (const row of parts) {
     if (row.archivedAtMs !== null) continue;
@@ -160,11 +164,15 @@ export function reorderSuggestions(tx: Db, options: ReorderOptions): ReorderSugg
     const scheduledMilli = projectedBalanceMilli + expectedDemandMilli - onHandMilli;
     const threshold = row.reorderThresholdMilli;
 
-    const suggest =
+    const restock =
       shortageMilli > 0 || (threshold !== null && projectedBalanceMilli < threshold);
 
     const target = row.reorderTargetMilli ?? threshold ?? 0;
-    const suggestedOrderMilli = suggest ? Math.max(shortageMilli, target - projectedBalanceMilli) : 0;
+    const request = requests.get(row.id);
+    const restockMilli = restock ? Math.max(shortageMilli, target - projectedBalanceMilli) : 0;
+    // The same purchase can cover the shopping request and the stock forecast.
+    const suggestedOrderMilli = Math.max(restockMilli, request?.remainingMilli ?? 0);
+    const suggest = suggestedOrderMilli > 0;
 
     const fragments: string[] = [
       `${quantityLabel(onHandMilli, row.unit, row.isKit)} left`,
@@ -189,6 +197,9 @@ export function reorderSuggestions(tx: Db, options: ReorderOptions): ReorderSugg
         `below the reorder threshold of ${quantityLabel(threshold, row.unit, row.isKit)}`,
       );
     }
+    if (request) {
+      fragments.unshift(`One-time request for ${quantityLabel(request.remainingMilli, row.unit, row.isKit)}`);
+    }
     if (suggest && row.leadTimeDays !== null) {
       fragments.push(`lead time ${row.leadTimeDays} days`);
     }
@@ -206,6 +217,7 @@ export function reorderSuggestions(tx: Db, options: ReorderOptions): ReorderSugg
       leadTimeDays: row.leadTimeDays,
       suggest,
       suggestedOrderMilli,
+      request: request ? { remainingMilli: request.remainingMilli, version: request.version } : null,
       reason: fragments.join(", "),
       demandSources,
     });

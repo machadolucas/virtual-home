@@ -4,11 +4,11 @@ import { createContext, useContext, useRef, useState, type ReactNode } from "rea
 import { Button } from "@/ui";
 import { PurchaseDialog, type PurchaseDialogProps, type ShoppingArrival } from "../PurchaseDialog";
 
-type ReceiptLine = Pick<PurchaseDialogProps, "partId" | "partName" | "unit" | "isKit" | "trackingMode" | "tracksLots" | "lots"> & {
+type ReceiptLine = Pick<PurchaseDialogProps, "partId" | "partName" | "unit" | "isKit" | "trackingMode" | "tracksLots" | "lots" | "request"> & {
   arrival: ShoppingArrival;
 };
 
-type ReceiptDraft = ReceiptLine & Pick<PurchaseDialogProps, "today" | "storagePlaces">;
+type ReceiptDraft = ReceiptLine & Pick<PurchaseDialogProps, "today" | "storagePlaces" | "accountId">;
 
 type ReceiptEntry = {
   start: (line: ReceiptLine, opener: HTMLElement) => void;
@@ -18,7 +18,8 @@ type ReceiptEntry = {
 const ShoppingReceiptContext = createContext<ReceiptEntry | null>(null);
 
 /** Keep the pending receipt above live rows so a refresh cannot remove its draft or retry key. */
-export function ShoppingReceiptHost({ today, storagePlaces, children }: {
+export function ShoppingReceiptHost({ today, storagePlaces, children, accountId }: {
+  accountId: string;
   today: string;
   storagePlaces: PurchaseDialogProps["storagePlaces"];
   children: ReactNode;
@@ -36,7 +37,7 @@ export function ShoppingReceiptHost({ today, storagePlaces, children }: {
         if (draft) return;
         trigger.current = opener;
         returnFocusRef.current = opener;
-        setDraft({ ...line, today, storagePlaces });
+        setDraft({ ...line, today, storagePlaces, accountId });
         setOpen(true);
       },
     }}>

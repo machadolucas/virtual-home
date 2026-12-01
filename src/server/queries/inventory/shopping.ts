@@ -1,7 +1,7 @@
 import "server-only";
-import { asc, desc, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { part, partLot, partSupplier, type PartTrackingMode } from "@/db/schema";
+import { part, partLot, partSupplier, shoppingRequest, type PartTrackingMode } from "@/db/schema";
 import { partsToReorder, type ReorderSuggestion } from "@/domain/reorder";
 import type { LocalDate } from "@/domain/time";
 import { formatQuantity } from "@/features/inventory/units";
@@ -40,6 +40,17 @@ export interface ShoppingList {
   horizonDays: number;
   today: LocalDate;
   lineCount: number;
+}
+
+/** Show only items that can carry physical stock. Specs distinguish similarly named supplies. */
+export function shoppingRequestOptions(db: Db) {
+  return db.select({
+    id: part.id, name: part.name, spec: part.spec, productCode: part.productCode,
+    unit: part.unit, isKit: part.isKit, trackingMode: part.trackingMode,
+    remainingMilli: shoppingRequest.remainingMilli, version: shoppingRequest.version,
+  }).from(part).leftJoin(shoppingRequest, eq(shoppingRequest.partId, part.id))
+    .where(and(isNull(part.archivedAtMs), eq(part.stockMode, "stocked")))
+    .orderBy(asc(part.name), asc(part.id)).all();
 }
 
 /**
@@ -118,7 +129,9 @@ export function readShoppingList(
       } : null,
     };
     const key = supplier?.supplierName ?? "";
-    byGroup.set(key, [...(byGroup.get(key) ?? []), line]);
+    const group = byGroup.get(key);
+    if (group) group.push(line);
+    else byGroup.set(key, [line]);
   }
 
   const groups: ShoppingGroup[] = [...byGroup.entries()]
@@ -142,6 +155,14 @@ export function readShoppingList(
   };
 }
 
+export function shoppingPackLabel(line: ShoppingLine) {
+  if (line.packsNeeded === null || line.packQtyMilli === null) return null;
+  const quantity = (milli: number) => formatQuantity(milli, line.suggestion.unit, line.suggestion.isKit);
+  const total = line.packsNeeded * line.packQtyMilli;
+  const packs = `${line.packsNeeded} ${line.packsNeeded === 1 ? "pack" : "packs"} of ${quantity(line.packQtyMilli)}`;
+  return total === line.suggestion.suggestedOrderMilli ? packs : `${packs} = ${quantity(total)}`;
+}
+
 /**
  * The copy-as-text rendering. Plain text with no table alignment, because it is pasted into
  * order forms, notes apps and messages, all of which reflow.
@@ -160,11 +181,9 @@ export function shoppingListAsText(list: ShoppingList): string {
         line.suggestion.isKit,
       );
       const identity = [line.manufacturer, line.productCode].filter(Boolean).join(" ");
-      const packs =
-        line.packsNeeded === null
-          ? ""
-          : ` (${line.packsNeeded} × pack of ${formatQuantity(line.packQtyMilli ?? 0, line.suggestion.unit, line.suggestion.isKit)})`;
-      lines.push(`  - ${qty} ${line.partName}${identity === "" ? "" : ` [${identity}]`}${packs}`);
+      const packs = shoppingPackLabel(line);
+      lines.push(`  - ${qty} ${line.partName}${identity === "" ? "" : ` [${identity}]`}${packs ? ` (${packs})` : ""}`);
+      if (line.spec) lines.push(`    ${line.spec}`);
       lines.push(`    ${line.suggestion.reason}`);
       if (line.supplierSku !== null) lines.push(`    SKU ${line.supplierSku}`);
       if (line.url !== null) lines.push(`    ${line.url}`);
@@ -172,7 +191,7 @@ export function shoppingListAsText(list: ShoppingList): string {
     lines.push("");
   }
   lines.push(
-    "Quantities cover scheduled work and restore any reorder target or threshold you have set.",
+    "Quantities cover one-time requests and suggested restocking. Record what actually arrives.",
   );
   return lines.join("\n");
 }

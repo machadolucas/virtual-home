@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { addDaysLocal } from "@/domain/time";
 import { login, nextClientIp } from "./fixtures";
 import { disableServiceWorkerRegistration } from "./helpers/house";
 
@@ -161,4 +162,56 @@ test("kit contents are accessible before opening optional details", async ({ pag
   await expect(page).toHaveURL(kitUrl);
   await supply.getByRole("button", { name: "Close", exact: true }).click();
   await expect(page).toHaveURL(origin);
+});
+
+test("equipment and its linked supply count deliveries on the household arrival date", async ({ page }) => {
+  const name = `Shelf battery fixture ${Date.now()}`;
+  const create = await openNewSupply(page);
+  await create.getByRole("textbox", { name: /^Name/ }).fill(name);
+  await create.getByRole("button", { name: "Add the item", exact: true }).press("Enter");
+  const supply = page.getByRole("dialog", { name: "Supply", exact: true });
+  const shelf = supply.locator("header").filter({ has: page.getByRole("heading", { name, exact: true }) });
+  async function receive(amount: string, tomorrow = false) {
+    await supply.getByRole("button", { name: "Add purchase", exact: true }).press("Enter");
+    const receipt = page.getByRole("dialog", { name: "Record a purchase", exact: true });
+    await receipt.getByRole("textbox", { name: /^How much arrived/ }).fill(amount);
+    if (tomorrow) {
+      await receipt.locator("summary").filter({ hasText: "Receipt details" }).press("Enter");
+      const date = receipt.getByLabel("When it arrived", { exact: true });
+      await date.fill(addDaysLocal(await date.inputValue(), 1));
+    }
+    await receipt.getByRole("button", { name: "Record it", exact: true }).press("Enter");
+    await expect(receipt).toBeHidden();
+  }
+  await receive("1");
+  await receive("2", true);
+  await expect(shelf).toContainText("2 pcs due in after today");
+  const supplyPath = new URL(page.url()).pathname;
+
+  await page.goto("/equipment/new");
+  const newUnit = page.getByRole("dialog", { name: "New equipment", exact: true });
+  await newUnit.getByRole("textbox", { name: /^Name/ }).fill(`Fixture detector ${Date.now()}`);
+  await newUnit.getByRole("button", { name: "Add the equipment", exact: true }).press("Enter");
+  const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await unit.getByRole("tab", { name: "Maintenance", exact: true }).press("Enter");
+  await unit.getByRole("button", { name: "Edit consumables", exact: true }).press("Enter");
+  const edit = page.getByRole("dialog", { name: "What this unit consumes", exact: true });
+  await edit.getByRole("button", { name: "Add a line", exact: true }).press("Enter");
+  await edit.getByRole("combobox", { name: "Item this unit consumes", exact: true }).press("Enter");
+  await page.getByRole("option").filter({ has: page.getByText(name, { exact: true }) }).click();
+  await edit.getByRole("textbox", { name: "How many it takes", exact: true }).fill("2");
+  await edit.getByRole("button", { name: "Save", exact: true }).press("Enter");
+  const item = unit.getByRole("link", { name, exact: true });
+  const line = unit.getByRole("listitem").filter({ has: page.getByRole("link", { name, exact: true }) });
+  await expect(line.getByText("1 pcs on hand", { exact: true })).toBeVisible();
+  await expect(line.getByText("Not enough for one change", { exact: true })).toBeVisible();
+  await expect(item).toHaveAttribute("href", supplyPath);
+  await item.press("Enter");
+  await expect(shelf.getByText("1 pcs", { exact: true })).toBeVisible();
+  await receive("1");
+  await expect(shelf.getByText("2 pcs", { exact: true })).toBeVisible();
+  await expect(shelf).toContainText("2 pcs due in after today");
+  await page.goBack();
+  await expect(line.getByText("2 pcs on hand", { exact: true })).toBeVisible();
+  await expect(line.getByText("Not enough for one change", { exact: true })).toHaveCount(0);
 });

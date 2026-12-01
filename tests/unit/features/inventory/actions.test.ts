@@ -36,7 +36,7 @@ vi.mock("@/server/auth/session", () => {
 });
 
 import { writeTx } from "@/db/client";
-import { appAlert, auditLog, idempotencyKey, part, partLot, partSupplier, stockTransaction, storagePlace } from "@/db/schema";
+import { appAlert, auditLog, idempotencyKey, part, partLot, partSupplier, shoppingRequest, stockTransaction, storagePlace } from "@/db/schema";
 import { getPart, getStock, raiseNegativeStockAlert, recordTransaction } from "@/domain/inventory";
 import { addDaysLocal, localDateOf } from "@/domain/time";
 import { userContext } from "@/server/queries/settings/household";
@@ -60,6 +60,7 @@ import {
   correctTransaction,
   explodeKit,
   setEstimate,
+  setShoppingRequest,
   stockTake,
   undoExplode,
 } from "@/server/actions/inventory/stock";
@@ -910,5 +911,134 @@ describe("part definition edits", () => {
     const row = world.handle.db.select().from(partLot).where(eq(partLot.id, lotId)).get();
     expect(row?.expiresOn).toBe("2028-01-31");
     expect(row?.purchasedOn).toBe("2026-01-02");
+  });
+});
+
+describe("one-time shopping requests", () => {
+  function edit(partId: string, remainingMilli: number, expectedVersion: string | null, requestId: string) {
+    return { partId, remainingMilli, expectedVersion, requestId, expectedAccountId: world.user.id };
+  }
+
+  function current(partId: string) {
+    return world.handle.db.select().from(shoppingRequest).where(eq(shoppingRequest.partId, partId)).get();
+  }
+
+  it("replaces and clears the reviewed quantity without changing stock or reorder settings", async () => {
+    const partId = seedPart(world, { reorderThresholdMilli: 1000, reorderTargetMilli: 3000 });
+    const create = edit(partId, 2000, null, "request-two-filters");
+    mocks.userId.current = null;
+    expect(expectRefusal(await setShoppingRequest(create))).toBe("unauthorized");
+    mocks.userId.current = world.user.id;
+    mocks.revalidatePath.mockImplementationOnce(() => { throw new Error("fixture cache interruption"); });
+    expect(expectRefusal(await setShoppingRequest(create))).toBe("internal");
+    const first = unwrap(await setShoppingRequest(create));
+    expect(current(partId)).toMatchObject(first);
+    expect(expectRefusal(await setShoppingRequest({ ...create, remainingMilli: 4000 }))).toBe("shopping_request_conflict");
+
+    const peer = seedUser(world.handle, { username: "other-shopper", name: "Other member" });
+    mocks.userId.current = peer.id;
+    expect(expectRefusal(await setShoppingRequest(create))).toBe("shopping_account_changed");
+    const second = unwrap(await setShoppingRequest({ ...edit(partId, 4000, first.version, "request-four-filters"), expectedAccountId: peer.id }));
+    expect(second.version).not.toBe(first.version);
+    mocks.userId.current = world.user.id;
+    expect(await setShoppingRequest(edit(partId, 0, first.version, "clear-old-request")))
+      .toMatchObject({ ok: false, error: "shopping_request_changed", details: second });
+    const clear = edit(partId, 0, second.version, "clear-current-request");
+    const empty = { partId, remainingMilli: 0, version: null };
+    expect(unwrap(await setShoppingRequest(clear))).toEqual(empty);
+    expect(await setShoppingRequest(edit(partId, 1000, second.version, "replace-cleared-request")))
+      .toMatchObject({ ok: false, error: "shopping_request_changed", details: empty });
+    runHousekeeping({ handle: world.handle, clock: fakeClock(Date.now() + IDEMPOTENCY_RETENTION_MS + 1), checkpoint: false });
+    expect(unwrap(await setShoppingRequest(create))).toEqual(first);
+    expect(unwrap(await setShoppingRequest(clear))).toEqual(empty);
+    expect(current(partId)).toBeUndefined();
+    expect(getPart(world.handle.db, partId)).toMatchObject({ reorderThresholdMilli: 1000, reorderTargetMilli: 3000 });
+    expect(world.handle.db.select().from(stockTransaction).all()).toHaveLength(0);
+  });
+
+  it("applies only explicitly received goods and protects a replacement with the same quantity", async () => {
+    const partId = seedPart(world, { tracksLots: true });
+    const first = unwrap(await setShoppingRequest(edit(partId, 3000, null, "request-three-filters")));
+    const delivery = { partId, expectedAccountId: world.user.id, qtyMilli: 1000, shoppingRequestVersion: first.version, requestId: "receive-one-filter" };
+    unwrap(await addPurchase({ partId, qtyMilli: 1000 }));
+    unwrap(await addPurchase({ partId, qtyMilli: 1000, occurredOn: "2099-01-02" }));
+    expect(expectRefusal(await addPurchase({ ...delivery, occurredOn: "2099-01-02" }))).toBe("shopping_request_future_receipt");
+    expect(current(partId)).toMatchObject(first);
+    const received = unwrap(await addPurchase(delivery));
+    const partial = current(partId)!;
+    expect(partial.remainingMilli).toBe(2000);
+    expect(partial.version).not.toBe(first.version);
+    const replacement = unwrap(await setShoppingRequest(edit(partId, 2000, partial.version, "replace-two-filters")));
+    expect(replacement.version).not.toBe(partial.version);
+    expect(await addPurchase({ ...delivery, shoppingRequestVersion: partial.version, requestId: "stale-lot-receipt", newLot: { label: "Not yet received" } }))
+      .toMatchObject({ ok: false, error: "shopping_request_changed", details: replacement });
+    expect(world.handle.db.select().from(partLot).all()).toHaveLength(0);
+    expect(world.handle.db.select().from(stockTransaction).all()).toHaveLength(3);
+    const finalDelivery = { ...delivery, occurredOn: "2025-02-14", qtyMilli: 4000, shoppingRequestVersion: replacement.version, requestId: "receive-four-filters" };
+    expect(unwrap(await addPurchase(finalDelivery)).qtyMilli).toBe(4000);
+    expect(current(partId)).toBeUndefined();
+    const newer = unwrap(await setShoppingRequest(edit(partId, 5000, null, "request-five-filters")));
+    runHousekeeping({ handle: world.handle, clock: fakeClock(Date.now() + IDEMPOTENCY_RETENTION_MS + 1), checkpoint: false });
+    expect(unwrap(await addPurchase(delivery))).toEqual(received);
+    expect(expectRefusal(await addPurchase({ ...delivery, shoppingRequestVersion: newer.version }))).toBe("purchase_request_conflict");
+    expect(world.handle.db.select().from(stockTransaction).all()).toHaveLength(4);
+    expect(current(partId)).toMatchObject(newer);
+  });
+
+  it("checks the captured member before replaying a purchase or accepting a retry", async () => {
+    const partId = seedPart(world);
+    const first = unwrap(await setShoppingRequest(edit(partId, 2000, null, "guarded-request")));
+    const delivery = { partId, qtyMilli: 1000, shoppingRequestVersion: first.version, expectedAccountId: world.user.id, idempotencyKey: "guarded-purchase" };
+    expect(expectRefusal(await addPurchase({ ...delivery, expectedAccountId: undefined }))).toBe("invalid_request");
+    expect(expectRefusal(await addPurchase({ ...delivery, idempotencyKey: undefined }))).toBe("invalid_request");
+    mocks.revalidatePath.mockImplementationOnce(() => { throw new Error("fixture cache interruption"); });
+    expect(expectRefusal(await addPurchase(delivery))).toBe("internal");
+    const peer = seedUser(world.handle, { username: "second-shopper", name: "Other member" });
+    writeTx(world.handle.db, tx => tx.insert(idempotencyKey).values({
+      key: delivery.idempotencyKey, userId: peer.id, createdAtMs: Date.now(),
+      responseJson: JSON.stringify({ ok: true, data: { transactionId: "different-submit", qtyMilli: 1000 } }),
+    }).run());
+    mocks.userId.current = peer.id;
+    expect(expectRefusal(await addPurchase(delivery))).toBe("shopping_account_changed");
+    expect(expectRefusal(await addPurchase({ ...delivery, shoppingRequestVersion: undefined }))).toBe("shopping_account_changed");
+    mocks.userId.current = world.user.id;
+    const saved = unwrap(await addPurchase(delivery));
+    expect(world.handle.db.select().from(stockTransaction).all()).toEqual([expect.objectContaining({ id: saved.transactionId })]);
+    expect(current(partId)?.remainingMilli).toBe(1000);
+  });
+
+  it("rolls back the request, lot and receipt together when the movement fails", async () => {
+    const partId = seedPart(world, { tracksLots: true });
+    const first = unwrap(await setShoppingRequest(edit(partId, 1000, null, "atomic-request")));
+    const delivery = { partId, qtyMilli: 1000, newLot: { label: "Sealed carton" }, shoppingRequestVersion: first.version, expectedAccountId: world.user.id, requestId: "atomic-receipt" };
+    world.handle.sqlite.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON stock_transaction BEGIN SELECT RAISE(ABORT, 'fixture stock failure'); END");
+    expect(expectRefusal(await addPurchase(delivery))).toBe("internal");
+    expect(current(partId)).toMatchObject(first);
+    expect(world.handle.db.select().from(partLot).all()).toHaveLength(0);
+    world.handle.sqlite.exec("DROP TRIGGER reject_receipt");
+    const saved = unwrap(await addPurchase(delivery));
+    expect(unwrap(await addPurchase(delivery))).toEqual(saved);
+    expect(current(partId)).toBeUndefined();
+    expect(world.handle.db.select().from(stockTransaction).all()).toHaveLength(1);
+    expect(world.handle.db.select().from(partLot).all()).toHaveLength(1);
+  });
+
+  it("requires a stocked, active item and preserves the meaning of its remaining quantity", async () => {
+    const kit = seedPart(world, { isKit: true, stockMode: "not_stocked" });
+    expect(expectRefusal(await setShoppingRequest(edit(kit, 1000, null, "request-kit")))).toBe("shopping_part_unavailable");
+    const discrete = seedPart(world);
+    expect(expectRefusal(await setShoppingRequest(edit(discrete, 750, null, "request-fraction")))).toBe("qty_not_whole_unit");
+    const partId = seedPart(world, { trackingMode: "measured", unit: "l" });
+    const first = unwrap(await setShoppingRequest(edit(partId, 750, null, "request-measured")));
+    const partEdit = { partId, name: "Soap", trackingMode: "measured", unit: "kg", tracksLots: false };
+    expect(expectRefusal(await updatePart(partEdit))).toBe("part_has_shopping_request");
+    expect(expectRefusal(await updatePart({ ...partEdit, unit: "l", trackingMode: "discrete" }))).toBe("part_has_shopping_request");
+    unwrap(await setPartArchived({ partId, archived: true }));
+    expect(expectRefusal(await setShoppingRequest(edit(partId, 1500, first.version, "replace-archived")))).toBe("shopping_part_unavailable");
+    expect(expectRefusal(await addPurchase({ partId, qtyMilli: 750, shoppingRequestVersion: first.version, expectedAccountId: world.user.id, requestId: "receive-archived" }))).toBe("shopping_part_unavailable");
+    unwrap(await setShoppingRequest(edit(partId, 0, first.version, "clear-archived")));
+    unwrap(await setPartArchived({ partId, archived: false }));
+    unwrap(await updatePart(partEdit));
+    expect(getPart(world.handle.db, partId).unit).toBe("kg");
   });
 });

@@ -3,7 +3,7 @@ import "server-only";
 import { saveLot } from "./lot";
 import { createHash } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
-import { appAlert, idempotencyKey, PURCHASE_RECEIPT_PREFIX, stockTransaction } from "@/db/schema";
+import { appAlert, idempotencyKey, PURCHASE_RECEIPT_PREFIX, SHOPPING_REQUEST_RECEIPT_PREFIX, stockTransaction } from "@/db/schema";
 import { revalidatePath } from "@/server/operations/core";
 import { getDb, writeTx, type Db } from "@/db/client";
 import {
@@ -23,6 +23,8 @@ import {
   type DomainContext,
 } from "@/domain/inventory";
 import { ConflictError, ValidationError } from "@/domain/errors";
+import { changeShoppingRequest, type ShoppingRequestState } from "@/domain/shoppingRequest";
+import { HttpError } from "@/server/api/handler";
 import { instantOf, localDateOf, type LocalDate } from "@/domain/time";
 import { isWholeUnit } from "@/features/inventory/units";
 import { defineOperation as action } from "@/server/operations/core";
@@ -31,6 +33,7 @@ import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import { EVENT_TOPICS, publish } from "@/server/events/outbox";
 import {
   addPurchaseInput,
+  setShoppingRequestInput,
   correctTransactionInput,
   explodeKitInput,
   setEstimateInput,
@@ -65,7 +68,43 @@ function instantForLocalDate(date: string, tz: string): number {
   return instantOf(date, "12:00", tz);
 }
 
+function confirmShoppingAccount(expected: string | undefined, userId: string) {
+  if (expected !== undefined && expected !== userId) throw new HttpError(403, "shopping_account_changed");
+}
+
+function shoppingChanged(tx: Db, partId: string, atMs: number) {
+  publish(tx, [{ topic: EVENT_TOPICS.inventoryChanged, entityKey: partId, payload: { partId }, atMs }]);
+}
+
+export const setShoppingRequest = action(setShoppingRequestInput, (input, session) => {
+  confirmShoppingAccount(input.expectedAccountId, session.user.id);
+  const { db } = getDb();
+  const key = SHOPPING_REQUEST_RECEIPT_PREFIX + createHash("sha256")
+    .update(JSON.stringify([session.user.id, input.requestId])).digest("hex");
+  const payloadHash = createHash("sha256")
+    .update(JSON.stringify([input.partId, input.remainingMilli, input.expectedVersion])).digest("hex");
+  const result = mapDomainErrors(() => writeTx(db, tx => {
+    const previous = tx.select().from(idempotencyKey).where(eq(idempotencyKey.key, key)).get();
+    if (previous) {
+      const saved = JSON.parse(previous.responseJson) as { payloadHash: string; result: ShoppingRequestState };
+      if (saved.payloadHash !== payloadHash) {
+        throw new ConflictError("shopping_request_conflict", "This submission already saved different shopping details.");
+      }
+      return saved.result;
+    }
+    const ctx = userContext(session, tx);
+    const result = changeShoppingRequest(tx, ctx, getPart(tx, input.partId), input.expectedVersion, { remainingMilli: input.remainingMilli });
+    const now = ctx.clock.now();
+    tx.insert(idempotencyKey).values({ key, userId: session.user.id, responseJson: JSON.stringify({ payloadHash, result }), createdAtMs: now }).run();
+    shoppingChanged(tx, input.partId, now);
+    return result;
+  }));
+  revalidateFor(input.partId);
+  return result;
+});
+
 export const addPurchase = action(addPurchaseInput, (input, session) => {
+  confirmShoppingAccount(input.expectedAccountId, session.user.id);
   const { db } = getDb();
   const result = mapDomainErrors(() =>
     writeTx(db, (tx) => {
@@ -95,7 +134,8 @@ export const addPurchase = action(addPurchaseInput, (input, session) => {
       const receiptKey = requestId === undefined ? null : PURCHASE_RECEIPT_PREFIX + createHash("sha256")
         .update(JSON.stringify([session.user.id, requestId])).digest("hex");
       // Keep old receipts replayable. Hash the entered lot details, never a generated lot id.
-      const payload = newLot ? { ...receipt, newLot } : receipt;
+      const lotPayload = newLot ? { ...receipt, newLot } : receipt;
+      const payload = input.shoppingRequestVersion === undefined ? lotPayload : { ...lotPayload, shoppingRequestVersion: input.shoppingRequestVersion };
       const payloadHash = receiptKey === null ? null : createHash("sha256").update(JSON.stringify(payload)).digest("hex");
       if (receiptKey !== null) {
         const previous = tx.select({ response: idempotencyKey.responseJson }).from(idempotencyKey)
@@ -120,6 +160,14 @@ export const addPurchase = action(addPurchaseInput, (input, session) => {
       }
       const { occurredOn, ...movement } = receipt;
       const occurredAtMs = occurredOn === null ? ctx.clock.now() : instantForLocalDate(occurredOn, ctx.tz);
+      if (input.shoppingRequestVersion !== undefined) {
+        const now = ctx.clock.now();
+        if (localDateOf(occurredAtMs, ctx.tz) > localDateOf(now, ctx.tz)) {
+          throw new ValidationError("shopping_request_future_receipt", "Record the shopping receipt when the goods arrive.");
+        }
+        changeShoppingRequest(tx, ctx, partRow, input.shoppingRequestVersion, { receivedMilli: input.qtyMilli });
+        shoppingChanged(tx, input.partId, now);
+      }
       const lotId = newLot ? saveLot(tx, ctx, {
         ...newLot,
         partId: input.partId,

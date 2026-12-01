@@ -40,7 +40,7 @@ it("keeps a closed one-time job on the serviced unit when its plan moves to a re
   const { newAsset } = writeTx(world.handle.db, tx => replaceAsset(tx, world.ctx, {
     oldAssetId: assetId, newAsset: { name: "Replacement unit" }, replacedOn: today, reason: "failure",
   }));
-  const options = { nowMs: world.clock.now(), batteryThresholdPct: 20, batteryStaleHours: 24 };
+  const options = { today, nowMs: world.clock.now(), batteryThresholdPct: 20, batteryStaleHours: 24 };
   const original = readAssetDetail(world.handle.db, assetId, options);
   const replacement = readAssetDetail(world.handle.db, newAsset.id, options);
   expect(original?.pastOneTimeWork).toMatchObject([{ id: task, receipt: { id: completion.id, outcome: "partial" } }]);

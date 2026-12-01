@@ -51,6 +51,8 @@ export const eventCursor = sqliteTable(
 
 /** Purchase receipts stay with the movement so an interrupted form can confirm it later. */
 export const PURCHASE_RECEIPT_PREFIX = "supplies.purchase:";
+/** A delayed confirmation must not resurrect a shopping request already filled or cleared. */
+export const SHOPPING_REQUEST_RECEIPT_PREFIX = "supplies.shopping-request:";
 
 /** A service-record confirmation retains the first document ID and saved revision. */
 export const SERVICE_RECORD_RECEIPT_PREFIX = "documents.service-record:";

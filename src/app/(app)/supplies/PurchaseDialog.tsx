@@ -11,6 +11,8 @@ import { formatDate } from "@/features/maintenance/dueDate";
 import { Button, Dialog, Field, Input, Select, Textarea } from "@/ui";
 import { formatMilli, formatQuantity, isWholeUnit, parseQuantityToMilli, readOptionalQuantity, readPrice } from "@/features/inventory/units";
 import { useAction } from "@/features/settings/actionClient";
+import { currentShoppingRequest, shoppingAccountChanged, type OutstandingRequest } from "@/features/inventory/shoppingRequest";
+import type { AddPurchaseInput } from "@/server/actions/inventory/schemas";
 import { addPurchase } from "@/server/actions/inventory/stock";
 
 export interface ShoppingArrival {
@@ -25,6 +27,8 @@ export interface ShoppingArrival {
 type Option = { value: string; label: string; hint?: string };
 
 export interface PurchaseDialogProps {
+  accountId: string;
+  request: OutstandingRequest | null;
   partId: string;
   partName: string;
   unit: PartUnit;
@@ -62,6 +66,11 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
     if (element) element.open = detailsExpanded.current;
   }, []);
   const [open, setOpen] = useState(false);
+  const [account, setAccount] = useState(props.accountId);
+  const [request, setRequest] = useState(props.request);
+  const [applyRequest, setApplyRequest] = useState(true);
+  const [changedRequest, setChangedRequest] = useState<ReturnType<typeof currentShoppingRequest>>(null);
+  const [submitted, setSubmitted] = useState<AddPurchaseInput | null>(null);
   const [parked, setParked] = useState(false);
   const [qty, setQty] = useState(shopping ? "" : "1");
   const [lotId, setLotId] = useState(NO_LOT);
@@ -103,6 +112,11 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
 
   function resetDirectReceipt() {
     setParked(false);
+    setAccount(props.accountId);
+    setRequest(props.request);
+    setApplyRequest(true);
+    setChangedRequest(null);
+    setSubmitted(null);
     setQty("1");
     setPriceText("");
     setNotes("");
@@ -119,8 +133,11 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
   }
 
   // A second member may have added this label after the shopping receipt took its snapshot.
-  const submitPurchase = useCallback(async (input: Parameters<typeof addPurchase>[0]) => {
+  const submitPurchase = useCallback(async (input: AddPurchaseInput) => {
     const result = await addPurchase(input);
+    if (!result.ok && result.error === "shopping_request_changed") {
+      setChangedRequest(currentShoppingRequest(result.details, input.partId));
+    }
     if (!result.ok && result.error === "lot_label_in_use") {
       const match = result.details as { id?: unknown; label?: unknown } | undefined;
       if (typeof match?.id === "string" && typeof match.label === "string") {
@@ -134,6 +151,8 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
     successTitle: "Purchase recorded",
     showErrorToast: false,
     messages: {
+      shopping_request_changed: "The one-time quantity changed. Review it before recording this receipt.",
+      shopping_account_changed: shoppingAccountChanged,
       purchase_request_conflict: shopping
         ? "This submission already recorded different purchase details. Open the supply and check its stock movements before recording another receipt."
         : "This submission already recorded different purchase details. Reload this item and check its ledger before recording another purchase.",
@@ -150,9 +169,11 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
     },
   });
 
-  const edited = qty !== (shopping ? "" : "1") || lotId !== NO_LOT || placeId !== NO_LOT ||
+  const uncertain = call.unconfirmed || call.error === shoppingAccountChanged;
+  const future = Boolean(receiptDate && receiptDate > props.today);
+  const edited = !applyRequest || changedRequest !== null || qty !== (shopping ? "" : "1") || lotId !== NO_LOT || placeId !== NO_LOT ||
     priceText !== "" || occurredOn !== props.today || notes !== "";
-  const protectReceipt = !shopping && (open || parked) && (edited || call.unconfirmed || call.pending);
+  const protectReceipt = !shopping && (open || parked) && (edited || uncertain || call.pending);
   useEffect(() => {
     const scope = draftScope.current;
     if (!scope || !protectReceipt) return;
@@ -170,11 +191,11 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
     if (call.pending) return;
     detailsExpanded.current = optionalDetails.current?.open ?? false;
     if (shopping) {
-      shopping.onDismiss(call.unconfirmed || (!cancel && edited));
+      shopping.onDismiss(uncertain || (!cancel && edited));
     } else {
       setOpen(false);
-      setParked(edited || call.unconfirmed);
-      if (cancel && !call.unconfirmed) {
+      setParked(edited || uncertain);
+      if (cancel && !uncertain) {
         call.reset();
         resetDirectReceipt();
       }
@@ -286,7 +307,7 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
               aria-errormessage={errorId}
               type="date"
               value={occurredOn}
-              max={props.today}
+              max={shopping ? props.today : undefined}
               onChange={(event) => setOccurredOn(event.target.value)}
             />
           )}
@@ -326,7 +347,7 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
       }}
       returnFocusRef={shopping?.returnFocusRef}
       onOpenAutoFocus={(event) => {
-        if (!call.unconfirmed && quantityInput.current) {
+        if (!uncertain && quantityInput.current) {
           event.preventDefault();
           quantityInput.current.focus();
         }
@@ -343,16 +364,19 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
       footer={
         <>
           <Button variant="ghost" onClick={() => dismiss(true)} disabled={call.pending}>
-            {call.unconfirmed ? "Close" : "Cancel"}
+            {uncertain ? "Close" : "Cancel"}
           </Button>
           <Button
             variant="primary"
             loading={call.pending}
-            disabled={lotError || price.error !== null || quantity === null || quantityError !== null || dateError !== null}
+            disabled={!uncertain && (changedRequest !== null || lotError || price.error !== null || quantity === null || quantityError !== null || dateError !== null)}
             onClick={() => {
-              if (lotError || quantity === null || quantityError !== null || price.error !== null || dateError !== null) return;
-              call.run({
+              if (uncertain && submitted) { call.run(submitted); return; }
+              if (changedRequest || lotError || quantity === null || quantityError !== null || price.error !== null || dateError !== null) return;
+              const input = {
                 partId: props.partId,
+                expectedAccountId: account,
+                ...(applyRequest && request && !future ? { shoppingRequestVersion: request.version } : {}),
                 qtyMilli: quantity,
                 lotId: newLot || lotId === NO_LOT ? null : lotId,
                 ...(newLot ? { newLot: { label: lotLabel.trim(), expiresOn: lotExpiry || null, initialQtyMilli: size.qtyMilli } } : {}),
@@ -362,15 +386,17 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
                 occurredOn: receiptDate,
                 notes,
                 requestId: call.idempotencyKey,
-              });
+              };
+              setSubmitted(input);
+              call.run(input);
             }}
           >
-            {call.unconfirmed ? "Confirm purchase" : shopping ? "Record receipt" : "Record it"}
+            {uncertain ? "Confirm purchase" : shopping ? "Record receipt" : "Record it"}
           </Button>
         </>
       }
     >
-      <fieldset disabled={call.pending || call.unconfirmed} className="flex min-w-0 flex-col gap-4">
+      <fieldset disabled={call.pending || uncertain} className="flex min-w-0 flex-col gap-4">
         <Field
           label="How much arrived"
           required
@@ -393,7 +419,12 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
           )}
         </Field>
 
-        {shopping ? (
+        {request && (future ? <p>This future delivery keeps the one-time request on Shopping.</p> :
+          <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={applyRequest}
+            onChange={event => setApplyRequest(event.target.checked)} />
+            Count this arrival toward the one-time request for {formatQuantity(request.remainingMilli, props.unit, props.isKit)}.
+          </label>)}
+        {shopping && request?.version === props.request?.version ? (
           <ArrivalContext
             arrival={shopping.arrival}
             unit={props.unit}
@@ -429,7 +460,12 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
         {call.error === null ? null : (
           <div className="space-y-2">
             <p role="alert" className="text-sm font-medium text-overdue">{call.error}</p>
-            {matchingLot && !call.unconfirmed && (
+            {changedRequest && <Button size="sm" onClick={() => {
+              setRequest(changedRequest.version === null ? null : { version: changedRequest.version, remainingMilli: changedRequest.remainingMilli });
+              setChangedRequest(null);
+              call.reset();
+            }}>{changedRequest.version === null ? "Continue with stock only" : `Use current request of ${formatQuantity(changedRequest.remainingMilli, props.unit, props.isKit)}`}</Button>}
+            {matchingLot && !uncertain && (
               <Button type="button" size="sm" variant="secondary" disabled={call.pending} onClick={() => {
                 setLotId(matchingLot.value);
                 call.reset();

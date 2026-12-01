@@ -35,6 +35,7 @@ import {
   SupplierDialog,
 } from "./Editors";
 import { emptyLot, emptySupplier } from "./drafts";
+import { ShoppingRequestButton, ShoppingRequestHost } from "../shopping/ShoppingRequestEditor";
 import { StockActions } from "./StockActions";
 import { SupplyEditButton, SupplyEditContent, SupplyEditMode } from "./SupplyEditMode";
 
@@ -64,7 +65,7 @@ export default async function PartDetailPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { partId } = await params;
-  await requireSessionPage(`/supplies/${partId}`);
+  const session = await requireSessionPage(`/supplies/${partId}`);
   const query = await searchParams;
   const initialEditing = firstValue(query["edit"]) === "1";
 
@@ -158,6 +159,8 @@ export default async function PartDetailPage({
         >
           <Panel title="Update stock">
             <StockActions
+              accountId={session.user.id}
+              request={suggestion?.request ?? null}
               partId={part.id}
               partName={part.name}
               unit={part.unit}
@@ -190,6 +193,17 @@ export default async function PartDetailPage({
               undoableGroups={detail.undoableExplodeGroups}
               today={today}
             />
+            {suggestion && <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
+              <ShoppingRequestHost accountId={session.user.id} options={[{
+                id: part.id, name: part.name, spec: part.spec, productCode: part.productCode,
+                trackingMode: part.trackingMode, unit: part.unit, isKit: part.isKit,
+                remainingMilli: suggestion.request?.remainingMilli ?? null, version: suggestion.request?.version ?? null,
+              }]}>
+                {suggestion.request && <span className="text-sm">Requested for Shopping: {formatQuantity(suggestion.request.remainingMilli, part.unit, part.isKit)}</span>}
+                <ShoppingRequestButton partId={part.id} edit={Boolean(suggestion.request)} />
+              </ShoppingRequestHost>
+              {suggestion.suggest && <Link href="/supplies/shopping" className="text-sm text-accent-text underline">View shopping list</Link>}
+            </div>}
           </Panel>
 
           <SupplyDisclosure title="Stock details" summary={[
@@ -209,7 +223,7 @@ export default async function PartDetailPage({
                 }
               >
                 {part.reorderThresholdMilli === null
-                  ? "With no threshold, the item only shows as “to buy” when the scheduled tasks would take it below zero."
+                  ? "You can still request this item once or buy it for upcoming work."
                   : undefined}
               </Detail>
               <Detail
