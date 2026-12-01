@@ -9,6 +9,41 @@ async function choose(page: Page, field: string, label: string | RegExp) {
   await page.getByRole("option", { name: label, exact: typeof label === "string" }).click();
 }
 
+test("Enter in a project link search keeps the selection without adding a link", async ({ page, isMobile }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/projects/new" });
+  const project = `Link search fixture ${randomUUID().slice(0, 8)}`;
+  await page.getByLabel(/^Name/).fill(project);
+  await page.getByRole("button", { name: "Create project", exact: true }).click();
+  await expect(page.getByRole("heading", { name: project, exact: true })).toBeVisible();
+
+  const search = page.getByRole("searchbox", { name: "Search records", exact: true });
+  await search.fill("Yard lamp");
+  await choose(page, "Matching record", "Yard lamp");
+  const form = page.locator("form").filter({ has: search });
+  const projectUrl = new URL(page.url());
+  const linkWrites: string[] = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === projectUrl.pathname)
+      linkWrites.push(request.url());
+  });
+  await search.fill("No such equipment fixture");
+  await expect(page.getByRole("combobox", { name: "Matching record", exact: true })).toHaveText("No matching records");
+  await search.press("Enter");
+  await expect(search).toBeFocused();
+  await expect(page.getByText("Selected Yard lamp", { exact: true })).toBeVisible();
+  expect(linkWrites).toHaveLength(0);
+  expect(await search.evaluate(element => element.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "Enter", isComposing: true, cancelable: true, bubbles: true,
+  })))).toBe(true);
+
+  const add = form.getByRole("button", { name: "Add link", exact: true });
+  if (isMobile) await add.tap();
+  else await add.press("Enter");
+  await expect(page.getByRole("link", { name: "Yard lamp", exact: true }).first()).toBeVisible();
+  expect(linkWrites).toHaveLength(1);
+});
+
 test("record pickers retain the draft across timeouts and search changes", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "Chromium record picker recovery fixture.");
   test.setTimeout(60_000);

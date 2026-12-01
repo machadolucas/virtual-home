@@ -58,7 +58,13 @@ export function RecordPicker({ kind, value, onChange, id }: {
   }, [kind, query, offset, version]);
 
   return <div className="flex flex-col gap-2">
-    <Input id={id} type="search" aria-label="Search records" placeholder="Search by name…" value={query} onChange={(e) => searchAt(e.target.value, 0)} maxLength={200} />
+    <Input id={id} type="search" aria-label="Search records" placeholder="Search by name…" value={query}
+      onChange={(event) => searchAt(event.target.value, 0)}
+      onKeyDown={(event) => {
+        // Search already runs as the query changes. Enter here must not submit an enclosing link form.
+        if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229)
+          event.preventDefault();
+      }} maxLength={200} />
     {!current ? <p role="status" className="text-xs text-ink-3">Loading records…</p> : !data ? (
       <div className="flex flex-wrap items-center gap-2">
         <p role="alert" className="text-sm text-overdue">Records could not be loaded.</p>
