@@ -1,8 +1,58 @@
-import { assertSupportedCommand, type EquipmentHaControlsResponse, type HaControlCommand, type HaRgbColor } from "@/domain/haControl";
+import { assertSupportedCommand, type EquipmentHaControlsResponse, type HaControlCommand, type HaControlEntity, type HaRgbColor } from "@/domain/haControl";
 import { request, sendEquipmentCommand } from "@/features/assets/equipmentControlClient";
 import { classifyState, haStore, readEntityState, readingConnection } from "../store/haStore";
 import type { Placement } from "../model/types";
 import type { PanelPage, PanelRow } from "./panel";
+
+type Receipt = { name: string; pending: boolean; message: string };
+const controlsUrl = (equipmentId: string) => `/api/equipment/${encodeURIComponent(equipmentId)}/controls`;
+
+/** Only command progress is shared between cards. Control reads and drafts belong to each card. */
+export class HeadsetEquipmentCommands {
+  private readonly equipment = new Map<string, Map<string, Receipt>>();
+  private readonly session = new AbortController();
+
+  receipts(equipmentId: string): ReadonlyMap<string, Receipt> | undefined {
+    return this.equipment.get(equipmentId);
+  }
+
+  async send(equipmentId: string, entity: HaControlEntity, command: HaControlCommand, checkControls: () => Promise<boolean>) {
+    const { registryId, name } = entity;
+    const { signal } = this.session;
+    if (signal.aborted) return false;
+    let receipts = this.equipment.get(equipmentId);
+    if (!receipts) this.equipment.set(equipmentId, receipts = new Map());
+    const previous = receipts.get(registryId);
+    if (previous?.pending) return false;
+    const receipt = { name, pending: true, message: "Checking latest controls…" };
+    receipts.set(registryId, receipt);
+    try {
+      if (!await checkControls()) {
+        if (previous) receipts.set(registryId, previous);
+        else receipts.delete(registryId);
+        return false;
+      }
+      if (signal.aborted) return false;
+      receipt.message = "Sending command…";
+      await sendEquipmentCommand(controlsUrl(equipmentId), registryId, command, () => !signal.aborted, {
+        signal,
+        retryReceiptReads: true,
+        onQueued: () => { receipt.message = "Command queued. Waiting for Home Assistant…"; },
+      });
+      if (signal.aborted) return false;
+      receipt.message = "Sent to Home Assistant. Reported state updates separately.";
+      return true;
+    } catch (error) {
+      if (!signal.aborted) receipt.message = error instanceof Error ? error.message : "Command failed";
+      return false;
+    } finally { receipt.pending = false; }
+  }
+
+  dispose() {
+    this.session.abort();
+    this.equipment.clear();
+  }
+}
 
 /** An immersive presentation of the same authenticated command and observation paths as the card. */
 export class HeadsetEquipment {
@@ -10,50 +60,74 @@ export class HeadsetEquipment {
   private readonly base: string;
   private entityId: string | null = null;
   private alive = true;
-  private readonly pending = new Set<string>();
-  private readonly notices = new Map<string, string>();
-  private loading = false;
+  private reading: AbortController | null = null;
   private readError = "";
   private lastRead = -Infinity;
   private draft: Extract<HaControlCommand, { type: "turn_on" }> = { type: "turn_on" };
 
-  constructor(readonly placement: Placement) {
-    this.base = `/api/equipment/${encodeURIComponent(placement.equipmentId)}/controls`;
+  constructor(readonly placement: Placement, private readonly commands: HeadsetEquipmentCommands) {
+    this.base = controlsUrl(placement.equipmentId);
   }
-  dispose() { this.alive = false; }
-  async refresh() {
-    if (!this.alive || this.loading) return;
-    this.loading = true; this.lastRead = performance.now();
-    try { this.data = await request<EquipmentHaControlsResponse>(this.base); this.readError = ""; }
-    catch (error) { this.readError = error instanceof Error ? error.message : "Controls unavailable"; }
-    finally { this.loading = false; }
+  dispose() {
+    this.alive = false;
+    this.reading?.abort();
+  }
+  async refresh(force = false) {
+    if (!this.alive || (this.reading && !force)) return null;
+    this.reading?.abort();
+    const reading = new AbortController();
+    this.reading = reading;
+    this.lastRead = performance.now();
+    try {
+      const data = await request<EquipmentHaControlsResponse>(this.base, { signal: reading.signal });
+      if (reading.signal.aborted) return null;
+      this.data = data;
+      this.readError = "";
+      return data;
+    } catch (error) {
+      if (!reading.signal.aborted) this.readError = error instanceof Error ? error.message : "Controls unavailable";
+      return null;
+    } finally {
+      if (this.reading === reading) this.reading = null;
+    }
   }
   private async send(id: string, command: HaControlCommand) {
     const entity = this.data?.entities.find(e => e.registryId === id);
-    if (!this.alive || id !== this.entityId || this.pending.has(id) || this.readError || !this.data?.connected || !entity?.available) return;
+    if (!this.alive || id !== this.entityId || this.readError || !this.data?.connected || !entity?.available) return;
     if (assertSupportedCommand(entity.entityId.split(".")[0]!, entity.capabilities, command)) return;
-    this.pending.add(id);
-    this.notices.set(id, "Sending to Home Assistant…");
     const submittedDraft = this.draft;
-    try {
-      await sendEquipmentCommand(this.base, entity.registryId, command, () => this.alive);
-      this.notices.set(id, "Sent to Home Assistant. Reported state updates separately.");
-      if (this.draft === submittedDraft) this.draft = { type: "turn_on" };
-      if (this.alive) await this.refresh();
-    } catch (error) { this.notices.set(id, error instanceof Error ? error.message : "Command failed"); }
-    finally { this.pending.delete(id); }
+    const sent = await this.commands.send(this.placement.equipmentId, entity, command, async () => {
+      const latest = await this.refresh(true);
+      if (!this.alive || this.entityId !== id) return false;
+      if (!latest) throw new Error(this.readError || "Could not read the latest controls.");
+      const current = latest.entities.find(item => item.registryId === id);
+      if (!latest.connected) throw new Error("Home Assistant is disconnected.");
+      if (!current?.available) throw new Error("This entity is no longer available for control.");
+      if (assertSupportedCommand(current.entityId.split(".")[0]!, current.capabilities, command))
+        throw new Error("The device capabilities changed. Review the current controls.");
+      return true;
+    });
+    if (!sent || !this.alive || this.entityId !== id) return;
+    if (this.draft === submittedDraft) this.draft = { type: "turn_on" };
+    await this.refresh();
   }
   menu(): PanelPage {
     if (performance.now() - this.lastRead > 5000) void this.refresh();
     const ha = haStore.getState();
     const rows: PanelRow[] = [];
+    const receipts = this.commands.receipts(this.placement.equipmentId);
     const entity = this.data?.entities.find(e => e.registryId === this.entityId);
     if (entity) {
       const caps = entity.capabilities;
       const id = entity.registryId;
-      const enabled = !this.readError && this.data?.connected && entity.available && !this.pending.has(id);
+      const receipt = receipts?.get(id);
+      const enabled = !this.readError && this.data?.connected && entity.available && !receipt?.pending;
       const domain = entity.entityId.split(".")[0]!;
       const validDraft = !assertSupportedCommand(domain, caps, this.draft);
+      const edit = (apply: NonNullable<PanelRow["act"]>) => (value: number) => {
+        if (this.alive && this.entityId === id && !this.commands.receipts(this.placement.equipmentId)?.get(id)?.pending)
+          apply(value);
+      };
       const action = (label: string, command: HaControlCommand, supported = true) => rows.push({
         id: id + "/" + label, label, act: enabled && supported ? () => void this.send(id, command) : undefined,
       });
@@ -61,34 +135,34 @@ export class HeadsetEquipment {
       if (caps.brightness) {
         const value = this.draft.brightness ?? entity.brightness ?? 255;
         rows.push({ id: id + "/brightness", label: `Brightness  ${Math.round(value / 2.55)}%`, value: value / 255,
-          act: enabled ? f => { this.draft.brightness = Math.max(1, Math.round(f * 255)); } : undefined });
+          act: enabled ? edit(f => { this.draft.brightness = Math.max(1, Math.round(f * 255)); }) : undefined });
       }
       if (caps.colorTemperature && caps.minKelvin != null && caps.maxKelvin != null) {
         const low = caps.minKelvin, high = caps.maxKelvin;
         const value = this.draft.colorTempKelvin ?? entity.colorTempKelvin ?? low;
         rows.push({ id: `${id}/white/${low}/${high}`, label: `White temperature  ${value} K`, value: (value - low) / Math.max(1, high - low),
-          act: enabled ? f => { delete this.draft.rgbColor; this.draft.colorTempKelvin = Math.round(low + f * (high - low)); } : undefined });
+          act: enabled ? edit(f => { delete this.draft.rgbColor; this.draft.colorTempKelvin = Math.round(low + f * (high - low)); }) : undefined });
       }
       if (caps.color) {
         const rgb = this.draft.rgbColor ?? entity.rgbColor ?? [255, 255, 255];
         ["Red", "Green", "Blue"].forEach((label, i) => {
-          rows.push({ id: id + "/" + label, label: `${label}  ${rgb[i]}`, value: rgb[i]! / 255, act: enabled ? f => {
+          rows.push({ id: id + "/" + label, label: `${label}  ${rgb[i]}`, value: rgb[i]! / 255, act: enabled ? edit(f => {
             const changed: HaRgbColor = [...(this.draft.rgbColor ?? rgb)]; changed[i] = Math.round(f * 255);
             delete this.draft.colorTempKelvin; this.draft.rgbColor = changed;
-          } : undefined });
+          }) : undefined });
         });
       }
       if (Object.keys(this.draft).length > 1) action("Apply settings and turn on", { ...this.draft }, validDraft);
-      if (!validDraft) rows.push({ id: id + "/remove-unavailable", label: "Remove unavailable edits", act: () => {
+      if (!validDraft) rows.push({ id: id + "/remove-unavailable", label: "Remove unavailable edits", act: edit(() => {
         if (!caps.brightness) delete this.draft.brightness;
         if (!caps.color) delete this.draft.rgbColor;
         if (this.draft.colorTempKelvin !== undefined && assertSupportedCommand(domain, caps, {
           type: "turn_on", colorTempKelvin: this.draft.colorTempKelvin,
         })) delete this.draft.colorTempKelvin;
-      } });
-      rows.push({ label: "Back to equipment readings", act: () => { this.entityId = null; } });
-      return { title: entity.name, lines: [`Reported: ${entity.state}`, this.readError || (!enabled && !this.pending.has(id) ? "Control unavailable" : ""),
-        validDraft ? "" : "Settings changed. Adjust your draft or remove unavailable edits.", this.notices.get(id) ?? ""], rows };
+      }) });
+      rows.push({ label: "Back to equipment readings", act: () => { if (this.alive && this.entityId === id) this.entityId = null; } });
+      return { title: entity.name, lines: [`Reported: ${entity.state}`, this.readError || (!enabled && !receipt?.pending ? "Control unavailable" : ""),
+        validDraft ? "" : "Settings changed. Adjust your draft or remove unavailable edits.", receipt?.message ?? ""], rows };
     }
     const links = this.placement.linkedEntities ?? [];
     const primaryId = this.placement.entityId;
@@ -103,9 +177,14 @@ export class HeadsetEquipment {
     }
     const entities = this.data?.entities ?? [];
     const controls = entities.map(e => ({ id: "control/" + e.registryId, label: `Control · ${e.name}`,
-      detail: entities.some(other => other !== e && other.name === e.name) ? e.entityId : undefined, act: () => {
+      detail: [entities.some(other => other !== e && other.name === e.name) ? e.entityId : null,
+        receipts?.get(e.registryId)?.message].filter(Boolean).join(" · ") || undefined, act: () => {
+      if (!this.alive) return;
       this.entityId = e.registryId; this.draft = { type: "turn_on" };
     } }));
-    return { title: this.placement.name, lines: [this.readError || (!this.data ? "Reading controls…" : !this.data.connected ? "Home Assistant disconnected" : "Equipment readings and controls")], rows: [...controls, ...rows] };
+    const unavailableReceipts = [...(receipts ?? [])].flatMap(([id, receipt]) =>
+      entities.some(entity => entity.registryId === id) ? [] : [`${receipt.name} · ${receipt.message}`]);
+    return { title: this.placement.name, lines: [this.readError || (!this.data ? "Reading controls…" : !this.data.connected ? "Home Assistant disconnected" : "Equipment readings and controls"),
+      ...unavailableReceipts], rows: [...controls, ...rows] };
   }
 }

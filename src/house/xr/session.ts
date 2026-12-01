@@ -12,7 +12,7 @@ import { pointInFootprint } from "../model/geometry2d";
 import { captureEye } from "./captureEye";
 import { MixedPilot } from "./mixedPilot";
 import { HeadsetPanel, type PanelPage } from "./panel";
-import { HeadsetEquipment } from "./equipment";
+import { HeadsetEquipment, HeadsetEquipmentCommands } from "./equipment";
 import {
   landFacing, roomLanding, smoothTurnAngle, smoothTurnDefault, smoothTurnMax, smoothTurnMin,
   teleport, turnAroundHead, viewHeading, WalkElevation,
@@ -137,6 +137,7 @@ export class HouseSession {
   private moveAtBlack: (() => void) | null = null;
   private readonly mixed: MixedPilot | null;
   private equipment: HeadsetEquipment | null = null;
+  private readonly equipmentCommands = new HeadsetEquipmentCommands();
   private map: Tabletop | null = null;
   private planner: FitPlanner | null = null;
   private readonly guide = new GuidanceMarker();
@@ -367,7 +368,7 @@ export class HouseSession {
     if (!item) return;
     this.tasks.close();
     this.equipment?.dispose();
-    this.equipment = new HeadsetEquipment(item);
+    this.equipment = new HeadsetEquipment(item, this.equipmentCommands);
     this.page = "equipment";
     this.notice = "";
     this.recall();
@@ -1711,6 +1712,7 @@ export class HouseSession {
     this.beams.dispose();
     this.inputHints?.dispose();
     this.equipment?.dispose();
+    this.equipmentCommands.dispose();
     this.mixed?.dispose();
     this.rig.removeFromParent();
     this.scene.background = this.previousBackground;

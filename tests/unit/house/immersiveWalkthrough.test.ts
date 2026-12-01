@@ -9,7 +9,7 @@ import { roomLanding, teleport, turnAroundHead, walkable } from "@/house/xr/navi
 import { presentedHouse, probeModes, requestHouseSession } from "@/house/xr/presentation";
 import { captureEye } from "@/house/xr/captureEye";
 import { HouseSession } from "@/house/xr/session";
-import { HeadsetEquipment } from "@/house/xr/equipment";
+import { HeadsetEquipment, HeadsetEquipmentCommands } from "@/house/xr/equipment";
 import { HeadsetNotice } from "@/house/xr/headsetNotice";
 import { haStore } from "@/house/store/haStore";
 import type { Placement, Room } from "@/house/model/types";
@@ -175,7 +175,7 @@ describe("immersive walkthrough", () => {
     const fetcher = vi.fn(async (_url: string, init?: RequestInit) => Response.json(init?.method === "POST" ?
       {commandId:"receipt",status:"sent"} : {connected:true,entities:[entity]}));
     vi.stubGlobal("fetch",fetcher);
-    const control = new HeadsetEquipment(item);
+    const control = new HeadsetEquipment(item, new HeadsetEquipmentCommands());
     await control.refresh();
     control.menu().rows.find(r => r.label === "Control · Fixture switch")!.act!(0);
     control.menu().rows.find(r => r.label === "Turn on")!.act!(0);
@@ -202,24 +202,26 @@ describe("immersive walkthrough", () => {
       commands.push(JSON.parse(String(init.body)));
       return commands.length === 1 ? first.promise : Response.json({ status: "sent" });
     }));
-    const control = new HeadsetEquipment(item);
+    const receipts = new HeadsetEquipmentCommands();
+    const control = new HeadsetEquipment(item, receipts);
     await control.refresh();
     const row = (label: string) => control.menu().rows.find(r => r.label.startsWith(label))!;
     const choose = (id: string) => control.menu().rows.find(r => r.detail === `light.${id}`)!.act!(0);
     choose("a");
     row("Turn on").act!(0);
+    await vi.waitFor(() => expect(commands).toHaveLength(1));
     row("Back to equipment").act!(0);
     choose("b");
     row("Brightness").act!(.5);
     row("White temperature").act!(1);
     const oldApply = row("Apply settings").act!;
     first.resolve(Response.json({ status: "sent" }));
-    await vi.waitFor(() => expect(control["pending"].size).toBe(0));
+    await vi.waitFor(() => expect(receipts.receipts(item.equipmentId)?.get("a")?.pending).toBe(false));
     expect(control.menu().lines.join(" ")).not.toContain("Sent to Home Assistant");
     expect(row("White temperature").label).toContain("6500 K");
     lights[1]!.capabilities.maxKelvin = 4000;
-    await control.refresh();
     oldApply(0);
+    await vi.waitFor(() => expect(control.menu().lines.join(" ")).toContain("The device capabilities changed"));
     expect(commands).toHaveLength(1);
     expect(row("Apply settings").act).toBeUndefined();
     expect(control.menu().lines.join(" ")).toContain("Adjust your draft");
@@ -240,7 +242,7 @@ describe("immersive walkthrough", () => {
     const fetcher = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>()
       .mockImplementation(async () => Response.json(snapshot));
     vi.stubGlobal("fetch", fetcher);
-    const control = new HeadsetEquipment(item);
+    const control = new HeadsetEquipment(item, new HeadsetEquipmentCommands());
     await control.refresh();
     control.menu().rows[0]!.act!(0);
     const stale = control.menu().rows.find(row => row.label === "Turn on")!.act!;

@@ -34,18 +34,44 @@ export async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-export async function sendEquipmentCommand(base: string, registryId: string, command: HaControlCommand, alive: () => boolean) {
+function waitToPoll(signal?: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(done, 500);
+    signal?.addEventListener("abort", done, { once: true });
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+  });
+}
+
+export async function sendEquipmentCommand(
+  base: string, registryId: string, command: HaControlCommand, alive: () => boolean,
+  options?: { signal: AbortSignal; onQueued: () => void; retryReceiptReads?: boolean },
+) {
   const queued = await request<{ commandId: string; status: string }>(base, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ requestId: crypto.randomUUID(), registryId, command }),
+    signal: options?.signal,
   });
   const deadline = Date.now() + 35_000;
   let status = queued.status;
+  let mayRetryRead = options?.retryReceiptReads ?? false;
+  if ((status === "queued" || status === "sending") && alive()) options?.onQueued();
   while ((status === "queued" || status === "sending") && Date.now() < deadline && alive()) {
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await waitToPoll(options?.signal);
     if (!alive()) return;
-    const receipt = await request<{ status: string; error?: string | null }>(`${base}/${encodeURIComponent(queued.commandId)}`)
-      .catch(() => { throw new Error("The command was queued, but its result is unknown. Refresh the device state before retrying."); });
+    const receipt = await request<{ status: string; error?: string | null }>(`${base}/${encodeURIComponent(queued.commandId)}`, { signal: options?.signal })
+      .catch(() => {
+        if (mayRetryRead) {
+          mayRetryRead = false;
+          return null;
+        }
+        throw new Error("The command was queued, but its result is unknown. Refresh the device state before retrying.");
+      });
+    if (!receipt) continue;
+    mayRetryRead = options?.retryReceiptReads ?? false;
     status = receipt.status;
     if (status === "failed" || status === "expired") throw new Error(ERROR_LABELS[receipt.error ?? status] ?? receipt.error ?? "Home Assistant could not complete the command.");
   }

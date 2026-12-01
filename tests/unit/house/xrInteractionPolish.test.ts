@@ -21,7 +21,7 @@ import { WalkHistory } from "@/house/xr/wayfinding";
 import { SolidInterior } from "@/house/xr/solidInterior";
 import { buildScene } from "./sceneFromGlb";
 import { FIXTURE_DIR } from "./glb";
-import type { Surface } from "@/house/model/types";
+import type { Placement, Surface } from "@/house/model/types";
 
 function canvas() {
   const ctx = {
@@ -162,6 +162,78 @@ describe("Quest motion and pointing", () => {
     space.dispatchEvent(Object.assign(new Event("reset"), { transform: null }));
     expect(active["queuedCapture"]).toBe(false);
     active.dispose();
+  });
+
+  it.each(["sent", "failed"])("keeps a headset command through equipment re-selection until it is %s", async (status) => {
+    vi.useFakeTimers();
+    const { active, runtime } = sessionFixture();
+    const item = { id: "fixture-placement", equipmentId: "fixture-equipment", name: "Fixture equipment" } as Placement;
+    const alias = { ...item, id: "alternate-placement" };
+    const other = { ...item, id: "other-placement", equipmentId: "other-equipment" };
+    runtime.store.setState({ placements: [item, alias, other] });
+    const entity = { registryId: "stable-light", entityId: "light.fixture", name: "Fixture light", available: true, state: "off",
+      capabilities: { brightness: true, color: false, colorTemperature: false, minKelvin: null, maxKelvin: null }, brightness: 255 };
+    let posts = 0, polls = 0;
+    const pollStarted = Promise.withResolvers<AbortSignal>();
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return Response.json({ commandId: `receipt-${++posts}`, status: "queued" });
+      if (url.endsWith("/receipt-1")) {
+        if (++polls === 1) throw new Error("Temporary fixture connection drop");
+        return Response.json({ status, error: status === "failed" ? "ha_rejected" : null });
+      }
+      if (url.endsWith("/receipt-2")) {
+        const signal = init!.signal!;
+        pollStarted.resolve(signal);
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      }
+      return Response.json({ connected: true, entities: [entity] });
+    }));
+    async function open(id: string) {
+      active["equipmentCard"](id);
+      const card = active["equipment"]!;
+      await card.refresh();
+      const choose = card.menu().rows.find(row => row.id === "control/stable-light")!;
+      choose.act!(0);
+      return card;
+    }
+
+    try {
+      const first = await open(item.id);
+      first.menu().rows.find(row => row.id === "stable-light/brightness")!.act!(0.5);
+      const send = first.menu().rows.find(row => row.label === "Apply settings and turn on")!.act!;
+      send(0);
+      await vi.waitFor(() => expect(posts).toBe(1));
+
+      const independent = await open(other.id);
+      expect(independent.menu().rows.find(row => row.label === "Turn on")?.act).toBeTypeOf("function");
+      const reselected = await open(alias.id);
+      expect(reselected.menu().rows.find(row => row.id === "stable-light/brightness")?.value).toBe(1);
+      expect(reselected.menu().rows.find(row => row.label === "Turn on")?.act).toBeUndefined();
+      send(0);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(polls).toBe(1);
+      expect(posts).toBe(1);
+      expect(reselected.menu().lines.join(" ")).toContain("Command queued.");
+      await vi.advanceTimersByTimeAsync(500);
+      expect(polls).toBe(2);
+      const terminal = status === "sent" ? "Sent to Home Assistant" : "Home Assistant rejected the command";
+      expect(reselected.menu().lines.join(" ")).toContain(terminal);
+      const again = await open(item.id);
+      expect(again.menu().lines.join(" ")).toContain(terminal);
+      expect(again.menu().lines[0]).toBe("Reported: off");
+
+      again.menu().rows.find(row => row.label === "Turn on")!.act!(0);
+      await vi.waitFor(() => expect(posts).toBe(2));
+      await vi.advanceTimersByTimeAsync(500);
+      const signal = await pollStarted.promise;
+      active.dispose();
+      expect(signal.aborted).toBe(true);
+    } finally {
+      active.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it("keeps an encoded measured capture after XR exit and retries its original request bytes", async () => {
