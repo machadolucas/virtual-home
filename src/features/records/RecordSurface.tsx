@@ -5,7 +5,7 @@ import type { Route } from "next";
 import Link from "next/link";
 import { recordHasUnsavedEdits, subscribeUnsaved } from "@/features/forms/unsaved";
 import { RecordActivityProvider } from "./RecordActivity";
-import { deriveNavigation, matchingNavigation, type RecordNavigation } from "./navigation";
+import { deriveNavigation, isRecordPath, matchingNavigation, type RecordNavigation } from "./navigation";
 import { Sheet } from "@/ui/Sheet";
 
 type Entry = { href: string; hub: string; title: string; compact?: boolean; children: ReactNode; intercepted: boolean; opener: HTMLElement | null; generation?: number; navigation?:RecordNavigation };
@@ -18,7 +18,19 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
   const transition=useRef<{to:string;from:string}|null>(null);
   const lastNavigation=useRef<RecordNavigation|null>(null);
   const pendingFrom=useRef(new Map<string,string>());
-  useEffect(()=>{const url=`${pathname}${search?`?${search}`:""}`;if(lastLocation.current.url!==url){transition.current={to:pathname,from:lastLocation.current.url};lastLocation.current={path:pathname,url};}if(history.state?.vhRecord && history.state.vhRecord.href!==pathname){const {vhRecord:_record,...rest}=history.state;void _record;history.replaceState(rest,"",location.href);}},[pathname,search]);
+  useEffect(() => {
+    if (!isRecordPath(pathname)) lastNavigation.current = null;
+    const url = `${pathname}${search ? `?${search}` : ""}`;
+    if (lastLocation.current.url !== url) {
+      transition.current = { to: pathname, from: lastLocation.current.url };
+      lastLocation.current = { path: pathname, url };
+    }
+    if (history.state?.vhRecord && history.state.vhRecord.href !== pathname) {
+      const updatedState = { ...history.state };
+      delete updatedState.vhRecord;
+      history.replaceState(updatedState, "", location.href);
+    }
+  }, [pathname, search]);
   const previousPath=useRef(pathname);
   const openers=useRef(new Map<string,HTMLElement>());
   const originOpeners=useRef(new Map<string,HTMLElement>());
@@ -38,7 +50,16 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
     let navigation:RecordNavigation|undefined;
     if(location.pathname===entry.href) {
       const from=pendingFrom.current.get(entry.href) ?? (transition.current?.to===entry.href ? transition.current.from : lastLocation.current.url);
-      navigation=deriveNavigation({session,href:entry.href,hub:entry.hub,intercepted:entry.intercepted,from,previous:lastNavigation.current,marker:pendingFrom.current.has(entry.href)?undefined:history.state?.vhRecord});
+      // Next can replace the same history entry during a server-action refresh and drop
+      // our marker. Preserve its original opener and depth across that refresh. An actual
+      // link activation starts a new entry, even when it opens a previously visited record.
+      const currentEntry = matchingNavigation(history.state?.vhRecord, session, entry.href)
+        ?? matchingNavigation(lastNavigation.current, session, entry.href);
+      navigation = deriveNavigation({
+        session, href: entry.href, hub: entry.hub, intercepted: entry.intercepted,
+        from, previous: lastNavigation.current,
+        marker: pendingFrom.current.has(entry.href) ? undefined : currentEntry,
+      });
       if(!navigation.direct && navigation.depth===1){const opener=openers.current.get(entry.href);if(opener)originOpeners.current.set(navigation.origin,opener);}
       pendingFrom.current.delete(entry.href);
       history.replaceState({...history.state,vhRecord:navigation},"",location.href);
@@ -64,12 +85,21 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
 function RetainedRecord({entry,active,close}:{entry:Entry;active:boolean;close:()=>void}) {
   const returnFocusRef=useRef<HTMLElement|null>(entry.opener);
   useEffect(()=>{returnFocusRef.current=entry.opener;},[entry.opener]);
+  // On return the sheet must install its focus trap before a retained child dialog opens.
+  // If both open in the same commit, each modal can hide the other from assistive technology.
+  const [sheetReady, setSheetReady] = useState(false);
+  if (!active && sheetReady) setSheetReady(false);
+  useEffect(() => {
+    if (!active) return;
+    const frame = requestAnimationFrame(() => setSheetReady(true));
+    return () => cancelAnimationFrame(frame);
+  }, [active]);
   const width = entry.compact ? "sm:!w-[min(48rem,calc(100vw-3rem))]" : "sm:!w-[min(76rem,calc(100vw-3rem))]";
   return <Sheet open={active} onOpenChange={open=>{if(!open)close();}} keepMounted scrollBody={false}
     returnFocusRef={returnFocusRef} title={entry.title} titleAs={entry.compact ? "h1" : "h2"} side="right"
     description={entry.compact ? "Close keeps your draft in this tab." : "Close to return to your starting view. Unfinished edits are kept until you save or cancel."}
     className={`!inset-y-0 !right-0 !max-h-dvh !w-screen !rounded-none ${width}`}>
-    <div data-record-scope={entry.href} className="record-content h-full min-h-0"><RecordActivityProvider active={active}>{entry.children}</RecordActivityProvider></div>
+    <div data-record-scope={entry.href} className="record-content h-full min-h-0"><RecordActivityProvider active={active && sheetReady}>{entry.children}</RecordActivityProvider></div>
   </Sheet>;
 }
 /** Shared adapter for a direct URL (hub behind it) and an intercepted contextual navigation. */
