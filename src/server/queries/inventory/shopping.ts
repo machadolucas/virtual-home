@@ -1,7 +1,7 @@
 import "server-only";
 import { asc, desc, inArray } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { part, partSupplier } from "@/db/schema";
+import { part, partLot, partSupplier, type PartTrackingMode } from "@/db/schema";
 import { partsToReorder, type ReorderSuggestion } from "@/domain/reorder";
 import type { LocalDate } from "@/domain/time";
 import { formatQuantity } from "@/features/inventory/units";
@@ -21,6 +21,11 @@ export interface ShoppingLine {
   packQtyMilli: number | null;
   /** How many packs cover the suggested order, when a pack size is known. */
   packsNeeded: number | null;
+  receipt: {
+    trackingMode: PartTrackingMode;
+    defaultStoragePlaceId: string | null;
+    lots: { value: string; label: string; hint?: string }[];
+  } | null;
 }
 
 export interface ShoppingGroup {
@@ -69,6 +74,20 @@ export function readShoppingList(
     if (!suppliers.has(row.partId)) suppliers.set(row.partId, row);
   }
 
+  const lots = new Map<string, NonNullable<ShoppingLine["receipt"]>["lots"]>();
+  for (const lot of tx.select({
+    partId: partLot.partId,
+    id: partLot.id,
+    label: partLot.label,
+    expiresOn: partLot.expiresOn,
+  }).from(partLot)
+    .where(inArray(partLot.partId, partIds))
+    .orderBy(desc(partLot.isOpen), asc(partLot.expiresOn), asc(partLot.label)).all()) {
+    const options = lots.get(lot.partId) ?? [];
+    options.push({ value: lot.id, label: lot.label, hint: lot.expiresOn === null ? undefined : `expires ${lot.expiresOn}` });
+    lots.set(lot.partId, options);
+  }
+
   const byGroup = new Map<string, ShoppingLine[]>();
   for (const suggestion of suggestions) {
     const partRow = parts.get(suggestion.partId);
@@ -90,6 +109,11 @@ export function readShoppingList(
         packQtyMilli === null || packQtyMilli <= 0
           ? null
           : Math.ceil(suggestion.suggestedOrderMilli / packQtyMilli),
+      receipt: partRow ? {
+        trackingMode: partRow.trackingMode,
+        defaultStoragePlaceId: partRow.defaultStoragePlaceId,
+        lots: lots.get(suggestion.partId) ?? [],
+      } : null,
     };
     const key = supplier?.supplierName ?? "";
     byGroup.set(key, [...(byGroup.get(key) ?? []), line]);

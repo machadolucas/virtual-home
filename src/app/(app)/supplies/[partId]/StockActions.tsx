@@ -6,21 +6,20 @@ import {
   Boxes,
   ClipboardList,
   Gauge,
-  PackagePlus,
   Undo2,
 } from "lucide-react";
 import type { PartTrackingMode, PartUnit } from "@/db/schema";
 import { Button, Dialog, Field, Input, Select, Textarea } from "@/ui";
 import { KIT_RULE_TEXT } from "@/features/inventory/labels";
-import { formatQuantity, parseQuantityToMilli, readPrice } from "@/features/inventory/units";
+import { formatQuantity, parseQuantityToMilli } from "@/features/inventory/units";
 import { useAction } from "@/features/settings/actionClient";
 import {
-  addPurchase,
   explodeKit,
   setEstimate,
   stockTake,
   undoExplode,
 } from "@/server/actions/inventory/stock";
+import { PurchaseDialog } from "../PurchaseDialog";
 
 export interface StockActionsProps {
   partId: string;
@@ -37,8 +36,6 @@ export interface StockActionsProps {
   undoableGroups: readonly { groupId: string; occurredAtMs: number; kitQtyMilli: number }[];
   today: string;
 }
-
-const NO_LOT = "__none";
 
 /**
  * The five movements a person can record by hand, each behind a dialog.
@@ -57,199 +54,6 @@ export function StockActions(props: StockActionsProps) {
       {props.isKit && props.undoableGroups.length > 0 ? <UndoDialog {...props} /> : null}
       {props.trackingMode === "estimated" ? <EstimateDialog {...props} /> : null}
     </div>
-  );
-}
-
-function PurchaseDialog(props: StockActionsProps) {
-  const router = useRouter();
-  const [open, setOpen] = useState(false);
-  const [qty, setQty] = useState("1");
-  const [lotId, setLotId] = useState(NO_LOT);
-  const [placeId, setPlaceId] = useState(NO_LOT);
-  const [priceText, setPriceText] = useState("");
-  const [occurredOn, setOccurredOn] = useState(props.today);
-  const [notes, setNotes] = useState("");
-
-  const price = readPrice(priceText);
-
-  const call = useAction(addPurchase, {
-    successTitle: "Purchase recorded",
-    showErrorToast: false,
-    messages: { purchase_request_conflict: "This submission already recorded different purchase details. Reload this item and check its ledger before recording another purchase." },
-    successDescription: (data) =>
-      `${formatQuantity(data.qtyMilli, props.unit, props.isKit)} added to ${props.partName}.`,
-    onSuccess: () => {
-      setOpen(false);
-      setQty("1");
-      setPriceText("");
-      setNotes("");
-      router.refresh();
-    },
-  });
-
-  const fieldError = (name: string): string | undefined => call.fieldErrors[name]?.[0];
-
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => { if (!call.pending) setOpen(next); }}
-      trigger={
-        <Button variant="primary" size="sm" icon={<PackagePlus aria-hidden="true" />}>
-          Add purchase
-        </Button>
-      }
-      title="Record a purchase"
-      description="Goods arrived. This adds to the ledger; it does not place an order."
-      footer={
-        <>
-          <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>
-            {call.unconfirmed ? "Close" : "Cancel"}
-          </Button>
-          <Button
-            loading={call.pending}
-            disabled={price.error !== null || parseQuantityToMilli(qty) === null}
-            onClick={() =>
-              call.run({
-                partId: props.partId,
-                qtyMilli: parseQuantityToMilli(qty) ?? 0,
-                lotId: lotId === NO_LOT ? null : lotId,
-                storagePlaceId: placeId === NO_LOT ? null : placeId,
-                unitPriceCents: price.cents,
-                occurredOn: occurredOn === "" ? undefined : occurredOn,
-                notes,
-                requestId: call.idempotencyKey,
-              })
-            }
-          >
-            {call.unconfirmed ? "Confirm purchase" : "Record it"}
-          </Button>
-        </>
-      }
-    >
-      <fieldset disabled={call.pending || call.unconfirmed} className="flex min-w-0 flex-col gap-4">
-        <Field
-          label="How much arrived"
-          required
-          help={`In ${props.unit}. ${props.trackingMode === "discrete" ? "Whole units only." : "Decimals are fine."}`}
-          error={fieldError("qtyMilli")}
-        >
-          {({ id, describedBy, invalid, errorId }) => (
-            <Input
-              id={id}
-              aria-describedby={describedBy}
-              aria-invalid={invalid || undefined}
-              aria-errormessage={errorId}
-              value={qty}
-              onChange={(event) => setQty(event.target.value)}
-              inputMode="decimal"
-              autoFocus
-              trailing={<span className="text-xs text-ink-3">{props.unit}</span>}
-            />
-          )}
-        </Field>
-
-        {props.lots.length === 0 ? null : (
-          <Field
-            label="Which lot"
-            help="Leave unset if this arrival is not a tracked lot."
-            error={fieldError("lotId")}
-          >
-            {({ id, describedBy, invalid }) => (
-              <Select
-                id={id}
-                describedBy={describedBy}
-                invalid={invalid}
-                value={lotId}
-                onValueChange={setLotId}
-                options={[{ value: NO_LOT, label: "No particular lot" }, ...props.lots]}
-              />
-            )}
-          </Field>
-        )}
-
-        {props.storagePlaces.length === 0 ? null : (
-          <Field
-            label="Where it went"
-            help="Defaults to the item's usual place."
-            error={fieldError("storagePlaceId")}
-          >
-            {({ id, describedBy, invalid }) => (
-              <Select
-                id={id}
-                describedBy={describedBy}
-                invalid={invalid}
-                value={placeId}
-                onValueChange={setPlaceId}
-                options={[{ value: NO_LOT, label: "The usual place" }, ...props.storagePlaces]}
-              />
-            )}
-          </Field>
-        )}
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field
-            label="Unit price"
-            help="Optional. Per unit, not per order."
-            error={price.error ?? undefined}
-          >
-            {({ id, describedBy, invalid, errorId }) => (
-              <Input
-                id={id}
-                aria-describedby={describedBy}
-                aria-invalid={invalid || undefined}
-                aria-errormessage={errorId}
-                value={priceText}
-                onChange={(event) => setPriceText(event.target.value)}
-                inputMode="decimal"
-                placeholder="12,90"
-              />
-            )}
-          </Field>
-          <Field
-            label="When it arrived"
-            help="Backdating is fine; the ledger records both dates."
-            error={fieldError("occurredOn")}
-          >
-            {({ id, describedBy, invalid, errorId }) => (
-              <Input
-                id={id}
-                aria-describedby={describedBy}
-                aria-invalid={invalid || undefined}
-                aria-errormessage={errorId}
-                type="date"
-                value={occurredOn}
-                max={props.today}
-                onChange={(event) => setOccurredOn(event.target.value)}
-              />
-            )}
-          </Field>
-        </div>
-
-        <Field
-          label="Note"
-          error={fieldError("notes")}
-        >
-          {({ id, describedBy, invalid, errorId }) => (
-            <Textarea
-              id={id}
-              aria-describedby={describedBy}
-              aria-invalid={invalid || undefined}
-              aria-errormessage={errorId}
-              rows={2}
-              value={notes}
-              onChange={(event) => setNotes(event.target.value)}
-              placeholder="Bought two so there is a spare."
-            />
-          )}
-        </Field>
-
-        {call.error === null ? null : (
-          <p role="alert" className="text-sm font-medium text-overdue">
-            {call.error}
-          </p>
-        )}
-      </fieldset>
-    </Dialog>
   );
 }
 

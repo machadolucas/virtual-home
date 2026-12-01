@@ -833,7 +833,7 @@ export function PartForm({
       )}
 
       <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-line bg-surface/95 py-3 backdrop-blur">
-        <Button type="submit" loading={call.pending} disabled={componentsIncomplete || invalidPolicy}>
+        <Button type="submit" variant="primary" loading={call.pending} disabled={componentsIncomplete || invalidPolicy}>
           {editing ? "Save changes" : "Add the item"}
         </Button>
         <Button

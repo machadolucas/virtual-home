@@ -1,0 +1,373 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { PackagePlus } from "lucide-react";
+import type { PartTrackingMode, PartUnit } from "@/db/schema";
+import { isValidLocalDate } from "@/domain/time";
+import { formatDate } from "@/features/maintenance/dueDate";
+import { Button, Dialog, Field, Input, Select, Textarea } from "@/ui";
+import { MILLI, formatQuantity, isWholeUnit, parseQuantityToMilli, readPrice } from "@/features/inventory/units";
+import { useAction } from "@/features/settings/actionClient";
+import { addPurchase } from "@/server/actions/inventory/stock";
+
+export interface ShoppingArrival {
+  suggestedQtyMilli: number;
+  packQtyMilli: number | null;
+  packsNeeded: number | null;
+  supplierName: string | null;
+  supplierSku: string | null;
+  defaultStoragePlaceId: string | null;
+}
+
+type Option = { value: string; label: string; hint?: string };
+
+export interface PurchaseDialogProps {
+  partId: string;
+  partName: string;
+  unit: PartUnit;
+  isKit: boolean;
+  trackingMode: PartTrackingMode;
+  storagePlaces: readonly Option[];
+  lots: readonly Option[];
+  today: string;
+  shopping?: {
+    open: boolean;
+    arrival: ShoppingArrival;
+    onDismiss: (keepDraft: boolean) => void;
+    onRecorded: () => void;
+    returnFocusRef: RefObject<HTMLElement | null>;
+  };
+}
+
+const NO_LOT = "__none";
+const OPTIONAL_FIELDS = ["lotId", "storagePlaceId", "unitPriceCents", "occurredOn", "notes"];
+
+export function PurchaseDialog(props: PurchaseDialogProps) {
+  const router = useRouter();
+  const shopping = props.shopping;
+  const quantityInput = useRef<HTMLInputElement>(null);
+  const optionalDetails = useRef<HTMLDetailsElement | null>(null);
+  const detailsExpanded = useRef(false);
+  const restoreDetails = useCallback((element: HTMLDetailsElement | null) => {
+    optionalDetails.current = element;
+    if (element) element.open = detailsExpanded.current;
+  }, []);
+  const [open, setOpen] = useState(false);
+  const [qty, setQty] = useState(shopping ? "" : "1");
+  const [lotId, setLotId] = useState(NO_LOT);
+  const [placeId, setPlaceId] = useState(NO_LOT);
+  const [priceText, setPriceText] = useState("");
+  const [occurredOn, setOccurredOn] = useState(props.today);
+  const [notes, setNotes] = useState("");
+
+  const price = readPrice(priceText);
+  const quantity = parseQuantityToMilli(qty);
+  const quantityError = !shopping || qty.trim() === "" ? null :
+    quantity === null ? "Enter a valid quantity." :
+      quantity <= 0 ? "Enter more than zero." :
+        props.trackingMode === "discrete" && !isWholeUnit(quantity) ? "Enter a whole number." : null;
+  const receiptDate = occurredOn || (shopping ? props.today : undefined);
+  const dateError = shopping && receiptDate && (!isValidLocalDate(receiptDate) || receiptDate > props.today)
+    ? "Enter a valid date on or before today." : null;
+  const amountUnit = shopping && props.isKit ? "kits" : props.unit;
+
+  const call = useAction(addPurchase, {
+    successTitle: "Purchase recorded",
+    showErrorToast: false,
+    messages: {
+      purchase_request_conflict: shopping
+        ? "This submission already recorded different purchase details. Open the supply and check its stock movements before recording another receipt."
+        : "This submission already recorded different purchase details. Reload this item and check its ledger before recording another purchase.",
+    },
+    successDescription: (data) =>
+      `${formatQuantity(data.qtyMilli, props.unit, props.isKit)} added to ${props.partName}.`,
+    onSuccess: () => {
+      if (shopping) shopping.onRecorded();
+      else {
+        setOpen(false);
+        setQty("1");
+        setPriceText("");
+        setNotes("");
+      }
+      router.refresh();
+    },
+  });
+
+  const fieldError = (name: string): string | undefined => call.fieldErrors[name]?.[0];
+  const optionalError = price.error !== null || dateError !== null ||
+    OPTIONAL_FIELDS.some((field) => call.fieldErrors[field]?.length);
+  useEffect(() => {
+    if (optionalError && optionalDetails.current) optionalDetails.current.open = true;
+  }, [optionalError, call.fieldErrors]);
+  const dismiss = (cancel = false) => {
+    if (call.pending) return;
+    if (shopping) {
+      detailsExpanded.current = optionalDetails.current?.open ?? false;
+      const edited = qty !== "" || lotId !== NO_LOT || placeId !== NO_LOT ||
+        priceText !== "" || occurredOn !== props.today || notes !== "";
+      shopping.onDismiss(call.unconfirmed || (!cancel && edited));
+    } else setOpen(false);
+  };
+
+  const otherFields = (
+    <>
+      {props.lots.length === 0 ? null : (
+        <Field
+          label="Which lot"
+          help="Leave unset if this arrival is not a tracked lot."
+          error={fieldError("lotId")}
+        >
+          {({ id, describedBy, invalid }) => (
+            <Select
+              id={id}
+              describedBy={describedBy}
+              invalid={invalid}
+              value={lotId}
+              onValueChange={setLotId}
+              options={[{ value: NO_LOT, label: "No particular lot" }, ...props.lots]}
+            />
+          )}
+        </Field>
+      )}
+
+      {props.storagePlaces.length === 0 ? null : (
+        <Field
+          label="Where it went"
+          help="Defaults to the item's usual place."
+          error={fieldError("storagePlaceId")}
+        >
+          {({ id, describedBy, invalid }) => (
+            <Select
+              id={id}
+              describedBy={describedBy}
+              invalid={invalid}
+              value={placeId}
+              onValueChange={setPlaceId}
+              options={[{ value: NO_LOT, label: "The usual place" }, ...props.storagePlaces]}
+            />
+          )}
+        </Field>
+      )}
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field
+          label="Unit price"
+          help="Optional. Per unit, not per order."
+          error={price.error ?? (shopping ? fieldError("unitPriceCents") : undefined)}
+        >
+          {({ id, describedBy, invalid, errorId }) => (
+            <Input
+              id={id}
+              aria-describedby={describedBy}
+              aria-invalid={invalid || undefined}
+              aria-errormessage={errorId}
+              value={priceText}
+              onChange={(event) => setPriceText(event.target.value)}
+              inputMode="decimal"
+              placeholder="12,90"
+            />
+          )}
+        </Field>
+        <Field
+          label="When it arrived"
+          help="Backdating is fine; the ledger records both dates."
+          error={dateError ?? fieldError("occurredOn")}
+        >
+          {({ id, describedBy, invalid, errorId }) => (
+            <Input
+              id={id}
+              aria-describedby={describedBy}
+              aria-invalid={invalid || undefined}
+              aria-errormessage={errorId}
+              type="date"
+              value={occurredOn}
+              max={props.today}
+              onChange={(event) => setOccurredOn(event.target.value)}
+            />
+          )}
+        </Field>
+      </div>
+
+      <Field
+        label="Note"
+        error={fieldError("notes")}
+      >
+        {({ id, describedBy, invalid, errorId }) => (
+          <Textarea
+            id={id}
+            aria-describedby={describedBy}
+            aria-invalid={invalid || undefined}
+            aria-errormessage={errorId}
+            rows={2}
+            value={notes}
+            onChange={(event) => setNotes(event.target.value)}
+            placeholder="Bought two so there is a spare."
+          />
+        )}
+      </Field>
+    </>
+  );
+
+  return (
+    <Dialog
+      open={shopping?.open ?? open}
+      onOpenChange={(next) => { if (next) setOpen(true); else dismiss(); }}
+      returnFocusRef={shopping?.returnFocusRef}
+      onOpenAutoFocus={(event) => {
+        if (shopping && !call.unconfirmed && quantityInput.current) {
+          event.preventDefault();
+          quantityInput.current.focus();
+        }
+      }}
+      trigger={shopping ? undefined : (
+        <Button variant="primary" size="sm" icon={<PackagePlus aria-hidden="true" />}>
+          Add purchase
+        </Button>
+      )}
+      title={shopping ? `Record arrival for ${props.partName}` : "Record a purchase"}
+      description={shopping
+        ? "Enter what actually arrived. Confirming adds it to stock."
+        : "Goods arrived. This adds to the ledger; it does not place an order."}
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => dismiss(true)} disabled={call.pending}>
+            {call.unconfirmed ? "Close" : "Cancel"}
+          </Button>
+          <Button
+            variant="primary"
+            loading={call.pending}
+            disabled={price.error !== null || quantity === null || quantityError !== null || dateError !== null}
+            onClick={() => {
+              if (quantity === null || quantityError !== null || price.error !== null || dateError !== null) return;
+              call.run({
+                partId: props.partId,
+                qtyMilli: quantity,
+                lotId: lotId === NO_LOT ? null : lotId,
+                storagePlaceId: placeId === NO_LOT ? null : placeId,
+                unitPriceCents: price.cents,
+                occurredOn: receiptDate,
+                notes,
+                requestId: call.idempotencyKey,
+              });
+            }}
+          >
+            {call.unconfirmed ? "Confirm purchase" : shopping ? "Record receipt" : "Record it"}
+          </Button>
+        </>
+      }
+    >
+      <fieldset disabled={call.pending || call.unconfirmed} className="flex min-w-0 flex-col gap-4">
+        <Field
+          label="How much arrived"
+          required
+          help={`In ${amountUnit}. ${props.trackingMode === "discrete" ? "Whole units only." : "Decimals are fine."}`}
+          error={quantityError ?? fieldError("qtyMilli")}
+        >
+          {({ id, describedBy, invalid, errorId }) => (
+            <Input
+              id={id}
+              aria-describedby={describedBy}
+              aria-invalid={invalid || undefined}
+              aria-errormessage={errorId}
+              ref={quantityInput}
+              value={qty}
+              onChange={(event) => setQty(event.target.value)}
+              inputMode="decimal"
+              autoFocus
+              trailing={<span className="text-xs text-ink-3">{amountUnit}</span>}
+            />
+          )}
+        </Field>
+
+        {shopping ? (
+          <ArrivalContext
+            arrival={shopping.arrival}
+            unit={props.unit}
+            isKit={props.isKit}
+            trackingMode={props.trackingMode}
+            setQty={setQty}
+          />
+        ) : null}
+        {shopping ? (
+          <details
+            ref={restoreDetails}
+            className="rounded-md border border-line"
+          >
+            <summary className="cursor-pointer rounded-md px-3 py-2 focus-visible:outline-2 focus-visible:outline-offset-2">
+              <span className="font-medium text-ink">Receipt details</span>
+              {props.lots.length > 0 ? (
+                <span className="ml-2 text-xs text-accent-text">
+                  {lotId === NO_LOT ? "Choose a lot" : `Lot: ${props.lots.find((lot) => lot.value === lotId)?.label ?? "Selected lot"}`}
+                </span>
+              ) : null}
+              {optionalError ? <span className="ml-2 text-xs text-overdue">Check receipt details</span> : null}
+              <span className="block text-xs leading-5 text-ink-3">
+                {receiptDate && !dateError ? (
+                  <>Date: {receiptDate === props.today ? "Today, " : ""}{formatDate(receiptDate)} · </>
+                ) : null}
+                {storageSummary(props.storagePlaces, shopping.arrival.defaultStoragePlaceId, placeId)}
+                {price.cents === null ? "" : ` · Unit price: ${(price.cents / 100).toFixed(2)}`}
+                {notes.trim() === "" ? "" : " · Note added"}
+              </span>
+            </summary>
+            <div className="flex flex-col gap-4 px-3 pb-3 pt-1">{otherFields}</div>
+          </details>
+        ) : otherFields}
+
+        {call.error === null ? null : (
+          <p role="alert" className="text-sm font-medium text-overdue">
+            {call.error}
+          </p>
+        )}
+      </fieldset>
+    </Dialog>
+  );
+}
+
+function ArrivalContext({ arrival, unit, isKit, trackingMode, setQty }: {
+  arrival: ShoppingArrival;
+  unit: PartUnit;
+  isKit: boolean;
+  trackingMode: PartTrackingMode;
+  setQty: (amount: string) => void;
+}) {
+  const { suggestedQtyMilli, packQtyMilli, packsNeeded, supplierName, supplierSku } = arrival;
+  const packTotal = packQtyMilli !== null && packsNeeded !== null ? packQtyMilli * packsNeeded : null;
+  const validQty = (value: number): boolean =>
+    Number.isSafeInteger(value) && value > 0 && (trackingMode !== "discrete" || isWholeUnit(value)) &&
+    parseQuantityToMilli(String(value / MILLI)) === value;
+  const suggested = validQty(suggestedQtyMilli);
+  const pack = packTotal !== null && packQtyMilli !== null && validQty(packTotal) && validQty(packQtyMilli);
+  const label = (value: number) => `${value / MILLI} ${isKit ? (value === MILLI ? "kit" : "kits") : unit}`;
+
+  return (
+    <div className="flex flex-col gap-2 rounded-md border border-line bg-surface-2 p-3 text-xs">
+      {suggested ? null : <p>Suggested quantity: {label(suggestedQtyMilli)}</p>}
+      {pack ? <p>{packsNeeded} {packsNeeded === 1 ? "pack" : "packs"} of {label(packQtyMilli)} = {label(packTotal)}</p> : null}
+      {supplierName !== null ? (
+        <p>Listed supplier: {supplierName}{supplierSku === null ? "" : ` · SKU ${supplierSku}`}</p>
+      ) : null}
+      {suggested || pack ? <div className="flex flex-wrap gap-2">
+        {suggested ? (
+          <Button type="button" size="sm" variant="secondary" onClick={() => setQty(String(suggestedQtyMilli / MILLI))}>
+            Use suggested {label(suggestedQtyMilli)}
+          </Button>
+        ) : null}
+        {pack && packTotal !== suggestedQtyMilli ? (
+          <Button type="button" size="sm" variant="secondary" onClick={() => setQty(String(packTotal / MILLI))}>
+            Use pack total {label(packTotal)}
+          </Button>
+        ) : null}
+      </div> : null}
+    </div>
+  );
+}
+
+function storageSummary(places: readonly Option[], defaultPlaceId: string | null, selectedPlaceId: string): string {
+  const choice = selectedPlaceId === NO_LOT ? defaultPlaceId : selectedPlaceId;
+  if (choice === null) return "No storage place set";
+  const label = places.find((place) => place.value === choice)?.label;
+  if (!label) return "Use the item's usual storage";
+  return `${selectedPlaceId === NO_LOT ? "Usual storage" : "Storage"}: ${label}`;
+}

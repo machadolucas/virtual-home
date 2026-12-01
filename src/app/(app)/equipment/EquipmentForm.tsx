@@ -289,7 +289,7 @@ export function EquipmentForm({
 
   const actions = (
     <>
-      <Button type="submit" loading={call.pending} disabled={invalidAdditionalInput}>
+      <Button type="submit" variant="primary" loading={call.pending} disabled={invalidAdditionalInput}>
         {editing ? "Save changes" : "Add the equipment"}
       </Button>
       <Button

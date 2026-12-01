@@ -1,35 +1,30 @@
 "use client";
 
-import { useState } from "react";
-import { Check, ClipboardCopy } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { ClipboardCopy } from "lucide-react";
 import { Button, Textarea, toast } from "@/ui";
 
-/**
- * Copy the shopping list as plain text.
- *
- * The textarea is always in the DOM rather than being revealed on demand, for two reasons: the
- * clipboard API is unavailable on an insecure origin (this app is often reached over plain HTTP on
- * the LAN), and on a phone selecting the text by hand is sometimes simply easier. So the button is
- * a convenience over something that already works, never the only way out.
- */
+/** Clipboard access can fail on the LAN. Keep a focusable manual copy fallback. */
 export function CopyAsText({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
   const [revealed, setRevealed] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const textareaId = useId();
+  const textarea = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (failed && revealed) textarea.current?.focus();
+  }, [failed, revealed]);
 
   const copy = async (): Promise<void> => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setFailed(false);
       toast({ title: "Copied", description: "The list is on your clipboard.", tone: "success" });
     } catch {
       setRevealed(true);
-      toast({
-        title: "Could not reach the clipboard",
-        description: "The text is shown below — select it and copy by hand.",
-        tone: "error",
-        duration: 0,
-      });
+      setFailed(true);
+      // A repeated failure should return focus to the already visible text as well.
+      textarea.current?.focus();
     }
   };
 
@@ -40,23 +35,35 @@ export function CopyAsText({ text }: { text: string }) {
           variant="secondary"
           size="sm"
           onClick={() => void copy()}
-          icon={
-            copied ? <Check aria-hidden="true" /> : <ClipboardCopy aria-hidden="true" />
-          }
+          icon={<ClipboardCopy aria-hidden="true" />}
         >
-          {copied ? "Copied" : "Copy as text"}
+          Copy shopping list
         </Button>
-        <Button variant="ghost" size="sm" onClick={() => setRevealed((value) => !value)}>
-          {revealed ? "Hide the text" : "Show the text"}
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-expanded={revealed}
+          aria-controls={textareaId}
+          onClick={() => {
+            setRevealed((value) => !value);
+            setFailed(false);
+          }}
+        >
+          {revealed ? "Hide plain text" : "Show plain text"}
         </Button>
       </div>
-      {/* `hidden` rather than a visually-hidden class: `Textarea` sets `min-h-20`, and with no
-          tailwind-merge in `cn()` a `sr-only` passed as `className` would lose to it. */}
+      {failed ? (
+        <p role="status" className="text-sm text-ink-2">
+          Clipboard unavailable. The list is selected below for you to copy.
+        </p>
+      ) : null}
       <Textarea
+        ref={textarea}
+        id={textareaId}
         readOnly
         hidden={!revealed}
         value={text}
-        rows={Math.min(24, text.split("\n").length + 1)}
+        rows={Math.min(12, text.split("\n").length + 1)}
         aria-label="The shopping list as plain text"
         className="font-mono text-xs"
         onFocus={(event) => event.currentTarget.select()}
