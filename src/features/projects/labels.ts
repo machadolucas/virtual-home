@@ -94,20 +94,20 @@ export function formatCents(cents: number | null | undefined, currency = "EUR"):
  * Integer arithmetic on the digit strings, never `Math.round(value * 100)`.
  */
 export function parseCents(raw: string): number | null {
-  const text = raw.replace(/[\s €]/g, "");
-  if (text === "") return null;
-  // Whichever separator appears last is the decimal one; the other is a thousands separator.
-  const lastComma = text.lastIndexOf(",");
-  const lastDot = text.lastIndexOf(".");
-  const decimalAt = Math.max(lastComma, lastDot);
-  const hasDecimal = decimalAt >= 0 && text.length - decimalAt - 1 <= 2;
-  const whole = (hasDecimal ? text.slice(0, decimalAt) : text).replace(/[.,]/g, "");
-  const fraction = hasDecimal ? text.slice(decimalAt + 1) : "";
-  if (!/^-?\d*$/.test(whole) || !/^\d*$/.test(fraction)) return null;
-  if (whole === "" || whole === "-") return null;
-  const negative = whole.startsWith("-");
-  const digits = negative ? whole.slice(1) : whole;
-  const cents = Number(digits) * 100 + Number(fraction.padEnd(2, "0").slice(0, 2) || "0");
+  // The euro sign can prefix or follow the amount. An embedded or repeated sign is invalid.
+  const text = raw.trim().replace(/^(-?)\s*€\s*|\s*€$/, "$1");
+  const negative = text.startsWith("-");
+  const unsigned = negative ? text.slice(1) : text;
+  const fraction = /([.,])(\d{1,2})$/.exec(unsigned);
+  const whole = fraction ? unsigned.slice(0, fraction.index) : unsigned;
+  if (!/^\d+$/.test(whole)) {
+    // All thousands groups must use one separator, distinct from the decimal separator.
+    const groups = /^[1-9]\d{0,2}([., \u00a0\u202f])\d{3}(?:\1\d{3})*$/.exec(whole);
+    if (!groups || groups[1] === fraction?.[1]) return null;
+  }
+
+  const digits = whole.replace(/[., \u00a0\u202f]/g, "") + (fraction?.[2] ?? "").padEnd(2, "0");
+  const cents = Number(digits);
   if (!Number.isSafeInteger(cents)) return null;
   return negative ? -cents : cents;
 }

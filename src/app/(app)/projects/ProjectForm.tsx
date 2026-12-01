@@ -5,12 +5,12 @@ import { useState } from "react";
 import type { ProjectKind, ProjectStatus } from "@/db/schema/infrastructure";
 // The enum *values* come from the client-safe mirrors, so drizzle stays out of the browser bundle.
 import { PROJECT_KINDS, PROJECT_STATUSES } from "@/features/projects/wire";
+import { readPrice } from "@/features/inventory/units";
 import { useAction } from "@/features/settings/actionClient";
 import {
   PROJECT_KIND_LABEL,
   PROJECT_STATUS_LABEL,
   formatCents,
-  parseCents,
 } from "@/features/projects/labels";
 import { createProject, updateProject } from "@/server/actions/infrastructure/projects";
 import { Button, Field, Input, Panel, Select, Textarea } from "@/ui";
@@ -57,7 +57,8 @@ export function ProjectForm({
 }) {
   const router = useRouter();
   const [values, setValues] = useState<ProjectFormValues>(initial);
-  const [moneyError, setMoneyError] = useState<string | null>(null);
+  const budget = readPrice(values.budget);
+  const actualCost = readPrice(values.actualCost);
 
   const editing = initial.id !== undefined;
   const create = useAction(createProject, {
@@ -74,26 +75,15 @@ export function ProjectForm({
     setValues((v) => ({ ...v, [key]: value }));
 
   const submit = (): void => {
-    setMoneyError(null);
-    const budgetCents = values.budget.trim() === "" ? null : parseCents(values.budget);
-    const actualCostCents =
-      values.actualCost.trim() === "" ? null : parseCents(values.actualCost);
-    if (budgetCents === null && values.budget.trim() !== "") {
-      setMoneyError("The budget is not an amount. Try 1 234,50.");
-      return;
-    }
-    if (actualCostCents === null && values.actualCost.trim() !== "") {
-      setMoneyError("The actual cost is not an amount. Try 1 234,50.");
-      return;
-    }
+    if (budget.error || actualCost.error) return;
     const payload = {
       name: values.name,
       kind: values.kind,
       status: values.status,
       startedOn: values.startedOn === "" ? null : values.startedOn,
       endedOn: values.endedOn === "" ? null : values.endedOn,
-      budgetCents,
-      actualCostCents,
+      budgetCents: budget.cents,
+      actualCostCents: actualCost.cents,
       currency: "EUR",
       summary: values.summary,
       notes: values.notes,
@@ -200,11 +190,14 @@ export function ProjectForm({
           <Field
             label="Budget"
             help={values.budget.trim() === "" ? "Leave empty if there was no budget." : undefined}
-            error={moneyError ?? fieldError("budgetCents")}
+            error={budget.error ?? fieldError("budgetCents")}
           >
-            {({ id }) => (
+            {({ id, describedBy, invalid, errorId }) => (
               <Input
                 id={id}
+                aria-describedby={describedBy}
+                aria-invalid={invalid || undefined}
+                aria-errormessage={errorId}
                 inputMode="decimal"
                 value={values.budget}
                 onChange={(e) => set("budget", e.target.value)}
@@ -213,10 +206,13 @@ export function ProjectForm({
               />
             )}
           </Field>
-          <Field label="Actual cost" error={fieldError("actualCostCents")}>
-            {({ id }) => (
+          <Field label="Actual cost" error={actualCost.error ?? fieldError("actualCostCents")}>
+            {({ id, describedBy, invalid, errorId }) => (
               <Input
                 id={id}
+                aria-describedby={describedBy}
+                aria-invalid={invalid || undefined}
+                aria-errormessage={errorId}
                 inputMode="decimal"
                 value={values.actualCost}
                 onChange={(e) => set("actualCost", e.target.value)}
@@ -252,15 +248,15 @@ export function ProjectForm({
         </Field>
 
         <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-line bg-surface/95 py-3 backdrop-blur">
-          <Button type="submit" variant="primary" loading={active.pending}>
+          <Button type="submit" variant="primary" loading={active.pending} disabled={Boolean(budget.error || actualCost.error)}>
             {submitLabel}
           </Button>
           <Button data-discard-editor type="button" variant="ghost" onClick={() => router.back()}>
             Cancel
           </Button>
-          {values.budget.trim() !== "" && parseCents(values.budget) !== null ? (
+          {budget.cents !== null ? (
             <span className="text-xs text-ink-3">
-              Stored as {formatCents(parseCents(values.budget))}
+              Stored as {formatCents(budget.cents)}
             </span>
           ) : null}
         </div>

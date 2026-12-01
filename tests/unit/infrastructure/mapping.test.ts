@@ -91,6 +91,22 @@ describe("money", () => {
     expect(parseCents("0,05")).toBe(5);
   });
 
+  it("reads complete thousands groups and preserves exact cents", () => {
+    expect(parseCents("€1,234,567.89")).toBe(123456789);
+    expect(parseCents("1.234.567,89 €")).toBe(123456789);
+    expect(parseCents("1\u00a0234\u00a0567,89")).toBe(123456789);
+    expect(parseCents("1\u202f234.50")).toBe(123450);
+    expect(parseCents("1.234")).toBe(123400);
+    expect(parseCents("-€0.01")).toBe(-1);
+    expect(parseCents("90,071,992,547,409.91")).toBe(Number.MAX_SAFE_INTEGER);
+    expect(parseCents("90,071,992,547,409.92")).toBeNull();
+  });
+
+  it.each(["12,9000", "12,9,0", "1.234.50", "1,23.45", "12 34,50", "12,", "0.001", "1€2", "€12€"])(
+    "refuses an ambiguous or malformed amount %s",
+    (raw) => expect(parseCents(raw)).toBeNull(),
+  );
+
   it("returns null rather than a zero for something that is not an amount", () => {
     expect(parseCents("")).toBeNull();
     expect(parseCents("about four hundred")).toBeNull();

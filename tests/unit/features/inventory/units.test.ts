@@ -166,6 +166,7 @@ describe("readPrice", () => {
     expect(readPrice("   ")).toEqual({ cents: null, error: null });
     expect(readPrice("abc").cents).toBeNull();
     expect(readPrice("abc").error).not.toBeNull();
+    expect(readPrice("12,9000")).toEqual({ cents: null, error: expect.any(String) });
   });
 
   it("refuses a negative price rather than storing one", () => {
