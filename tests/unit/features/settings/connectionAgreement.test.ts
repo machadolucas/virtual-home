@@ -12,7 +12,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // `src/server/queries/**` carries the `server-only` guard, which throws outside a server component.
 vi.mock("server-only", () => ({}));
 
-import type { DbHandle } from "@/db/client";
+import { writeTx, type DbHandle } from "@/db/client";
+import { workerHeartbeat } from "@/db/schema/notifications";
+import { LEASE_NOTIFICATION_TICK } from "@/domain/notify/lease";
 import { INTEGRATION_STATES } from "@/db/schema/ha";
 import { loadEnv } from "@/env";
 import { writeIntegrationStatus } from "@/server/ha/status";
@@ -78,4 +80,36 @@ describe("loadMaintenanceHealth().connection", () => {
     expect(health.kind).toBe("ha_connecting");
     expect(health.consequence).not.toBeNull();
   });
+  it("uses the last successful reminder check separately from a live Home Assistant connection", () => {
+    writeIntegrationStatus(handle, { state: "subscribed", heartbeatAtMs: T0, atMs: T0 });
+    expect(loadMaintenanceHealth(handle.db, T0)).toMatchObject({
+      kind: "reminder_check_late", href: "/settings/system", lastReminderCheckAtMs: null,
+    });
+
+    const publishCheck = (lastOkMs: number) => writeTx(handle.db, tx => {
+      tx.insert(workerHeartbeat).values({
+        name: LEASE_NOTIFICATION_TICK, lastTickFinishedMs: T0, lastOkMs,
+      }).onConflictDoUpdate({ target: workerHeartbeat.name, set: { lastOkMs } }).run();
+    });
+    const old = T0 - 4 * 60_000;
+    publishCheck(old);
+    expect(loadMaintenanceHealth(handle.db, T0)).toMatchObject({
+      kind: "reminder_check_late", connection: connectionStateOf("subscribed", true),
+      href: "/settings/system", lastReminderCheckAtMs: old,
+    });
+
+    publishCheck(T0 - 30_000);
+    const healthy = loadMaintenanceHealth(handle.db, T0);
+    expect(healthy.kind).toBe("ok");
+    expect(healthy.detail).toContain("scheduling checked");
+    expect(healthy.detail).not.toContain("delivered");
+  });
+
+  it("routes an unreliable Home Assistant connection to its settings and reports possible reminder delays", () => {
+    writeIntegrationStatus(handle, { state: "degraded", heartbeatAtMs: T0, atMs: T0 });
+    expect(loadMaintenanceHealth(handle.db, T0)).toMatchObject({
+      kind: "ha_degraded", href: "/settings/home-assistant", consequence: expect.stringContaining("reminders may be delayed"),
+    });
+  });
+
 });

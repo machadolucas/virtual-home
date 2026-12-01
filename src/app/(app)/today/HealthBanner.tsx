@@ -18,9 +18,9 @@ export function HealthBanner({ health, tz }: { health: MaintenanceHealth; tz: st
         <ConnectionPill state={health.connection} />
         <span>
           {health.detail}
-          {health.lastTickFinishedMs === null
-            ? " The reminder tick has not run yet."
-            : ` Last reminder check ${formatInstant(health.lastTickFinishedMs, tz)}.`}
+          {health.lastReminderCheckAtMs === null
+            ? ""
+            : ` Last check ${formatInstant(health.lastReminderCheckAtMs, tz)}.`}
         </span>
       </p>
     );
@@ -38,8 +38,8 @@ export function HealthBanner({ health, tz }: { health: MaintenanceHealth; tz: st
           </h2>
           <p className="mt-1 text-sm text-ink-2">{health.consequence ?? health.detail}</p>
         </div>
-        <Link href="/settings/system" className={buttonClasses({ variant: "ghost", size: "sm" })}>
-          System settings
+        <Link href={health.href} className={buttonClasses({ variant: "ghost", size: "sm" })}>
+          {health.href === "/settings/home-assistant" ? "Home Assistant settings" : "System settings"}
         </Link>
       </div>
       <details className="mt-1 text-xs text-ink-2">
@@ -53,6 +53,12 @@ export function HealthBanner({ health, tz }: { health: MaintenanceHealth; tz: st
             <dt>Worker heartbeat</dt>
             <dd className="vh-tnum text-ink-2">
               {health.heartbeatAtMs === null ? "never" : formatInstant(health.heartbeatAtMs, tz)}
+            </dd>
+          </div>
+          <div className="flex gap-2">
+            <dt>Last successful reminder check</dt>
+            <dd className="vh-tnum text-ink-2">
+              {health.lastReminderCheckAtMs === null ? "not recorded" : formatInstant(health.lastReminderCheckAtMs, tz)}
             </dd>
           </div>
           <div className="flex gap-2">

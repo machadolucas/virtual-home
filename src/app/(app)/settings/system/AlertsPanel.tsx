@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import type { Route } from "next";
 import { useRouter } from "next/navigation";
 import { Check } from "lucide-react";
 import { Badge, Button } from "@/ui";
@@ -9,7 +11,7 @@ import { acknowledgeAlert } from "@/server/actions/settings/household";
 
 export interface AlertView {
   id: string;
-  kind: string;
+  href: string;
   severity: "info" | "warning" | "error";
   title: string;
   body: string | null;
@@ -23,7 +25,7 @@ export interface AlertView {
 /**
  * In-app alerts, with acknowledgement.
  *
- * Acknowledging means "I have seen this", not "this is fixed". `resolved_at_ms` stays null, so the
+ * Acknowledging means "Mark seen", not "this is fixed". `resolved_at_ms` stays null, so the
  * alert keeps deduplicating and the worker will not raise a second copy — and the alert only
  * disappears when the condition that caused it goes away. A human ticking a box does not make a
  * battery full.
@@ -51,8 +53,11 @@ export function AlertsPanel({ alerts, nowMs }: { alerts: readonly AlertView[]; n
 function AlertRow({ alert, nowMs }: { alert: AlertView; nowMs: number }) {
   const router = useRouter();
   const call = useAction(acknowledgeAlert, {
-    successTitle: "Acknowledged",
-    onSuccess: () => router.refresh(),
+    successTitle: "Marked seen",
+    onSuccess: () => {
+      window.dispatchEvent(new Event("vh:notifications"));
+      router.refresh();
+    },
   });
 
   return (
@@ -70,10 +75,15 @@ function AlertRow({ alert, nowMs }: { alert: AlertView; nowMs: number }) {
         >
           {alert.severity}
         </Badge>
-        <span className="text-sm font-semibold text-ink">{alert.title}</span>
-        <span className="font-mono text-xs text-ink-3">{alert.kind}</span>
+        {alert.href === "/settings/system" ? (
+          <span className="text-sm font-semibold text-ink">{alert.title}</span>
+        ) : (
+          <Link href={alert.href as Route} className="text-sm font-semibold text-accent-text underline underline-offset-4">
+            {alert.title}
+          </Link>
+        )}
         {alert.seenCount > 1 ? (
-          <span className="vh-tnum text-xs text-ink-3">seen {alert.seenCount} times</span>
+          <span className="vh-tnum text-xs text-ink-3">Reported {alert.seenCount} times</span>
         ) : null}
         <span className="ml-auto flex items-center gap-2">
           {alert.acknowledgedAtMs === null ? (
@@ -84,11 +94,11 @@ function AlertRow({ alert, nowMs }: { alert: AlertView; nowMs: number }) {
               icon={<Check aria-hidden="true" />}
               onClick={() => call.run({ alertId: alert.id })}
             >
-              I have seen this
+              Mark seen
             </Button>
           ) : (
             <span className="text-xs text-ink-3">
-              seen by {alert.acknowledgedByName ?? "somebody"}{" "}
+              Seen by {alert.acknowledgedByName ?? "a household member"}{" "}
               {formatAge(alert.acknowledgedAtMs, nowMs)}
             </span>
           )}

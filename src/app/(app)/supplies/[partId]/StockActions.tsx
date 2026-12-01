@@ -1,24 +1,28 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Boxes,
   ClipboardList,
+  Minus,
   Gauge,
   Undo2,
 } from "lucide-react";
 import type { PartTrackingMode, PartUnit } from "@/db/schema";
 import { Button, Dialog, Field, Input, Select, Textarea } from "@/ui";
 import { KIT_RULE_TEXT } from "@/features/inventory/labels";
-import { formatQuantity, parseQuantityToMilli } from "@/features/inventory/units";
+import { formatQuantity, isWholeUnit, parseQuantityToMilli } from "@/features/inventory/units";
 import { useAction } from "@/features/settings/actionClient";
 import {
   explodeKit,
   setEstimate,
   stockTake,
+  recordUse,
   undoExplode,
 } from "@/server/actions/inventory/stock";
+import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
+import { useRecordActivity } from "@/features/records/RecordActivity";
 import { PurchaseDialog } from "../PurchaseDialog";
 
 export interface StockActionsProps {
@@ -27,29 +31,24 @@ export interface StockActionsProps {
   unit: PartUnit;
   isKit: boolean;
   trackingMode: PartTrackingMode;
-  onHandMilli: number;
+  shelfMilli: number;
+  defaultStoragePlaceId: string | null;
   componentCount: number;
   storagePlaces: readonly { value: string; label: string }[];
-  lots: readonly { value: string; label: string; hint?: string }[];
+  lots: readonly { value: string; label: string; hint?: string; balanceMilli: number }[];
   /** Open lot with a known full size — the only lot an estimate can be set on. */
   estimateLot: { id: string; label: string; estimatePct: number | null; updatedAtMs: number } | null;
   undoableGroups: readonly { groupId: string; occurredAtMs: number; kitQtyMilli: number }[];
   today: string;
 }
 
-/**
- * The five movements a person can record by hand, each behind a dialog.
- *
- * Dialogs rather than an inline form, because each one asks two or three questions and the page
- * behind it is a ledger somebody is reading. A stock take asks for the **count**, not the
- * difference — working out the delta is the ledger's job, and asking a human to do subtraction is
- * how a stock take becomes wrong.
- */
+/** Used amounts subtract from current stock; counts explicitly reconcile the shelf total. */
 export function StockActions(props: StockActionsProps) {
   return (
     <div className="flex flex-wrap items-center gap-2">
       <PurchaseDialog {...props} />
-      <StockTakeDialog {...props} />
+      <StockAmountDialog {...props} mode="use" />
+      <StockAmountDialog {...props} mode="count" />
       {props.isKit ? <ExplodeDialog {...props} /> : null}
       {props.isKit && props.undoableGroups.length > 0 ? <UndoDialog {...props} /> : null}
       {props.trackingMode === "estimated" ? <EstimateDialog {...props} /> : null}
@@ -57,150 +56,193 @@ export function StockActions(props: StockActionsProps) {
   );
 }
 
-function StockTakeDialog(props: StockActionsProps) {
+function StockAmountDialog(props: StockActionsProps & { mode: "count" | "use" }) {
+  const counting = props.mode === "count";
+  const title = counting ? "Count stock" : "Record use";
+  const initialAmount = !counting && props.trackingMode === "discrete" ? "1" : "";
   const router = useRouter();
+  const active = useRecordActivity();
+  const amountInput = useRef<HTMLInputElement>(null);
+  const draftScope = useRef<HTMLSpanElement>(null);
+  const [hasDraft, setHasDraft] = useState(false);
   const [open, setOpen] = useState(false);
-  const [reviewedBalance, setReviewedBalance] = useState(props.onHandMilli);
-  const [counted, setCounted] = useState("");
+  const [reviewedBalance, setReviewedBalance] = useState(props.shelfMilli);
+  const [changedBalance, setChangedBalance] = useState<number | null>(null);
+  const [amount, setAmount] = useState(initialAmount);
   const [notes, setNotes] = useState("");
-  const balanceChanged = "The ledger changed while you were counting. Close and reopen Stock take to review the balance and count again.";
+  const [lot, setLot] = useState("");
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const countDrafts = useRef(new Map<string, { amount: string; notes: string; balance: number; changed: number | null }>());
+  useEffect(() => {
+    const scope = draftScope.current;
+    return () => { if (scope) clearEditorDirty(scope); };
+  }, []);
 
-  const call = useAction(stockTake, {
-    successTitle: "Counted",
+  function keepDraft() {
+    setHasDraft(true);
+    if (draftScope.current) markEditorDirty(draftScope.current);
+  }
+  function discard() {
+    if (draftScope.current) clearEditorDirty(draftScope.current);
+    setHasDraft(false);
+    setOpen(false);
+  }
+  const quantity = (milli: number) => formatQuantity(milli, props.unit, props.isKit);
+  async function submit(input: { qtyMilli: number; key: string }) {
+    const movement = { partId: props.partId, lotId: lot || null, notes };
+    if (!counting) {
+      return recordUse({ ...movement, qtyMilli: input.qtyMilli, requestId: input.key });
+    }
+    const result = await stockTake({
+      ...movement,
+      countedMilli: input.qtyMilli,
+      expectedBalanceMilli: reviewedBalance,
+      idempotencyKey: input.key,
+    });
+    // Use the balance checked inside the server's write transaction. Refreshing a parked
+    // record cannot replace the props underneath a protected draft.
+    if (!result.ok && result.error === "stock_count_balance_changed") {
+      const current = (result.details as { currentBalanceMilli?: number } | undefined)?.currentBalanceMilli;
+      if (typeof current === "number" && Number.isSafeInteger(current)) setChangedBalance(current);
+    }
+    return result;
+  }
+  const call = useAction<{ qtyMilli: number; key: string }, { deltaMilli: number }>(submit, {
+    successTitle: counting ? "Stock count saved" : "Use recorded",
     showErrorToast: false,
-    messages: { stock_count_balance_changed: balanceChanged },
-    onError: (message) => { if (message === balanceChanged) router.refresh(); },
-    successDescription: (data) =>
-      data.matched
-        ? "The shelf matched the ledger. Nothing was changed."
-        : `Recorded a difference of ${formatQuantity(data.deltaMilli, props.unit, props.isKit)}.`,
+    messages: {
+      stock_count_balance_changed: "Stock changed while you were counting. Check the shelf again before saving.",
+      stock_use_request_changed: "Different use was already recorded with this request. Check the stock history.",
+    },
     onSuccess: () => {
-      setOpen(false);
-      setCounted("");
-      setNotes("");
+      discard();
       router.refresh();
     },
   });
-
-  const fieldError = (name: string): string | undefined => call.fieldErrors[name]?.[0];
-
-  const countedMilli = parseQuantityToMilli(counted);
-  const delta = countedMilli === null ? null : countedMilli - reviewedBalance;
-  const stale = call.error === balanceChanged;
-
+  const qtyMilli = parseQuantityToMilli(amount);
+  let error: string | undefined;
+  if (amount.trim() && qtyMilli === null) {
+    error = "Enter an amount with up to three decimal places.";
+  } else if (qtyMilli !== null) {
+    if (qtyMilli < 0 || (!counting && qtyMilli === 0)) error = counting ? "Enter zero or more." : "Enter more than zero.";
+    else if (props.trackingMode === "discrete" && !isWholeUnit(qtyMilli)) error = "Enter a whole number.";
+  }
+  const frozen = call.pending || call.unconfirmed;
+  const selectedLot = props.lots.find(option => option.value === lot);
+  function selectCountScope(value: string) {
+    const next = value === "__all" ? "" : value;
+    if (next === lot) return;
+    // A total typed for the entire shelf must never become a count of one lot.
+    countDrafts.current.set(lot, { amount, notes, balance: reviewedBalance, changed: changedBalance });
+    const draft = countDrafts.current.get(next);
+    const nextBalance = next ? props.lots.find(option => option.value === next)?.balanceMilli ?? 0 : props.shelfMilli;
+    keepDraft();
+    call.reset();
+    setLot(next);
+    setAmount(draft?.amount ?? "");
+    setNotes(draft?.notes ?? "");
+    setReviewedBalance(draft?.balance ?? nextBalance);
+    setChangedBalance(draft?.changed ?? null);
+  }
+  const scopeName = counting && selectedLot ? `in ${selectedLot.label}` : "on the shelf";
+  const remaining = reviewedBalance - (qtyMilli ?? 0);
+  const lotRemaining = selectedLot ? selectedLot.balanceMilli - (qtyMilli ?? 0) : null;
+  const shortage = !counting && (remaining < 0 || (lotRemaining !== null && lotRemaining < 0));
+  let preview: string | null = null;
+  if (qtyMilli !== null && !error && changedBalance === null) {
+    if (counting) {
+      preview = qtyMilli === reviewedBalance ? "Matches the recorded balance."
+        : `${quantity(Math.abs(qtyMilli - reviewedBalance))} ${qtyMilli < reviewedBalance ? "less" : "more"} than recorded.`;
+    } else {
+      preview = selectedLot && lotRemaining !== null ? `${selectedLot.label} would have ${quantity(lotRemaining)} left. ` : "";
+      preview += `The shelf balance would be ${quantity(remaining)}.`;
+      if (shortage) preview += " This would leave negative stock. Record what you used, then check the shelf count.";
+    }
+  }
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (call.pending) return;
-        if (next && !call.unconfirmed) {
-          call.reset();
-          setReviewedBalance(props.onHandMilli);
-          setCounted("");
-          setNotes("");
-        }
-        setOpen(next);
-      }}
-      trigger={
-        <Button variant="secondary" size="sm" icon={<ClipboardList aria-hidden="true" />}>
-          Stock take
-        </Button>
-      }
-      title="Count what is actually there"
-      description="Type what is on the shelf. The difference is what gets written to the ledger — the recorded number is never overwritten."
-      footer={
-        <>
-          <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>
-            Cancel
+    <>
+      <span ref={draftScope} data-unsaved hidden />
+      <Dialog
+        open={open && active}
+        onOpenChange={next => {
+          if (call.pending) return;
+          if (next && !hasDraft) {
+            countDrafts.current.clear();
+            call.reset();
+            setReviewedBalance(props.shelfMilli);
+            setChangedBalance(null);
+            setAmount(initialAmount);
+            setNotes("");
+            setLot("");
+            setDetailsOpen(false);
+          }
+          setOpen(next);
+        }}
+        onOpenAutoFocus={event => {
+          if (frozen || !amountInput.current) return;
+          event.preventDefault();
+          amountInput.current.focus();
+          amountInput.current.select();
+        }}
+        trigger={<Button variant="secondary" size="sm" icon={counting ? <ClipboardList aria-hidden="true" /> : <Minus aria-hidden="true" />}>{title}</Button>}
+        title={title}
+        description={`${props.partName} · ${quantity(reviewedBalance)} recorded ${scopeName}${changedBalance === null ? "" : " when you started counting"}.`}
+        footer={<>
+          <Button variant="ghost" onClick={call.unconfirmed ? () => setOpen(false) : discard} disabled={call.pending}>
+            {call.unconfirmed ? "Close for now" : "Cancel"}
           </Button>
-          <Button
-            loading={call.pending}
-            disabled={countedMilli === null || stale}
-            onClick={() => {
-              if (countedMilli === null || stale) return;
-              call.run({
-                partId: props.partId,
-                countedMilli,
-                expectedBalanceMilli: reviewedBalance,
-                notes,
-                idempotencyKey: call.idempotencyKey,
-              });
-            }}
-          >
-            Record the count
-          </Button>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-4">
-        <p className="text-sm leading-6 text-ink-2">
-          When you opened this count, the ledger showed{" "}
-          <strong className="vh-tnum font-semibold text-ink">
-            {formatQuantity(reviewedBalance, props.unit, props.isKit)}
-          </strong>
-          .
-        </p>
-
-        <Field
-          label="What you counted"
-          required
-          help={`In ${props.unit}.`}
-          error={fieldError("countedMilli")}
-        >
-          {({ id, describedBy, invalid, errorId }) => (
-            <Input
-              id={id}
-              aria-describedby={describedBy}
-              aria-invalid={invalid || undefined}
-              aria-errormessage={errorId}
-              value={counted}
-              disabled={call.pending || call.unconfirmed || stale}
-              onChange={(event) => setCounted(event.target.value)}
-              inputMode="decimal"
-              autoFocus
-              trailing={<span className="text-xs text-ink-3">{props.unit}</span>}
-            />
+          {changedBalance !== null ? <Button variant="primary" onClick={() => {
+            setReviewedBalance(changedBalance);
+            setChangedBalance(null);
+            call.reset();
+            amountInput.current?.focus();
+            amountInput.current?.select();
+          }}>Review new balance</Button> : (
+            <Button variant="primary" loading={call.pending} disabled={qtyMilli === null || Boolean(error)} onClick={() => {
+              if (qtyMilli === null || error) return;
+              keepDraft();
+              call.run({ qtyMilli, key: call.idempotencyKey });
+            }}>{call.unconfirmed ? "Confirm previous save" : counting ? "Save count" : "Save use"}</Button>
           )}
-        </Field>
-
-        {stale || delta === null ? null : delta === 0 ? (
-          <p className="text-sm text-ink-3">
-            That matches. Nothing will be written to the ledger, but the count is recorded in the
-            audit trail — which is what makes the number trustworthy.
-          </p>
-        ) : (
-          <p className="vh-tnum text-sm font-medium text-ink">
-            A difference of {formatQuantity(delta, props.unit, props.isKit)} will be recorded.
-          </p>
-        )}
-
-        <Field
-          label="Why the difference"
-          help="Worth a sentence when the count is a surprise."
-          error={fieldError("notes")}
-        >
-          {({ id, describedBy, invalid, errorId }) => (
-            <Textarea
-              id={id}
-              aria-describedby={describedBy}
-              aria-invalid={invalid || undefined}
-              aria-errormessage={errorId}
-              rows={2}
-              value={notes}
-              disabled={call.pending || call.unconfirmed || stale}
-              onChange={(event) => setNotes(event.target.value)}
-              placeholder="Two were used last spring and never recorded."
-            />
+        </>}
+      >
+        <div className="space-y-4">
+          {counting && props.lots.length > 0 && (
+            <Field label="Count scope" error={call.fieldErrors.lotId?.[0]}>{({ id, describedBy, invalid }) => (
+              <Select id={id} describedBy={describedBy} invalid={invalid} disabled={frozen} value={lot || "__all"} onValueChange={selectCountScope}
+                options={[
+                  { value: "__all", label: "Whole shelf", hint: "All lots combined" },
+                  ...props.lots.map(option => ({ value: option.value, label: option.label, hint: `${quantity(option.balanceMilli)} recorded` })),
+                ]} />
+            )}</Field>
           )}
-        </Field>
-
-        {call.error === null ? null : (
-          <p role="alert" className="text-sm font-medium text-overdue">
-            {call.error}
-          </p>
-        )}
-      </div>
-    </Dialog>
+          <Field label={counting ? (selectedLot ? "Quantity in this lot" : "Quantity on the shelf") : "Quantity used"} required error={error ?? call.fieldErrors[counting ? "countedMilli" : "qtyMilli"]?.[0]}>
+            {({ id, describedBy, invalid, errorId }) => <Input id={id} ref={amountInput} inputMode="decimal" required
+              aria-describedby={describedBy} aria-invalid={invalid || undefined} aria-errormessage={errorId} value={amount}
+              disabled={frozen} onChange={event => { keepDraft(); setAmount(event.target.value); }}
+              trailing={<span className="text-xs text-ink-3">{props.isKit ? "kits" : props.unit}</span>} />}
+          </Field>
+          {preview && <p role="status" className={`text-sm ${shortage ? "font-medium text-overdue" : "text-ink-2"}`}>{preview}</p>}
+          <details open={detailsOpen || Boolean(call.fieldErrors.notes || call.fieldErrors.lotId)} onToggle={event => setDetailsOpen(event.currentTarget.open)}>
+            <summary className="cursor-pointer py-2 text-sm text-ink-2">{!counting && props.lots.length ? "Lot or note" : "Add a note"}</summary>
+            <div className="space-y-3 pb-2">
+              {!counting && props.lots.length > 0 && <Field label="Lot" error={call.fieldErrors.lotId?.[0]}>{({ id, describedBy, invalid }) =>
+                <Select id={id} describedBy={describedBy} invalid={invalid} disabled={frozen} value={lot || "__none"}
+                  onValueChange={value => { keepDraft(); setLot(value === "__none" ? "" : value); }}
+                  options={[{ value: "__none", label: "No particular lot" }, ...props.lots]} />}</Field>}
+              <Field label="Note" error={call.fieldErrors.notes?.[0]}>{({ id, describedBy, invalid, errorId }) =>
+                <Textarea id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} aria-errormessage={errorId}
+                  rows={2} maxLength={500} value={notes} disabled={frozen} onChange={event => { keepDraft(); setNotes(event.target.value); }} />}</Field>
+            </div>
+          </details>
+          {changedBalance !== null ? (
+            <p role="alert" className="text-sm font-medium text-overdue">
+              Stock changed while you were counting. {selectedLot ? `${selectedLot.label} now has ${quantity(changedBalance)} recorded.` : `New shelf balance: ${quantity(changedBalance)}.`} Check the shelf again before saving.
+            </p>
+          ) : call.error && <p role="alert" className="text-sm font-medium text-overdue">{call.error}</p>}
+        </div>
+      </Dialog>
+    </>
   );
 }
 
@@ -218,7 +260,7 @@ function ExplodeDialog(props: StockActionsProps) {
     },
   });
 
-  const kitsAvailable = props.onHandMilli / 1000;
+  const kitsAvailable = props.shelfMilli / 1000;
   // `parseInt(count, 10) || 1` turned "", "0" and "abc" into one box and wrote a real explode
   // group for it. A box count nobody typed is not a default, it is a guess about stock.
   const boxes = readBoxCount(count);

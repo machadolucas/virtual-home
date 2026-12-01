@@ -1,7 +1,7 @@
 "use client";
 import type { Route } from "next";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { startTransition, useEffect, useOptimistic, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Search, X } from "lucide-react";
 import { IconButton, Input, SegmentedControl } from "@/ui";
@@ -16,14 +16,17 @@ import { SUPPLY_FILTERS, SUPPLY_FILTER_LABEL, type SupplyFilter } from "@/featur
  */
 export function SuppliesFilters({
   counts,
+  filter,
 }: {
   counts: Record<SupplyFilter, number>;
+  filter: SupplyFilter;
 }) {
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
 
-  const currentFilter = (params.get("filter") ?? "low") as SupplyFilter;
+  const [selectedFilter, showFilter] = useOptimistic(filter);
+  const searchInput = useRef<HTMLInputElement>(null);
   const currentQuery = params.get("q") ?? "";
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -41,42 +44,47 @@ export function SuppliesFilters({
     }
   }, [currentQuery]);
 
-  // A push that lands after this component is gone yanks the user back to a page they have left.
-  useEffect(() => () => {
+  function cancelSearch() {
     if (timer.current !== null) clearTimeout(timer.current);
+    timer.current = null;
+  }
+
+  // A pending keystroke must not replay over browser history or a different page.
+  useEffect(() => {
+    window.addEventListener("popstate", cancelSearch);
+    return () => {
+      window.removeEventListener("popstate", cancelSearch);
+      cancelSearch();
+    };
   }, []);
 
-  const push = useCallback(
-    (next: { filter?: string; q?: string }) => {
-      const search = new URLSearchParams(params.toString());
-      if (next.filter !== undefined) search.set("filter", next.filter);
-      if (next.q !== undefined) {
-        if (next.q === "") search.delete("q");
-        else search.set("q", next.q);
-      }
-      if (next.q !== undefined) pushedQuery.current = next.q;
-      const query = search.toString();
-      router.replace((query === "" ? pathname : `${pathname}?${query}`) as Route, { scroll: false });
-    },
-    [params, pathname, router],
-  );
+  function apply(nextFilter: SupplyFilter, query: string) {
+    cancelSearch();
+    const search = new URLSearchParams(params.toString());
+    if (nextFilter === "all") search.delete("filter");
+    else search.set("filter", nextFilter);
+    if (query === "") search.delete("q");
+    else search.set("q", query);
+    pushedQuery.current = query;
+    const suffix = search.toString();
+    startTransition(() => {
+      showFilter(nextFilter);
+      router.replace((suffix ? `${pathname}?${suffix}` : pathname) as Route, { scroll: false });
+    });
+  }
 
-  /** Debounced: the URL stays the source of truth, but not on every keystroke. */
-  const onType = useCallback(
-    (value: string) => {
-      setDraftQuery(value);
-      if (timer.current !== null) clearTimeout(timer.current);
-      timer.current = setTimeout(() => push({ q: value }), 250);
-    },
-    [push],
-  );
+  function onType(value: string) {
+    setDraftQuery(value);
+    cancelSearch();
+    timer.current = setTimeout(() => apply(selectedFilter, value), 250);
+  }
 
   return (
     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <SegmentedControl
         ariaLabel="Filter supplies"
-        value={currentFilter}
-        onValueChange={(value) => push({ filter: value })}
+        value={selectedFilter}
+        onValueChange={(value) => apply(value, draftQuery)}
         items={SUPPLY_FILTERS.map((filter) => ({
           value: filter,
           label:
@@ -85,9 +93,10 @@ export function SuppliesFilters({
               : `${SUPPLY_FILTER_LABEL[filter]} (${counts[filter]})`,
         }))}
       />
-      <label className="flex items-center gap-2 sm:w-72">
-        <span className="sr-only">Search supplies</span>
+      <div className="sm:w-72">
         <Input
+          ref={searchInput}
+          aria-label="Search supplies"
           type="search"
           value={draftQuery}
           onChange={(event) => onType(event.target.value)}
@@ -101,15 +110,15 @@ export function SuppliesFilters({
                 size="sm"
                 icon={<X aria-hidden="true" />}
                 onClick={() => {
-                  if (timer.current !== null) clearTimeout(timer.current);
                   setDraftQuery("");
-                  push({ q: "" });
+                  apply(selectedFilter, "");
+                  searchInput.current?.focus();
                 }}
               />
             )
           }
         />
-      </label>
+      </div>
     </div>
   );
 }

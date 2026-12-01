@@ -431,6 +431,7 @@ describe("completeOccurrence", () => {
     expect(alerts[0]?.dedupeKey).toBe(`negative_stock:part:${partId}`);
     expect(alerts[0]?.entityId).toBe(partId);
     expect(alerts[0]?.resolvedAtMs).toBeNull();
+    expect(alerts[0]?.body).toContain("at -2 pcs. Choose Count stock");
 
     // The completion is preserved, not lost.
     expect(f.tx((tx) => tx.select().from(completion).all())).toHaveLength(1);

@@ -16,7 +16,7 @@ import {
   type CompatibilityConfidence,
   type PartUnit,
 } from "@/db/schema";
-import { getStock, type StockLevel } from "@/domain/inventory";
+import { getStock, shelfBalanceOn, type StockLevel } from "@/domain/inventory";
 import { reorderSuggestions, type ReorderSuggestion } from "@/domain/reorder";
 import type { LocalDate } from "@/domain/time";
 
@@ -40,6 +40,7 @@ export interface LedgerEntry {
   /** Set when *this* row has already been reversed — the correct button must not offer twice. */
   reversedByTransactionId: string | null;
   /** The task this movement belongs to, when it came from a completion. */
+  completionId: string | null;
   occurrenceId: string | null;
   occurrenceTitle: string | null;
 }
@@ -75,6 +76,10 @@ export interface PartDetail {
   compatibility: CompatibilityEntry[];
   /** Kit-explode groups that can still be undone (no reversal row exists yet). */
   undoableExplodeGroups: { groupId: string; occurredAtMs: number; kitQtyMilli: number }[];
+}
+
+export function readPartName(tx: Db, partId: string): string | null {
+  return tx.select({ name: part.name }).from(part).where(eq(part.id, partId)).get()?.name ?? null;
 }
 
 /** Everything `/supplies/[partId]` renders. Returns `null` for an unknown id. */
@@ -132,7 +137,7 @@ export function readPartDetail(
     .all()
     .map((entry) => ({
       ...entry,
-      onHandMilli: getStock(tx, entry.partId).onHandMilli,
+      onHandMilli: shelfBalanceOn(tx, entry.partId, options.today),
     }));
 
   const memberOfKits = tx
@@ -146,7 +151,7 @@ export function readPartDetail(
     .where(eq(kitComponent.componentPartId, partId))
     .orderBy(asc(part.name))
     .all()
-    .map((entry) => ({ ...entry, onHandMilli: getStock(tx, entry.partId).onHandMilli }));
+    .map((entry) => ({ ...entry, onHandMilli: shelfBalanceOn(tx, entry.partId, options.today) }));
 
   const compatibility: CompatibilityEntry[] = tx
     .select({
@@ -215,6 +220,7 @@ export function readLedger(tx: Db, partId: string, limit = 200): LedgerEntry[] {
       actorName: user.name,
       transactionGroupId: stockTransaction.transactionGroupId,
       reversesTransactionId: stockTransaction.reversesTransactionId,
+      completionId: stockTransaction.completionId,
       occurrenceId: stockTransaction.occurrenceId,
       occurrenceTitle: maintenanceOccurrence.title,
     })

@@ -14,16 +14,17 @@
  * worse than one built on a real task. Since a plan has at most one open occurrence at a time
  * (`ux_occ_open_per_plan`), the open occurrence *is* the plan's projection.
  */
-import { and, asc, inArray, lte } from "drizzle-orm";
+import { and, asc, inArray, lte, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import {
   maintenanceOccurrence,
   part,
+  stockTransaction,
   type PartUnit,
 } from "@/db/schema";
 import { ValidationError } from "@/domain/errors";
 import { addDaysLocal, isValidLocalDate, type LocalDate } from "@/domain/time";
-import { availableMilli, expectedMaterialsFor } from "@/domain/inventory";
+import { expectedMaterialsFor } from "@/domain/inventory";
 
 export interface DemandSource {
   /** `'plan'` for scheduled work, `'condition'` for a battery task, `'manual'` for ad-hoc. */
@@ -43,7 +44,7 @@ export interface ReorderSuggestion {
   onHandMilli: number;
   /** Everything the open tasks in the horizon are expected to consume. */
   expectedDemandMilli: number;
-  /** `onHand - expectedDemand`; negative means the horizon cannot be served. */
+  /** Shelf stock plus recorded movements due within the horizon, less expected demand. */
   projectedBalanceMilli: number;
   reorderThresholdMilli: number | null;
   reorderTargetMilli: number | null;
@@ -117,6 +118,19 @@ export function reorderSuggestions(tx: Db, options: ReorderOptions): ReorderSugg
     }
   }
 
+  // Fold the complete history into today's shelf quantity, plus one net movement per future
+  // delivery day. A later receipt can cover a later task without appearing on today's shelf.
+  const day = sql<string>`max(${stockTransaction.occurredLocalDate}, ${today})`;
+  const stockByPart = new Map<string, Map<string, number>>();
+  for (const movement of tx.select({
+    partId: stockTransaction.partId, day,
+    quantity: sql<number>`sum(${stockTransaction.qtyMilli})`,
+  }).from(stockTransaction).where(lte(stockTransaction.occurredLocalDate, horizonEnd))
+    .groupBy(stockTransaction.partId, day).all()) {
+    const days = stockByPart.get(movement.partId) ?? new Map<string, number>();
+    days.set(movement.day, movement.quantity);
+    stockByPart.set(movement.partId, days);
+  }
   const parts = tx.select().from(part).orderBy(asc(part.name), asc(part.id)).all();
 
   const out: ReorderSuggestion[] = [];
@@ -127,19 +141,37 @@ export function reorderSuggestions(tx: Db, options: ReorderOptions): ReorderSugg
 
     const demandSources = demand.get(row.id) ?? [];
     const expectedDemandMilli = demandSources.reduce((sum, line) => sum + line.qtyMilli, 0);
-    const onHandMilli = availableMilli(tx, row.id);
-    const projectedBalanceMilli = onHandMilli - expectedDemandMilli;
+    const days = stockByPart.get(row.id) ?? new Map<string, number>();
+    const onHandMilli = days.get(today) ?? 0;
+    for (const task of demandSources) {
+      const due = task.dueDate < today ? today : task.dueDate;
+      days.set(due, (days.get(due) ?? 0) - task.qtyMilli);
+    }
+    let projectedBalanceMilli = 0;
+    let shortageMilli = 0;
+    let shortageDay = today;
+    for (const date of [...days.keys()].sort()) {
+      projectedBalanceMilli += days.get(date)!;
+      if (-projectedBalanceMilli > shortageMilli) {
+        shortageMilli = -projectedBalanceMilli;
+        shortageDay = date;
+      }
+    }
+    const scheduledMilli = projectedBalanceMilli + expectedDemandMilli - onHandMilli;
     const threshold = row.reorderThresholdMilli;
 
     const suggest =
-      threshold === null ? projectedBalanceMilli < 0 : projectedBalanceMilli < threshold;
+      shortageMilli > 0 || (threshold !== null && projectedBalanceMilli < threshold);
 
     const target = row.reorderTargetMilli ?? threshold ?? 0;
-    const suggestedOrderMilli = suggest ? Math.max(0, target - projectedBalanceMilli) : 0;
+    const suggestedOrderMilli = suggest ? Math.max(shortageMilli, target - projectedBalanceMilli) : 0;
 
     const fragments: string[] = [
       `${quantityLabel(onHandMilli, row.unit, row.isKit)} left`,
     ];
+    if (scheduledMilli !== 0) {
+      fragments.push(`${quantityLabel(Math.abs(scheduledMilli), row.unit, row.isKit)} ${scheduledMilli > 0 ? "due in" : "due out"} within ${horizonDays} days`);
+    }
     if (demandSources.length > 0) {
       const taskWord = demandSources.length === 1 ? "task" : "tasks";
       const need = demandSources.length === 1 ? "needs" : "need";
@@ -148,7 +180,9 @@ export function reorderSuggestions(tx: Db, options: ReorderOptions): ReorderSugg
           quantityLabel(expectedDemandMilli, row.unit, row.isKit),
       );
     }
-    if (projectedBalanceMilli < 0) {
+    if (shortageMilli > 0 && shortageMilli > -projectedBalanceMilli) {
+      fragments.push(`short by ${quantityLabel(shortageMilli, row.unit, row.isKit)} on ${shortageDay}`);
+    } else if (projectedBalanceMilli < 0) {
       fragments.push(`short by ${quantityLabel(-projectedBalanceMilli, row.unit, row.isKit)}`);
     } else if (threshold !== null && projectedBalanceMilli < threshold) {
       fragments.push(

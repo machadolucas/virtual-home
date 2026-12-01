@@ -27,7 +27,7 @@ test("notification lists retry and resume their own queries", async ({ page, bro
       alerts: [{ id: `${surface}-fixture`, title: `${surface} alert ${revision}`, severity: "warning", body: "Synthetic alert", href: "/today",
         lastSeenAtMs: 1, acknowledgedAtMs: null }],
       unseen: 1, pending: 0, liveIssue: null, nowMs: 1, total: 1, page: 1, pages: 1, limit,
-      includeAcknowledged, hasPrevious: false, hasNext: false,
+      timezone: "Europe/Helsinki", includeAcknowledged, hasPrevious: false, hasNext: false,
     } });
   });
   await login(page, "lucas", { next: "/notifications" });
@@ -58,7 +58,7 @@ test("notification lists retry and resume their own queries", async ({ page, bro
   await expect(main.getByRole("status")).toHaveText(/Showing the last available information/);
   await expect(main.getByRole("link", { name: "page alert 1" })).toBeVisible();
   seenUnavailable = true;
-  await main.getByRole("checkbox", { name: "Include acknowledged alerts" }).check();
+  await main.getByRole("link", { name: "All open alerts", exact: true }).click();
   await expect(main.getByRole("status")).toHaveText("Could not load notifications.");
   await expect(main.getByRole("link", { name: "page alert 1" })).toHaveCount(0);
 

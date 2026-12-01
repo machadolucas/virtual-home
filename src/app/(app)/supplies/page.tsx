@@ -6,10 +6,9 @@ import { Badge, EmptyState, Panel, StatusDot, buttonClasses, cn } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { pageContext } from "@/server/queries/settings/household";
 import { listSupplies, type SupplyListRow } from "@/server/queries/inventory/list";
-import { applySupplyFilter, filterCounts, EXPIRY_HORIZON_DAYS } from "@/features/inventory/filter";
+import { applySupplyFilter, filterCounts, matchesQuery, EXPIRY_HORIZON_DAYS } from "@/features/inventory/filter";
 import {
   KIT_RULE_TEXT,
-  SUPPLY_FILTER_LABEL,
   isSupplyFilter,
   type SupplyFilter,
 } from "@/features/inventory/labels";
@@ -46,6 +45,9 @@ export default async function SuppliesPage({
     expiryHorizonEnd: result.expiryHorizonEnd,
   });
 
+  const matchesElsewhere = rows.length === 0 && filter !== "all" && query !== "" &&
+    result.rows.some(row => matchesQuery(row, query));
+
   return (
     <PageScroll>
       <PageHeader
@@ -65,7 +67,7 @@ export default async function SuppliesPage({
           </>
         }
       >
-        {result.isEmpty ? null : <SuppliesFilters counts={counts} />}
+        {result.isEmpty ? null : <SuppliesFilters counts={counts} filter={filter} />}
       </PageHeader>
 
       {result.isEmpty ? (
@@ -79,18 +81,26 @@ export default async function SuppliesPage({
           <EmptyState
             icon={<Package />}
             title={
-              query === ""
-                ? `Nothing is ${SUPPLY_FILTER_LABEL[filter].toLowerCase()} right now`
-                : `No item matches “${query}”`
+              query ? `No item matches “${query}”`
+                : filter === "low" ? "Nothing to buy"
+                  : filter === "expiring" ? "No supplies expiring soon" : "No kits found"
             }
             description={
-              query !== "" ? "Try a different name or clear the search and filters." : filter === "low"
-                ? "No item is below its threshold, and the tasks in the horizon are covered by what is on the shelf."
+              matchesElsewhere ? "Matching items are available in Everything."
+                : query !== "" ? "Try an item name, product code, shelf or equipment name." : filter === "low"
+                ? "The current stock covers the household’s planned needs."
                 : filter === "expiring"
                   ? `No lot expires within ${EXPIRY_HORIZON_DAYS} days.`
                   : "Try another filter, or clear the search."
             }
-            actions={<Link href="/supplies" className={buttonClasses({ variant: "secondary", size: "sm" })}>Show all supplies</Link>}
+            actions={
+              <Link
+                href={matchesElsewhere ? `/supplies?${new URLSearchParams({ q: query })}` : "/supplies"}
+                className={buttonClasses({ variant: "secondary", size: "sm" })}
+              >
+                {matchesElsewhere ? "Search all supplies" : "Show all supplies"}
+              </Link>
+            }
           />
         </Panel>
       ) : (
@@ -104,7 +114,7 @@ export default async function SuppliesPage({
       )}
 
       {rows.some(row => row.onHandMilli < 0) && (
-        <p className="text-xs leading-5 text-ink-3">A negative balance means the records and shelf disagree. Open the item and use Stock take to record what’s there.</p>
+        <p className="text-xs leading-5 text-ink-3">A negative balance means the records and shelf disagree. Open the item and choose Count stock to record what’s there.</p>
       )}
     </PageScroll>
   );
@@ -183,10 +193,12 @@ function SuppliesList({ rows, today }: { rows: readonly SupplyListRow[]; today: 
                     {row.leadTimeDays} d lead
                   </span>
                 ) : null}
-                <span className="flex items-center gap-1.5">
-                  <StatusDot kind={dot.kind} label={dot.label} />
-                  <span className="vh-tnum text-sm font-semibold text-ink">{stock.label}</span>
-                </span>
+                {(row.stocked || row.onHandMilli !== 0) && (
+                  <span className="flex items-center gap-1.5">
+                    {(stock.tone !== "empty" || row.suggest) && <StatusDot kind={dot.kind} label={dot.label} />}
+                    <span className="vh-tnum text-sm font-semibold text-ink">{stock.label}</span>
+                  </span>
+                )}
               </span>
             </Link>
           </li>

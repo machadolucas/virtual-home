@@ -1,13 +1,16 @@
+import type { PartUnit } from "@/db/schema";
 import type { Route } from "next";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowLeft, ExternalLink, Wrench } from "lucide-react";
+import { ArrowLeft, ChevronDown, ExternalLink, Wrench } from "lucide-react";
 import { requireSessionPage } from "@/server/auth/session";
-import { Badge, EmptyState, Panel, StatusBadge, buttonClasses } from "@/ui";
+import { Badge, EmptyState, Panel, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
+import { getDb } from "@/db/client";
+import { shelfBalancesOn } from "@/domain/inventory";
 import { pageContext } from "@/server/queries/settings/household";
 import { listPartOptions, listStoragePlaces } from "@/server/queries/inventory/list";
-import { readPartDetail } from "@/server/queries/inventory/detail";
+import { readPartDetail, readPartName, type LedgerEntry } from "@/server/queries/inventory/detail";
 import {
   KIT_RULE_DETAIL,
   KIT_RULE_TEXT,
@@ -42,12 +45,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { partId } = await params;
   await requireSessionPage(`/supplies/${partId}`);
-  const { db, household, today } = pageContext();
-  const detail = readPartDetail(db, partId, {
-    today,
-    horizonDays: household.reorderHorizonDays,
-  });
-  return { title: detail === null ? "Item not found" : detail.part.name };
+  return { title: readPartName(getDb().db, partId) ?? "Item not found" };
 }
 
 /**
@@ -78,8 +76,9 @@ export default async function PartDetailPage({
   if (detail === null) return <p role="status">This record is unavailable. It may have been removed. Close this view to continue.</p>;
 
   const { part, stock, suggestion } = detail;
+  const { totalMilli: shelfMilli, lots: lotBalances } = shelfBalancesOn(db, part.id, today);
   const display = stockDisplay(
-    stock.onHandMilli,
+    shelfMilli,
     part.unit,
     part.isKit,
     part.reorderThresholdMilli,
@@ -111,7 +110,7 @@ export default async function PartDetailPage({
           description={
             [part.spec, part.dimensions, [part.manufacturer, part.productCode].filter(Boolean).join(" ")]
               .filter(Boolean)
-              .join(" · ") || "No specification recorded yet."
+              .join(" · ") || undefined
           }
           actions={
             <>
@@ -124,42 +123,25 @@ export default async function PartDetailPage({
           }
         >
           <div className="flex flex-wrap items-center gap-3">
-            <span className="flex items-baseline gap-2">
+            {(part.stockMode === "stocked" || shelfMilli !== 0) && <span className="flex items-baseline gap-2">
               <span className="vh-tnum text-2xl font-semibold tracking-[-0.02em] text-ink">
                 {display.label}
               </span>
               <span className="text-xs text-ink-3">on hand</span>
-            </span>
-            {/* `StatusBadge` writes the kind's own label, which is the point: "Overdue" and
-                "Due" mean the same thing everywhere in the app. The sentence that is specific to
-                stock goes beside it. */}
+            </span>}
             {display.tone === "negative" ? (
-              <>
-                <StatusBadge kind="overdue" />
-                <span className="text-xs text-ink-2">the ledger and the shelf disagree</span>
-              </>
-            ) : display.tone === "empty" ? (
-              <>
-                <StatusBadge kind="blocked" />
-                <span className="text-xs text-ink-2">none on hand</span>
-              </>
-            ) : suggestion?.suggest === true ? (
-              <>
-                <StatusBadge kind="due" />
-                <span className="text-xs text-ink-2">worth buying</span>
-              </>
-            ) : (
-              <>
-                <StatusBadge kind="ok" />
-                <span className="text-xs text-ink-2">enough for now</span>
-              </>
-            )}
-            {part.isKit ? <Badge tone="neutral">Kit of {detail.components.length}</Badge> : null}
+              <Badge tone="overdue">Check the shelf count</Badge>
+            ) : suggestion?.suggest ? (
+              <Badge tone="due">On the shopping list</Badge>
+            ) : display.tone === "low" ? (
+              <Badge tone="neutral">Below reorder threshold</Badge>
+            ) : null}
+            {part.isKit ? <Badge tone="neutral">{part.stockMode === "stocked" ? "Kit" : "Parts list only"}</Badge> : null}
             {part.archivedAtMs === null ? null : <Badge tone="neutral">Archived</Badge>}
-            {stock.onHandMilli !== stock.effectiveMilli ? (
+            {stock.onHandMilli !== shelfMilli ? (
               <Badge tone="neutral">
-                {formatQuantity(stock.onHandMilli - stock.effectiveMilli, part.unit, part.isKit)}{" "}
-                recorded ahead of delivery
+                {formatQuantity(stock.onHandMilli - shelfMilli, part.unit, part.isKit)}{" "}
+                {stock.onHandMilli > shelfMilli ? "due in after today" : "in future-dated movements"}
               </Badge>
             ) : null}
           </div>
@@ -173,14 +155,15 @@ export default async function PartDetailPage({
             assetOptions: [],
           }}
         >
-          <Panel title="Record a movement" subtitle="Every one of these appends to the ledger below.">
+          <Panel title="Update stock">
             <StockActions
               partId={part.id}
               partName={part.name}
               unit={part.unit}
               isKit={part.isKit}
               trackingMode={part.trackingMode}
-              onHandMilli={stock.onHandMilli}
+              shelfMilli={shelfMilli}
+              defaultStoragePlaceId={part.defaultStoragePlaceId}
               componentCount={detail.components.length}
               storagePlaces={storagePlaceOptions.map((place) => ({
                 value: place.value,
@@ -189,6 +172,7 @@ export default async function PartDetailPage({
               lots={detail.lots.map((lot) => ({
                 value: lot.id,
                 label: lot.label,
+                balanceMilli: lotBalances.get(lot.id) ?? 0,
                 hint: lot.expiresOn === null ? undefined : `expires ${lot.expiresOn}`,
               }))}
               estimateLot={
@@ -206,7 +190,9 @@ export default async function PartDetailPage({
             />
           </Panel>
 
-          <Panel title="Details">
+          <SupplyDisclosure title="Stock details" summary={[
+            detail.storagePlaceName, TRACKING_MODE_LABEL[part.trackingMode], part.notes ? "Note saved" : null,
+          ].filter(Boolean).join(" · ")}>
             <dl className="grid gap-x-8 gap-y-3 sm:grid-cols-2">
               <Detail term="Counting" value={TRACKING_MODE_LABEL[part.trackingMode]}>
                 {TRACKING_MODE_HELP[part.trackingMode]}
@@ -258,12 +244,14 @@ export default async function PartDetailPage({
                 {part.notes}
               </p>
             )}
-          </Panel>
+          </SupplyDisclosure>
 
           {suggestion === null ? null : (
-            <Panel
-              title="Why it says that"
-              subtitle={`Looking ${household.reorderHorizonDays} days ahead, at the tasks that already exist.`}
+            <SupplyDisclosure
+              title="Shopping outlook"
+              summary={suggestion.suggest
+                ? `Buy ${formatQuantity(suggestion.suggestedOrderMilli, part.unit, part.isKit)}`
+                : `No purchase suggested in the next ${household.reorderHorizonDays} days`}
             >
               <p className="text-sm leading-6 text-ink-2">{suggestion.reason}</p>
               <dl className="mt-4 grid gap-x-8 gap-y-3 sm:grid-cols-3">
@@ -305,7 +293,7 @@ export default async function PartDetailPage({
                   ))}
                 </ul>
               )}
-            </Panel>
+            </SupplyDisclosure>
           )}
 
           {part.isKit ? (
@@ -598,13 +586,13 @@ export default async function PartDetailPage({
             flush
             title="Every movement"
             subtitle="Append-only: a mistake appears as the original plus its correction, and both stay."
-            footer={`${detail.ledger.length} movement(s) shown, newest first. On hand is the sum of this column.`}
+            footer={`${detail.ledger.length} movement(s) shown, newest first. Future movements are excluded from today’s shelf balance.`}
           >
             {detail.ledger.length === 0 ? (
               <div className="p-4">
                 <EmptyState
                   title="Nothing has moved yet"
-                  description="Record a purchase or a stock take and the first row appears here."
+                  description="Record a purchase, use or a count to update this item’s stock."
                   note="Completing a task that uses this item also writes a row, attributed to the task."
                 />
               </div>
@@ -648,7 +636,7 @@ export default async function PartDetailPage({
                           <span className="font-medium text-ink">
                             {STOCK_KIND_LABEL[row.kind]}
                           </span>{" "}
-                          <span className="text-ink-3">— {STOCK_REASON_LABEL[row.reason]}</span>
+                          <span className="text-ink-3">— {row.kind === "consumption" && row.occurrenceId === null && row.completionId === null ? "household use" : STOCK_REASON_LABEL[row.reason]}</span>
                           {row.occurrenceId === null ? null : (
                             <span className="block text-xs text-ink-3">
                               Task: {row.occurrenceTitle ?? row.occurrenceId}
@@ -661,7 +649,7 @@ export default async function PartDetailPage({
                             <span className="block text-xs text-ink-3">{row.storagePlaceName}</span>
                           )}
                           {row.notes === null ? null : (
-                            <span className="block text-xs leading-5 text-ink-3">{row.notes}</span>
+                            <span className="block text-xs leading-5 text-ink-3">{movementNote(row, part.unit, part.isKit)}</span>
                           )}
                           {row.reversesTransactionId === null ? null : (
                             <Badge tone="neutral" size="sm" className="mt-1">
@@ -717,6 +705,25 @@ function firstValue(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
+function SupplyDisclosure({ title, summary, children }: {
+  title: string;
+  summary: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <details className="group rounded-lg border border-line bg-surface shadow-panel">
+      <summary className="flex min-h-12 cursor-pointer list-none items-center gap-3 rounded-lg px-4 py-2 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+        <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-4">
+          <span className="text-sm font-semibold text-ink">{title}</span>
+          <span className="text-xs leading-5 text-ink-2">{summary}</span>
+        </span>
+        <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-ink-3 group-open:rotate-180" />
+      </summary>
+      <div className="border-t border-line px-4 py-4">{children}</div>
+    </details>
+  );
+}
+
 function Detail({
   term,
   value,
@@ -763,4 +770,13 @@ function toFormInitial(detail: NonNullable<ReturnType<typeof readPartDetail>>): 
       qty: String(component.qtyMilli / 1000),
     })),
   };
+}
+
+/** Old and new stock takes carry their original count and balance in the same audit note. */
+function movementNote(row: LedgerEntry, unit: PartUnit, isKit: boolean) {
+  if (row.reason !== "stock_take" || !row.notes) return row.notes;
+  const count = /(?:^| — )counted (\d+) milli \(recorded (-?\d+) milli\)$/.exec(row.notes);
+  if (!count) return row.notes;
+  const note = row.notes.slice(0, count.index);
+  return [note, `Shelf count: ${formatQuantity(Number(count[1]), unit, isKit)} (previously ${formatQuantity(Number(count[2]), unit, isKit)})`].filter(Boolean).join(" · ");
 }

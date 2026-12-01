@@ -22,26 +22,26 @@ import {
 
 describe("formatMilli", () => {
   it("prints a whole amount with no decimal tail", () => {
-    expect(formatMilli(2000, "pcs")).toBe("2");
-    expect(formatMilli(1000, "l")).toBe("1");
-    expect(formatMilli(0, "kg")).toBe("0");
+    expect(formatMilli(2000)).toBe("2");
+    expect(formatMilli(1000)).toBe("1");
+    expect(formatMilli(0)).toBe("0");
   });
 
   it("keeps the thousandths a fractional amount actually has", () => {
-    expect(formatMilli(750, "l")).toBe("0.75");
-    expect(formatMilli(1500, "kg")).toBe("1.5");
-    expect(formatMilli(1, "l")).toBe("0.001");
+    expect(formatMilli(750)).toBe("0.75");
+    expect(formatMilli(1500)).toBe("1.5");
+    expect(formatMilli(1)).toBe("0.001");
   });
 
   it("prints negatives, because a negative balance is a real state", () => {
-    expect(formatMilli(-2000, "pcs")).toBe("-2");
-    expect(formatMilli(-500, "l")).toBe("-0.5");
+    expect(formatMilli(-2000)).toBe("-2");
+    expect(formatMilli(-500)).toBe("-0.5");
   });
 
-  it("rounds units that have no meaningful fraction", () => {
-    // A fractional millilitre is noise: `ml` is already the small unit.
-    expect(formatMilli(2500, "ml")).toBe("3");
-    expect(formatMilli(1200, "g")).toBe("1");
+  it("shows all recorded digits for small measured amounts", () => {
+    expect(formatQuantity(2500, "ml")).toBe("2.5 ml");
+    expect(formatQuantity(1, "g")).toBe("0.001 g");
+    expect(formatSignedQuantity(-1, "m")).toBe("−0.001 m");
   });
 });
 
@@ -104,16 +104,25 @@ describe("parseQuantityToMilli", () => {
     expect(parseQuantityToMilli("1e3")).toBeNull();
   });
 
-  it("rounds to the nearest thousandth rather than storing a float", () => {
-    expect(parseQuantityToMilli("0.3333")).toBe(333);
-    expect(Number.isInteger(parseQuantityToMilli("0.1") as number)).toBe(true);
+  it("accepts extra trailing zeros and refuses quantities that would change on save", () => {
+    expect(parseQuantityToMilli("0.3333")).toBeNull();
+    expect(parseQuantityToMilli("1.00001")).toBeNull();
+    expect(parseQuantityToMilli("0,33300")).toBe(333);
+    expect(parseQuantityToMilli("-.001")).toBe(-1);
+  });
+
+  it("keeps every digit at the storage limit", () => {
+    for (const milli of [Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER - 1]) {
+      expect(parseQuantityToMilli(formatMilli(milli))).toBe(milli);
+    }
+    expect(parseQuantityToMilli("9007199254740.992")).toBeNull();
   });
 
   it("survives the round trip for every fraction a unit can show", () => {
     for (const raw of ["0", "0.5", "0.001", "12.345", "-3.25"]) {
       const milli = parseQuantityToMilli(raw);
       expect(milli).not.toBeNull();
-      expect(parseQuantityToMilli(formatMilli(milli as number, "l"))).toBe(milli);
+      expect(parseQuantityToMilli(formatMilli(milli as number))).toBe(milli);
     }
   });
 });

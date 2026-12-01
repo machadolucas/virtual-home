@@ -15,7 +15,7 @@
  * Every function takes a `tx` that is already inside `writeTx()` (CLAUDE.md rule 3); the top-level
  * entry points that open their own transaction live in `completion.ts` and `condition.ts`.
  */
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, lte, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { newId } from "@/db/ids";
 import {
@@ -39,7 +39,7 @@ import {
   type StockTransactionReason,
 } from "@/db/schema";
 import { NotFoundError, ValidationError, ConflictError } from "@/domain/errors";
-import { localDateOf, type Clock } from "@/domain/time";
+import { localDateOf, type Clock, type LocalDate } from "@/domain/time";
 
 /** The actor + calendar context every write in this module needs. Mirrors `occurrence.ts`. */
 export interface DomainContext {
@@ -102,6 +102,26 @@ export function availableMilli(tx: Db, partId: string, lotId?: string | null): n
     .where(where)
     .get();
   return row?.total ?? 0;
+}
+
+/** Physical stock on a household calendar day. Date-only receipts use a synthetic noon timestamp. */
+export function shelfBalancesOn(tx: Db, partId: string, day: LocalDate) {
+  const rows = tx.select({ lotId: stockTransaction.lotId, qty: sql<number>`SUM(${stockTransaction.qtyMilli})` })
+    .from(stockTransaction)
+    .where(and(eq(stockTransaction.partId, partId), lte(stockTransaction.occurredLocalDate, day)))
+    .groupBy(stockTransaction.lotId).all();
+  const lots = new Map<string, number>();
+  let totalMilli = 0;
+  for (const row of rows) {
+    totalMilli += row.qty;
+    if (row.lotId !== null) lots.set(row.lotId, row.qty);
+  }
+  return { totalMilli, lots };
+}
+
+export function shelfBalanceOn(tx: Db, partId: string, day: LocalDate, lotId?: string | null): number {
+  const balances = shelfBalancesOn(tx, partId, day);
+  return lotId ? balances.lots.get(lotId) ?? 0 : balances.totalMilli;
 }
 
 /** Most recent ledger rows for a part, newest first. */
@@ -174,6 +194,34 @@ export function raiseAlert(tx: Db, ctx: DomainContext, input: RaiseAlertInput): 
     })
     .returning()
     .get();
+}
+
+export function negativeStockAlertKey(partId: string): string {
+  return `negative_stock:part:${partId}`;
+}
+
+export function raiseNegativeStockAlert(
+  tx: Db,
+  ctx: DomainContext,
+  partRow: Pick<PartRow, "id" | "name" | "unit" | "isKit">,
+  balanceMilli: number,
+  lotId: string | null,
+  source: string,
+): AppAlertRow | null {
+  if (balanceMilli >= 0) return null;
+  const unit = partRow.isKit ? (balanceMilli === -1000 ? "kit" : "kits") : partRow.unit;
+  const balance = `${balanceMilli / 1000} ${unit}`;
+  const lot = lotId ? tx.select({ label: partLot.label }).from(partLot).where(eq(partLot.id, lotId)).get() : null;
+  const ledger = lot ? `lot “${lot.label}”` : "the stock balance";
+  return raiseAlert(tx, ctx, {
+    kind: "negative_stock",
+    severity: "warning",
+    title: `Stock discrepancy for ${partRow.name}`,
+    body: `${source} left ${ledger} at ${balance}. Choose Count stock${lotId === null ? "" : " and select the lot"}, then enter how much you find.`,
+    entityTable: "part",
+    entityId: partRow.id,
+    dedupeKey: negativeStockAlertKey(partRow.id),
+  });
 }
 
 /** Mark every unresolved alert with this dedupe key resolved. */
@@ -406,7 +454,8 @@ export function adjustStockTake(
       countedMilli: input.countedMilli,
     });
   }
-  const recorded = availableMilli(tx, input.partId, input.lotId ?? null);
+  const occurredAtMs = input.occurredAtMs ?? ctx.clock.now();
+  const recorded = shelfBalanceOn(tx, input.partId, localDateOf(occurredAtMs, ctx.tz), input.lotId);
   if (input.expectedBalanceMilli !== undefined && recorded !== input.expectedBalanceMilli) {
     throw new ConflictError("stock_count_balance_changed", "The ledger balance changed while counting", {
       expectedBalanceMilli: input.expectedBalanceMilli,
@@ -423,7 +472,7 @@ export function adjustStockTake(
     qtyMilli: delta,
     kind: "adjustment",
     reason: "stock_take",
-    occurredAtMs: input.occurredAtMs,
+    occurredAtMs,
     notes: input.notes ? `${input.notes} — ${counted}` : counted,
   });
 }

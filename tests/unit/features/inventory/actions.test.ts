@@ -35,8 +35,11 @@ vi.mock("@/server/auth/session", () => {
   };
 });
 
-import { auditLog, idempotencyKey, part, partLot, partSupplier, stockTransaction } from "@/db/schema";
-import { getStock } from "@/domain/inventory";
+import { writeTx } from "@/db/client";
+import { appAlert, auditLog, idempotencyKey, part, partLot, partSupplier, stockTransaction } from "@/db/schema";
+import { getPart, getStock, raiseNegativeStockAlert, recordTransaction } from "@/domain/inventory";
+import { addDaysLocal, localDateOf } from "@/domain/time";
+import { userContext } from "@/server/queries/settings/household";
 import { runOperation } from "@/server/operations/core";
 import { upsertSupplier as supplierOperation } from "@/server/operations/inventory/parts";
 import { IDEMPOTENCY_RETENTION_MS, runHousekeeping } from "@/worker/jobs/housekeeping";
@@ -53,6 +56,7 @@ import {
 } from "@/server/actions/inventory/parts";
 import {
   addPurchase,
+  recordUse,
   correctTransaction,
   explodeKit,
   setEstimate,
@@ -331,6 +335,39 @@ describe("addPurchase", () => {
   });
 });
 
+describe("recordUse", () => {
+  it("raises one visible shortage for a used lot even when another lot still has stock", async () => {
+    const partId = seedPart(world, { tracksLots: true });
+    const taken = unwrap(await upsertLot({ partId, label: "Use fixture" }));
+    unwrap(await addPurchase({ partId, qtyMilli: 4000 }));
+    const input = { partId, lotId: taken.lotId, qtyMilli: 1000, requestId: "fixture-empty-lot" };
+    unwrap(await recordUse(input));
+    unwrap(await recordUse(input));
+    const alerts = world.handle.db.select().from(appAlert).where(eq(appAlert.entityId, partId)).all();
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({ kind: "negative_stock", seenCount: 1, body: expect.stringContaining("lot “Use fixture” at -1 pcs") });
+    expect(getStock(world.handle.db, partId).onHandMilli).toBe(3000);
+  });
+
+  it("replays exactly one unlinked use per member and preserves later purchases", async () => {
+    const partId = seedPart(world);
+    const input = { partId, qtyMilli: 2000, requestId: "fixture-shelf-use", notes: "Changed a fixture battery" };
+    unwrap(await addPurchase({ partId, qtyMilli: 5000 }));
+    const first = unwrap(await recordUse(input));
+    unwrap(await addPurchase({ partId, qtyMilli: 1000 }));
+    expect(unwrap(await recordUse(input))).toEqual(first);
+    expect(expectRefusal(await recordUse({ ...input, qtyMilli: 1000 }))).toBe("stock_use_request_changed");
+    const second = seedUser(world.handle, { username: "fixture-peer", name: "Fixture peer" });
+    mocks.userId.current = second.id;
+    expect(unwrap(await recordUse(input)).transactionId).not.toBe(first.transactionId);
+    const rows = world.handle.db.select().from(stockTransaction).where(eq(stockTransaction.kind, "consumption")).all();
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row).toMatchObject({ qtyMilli: -2000, occurrenceId: null, completionId: null, notes: input.notes });
+    expect(getStock(world.handle.db, partId).onHandMilli).toBe(2000);
+    expect(expectRefusal(await recordUse({ ...input, qtyMilli: 250, requestId: "fixture-use-fraction" }))).toBe("qty_not_whole_unit");
+  });
+});
+
 describe("stockTake", () => {
   it("rejects a stale count after a purchase and only accepts a fresh recount", async () => {
     const partId = seedPart(world);
@@ -388,6 +425,59 @@ describe("stockTake", () => {
     unwrap(await addPurchase({ partId, qtyMilli: 1000 }));
     unwrap(await stockTake({ partId, countedMilli: 0, notes: "the shelf is empty" }));
     expect(getStock(world.handle.db, partId).onHandMilli).toBe(0);
+  });
+});
+
+describe("stock discrepancy reconciliation", () => {
+  function discrepancy(partId: string, lotId: string | null = null) {
+    return writeTx(world.handle.db, (tx) => {
+      const ctx = userContext({ user: world.user }, tx);
+      recordTransaction(tx, ctx, { partId, lotId, qtyMilli: -1000, kind: "adjustment", reason: "stock_take" });
+      raiseNegativeStockAlert(tx, ctx, getPart(tx, partId), -1000, lotId, "A stock adjustment");
+      return tx.select().from(appAlert).where(eq(appAlert.entityId, partId)).get()!;
+    });
+  }
+
+  it("keeps a discrepancy open while another lot is short, even with a future receipt", async () => {
+    const partId = seedPart(world, { tracksLots: true });
+    const short = unwrap(await upsertLot({ partId, label: "Short" }));
+    const surplus = unwrap(await upsertLot({ partId, label: "Surplus" }));
+    const alert = discrepancy(partId, short.lotId);
+    unwrap(await addPurchase({ partId, lotId: surplus.lotId, qtyMilli: 4000 }));
+    const today = localDateOf(Date.now(), "Europe/Helsinki");
+    unwrap(await addPurchase({ partId, lotId: short.lotId, qtyMilli: 1000, occurredOn: addDaysLocal(today, 1) }));
+
+    expect(unwrap(await stockTake({ partId, lotId: surplus.lotId, countedMilli: 4000 })).matched).toBe(true);
+    expect(world.handle.db.select().from(appAlert).where(eq(appAlert.id, alert.id)).get()?.resolvedAtMs).toBeNull();
+
+    // A current receipt changes the balance. Explicitly counting is what closes the alert.
+    unwrap(await addPurchase({ partId, lotId: short.lotId, qtyMilli: 1000 }));
+    expect(world.handle.db.select().from(appAlert).where(eq(appAlert.id, alert.id)).get()?.resolvedAtMs).toBeNull();
+    expect(unwrap(await stockTake({ partId, lotId: surplus.lotId, countedMilli: 4000 })).matched).toBe(true);
+    expect(world.handle.db.select().from(appAlert).where(eq(appAlert.id, alert.id)).get()?.resolvedAtMs).toEqual(expect.any(Number));
+  });
+
+  it("closes a previously seen discrepancy on a matching count today, keeping its history", async () => {
+    const partId = seedPart(world);
+    const alert = discrepancy(partId);
+    const seen = { acknowledgedAtMs: Date.now(), acknowledgedBy: world.user.id };
+    writeTx(world.handle.db, (tx) => tx.update(appAlert).set(seen).where(eq(appAlert.id, alert.id)).run());
+    unwrap(await addPurchase({ partId, qtyMilli: 1000 }));
+    const today = localDateOf(Date.now(), "Europe/Helsinki");
+    const readAlert = () => world.handle.db.select().from(appAlert).where(eq(appAlert.id, alert.id)).get();
+    expect(unwrap(await stockTake({ partId, countedMilli: 0, occurredOn: addDaysLocal(today, -1) })).matched).toBe(true);
+    expect(readAlert()).toMatchObject({ ...seen, resolvedAtMs: null });
+
+    expect(unwrap(await stockTake({ partId, countedMilli: 0, occurredOn: today }))).toEqual({
+      transactionId: null,
+      deltaMilli: 0,
+      matched: true,
+    });
+    const resolved = readAlert();
+    expect(resolved).toEqual({ ...alert, ...seen, resolvedAtMs: expect.any(Number) });
+    expect(world.handle.db.select().from(stockTransaction).where(eq(stockTransaction.partId, partId)).all()).toHaveLength(2);
+    expect(unwrap(await stockTake({ partId, countedMilli: 0 })).matched).toBe(true);
+    expect(readAlert()).toEqual(resolved);
   });
 });
 

@@ -56,6 +56,17 @@ test("creating a supply leaves stock at zero until its first purchase", async ({
   await save.press("Enter");
   await expect(page).toHaveURL(/\/supplies\/[0-9a-f-]+$/);
   await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  const stockDetails = page.locator("summary").filter({ hasText: "Stock details" });
+  const shoppingOutlook = page.locator("summary").filter({ hasText: "Shopping outlook" });
+  const leadTime = page.locator("details").filter({ has: stockDetails }).getByText("Lead time", { exact: true });
+  await expect(leadTime).toBeHidden();
+  await stockDetails.press("Enter");
+  await expect(leadTime).toBeVisible();
+  await stockDetails.press("Enter");
+  await expect(shoppingOutlook).toContainText("No purchase suggested");
+  await shoppingOutlook.press("Enter");
+  await expect(page.getByText("Scheduled tasks need", { exact: true })).toBeVisible();
+  await shoppingOutlook.press("Enter");
   await expect(page.getByText("Nothing has moved yet", { exact: true })).toBeVisible();
   await expect(page.getByText(/^0 movement\(s\) shown/)).toBeVisible();
   await page.getByRole("button", { name: "Add purchase", exact: true }).click();

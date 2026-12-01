@@ -141,6 +141,14 @@ export const addPurchaseInput = z.object({
   idempotencyKey: z.string().min(8).max(200).optional(),
 });
 
+export const recordUseInput = z.object({
+  partId: z.string().min(1),
+  qtyMilli: positiveMilli,
+  lotId: z.string().min(1).nullable().optional(),
+  notes: optionalText,
+  requestId: z.string().min(8).max(200),
+});
+
 export const stockTakeInput = z.object({
   partId: z.string().min(1),
   countedMilli: milli.nonnegative(),

@@ -51,7 +51,12 @@ test("Today opens on household work and keeps the records guide optional", async
   await expect(page.getByRole("link", { name: "Add work", exact: true })).toHaveCount(1);
   const system = page.getByRole("region", { name: "System status" });
   await expect(system.getByRole("heading")).toBeVisible();
-  await expect(system.getByRole("link", { name: "System settings" })).toBeVisible();
+  // The fixture starts disconnected. Its seeded heartbeat can age out during a longer suite.
+  const connectionIssue = (await system.getByRole("heading").innerText()) === "Home Assistant unreachable";
+  const settings = connectionIssue
+    ? { name: "Home Assistant settings", href: "/settings/home-assistant" }
+    : { name: "System settings", href: "/settings/system" };
+  await expect(system.getByRole("link", { name: settings.name })).toHaveAttribute("href", settings.href);
   const details = system.getByText("Connection details", { exact: true });
   await expect(system.getByText("Worker heartbeat")).toBeHidden();
   await details.press("Enter");

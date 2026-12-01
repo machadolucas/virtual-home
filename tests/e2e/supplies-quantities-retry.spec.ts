@@ -133,7 +133,14 @@ test("confirming a purchase after its response is lost records one delivery", as
   const date = dialog.getByLabel("When it arrived", { exact: true });
   const note = dialog.getByRole("textbox", { name: "Note", exact: true });
   await open.click();
+  await expect(quantity).toBeFocused();
+  await expect(price).toBeHidden();
+  await quantity.fill("1.0001");
+  await expect(quantity).toHaveAccessibleDescription(/up to three decimal places/);
+  await expect(dialog.getByRole("button", { name: "Record it" })).toBeDisabled();
   await quantity.fill("3");
+  const receiptDetails = dialog.locator("summary").filter({ hasText: "Receipt details" });
+  await receiptDetails.press("Enter");
   await price.fill("12,90");
   await date.fill("2025-02-14");
   await note.fill("One fixture delivery");
@@ -163,6 +170,14 @@ test("confirming a purchase after its response is lost records one delivery", as
   expect(submissions).toHaveLength(2);
   expect(submissions[0]).toContain("One fixture delivery");
   expect(submissions[1]).toBe(submissions[0]);
+
+  await open.click();
+  await expect(price).toBeHidden();
+  await expect(receiptDetails).toContainText("Today");
+  await receiptDetails.press("Enter");
+  await expect(note).toHaveValue("");
+  await expect(date).not.toHaveValue("2025-02-14");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
 
   await page.reload();
   await expect(page.getByText(/^1 movement\(s\) shown/)).toBeVisible();

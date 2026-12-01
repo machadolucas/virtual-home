@@ -57,10 +57,11 @@ import {
   expectedMaterialsFor,
   getPart,
   pickLot,
-  raiseAlert,
+  raiseNegativeStockAlert,
   recordTransaction,
   writeAudit,
   type DomainContext,
+  type PartRow,
 } from "@/domain/inventory";
 import { replaceAsset, type ExistingAssetRef, type NewAssetInput } from "@/domain/assets";
 
@@ -320,7 +321,7 @@ export function completeOccurrenceInTx(
   // shortfall throws with every short line enumerated and the transaction rolls back whole.
   interface PreparedLine {
     input: CompletionMaterialInput;
-    partName: string;
+    part: PartRow;
     trackingMode: string;
     lotId: string | null;
     lotNote: string | null;
@@ -364,7 +365,7 @@ export function completeOccurrenceInTx(
 
     prepared.push({
       input: line,
-      partName: partRow.name,
+      part: partRow,
       trackingMode: partRow.trackingMode,
       lotId,
       lotNote,
@@ -487,7 +488,7 @@ export function completeOccurrenceInTx(
           entityTable: "stock_transaction",
           entityId: adjustmentId,
           action: "stock_adjusted",
-          summary: `${line.partName}: adjusted up ${missing} milli while completing "${occurrence.title}"`,
+          summary: `${line.part.name}: adjusted up ${missing} milli while completing "${occurrence.title}"`,
           requestId: input.requestId,
         });
       } else if (choice === "consume_available") {
@@ -500,7 +501,7 @@ export function completeOccurrenceInTx(
           entityTable: "completion",
           entityId: completionId,
           action: "stock_shortfall",
-          summary: `${line.partName}: used ${actual} milli, only ${usable} milli was recorded`,
+          summary: `${line.part.name}: used ${actual} milli, only ${usable} milli was recorded`,
           requestId: input.requestId,
         });
       } else {
@@ -508,24 +509,12 @@ export function completeOccurrenceInTx(
         consumptionId = consume(actual);
         resolution = "discrepancy_noted";
         const balance = availableMilli(tx, line.input.partId, line.lotId);
-        if (balance < 0) {
-          raiseAlert(tx, ctx, {
-            kind: "negative_stock",
-            severity: "warning",
-            title: `${line.partName} is at ${balance} milli`,
-            body:
-              `Completing "${occurrence.title}" used more ${line.partName} than the ledger had. ` +
-              `Reconcile with a stock take.`,
-            entityTable: "part",
-            entityId: line.input.partId,
-            dedupeKey: `negative_stock:part:${line.input.partId}`,
-          });
-        }
+        raiseNegativeStockAlert(tx, ctx, line.part, balance, line.lotId, `Completing “${occurrence.title}”`);
         writeAudit(tx, ctx, {
           entityTable: "completion",
           entityId: completionId,
           action: "stock_discrepancy",
-          summary: `${line.partName}: balance taken negative to ${balance} milli`,
+          summary: `${line.part.name}: balance taken negative to ${balance} milli`,
           requestId: input.requestId,
         });
       }

@@ -7,6 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
+import { instantOf } from "@/domain/time";
 import { stockTransaction } from "@/db/schema";
 import { ValidationError, ConflictError, NotFoundError } from "@/domain/errors";
 import {
@@ -23,6 +24,7 @@ import {
   reverseTransaction,
   setEstimate,
   stockHistory,
+  shelfBalanceOn,
   undoExplode,
 } from "@/domain/inventory";
 import { makeFixture, type Fixture } from "./fixtures-inventory";
@@ -166,6 +168,32 @@ describe("inventory ledger", () => {
   });
 
   describe("adjustStockTake", () => {
+    it("counts through the household day, including same-day receipts and excluding future deliveries", () => {
+      const partId = f.addPart({ name: "Fixture shelf" });
+      const lotId = f.addLot(partId);
+      const otherLot = f.addLot(partId);
+      const day = "2025-03-29";
+      const tomorrow = "2025-03-30";
+      const noon = instantOf(day, "12:00", f.tz);
+      f.clock.set(instantOf(day, "08:00", f.tz));
+      f.tx(tx => {
+        purchase(tx, f.ctx, { partId, lotId, qtyMilli: 5000, occurredAtMs: noon });
+        purchase(tx, f.ctx, { partId, lotId: otherLot, qtyMilli: 3000 });
+        purchase(tx, f.ctx, { partId, lotId, qtyMilli: 9000, occurredAtMs: instantOf(tomorrow, "12:00", f.tz) });
+        expect(shelfBalanceOn(tx, partId, day)).toBe(8000);
+        expect(shelfBalanceOn(tx, partId, day, lotId)).toBe(5000);
+        expect(adjustStockTake(tx, f.ctx, { partId, countedMilli: 8000, expectedBalanceMilli: 8000 })).toBeNull();
+      });
+      f.clock.set(instantOf(tomorrow, "08:00", f.tz));
+      const row = f.tx(tx => adjustStockTake(tx, f.ctx, {
+        partId, lotId, countedMilli: 4000, expectedBalanceMilli: 5000, occurredAtMs: noon,
+      }));
+      expect(row?.qtyMilli).toBe(-1000);
+      expect(f.tx(tx => shelfBalanceOn(tx, partId, day))).toBe(7000);
+      expect(f.tx(tx => shelfBalanceOn(tx, partId, tomorrow))).toBe(16000);
+      expect(f.tx(tx => availableMilli(tx, partId))).toBe(16000);
+    });
+
     it("writes the delta, never an update", () => {
       const partId = f.addPart({ name: "AAA" });
       f.tx((tx) => purchase(tx, f.ctx, { partId, qtyMilli: 10_000 }));

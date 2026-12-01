@@ -135,7 +135,17 @@ A snooze delays only your reminder. Today offers a one-day snooze when tomorrow 
 first notification. Open an upcoming task to choose a later reminder date. If another member
 postpones a task while your dialog is open, it shows you their new due date and keeps your proposal
 for review.
-Supplies opens with Everything, with low-stock and other narrower views available as filters.
+Supplies opens with **Everything**. Search by item, code, shelf or equipment, then narrow the
+list to items to buy, expiring lots or kits. Opening **Search all supplies** keeps the words you typed.
+On an item, **Add purchase** records an arrival. Date, lot, storage, price and notes are in
+**Receipt details**. **Record use** asks how much you used. **Count stock** asks how much you found.
+The count starts with the whole shelf. For items with labelled lots you can count one lot at a time.
+If another member changes the balance while you count, review the new balance in the same form.
+The shopping list compares recorded delivery dates with task dates, so a later delivery can
+leave an earlier task short.
+An open stock alert on Today links to the affected item. A current count clears the alert once
+the item and its named lots have nonnegative balances. The household can mark an alert seen
+while it is still open.
 If a supplier save loses its response, the dialog keeps the original details for confirmation.
 A confirmed creation replays the original result even after the usual 24-hour retry window or
 after the supplier has been removed. Supplier edits retain the ordinary 24-hour replay window.

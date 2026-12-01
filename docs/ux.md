@@ -920,7 +920,7 @@ Phones keep the canvas mounted and use Browse, Details and View bottom sheets. C
 Fullscreen expands the existing workspace using native fullscreen when supported and a fixed viewport fallback otherwise. The canvas, camera and draft stores are not recreated. An exit button remains visible. Dialog, sheet, popover and document-viewer portals use the active fullscreen container.
 
 Equipment detail separates Overview, Maintenance, Documents, Connections and History. Device
-controls pause polling when their record is parked and refresh when it reopens. The global notification bell shows unresolved unseen alerts and pending AI review requests; acknowledging means seen, not repaired. Event/reconnection refresh and a bounded visible-page poll keep the drawer current, including worker health when the worker cannot emit events.
+controls pause polling when their record is parked and refresh when it reopens. The notification bell shows unseen alerts and pending AI review requests. Today links to all open household alerts, including alerts someone has already seen. Mark seen records that a household member has read an alert. Resolution is tracked separately. Event refresh and polling keep the bell current on visible pages. Connection status and the last successful reminder check do not establish phone delivery.
 
 Phone workspace sheets use `keepMounted`: their content is kept in an inert, hidden parking element
 and moved back through a stable portal when opened. Radix's actual modal content still unmounts, so

@@ -10,6 +10,7 @@ import { PageHeader, PageScroll } from "@/ui/shell";
 import { groupToday, ownerBucketLabel } from "@/features/maintenance/grouping";
 import { formatDate } from "@/features/maintenance/dueDate";
 import { loadMembers, maintenanceContext, partnerOf } from "@/server/queries/maintenance/context";
+import { countOpenAlerts } from "@/server/queries/notifications";
 import { loadMaintenanceHealth } from "@/server/queries/maintenance/status";
 import { loadOpenTasks, loadPlansNeedingSetup } from "@/server/queries/maintenance/today";
 import { HealthBanner } from "./HealthBanner";
@@ -42,6 +43,7 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
   const queueLabels = { all: "All work", attention: "Needs action", upcoming: "Upcoming", waiting: "Waiting" };
   const href = (nextQueue: TodayQueue, nextMine: boolean) => `/today?queue=${nextQueue}&scope=${nextMine ? "mine" : "all"}` as Route;
   const health = loadMaintenanceHealth(db, nowMs);
+  const openAlerts = countOpenAlerts(db);
   const needsSetup = loadPlansNeedingSetup(db);
 
   const rowProps = {
@@ -77,6 +79,14 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
       />
 
       <HealthBanner health={health} tz={tz} />
+      {openAlerts > 0 ? (
+        <section aria-label="Household alerts" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface px-4 py-2">
+          <h2 className="text-sm font-semibold text-ink">{openAlerts} open household {openAlerts === 1 ? "alert" : "alerts"}</h2>
+          <Link href="/notifications?includeAcknowledged=1" className={buttonClasses({ variant: "secondary", size: "sm" })}>
+            Review all open alerts
+          </Link>
+        </section>
+      ) : null}
       <section aria-label="Work filters" id="work" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2"><h2 id="work-queue" className="text-lg font-semibold">Work queue</h2><nav aria-label="Whose work" className="flex gap-2">{[{ label: "Everyone", mine: false }, { label: "Mine and shared", mine: true }].map(item => <Link key={item.label} href={href(queue, item.mine)} aria-current={mine === item.mine ? "page" : undefined} className={buttonClasses({ variant: mine === item.mine ? "secondary" : "ghost", size: "sm" })}>{item.label}</Link>)}</nav></div>
         <nav aria-label="Work status" className="flex flex-wrap gap-2">{TODAY_QUEUES.map(item => <Link key={item} href={href(item, mine)} aria-current={queue === item ? "page" : undefined} className={buttonClasses({ variant: queue === item ? "secondary" : "ghost", size: "sm" })}>{queueLabels[item]} <span className="text-ink-3">{scoped.filter(task => inTodayQueue(task, today, item)).length}</span></Link>)}</nav>

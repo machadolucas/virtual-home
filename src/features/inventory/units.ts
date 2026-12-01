@@ -18,35 +18,15 @@ import type { PartUnit } from "@/db/schema";
 /** Millis per whole unit. The ledger's contract, not a display choice. */
 export const MILLI = 1000;
 
-/**
- * How many decimals a unit is worth showing. `ml`/`g` are already the small unit, so a fractional
- * millilitre is noise; litres and kilos get up to three, which is exactly what a thousandth is.
+/** Render the recorded thousandths, including amounts smaller than one gram or millilitre.
+ * Working with integer digits also preserves the last digit near Number.MAX_SAFE_INTEGER.
  */
-const MAX_DECIMALS: Record<PartUnit, number> = {
-  pcs: 3,
-  l: 3,
-  ml: 0,
-  m: 2,
-  kg: 3,
-  g: 0,
-};
-
-/**
- * `2000` → `"2"`, `750` → `"0.75"`, `-1500` → `"-1.5"`.
- *
- * Trailing zeros are dropped so a whole number never reads as `"2.000"`, and the decimal separator
- * is always `.` — this string ends up in CSV exports and in copy-as-text shopping lists, where a
- * locale-dependent comma would be a bug.
- */
-export function formatMilli(qtyMilli: number, unit: PartUnit): string {
-  const decimals = MAX_DECIMALS[unit];
-  const amount = qtyMilli / MILLI;
-  if (Number.isInteger(amount)) return String(amount);
-  const fixed = amount.toFixed(decimals);
-  // `toFixed(0)` on 2.5 gives "3": for a zero-decimal unit that is the honest rounding, but we
-  // must not claim precision we dropped, so mark it as approximate at the call site if needed.
-  if (decimals === 0) return fixed;
-  return fixed.replace(/\.?0+$/, "");
+export function formatMilli(qtyMilli: number): string {
+  const magnitude = Math.abs(qtyMilli);
+  const remainder = magnitude % MILLI;
+  const whole = (magnitude - remainder) / MILLI;
+  const fraction = remainder ? `.${String(remainder).padStart(3, "0").replace(/0+$/, "")}` : "";
+  return `${qtyMilli < 0 ? "-" : ""}${whole}${fraction}`;
 }
 
 /**
@@ -56,7 +36,7 @@ export function formatMilli(qtyMilli: number, unit: PartUnit): string {
  * reader less than "2 kits".
  */
 export function formatQuantity(qtyMilli: number, unit: PartUnit, isKit = false): string {
-  const number = formatMilli(qtyMilli, isKit ? "pcs" : unit);
+  const number = formatMilli(qtyMilli);
   if (!isKit) return `${number} ${unit}`;
   return Math.abs(qtyMilli) === MILLI ? `${number} kit` : `${number} kits`;
 }
@@ -79,7 +59,10 @@ export function parseQuantityToMilli(raw: string): number | null {
   const plain = /^-?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(trimmed);
   const grouped = /^-?[1-9]\d{0,2}([ \u00a0\u202f])\d{3}(?:\1\d{3})*(?:[.,]\d+)?$/.test(trimmed);
   if (!plain && !grouped) return null;
-  const milli = Math.round(Number(trimmed.replace(/[ \u00a0\u202f]/g, "").replace(",", ".")) * MILLI);
+  const normalized = trimmed.replace(/[ \u00a0\u202f]/g, "").replace(",", ".");
+  const [whole, fraction = ""] = normalized.split(".");
+  if (/[1-9]/.test(fraction.slice(3))) return null;
+  const milli = Number(`${whole}${fraction.slice(0, 3).padEnd(3, "0")}`);
   return Number.isSafeInteger(milli) ? milli : null;
 }
 
@@ -184,7 +167,7 @@ export function readRowQuantity(raw: string): RowQuantity {
 export function readOptionalQuantity(raw: string, minimum: "nonnegative" | "positive" = "nonnegative"): RowQuantity {
   if (raw === "") return { qtyMilli: null, error: null };
   const qtyMilli = parseQuantityToMilli(raw);
-  if (qtyMilli === null) return { qtyMilli: null, error: "Enter a valid quantity." };
+  if (qtyMilli === null) return { qtyMilli: null, error: "Enter a valid quantity with up to three decimal places." };
   if (minimum === "positive" && qtyMilli <= 0) return { qtyMilli: null, error: "Must be more than zero." };
   if (qtyMilli < 0) return { qtyMilli: null, error: "Must be zero or more." };
   return { qtyMilli, error: null };

@@ -74,7 +74,7 @@ export const CORRECTION_REASONS: readonly {
 ];
 
 /** The four list filters. `all` is last because it is the escape hatch, not the default. */
-export const SUPPLY_FILTERS = ["low", "expiring", "kits", "all"] as const;
+export const SUPPLY_FILTERS = ["all", "low", "expiring", "kits"] as const;
 export type SupplyFilter = (typeof SUPPLY_FILTERS)[number];
 
 export const SUPPLY_FILTER_LABEL: Record<SupplyFilter, string> = {

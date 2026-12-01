@@ -4,6 +4,8 @@ import { requireSessionPage } from "@/server/auth/session";
 import { Badge, Panel, StatusBadge } from "@/ui";
 import { PageHeader } from "@/ui/shell";
 import { pageContext } from "@/server/queries/settings/household";
+import { alertHref } from "@/server/queries/notifications";
+import { readLastReminderCheck } from "@/server/queries/maintenance/status";
 import { readSystemHealth, type FileSize } from "@/server/queries/settings/system";
 import { packageStatus } from "@/server/house-model/package";
 import { formatAge, formatBytes, isoOf, memorySparkline } from "@/features/settings/format";
@@ -26,6 +28,7 @@ export default async function SystemSettingsPage() {
   const env = loadEnv();
   const health = readSystemHealth(db, nowMs);
   const model = await packageStatus();
+  const lastReminderCheck = readLastReminderCheck(db);
 
   const notifyFailed = health.notifyStateCounts.failed + health.notifyStateCounts.abandoned;
 
@@ -59,6 +62,9 @@ export default async function SystemSettingsPage() {
             {health.workerAlive
               ? "The scheduler, the notification outbox and the Home Assistant socket all live in this process."
               : "Nothing is being scheduled or sent. Tasks still exist and the app still works; reminders simply do not go out."}
+          </Detail>
+          <Detail term="Last successful reminder check" value={lastReminderCheck === null ? "Not recorded" : formatAge(lastReminderCheck, nowMs) ?? "Unknown"}>
+            The scheduler normally checks about once a minute.
           </Detail>
           <Detail
             term="Home Assistant"
@@ -289,12 +295,13 @@ export default async function SystemSettingsPage() {
 
       <Panel
         title="Alerts"
-        subtitle="In-app warnings. Acknowledging one means you have seen it, not that it is fixed."
+        subtitle="Open an alert to investigate it. Mark it seen to let the household know you’ve read it."
+        actions={<Link href="/notifications?includeAcknowledged=1" className="text-sm font-medium text-accent-text underline underline-offset-4">Review all open alerts</Link>}
       >
         <AlertsPanel
           alerts={health.alerts.map((alert) => ({
             id: alert.id,
-            kind: alert.kind,
+            href: alertHref(alert),
             severity: alert.severity,
             title: alert.title,
             body: alert.body,

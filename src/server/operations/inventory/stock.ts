@@ -1,41 +1,48 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
-import { eq } from "drizzle-orm";
-import { idempotencyKey, PURCHASE_RECEIPT_PREFIX } from "@/db/schema";
+import { and, eq, isNull } from "drizzle-orm";
+import { appAlert, idempotencyKey, PURCHASE_RECEIPT_PREFIX, stockTransaction } from "@/db/schema";
 import { revalidatePath } from "@/server/operations/core";
-import { getDb, writeTx } from "@/db/client";
+import { getDb, writeTx, type Db } from "@/db/client";
 import {
   adjustStockTake,
   explodeKit as explodeKitDomain,
   getPart,
+  negativeStockAlertKey,
   purchase,
+  raiseNegativeStockAlert,
+  recordTransaction,
+  shelfBalancesOn,
+  resolveAlert,
   reverseTransaction,
   setEstimate as setEstimateDomain,
   undoExplode as undoExplodeDomain,
   writeAudit,
+  type DomainContext,
 } from "@/domain/inventory";
 import { ConflictError, ValidationError } from "@/domain/errors";
-import { instantOf } from "@/domain/time";
+import { instantOf, localDateOf, type LocalDate } from "@/domain/time";
 import { isWholeUnit } from "@/features/inventory/units";
 import { defineOperation as action } from "@/server/operations/core";
 import { userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
+import { EVENT_TOPICS, publish } from "@/server/events/outbox";
 import {
   addPurchaseInput,
   correctTransactionInput,
   explodeKitInput,
   setEstimateInput,
   stockTakeInput,
+  recordUseInput,
   undoExplodeInput,
 } from "@/server/actions/inventory/schemas";
 
 /**
- * The five ledger writes the supplies UI offers, each a thin wrapper over `@/domain/inventory`.
+ * The ledger writes the supplies UI offers, each a thin wrapper over `@/domain/inventory`.
  *
- * These wrappers do three things and no more: open the transaction, build the `DomainContext`
- * (which needs the household time zone), and turn a household-local date into an instant. Every
- * sign rule, lot guard and reversal rule stays in the domain, where it is tested.
+ * These wrappers open the transaction, build the household-aware `DomainContext`, and
+ * coordinate the writes and invalidations for each operation.
  */
 
 function revalidateFor(partId: string): void {
@@ -116,6 +123,42 @@ export const addPurchase = action(addPurchaseInput, (input, session) => {
   return result;
 });
 
+/** A supply used outside a recorded task. The ledger row also confirms subsequent retries. */
+export const recordUse = action(recordUseInput, (input, session) => {
+  const { db } = getDb();
+  const result = mapDomainErrors(() => writeTx(db, tx => {
+    const group = "supply.use:" + createHash("sha256")
+      .update(JSON.stringify([session.user.id, input.requestId])).digest("hex");
+    const previous = tx.select().from(stockTransaction).where(eq(stockTransaction.transactionGroupId, group)).get();
+    const qtyMilli = -input.qtyMilli;
+    const lotId = input.lotId ?? null;
+    const notes = input.notes ?? null;
+    if (previous) {
+      if (previous.partId !== input.partId || previous.qtyMilli !== qtyMilli || previous.lotId !== lotId || previous.notes !== notes) {
+        throw new ConflictError("stock_use_request_changed", "This request already recorded different supply use");
+      }
+      return { transactionId: previous.id, deltaMilli: previous.qtyMilli };
+    }
+    const ctx = userContext(session, tx);
+    const row = recordTransaction(tx, ctx, {
+      partId: input.partId, lotId, qtyMilli, kind: "consumption", reason: "maintenance_consumption",
+      transactionGroupId: group, notes,
+    });
+    const balances = shelfBalancesOn(tx, input.partId, row.occurredLocalDate);
+    const lotBalance = lotId ? balances.lots.get(lotId) ?? 0 : 0;
+    if (lotBalance < 0 || balances.totalMilli < 0) {
+      const alert = raiseNegativeStockAlert(tx, ctx, getPart(tx, input.partId),
+        lotBalance < 0 ? lotBalance : balances.totalMilli, lotBalance < 0 ? lotId : null, "Recording this use");
+      if (alert) publish(tx, [{ topic: EVENT_TOPICS.alertChanged, entityKey: alert.id, payload: { action: "raised" }, atMs: ctx.clock.now() }]);
+    }
+    return { transactionId: row.id, deltaMilli: row.qtyMilli };
+  }));
+  revalidateFor(input.partId);
+  revalidatePath("/today");
+  revalidatePath("/settings/system");
+  return result;
+});
+
 /**
  * A stock take records the **delta**, never the count. `adjustStockTake` returns `null` when the
  * shelf already matched, and that is a real, useful outcome: "counted, nothing changed" is worth
@@ -134,6 +177,8 @@ export const stockTake = action(stockTakeInput, (input, session) => {
           { countedMilli: input.countedMilli },
         );
       }
+      const now = ctx.clock.now();
+      const today = localDateOf(now, ctx.tz);
       const row = adjustStockTake(tx, ctx, {
         partId: input.partId,
         countedMilli: input.countedMilli,
@@ -141,9 +186,7 @@ export const stockTake = action(stockTakeInput, (input, session) => {
         lotId: input.lotId ?? null,
         notes: input.notes ?? null,
         occurredAtMs:
-          input.occurredOn === undefined
-            ? undefined
-            : instantForLocalDate(input.occurredOn, ctx.tz),
+          input.occurredOn === undefined ? now : instantForLocalDate(input.occurredOn, ctx.tz),
       });
       if (row === null) {
         // Still audited: "somebody counted and it matched" is evidence the number is trustworthy.
@@ -154,16 +197,41 @@ export const stockTake = action(stockTakeInput, (input, session) => {
           summary: `stock take matched the ledger (${input.countedMilli} milli)`,
         });
       }
-      return row;
+      const alertResolved = (input.occurredOn ?? today) === today &&
+        resolveCountedStockAlert(tx, ctx, input.partId, today);
+      return { row, alertResolved };
     }),
   );
   revalidateFor(input.partId);
+  if (result.alertResolved) {
+    revalidatePath("/today");
+    revalidatePath("/settings/system");
+  }
   return {
-    transactionId: result?.id ?? null,
-    deltaMilli: result?.qtyMilli ?? 0,
-    matched: result === null,
+    transactionId: result.row?.id ?? null,
+    deltaMilli: result.row?.qtyMilli ?? 0,
+    matched: result.row === null,
   };
 });
+
+function resolveCountedStockAlert(tx: Db, ctx: DomainContext, partId: string, today: LocalDate): boolean {
+  const dedupeKey = negativeStockAlertKey(partId);
+  const alert = tx.select({ id: appAlert.id }).from(appAlert)
+    .where(and(eq(appAlert.dedupeKey, dedupeKey), isNull(appAlert.resolvedAtMs))).get();
+  if (!alert) return false;
+
+  const balances = shelfBalancesOn(tx, partId, today);
+  if (balances.totalMilli < 0 || [...balances.lots.values()].some(balance => balance < 0)) return false;
+
+  resolveAlert(tx, ctx, dedupeKey);
+  publish(tx, [{
+    topic: EVENT_TOPICS.alertChanged,
+    entityKey: alert.id,
+    payload: { action: "resolved" },
+    atMs: ctx.clock.now(),
+  }]);
+  return true;
+}
 
 export const explodeKit = action(explodeKitInput, (input, session) => {
   const { db } = getDb();

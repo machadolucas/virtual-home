@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { maintenanceOccurrence, part } from "@/db/schema";
 import { ValidationError } from "@/domain/errors";
+import { instantOf } from "@/domain/time";
 import { purchase } from "@/domain/inventory";
 import { partsToReorder, reorderSuggestions } from "@/domain/reorder";
 import { makeFixture, START_DATE, type Fixture } from "./fixtures-inventory";
@@ -96,6 +97,34 @@ describe("reorderSuggestions", () => {
       expect(line.reason).toContain("1 pc left");
       expect(line.reason).toContain("1 task in 30 days needs 2 pcs");
       expect(line.reason).toContain("short by 1 pc");
+    });
+
+    it("shows today's shelf and buys only the shortage before the next receipt", () => {
+      const partId = f.addPart({ name: "Replacement filter" });
+      f.tx(tx => {
+        for (const [date, count] of [["2026-06-10", 1], ["2026-06-20", 3], ["2026-07-11", 5]] as const) {
+          purchase(tx, f.ctx, { partId, qtyMilli: count * 1000, occurredAtMs: instantOf(date, "12:00", f.ctx.tz) });
+        }
+      });
+      const planId = f.addPlan({ title: "Replace filters" });
+      f.addPlanMaterial(planId, partId, 2000);
+      f.addOccurrence({ planId, title: "Replace filters", dueDate: "2026-06-19" });
+
+      const line = row(partId);
+      expect(line.onHandMilli).toBe(1000);
+      expect(line.projectedBalanceMilli).toBe(2000);
+      expect(line.suggestedOrderMilli).toBe(1000);
+      expect(line.reason).toContain("3 pcs due in");
+      expect(line.reason).toContain("short by 1 pc on 2026-06-19");
+    });
+
+    it("uses a receipt due on the task date, even though it has yet to reach the shelf", () => {
+      const partId = f.addPart({ name: "Lamp" });
+      f.tx(tx => purchase(tx, f.ctx, { partId, qtyMilli: 1000, occurredAtMs: instantOf("2026-07-10", "12:00", f.ctx.tz) }));
+      const planId = f.addPlan({ title: "Change lamp" });
+      f.addPlanMaterial(planId, partId, 1000);
+      f.addOccurrence({ planId, title: "Change lamp", dueDate: "2026-07-10" });
+      expect(row(partId)).toMatchObject({ onHandMilli: 0, suggest: false, projectedBalanceMilli: 0 });
     });
 
     it("buys only the missing quantity when nothing is in stock", () => {
