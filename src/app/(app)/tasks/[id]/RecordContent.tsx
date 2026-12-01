@@ -224,13 +224,23 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
           <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-blocked/45 bg-blocked-soft px-3 py-2 text-sm text-blocked">
             <HardHat aria-hidden="true" className="size-4" />
             <span>
-              <Link href={`/providers/${task.booking.providerId}`} className="underline">{task.booking.providerName}</Link> is booked
+              {{
+                requested: "Request sent to",
+                confirmed: "Appointment agreed with",
+                rescheduled: "Appointment rescheduled with",
+                attended: "Visit recorded for",
+                no_show: "Missed appointment with",
+                cancelled: "Cancelled appointment with",
+              }[task.booking.status]}{" "}
+              <Link href={`/providers/${task.booking.providerId}`} className="underline">{task.booking.providerName}</Link>
               {task.booking.scheduledLocalDate === null
-                ? " (no date agreed yet)"
-                : ` for ${formatDate(task.booking.scheduledLocalDate)}`}
+                ? task.booking.status === "requested" ? " · waiting for a date" : ""
+                : ` · ${task.booking.status === "requested" ? "Proposed date " : ""}${formatDate(task.booking.scheduledLocalDate)}`}
+              {task.booking.scheduledStartMs == null ? "" : ` · ${localTimeOf(task.booking.scheduledStartMs, tz)}`}
+              {task.booking.scheduledEndMs == null ? "" : `–${localTimeOf(task.booking.scheduledEndMs, tz)}`}
               {task.booking.windowNote === null ? "" : `, ${task.booking.windowNote}`}
-              {task.booking.reference === null ? "" : ` · ref ${task.booking.reference}`}. Booking is
-              not completion: this task stays open until somebody records what was done.
+              {task.booking.reference === null ? "" : ` · ref ${task.booking.reference}`}.
+              {open ? " Record the work after the visit." : ""}
             </span>
             {/* Appointments move, and the action bar hides "Book a professional" as soon as one
                 exists — so without this control the first booking somebody typed was the only one

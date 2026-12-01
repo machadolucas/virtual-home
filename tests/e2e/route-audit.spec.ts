@@ -81,10 +81,12 @@ test("project links and booking changes work by named records, without copied ID
 
   await page.getByRole("button", { name: "Book a professional", exact: true }).click();
   await choose(page, /^Provider/, provider);
-  await page.getByRole("dialog").last().getByLabel("Date", { exact: true }).fill("2030-01-20");
-  await page.getByRole("dialog").last().getByLabel("From", { exact: true }).fill("09:30");
-  await page.getByRole("dialog").last().getByLabel("To", { exact: true }).fill("11:00");
-  await page.getByRole("button", { name: "Record the booking", exact: true }).click();
+  const booking = page.getByRole("dialog", { name: "Book a professional", exact: true });
+  await booking.getByRole("radio", { name: "Appointment agreed", exact: true }).check();
+  await booking.getByLabel(/^Appointment date/).fill("2030-01-20");
+  await booking.getByLabel("From (optional)", { exact: true }).fill("09:30");
+  await booking.getByLabel("To (optional)", { exact: true }).fill("11:00");
+  await booking.getByRole("button", { name: "Record appointment", exact: true }).click();
   await expect(page.getByRole("button", { name: "Change or cancel the booking" })).toBeVisible();
   await page.getByRole("button", { name: "Change or cancel the booking" }).click();
   await choose(page, /^Where this booking stands/, /^Rescheduled/);

@@ -6,7 +6,7 @@
  * work sits behind it. "Complete…" opens a dialog rather than committing, because a completion asks
  * who did it, when, and what was used — a one-tap "done" is how fake history gets written.
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Ban,
   CalendarClock,
@@ -74,6 +74,8 @@ export function TaskActionBar({
   const [open, setOpen] = useState<
     "postpone" | "snooze" | "skip" | "block" | "book" | null
   >(null);
+  const [bookDraft, setBookDraft] = useState(false);
+  const bookButton = useRef<HTMLButtonElement>(null);
 
   return (
     <>
@@ -134,14 +136,18 @@ export function TaskActionBar({
               Waiting for…
             </Button>
           )}
-          {booked ? null : (
+          {booked && !bookDraft ? null : (
             <Button
+              ref={bookButton}
               variant={requiresProfessional ? "secondary" : "ghost"}
               size="lg"
               icon={<HardHat aria-hidden="true" />}
-              onClick={() => setOpen("book")}
+              onClick={() => {
+                setBookDraft(true);
+                setOpen("book");
+              }}
             >
-              Book a professional
+              {booked ? "Resume booking draft" : "Book a professional"}
             </Button>
           )}
           <Button
@@ -196,13 +202,19 @@ export function TaskActionBar({
         />
       ) : null}
 
-      {open === "book" ? (
+      {bookDraft ? (
         <BookDialog
-          open
+          open={open === "book"}
           onOpenChange={(next) => setOpen(next ? "book" : null)}
+          onDone={() => {
+            setBookDraft(false);
+            setOpen(null);
+          }}
+          returnFocusRef={bookButton}
           occurrenceId={occurrenceId}
           dueDate={dueDate}
           today={today}
+          limitDate={limitDate}
           providers={providers}
           defaultProviderId={defaultProviderId}
         />

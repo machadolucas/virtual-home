@@ -80,6 +80,7 @@ export const bookProfessional = action(
 
         const now = ctx.clock.now();
         const bookingId = newId();
+        const status = input.status ?? "requested";
         const window = bookingWindow({ date: input.scheduledDate ?? null, startTime: input.startTime, endTime: input.endTime }, settings.timezone);
 
         tx.insert(serviceBooking)
@@ -87,7 +88,7 @@ export const bookProfessional = action(
             id: bookingId,
             occurrenceId: occ.id,
             providerId: provider.id,
-            status: input.status ?? "requested",
+            status,
             requestedAtMs: now,
             ...window,
             scheduledLocalDate: input.scheduledDate ?? null,
@@ -113,6 +114,7 @@ export const bookProfessional = action(
             bookingId,
             providerId: provider.id,
             providerName: provider.name,
+            status,
             scheduledLocalDate: input.scheduledDate ?? null,
           },
         });
@@ -120,7 +122,7 @@ export const bookProfessional = action(
           entityTable: "maintenance_occurrence",
           entityId: occ.id,
           action: "booked",
-          summary: `Booked ${provider.name}${input.scheduledDate ? ` for ${input.scheduledDate}` : ""} — booking is not a completion`,
+          summary: `Recorded booking with ${provider.name} as ${status.replaceAll("_", " ")}${input.scheduledDate ? ` for ${input.scheduledDate}` : ""}`,
         });
 
         let postponedTo: string | null = null;

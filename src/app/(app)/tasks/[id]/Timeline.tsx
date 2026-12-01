@@ -9,7 +9,7 @@ import { formatQty } from "@/features/maintenance/materials";
  * Wording for the typed domain timeline (`occurrence_event`).
  *
  * The distinctions here are the whole point of having a typed event table: a snooze reads as a
- * reminder move, a skip reads as "closed without doing it", a booking reads as an appointment, and
+ * reminder move, a skip reads as "closed without doing it", a booking reads as arranging service, and
  * only `completed` reads as work having happened.
  */
 const EVENT_TEXT: Record<OccurrenceEventKind, string> = {
@@ -23,7 +23,7 @@ const EVENT_TEXT: Record<OccurrenceEventKind, string> = {
   cancelled: "Cancelled",
   blocked: "Marked as waiting",
   unblocked: "No longer waiting",
-  booked: "Professional booked",
+  booked: "Booking recorded",
   booking_cancelled: "Booking cancelled",
   reopened: "Reopened",
   notified: "Reminder sent",
