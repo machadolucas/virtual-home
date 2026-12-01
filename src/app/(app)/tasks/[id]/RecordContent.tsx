@@ -14,6 +14,7 @@ import {
   describeWindow,
   formatDate,
   formatInstant,
+  formatMonth,
   formatMinutes,
   occurrenceStatusKind,
 } from "@/features/maintenance/dueDate";
@@ -429,8 +430,8 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
         <div id={`completion-${task.liveCompletion.id}`}><div className="flex justify-end"><AddToProject entityKind="completion" entityId={task.liveCompletion.id} /></div><Panel
           title={
             task.liveCompletion.voidedAtMs === null
-              ? "Recorded as done"
-              : "Recorded as done, then voided"
+              ? "Recorded work"
+              : "Recorded work, then voided"
           }
           subtitle={
             task.liveCompletion.voidedAtMs === null
@@ -452,12 +453,11 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
             <div>
               <dt className="text-ink-3">When</dt>
               <dd className="vh-tnum text-ink">
-                {formatDate(task.liveCompletion.completedLocalDate)}
                 {task.liveCompletion.precision === "exact"
-                  ? ` · ${formatInstant(task.liveCompletion.completedAtMs, tz)}`
+                  ? formatInstant(task.liveCompletion.completedAtMs, tz)
                   : task.liveCompletion.precision === "day"
-                    ? " · that day"
-                    : " · sometime that month"}
+                    ? formatDate(task.liveCompletion.completedLocalDate)
+                    : formatMonth(task.liveCompletion.completedLocalDate)}
               </dd>
             </div>
             <div>

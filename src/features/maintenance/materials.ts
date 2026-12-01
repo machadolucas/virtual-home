@@ -72,7 +72,7 @@ export function diffMaterials(
     const line = byPart.get(draft.partId);
     const expected = line?.expectedQtyMilli ?? 0;
     const available = line?.availableMilli ?? 0;
-    const shortfall = Math.max(0, draft.actualQtyMilli - available);
+    const shortfall = draft.actualQtyMilli === 0 ? 0 : Math.max(0, draft.actualQtyMilli - available);
     return {
       partId: draft.partId,
       partName: line?.partName ?? draft.partId,

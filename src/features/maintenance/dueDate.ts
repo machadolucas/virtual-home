@@ -37,6 +37,12 @@ export function formatDate(date: LocalDate): string {
   return `${day} ${MONTHS_SHORT[month - 1] ?? month} ${year}`;
 }
 
+/** Show only the month when that is all the person recording the work knew. */
+export function formatMonth(date: LocalDate): string {
+  const { year, month } = parseLocalDate(date);
+  return `${MONTHS_SHORT[month - 1] ?? month} ${year}`;
+}
+
 /** `2026-09-08` → `8 Sep` — for dense rows where the year is implied by context. */
 export function formatDateShort(date: LocalDate, today: LocalDate): string {
   const { year, month, day } = parseLocalDate(date);

@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Request } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Request } from "@playwright/test";
 import { login, nextClientIp, openContext } from "./fixtures";
 
 test("procedure edits save new versions while earlier instructions remain read-only", async ({ page }) => {
@@ -32,6 +32,11 @@ test("procedure edits save new versions while earlier instructions remain read-o
     "Turn the unit off at the isolator",
   );
 });
+
+async function openCompletionDetails(dialog: Locator) {
+  const change = dialog.getByRole("button", { name: "Change details or add notes", exact: true });
+  if (await change.getAttribute("aria-expanded") === "false") await change.click();
+}
 
 async function openGaugeTask(page: Page, title: string) {
   await login(page, "lucas", { next: "/procedures" });
@@ -168,6 +173,7 @@ test("task action failures preserve the procedure reading, completion draft and 
   await done.press("Enter");
   await expect(secondStep).toHaveAttribute("aria-expanded", "true");
   await expect(secondStep).toBeFocused();
+  await expect(page.getByText(/The connection was interrupted/)).toHaveCount(0);
   await page.evaluate(async () => {
     document.dispatchEvent(new Event("vh-test-occurrence-changed"));
     // Let the editor guard's refresh debounce expire.
@@ -178,10 +184,11 @@ test("task action failures preserve the procedure reading, completion draft and 
   await expect(reading).toHaveValue("42");
 
   const complete = task.getByRole("button", { name: "Complete…", exact: true });
-  const dialog = page.getByRole("dialog", { name: "Record this as done" });
+  const dialog = page.getByRole("dialog", { name: "Record work" });
   const notes = dialog.getByRole("textbox", { name: "Notes", exact: true });
   const submit = dialog.getByRole("button", { name: "Record completion", exact: true });
   await complete.click();
+  await openCompletionDetails(dialog);
   await notes.fill("Checked the gauge");
   const pause = Promise.withResolvers<void>();
   await page.route(taskUrl, async (route) => {
@@ -218,6 +225,7 @@ test("task action failures preserve the procedure reading, completion draft and 
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(complete).toBeFocused();
   await complete.press("Enter");
+  await openCompletionDetails(dialog);
   await expect(notes).toBeEmpty();
 });
 
@@ -237,12 +245,13 @@ test("a completion-only draft survives record eviction and keeps its retry ID", 
   const main = page.getByRole("main");
   const task = page.getByRole("dialog", { name: "Task", exact: true });
   const complete = task.getByRole("button", { name: "Complete…", exact: true });
-  const dialog = page.getByRole("dialog", { name: "Record this as done" });
+  const dialog = page.getByRole("dialog", { name: "Record work" });
   const outcome = dialog.getByRole("combobox", { name: "How did it go", exact: true });
   const notes = dialog.getByRole("textbox", { name: "Notes", exact: true });
   const submit = dialog.getByRole("button", { name: "Record completion", exact: true });
   const draft = page.getByText("1 unsaved draft", { exact: true });
   const changeOutcome = async (label: string) => {
+    await openCompletionDetails(dialog);
     await outcome.click();
     await page.getByRole("option", { name: label, exact: true }).click();
   };
@@ -285,6 +294,7 @@ test("a completion-only draft survives record eviction and keeps its retry ID", 
   await expect(draft).toHaveCount(0);
 
   await complete.click();
+  await openCompletionDetails(dialog);
   await notes.fill("Only the completion note was edited.");
   await parkTask();
   await expect(draft).toBeVisible();
@@ -337,9 +347,9 @@ test("a completion-only draft survives record eviction and keeps its retry ID", 
   await visit("/projects/new", "New project");
 
   await expect(page.locator(`[data-record-scope="${taskPath}"]`)).toHaveCount(1);
-  const failureToast = page.getByRole("alert").filter({ hasText: "The connection was interrupted." });
-  await expect(failureToast.getByRole("button", { name: "Dismiss", exact: true })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "The connection was interrupted." })).toHaveCount(0);
   await reopenDraft();
+  await expect(dialog.getByRole("alert")).toContainText("The connection was interrupted.");
   await expect(notes).toHaveValue("Only the completion note was edited.");
   expect(await submitAndReadKey()).toBe(originalKey);
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();

@@ -13,10 +13,9 @@
  *     and each short line gets the three honest choices. Submitting again carries the same
  *     `requestId`.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { AlertTriangle, Check, PackageX } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
+import { AlertTriangle, Check, ChevronDown, PackageX } from "lucide-react";
 import {
-  Badge,
   Button,
   Checkbox,
   Dialog,
@@ -27,12 +26,13 @@ import {
   Textarea,
 } from "@/ui";
 import type { ReplacementReason } from "@/db/schema/assets";
+import { isValidLocalDate, isValidLocalTime } from "@/domain/time";
 import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import type { ButtonProps } from "@/ui/Button";
 import { completeTask } from "@/server/actions/maintenance/complete";
 import { messageFor, useAction } from "./useAction";
-import { formatDate } from "./dueDate";
+import { formatDate, formatMonth } from "./dueDate";
 import {
   diffMaterials,
   describeSource,
@@ -147,6 +147,12 @@ function readShortLines(details: unknown): ShortLine[] {
   });
 }
 
+const OUTCOMES: { value: "done" | "done_with_issues" | "partial"; label: string }[] = [
+  { value: "done", label: "Done" },
+  { value: "done_with_issues", label: "Done, but something needs watching" },
+  { value: "partial", label: "Partly done" },
+];
+
 const REPLACEMENT_REASONS: { value: ReplacementReason; label: string }[] = [
   { value: "failure", label: "It failed" },
   { value: "end_of_life", label: "End of life" },
@@ -243,14 +249,16 @@ function CompletionDraft({
       fieldset.removeEventListener("change", onEdit);
     };
   }, [onEdit]);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const detailsId = useId();
   const [whenMode, setWhenMode] = useState<"now" | "date">("now");
-  const [date, setDate] = useState(today);
-  const [time, setTime] = useState("12:00");
-  const [precision, setPrecision] = useState<"exact" | "day" | "month">("exact");
+  const [date, setDate] = useState("");
+  const [time, setTime] = useState("");
+  const [precision, setPrecision] = useState<"exact" | "day" | "month">("day");
 
   const [performer, setPerformer] = useState<string>(`user:${viewerId}`);
   const [notes, setNotes] = useState("");
-  const [effort, setEffort] = useState(estimatedMinutes === null ? "" : String(estimatedMinutes));
+  const [effort, setEffort] = useState("");
   const [outcome, setOutcome] = useState<"done" | "done_with_issues" | "partial">("done");
 
   const [drafts, setDrafts] = useState<DraftLine[]>(() => prefillMaterials(materials));
@@ -272,6 +280,7 @@ function CompletionDraft({
   // second completion of a reopened task must not replay the first one.
   const { run, pending, failure, requestKey } = useAction(completeTask, {
     success: "Completion recorded.",
+    inlineErrors: true,
     onDone: onFinish,
   });
 
@@ -290,10 +299,13 @@ function CompletionDraft({
   const rows = useMemo(
     () =>
       diffMaterials(
-        materials,
+        materials.map((line) => ({
+          ...line,
+          availableMilli: serverShortLines.find((short) => short.partId === line.partId)?.availableMilli ?? line.availableMilli,
+        })),
         drafts.map((draft) => ({ ...draft, actualQtyMilli: draft.actualQtyMilli ?? 0 })),
       ),
-    [materials, drafts],
+    [materials, drafts, serverShortLines],
   );
   const zeroedRequired = useMemo(
     () =>
@@ -303,17 +315,16 @@ function CompletionDraft({
       ),
     [materials, drafts],
   );
-  // A line is "short" either because the local balance says so, or because the server said so on
-  // the previous attempt (the ledger can have moved between the page render and the submit).
-  const shortPartIds = new Set([
-    ...rows.filter((row) => row.isShort).map((row) => row.partId),
-    ...serverShortLines.map((line) => line.partId),
-  ]);
-  const needsResolution = [...shortPartIds].filter(
-    (partId) => (drafts.find((draft) => draft.partId === partId)?.resolutionIfShort ?? null) === null,
-  );
-  const blocked =
-    (serverShortLines.length > 0 && needsResolution.length > 0) || unreadable.size > 0;
+  const dateError = whenMode === "date" && (!isValidLocalDate(date) || date > today)
+    ? "Choose a completion date on or before today." : undefined;
+  const timeError = whenMode === "date" && precision === "exact" && !isValidLocalTime(time)
+    ? "Enter the time, or choose day precision." : undefined;
+  const effortError = effort !== "" && (!Number.isInteger(Number(effort)) || Number(effort) < 0 || Number(effort) > 100_000)
+    ? "Enter whole minutes between 0 and 100000." : undefined;
+  const detailError = dateError ?? timeError ?? effortError;
+  const unresolved = rows.filter((row) => row.isShort && row.resolutionIfShort === null);
+  const blocked = Boolean(detailError) || unreadable.size > 0 ||
+    (serverShortLines.length > 0 && unresolved.length > 0);
 
   function setQty(partId: string, text: string): void {
     setQtyText((current) => ({ ...current, [partId]: text }));
@@ -337,7 +348,7 @@ function CompletionDraft({
 
   function submit(): void {
     const lines = readyLines(drafts);
-    if (lines === null) return;
+    if (blocked || lines === null) return;
     // A lost response must keep its request ID even when defaults were submitted unchanged.
     onEdit();
     const performedByUserId = performer.startsWith("user:") ? performer.slice(5) : null;
@@ -348,7 +359,11 @@ function CompletionDraft({
       completedAt:
         whenMode === "now"
           ? { mode: "now" }
-          : { mode: "date", date, time: precision === "exact" ? time : "12:00" },
+          : {
+              mode: "date", date,
+              // The server normally uses noon to represent a date. Today it may still be morning.
+              time: precision === "exact" ? time : date === today ? "00:00" : undefined,
+            },
       completedAtPrecision: whenMode === "now" ? "exact" : precision,
       performedByUserId,
       performedByProviderId,
@@ -392,6 +407,19 @@ function CompletionDraft({
     })),
   ];
 
+  const performerName = performerOptions.find((option) => option.value === performer)?.label ??
+    (performer === `user:${viewerId}` ? "You" : "Previously selected performer");
+  let when = "Just now";
+  if (whenMode === "date") {
+    when = dateError ? "Choose a date" : precision === "month" ? formatMonth(date) : formatDate(date);
+    if (!dateError && precision === "exact") when += timeError ? " · Choose a time" : ` at ${time}`;
+  }
+  const summary = [
+    OUTCOMES.find((option) => option.value === outcome)?.label, when, performerName,
+    effort !== "" && !effortError && `${effort} min`,
+    replacing && assetName && `Replacing ${assetName}`,
+  ].filter(Boolean).join(" · ");
+
   return (
     <Dialog
       open={open}
@@ -401,8 +429,8 @@ function CompletionDraft({
       }}
       hideClose={pending}
       size="lg"
-      title="Record this as done"
-      description={`“${title}”, due ${formatDate(dueDate)}. This writes a completion: the factual record that the work happened, the stock that left the shelf, and the anchor the next due date is computed from.`}
+      title="Record work"
+      description={`${title} · Due ${formatDate(dueDate)}`}
       footer={
         <>
           <Button variant="ghost" disabled={pending} onClick={onFinish}>
@@ -420,154 +448,35 @@ function CompletionDraft({
         </>
       }
     >
-      <fieldset ref={trackFields} disabled={pending} className="flex flex-col gap-5">
-        {serverShortLines.length > 0 ? (
+      <fieldset ref={trackFields} disabled={pending} className="flex min-w-0 flex-col gap-4">
+        <p className="text-base font-medium text-ink">{summary}</p>
+        {outcome === "partial" && (
+          <p className="text-sm text-ink-2">Recording partial work closes this task. To keep it open, cancel and postpone it or mark it as waiting.</p>
+        )}
+        {serverShortLines.length > 0 && unresolved.length > 0 ? (
           <div role="alert" className="rounded-lg border border-blocked/45 bg-blocked-soft px-3 py-3">
             <p className="flex items-center gap-2 text-sm font-medium text-blocked">
               <PackageX aria-hidden="true" className="size-4" />
-              Not enough stock for {serverShortLines.length}{" "}
-              {serverShortLines.length === 1 ? "part" : "parts"}
+              Not enough stock for {unresolved.length}{" "}
+              {unresolved.length === 1 ? "part" : "parts"}
             </p>
             <p className="mt-1 text-sm text-ink-2">
-              Nothing has been recorded yet. Everything you typed is still here — choose what to do
-              with each short line below, then submit again.
+              Review the quantities and choose how to handle any shortfall before submitting again.
             </p>
           </div>
         ) : null}
-
-        <fieldset className="flex flex-col gap-3">
-          <legend className="text-sm font-semibold text-ink">When was it done?</legend>
-          <RadioGroup
-            ariaLabel="When was it done"
-            orientation="horizontal"
-            value={whenMode}
-            onValueChange={(value) => {
-              onEdit();
-              setWhenMode(value as typeof whenMode);
-            }}
-            options={[
-              { value: "now", label: "Just now" },
-              { value: "date", label: "On an earlier date" },
-            ]}
-          />
-          {whenMode === "date" ? (
-            <div className="grid gap-3 sm:grid-cols-3">
-              <Field label="Date" required>
-                {({ id, describedBy }) => (
-                  <Input
-                    id={id}
-                    type="date"
-                    value={date}
-                    max={today}
-                    aria-describedby={describedBy}
-                    onChange={(event) => setDate(event.target.value)}
-                  />
-                )}
-              </Field>
-              <Field label="Time" help="Optional precision.">
-                {({ id, describedBy }) => (
-                  <Input
-                    id={id}
-                    type="time"
-                    value={time}
-                    disabled={precision !== "exact"}
-                    aria-describedby={describedBy}
-                    onChange={(event) => setTime(event.target.value)}
-                  />
-                )}
-              </Field>
-              <Field
-                label="How sure are you?"
-                help="Recorded with the completion, so the history does not overstate what is known."
-              >
-                {({ id, describedBy }) => (
-                  <Select
-                    id={id}
-                    describedBy={describedBy}
-                    value={precision}
-                    onValueChange={(value) => setPrecision(value as typeof precision)}
-                    options={[
-                      { value: "exact", label: "Exact date and time" },
-                      { value: "day", label: "That day" },
-                      { value: "month", label: "Sometime that month" },
-                    ]}
-                  />
-                )}
-              </Field>
-            </div>
-          ) : null}
-        </fieldset>
-
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Who did it" required>
-            {({ id, describedBy }) => (
-              <Select
-                id={id}
-                describedBy={describedBy}
-                value={performer}
-                onValueChange={setPerformer}
-                options={performerOptions}
-              />
-            )}
-          </Field>
-          <Field label="How long did it take" help="Minutes. Leave empty if you did not time it.">
-            {({ id, describedBy }) => (
-              <Input
-                id={id}
-                type="number"
-                min={0}
-                step={5}
-                inputMode="numeric"
-                value={effort}
-                aria-describedby={describedBy}
-                onChange={(event) => setEffort(event.target.value)}
-              />
-            )}
-          </Field>
-        </div>
-
-        <Field label="How did it go">
-          {({ id, describedBy }) => (
-            <Select
-              id={id}
-              describedBy={describedBy}
-              value={outcome}
-              onValueChange={(value) => setOutcome(value as typeof outcome)}
-              options={[
-                { value: "done", label: "Done" },
-                { value: "done_with_issues", label: "Done, but something needs watching" },
-                { value: "partial", label: "Partly done" },
-              ]}
-            />
-          )}
-        </Field>
-
-        <Field label="Notes" help="What you noticed. This is the part future-you reads.">
-          {({ id, describedBy }) => (
-            <Textarea
-              id={id}
-              rows={3}
-              value={notes}
-              aria-describedby={describedBy}
-              placeholder="Outer filter was much dirtier than the inner one; ordered two spares."
-              onChange={(event) => setNotes(event.target.value)}
-            />
-          )}
-        </Field>
 
         {materials.length > 0 ? (
           <fieldset className="flex flex-col gap-3">
             <legend className="text-sm font-semibold text-ink">Materials used</legend>
             <p className="text-sm text-ink-3">
-              Pre-filled from what this task expects. Change a quantity if reality differed — zero is
-              a valid answer.
+              Review the quantities that will be deducted. Enter 0 for anything you did not use.
             </p>
             <ul className="flex flex-col gap-3">
               {rows.map((row) => {
                 const line = materials.find((entry) => entry.partId === row.partId);
-                const serverShort = serverShortLines.find((entry) => entry.partId === row.partId);
                 const unreadableLine = unreadable.has(row.partId);
-                const isShort = !unreadableLine && (row.isShort || serverShort !== undefined);
+                const isShort = !unreadableLine && row.isShort;
                 const draft = drafts.find((entry) => entry.partId === row.partId);
                 const errorId = unreadableLine ? `used-${row.partId}-error` : undefined;
                 return (
@@ -596,6 +505,7 @@ function CompletionDraft({
                           value={qtyText[row.partId] ?? ""}
                           aria-label={`Quantity of ${row.partName} used, in ${row.unit}`}
                           aria-invalid={unreadableLine || undefined}
+                          aria-describedby={errorId}
                           aria-errormessage={errorId}
                           onChange={(event) => setQty(row.partId, event.target.value)}
                         />
@@ -605,7 +515,7 @@ function CompletionDraft({
 
                     {unreadableLine ? (
                       <p
-                        id={errorId}
+                        role="alert" id={errorId}
                         className="mt-2 flex items-start gap-1.5 text-xs font-medium leading-5 text-overdue"
                       >
                         <span aria-hidden="true">&#9650;</span>
@@ -663,7 +573,143 @@ function CompletionDraft({
           </fieldset>
         ) : null}
 
-        {assetName !== null ? (
+        <Button type="button" variant="secondary" aria-expanded={detailsOpen} aria-controls={detailsId}
+          className="self-start" onClick={() => setDetailsOpen(!detailsOpen)}
+          iconTrailing={<ChevronDown aria-hidden="true" className={detailsOpen ? "size-4 rotate-180" : "size-4"} />}>
+          Change details or add notes
+        </Button>
+        {!detailsOpen && detailError && (
+          <p role="alert" className="text-sm text-overdue">{detailError} Select “Change details or add notes” to correct it.</p>
+        )}
+        <div id={detailsId} hidden={!detailsOpen}>
+          <div className="flex flex-col gap-4">
+            <fieldset className="flex flex-col gap-3">
+              <legend className="text-sm font-semibold text-ink">When was it done?</legend>
+              <RadioGroup
+                ariaLabel="When was it done"
+                orientation="horizontal"
+                value={whenMode}
+                onValueChange={(value) => {
+                  onEdit();
+                  setWhenMode(value as typeof whenMode);
+                }}
+                options={[
+                  { value: "now", label: "Just now" },
+                  { value: "date", label: "On an earlier date" },
+                ]}
+              />
+              {whenMode === "date" ? (
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <Field label="Date" required error={dateError}>
+                    {({ id, describedBy, invalid, errorId }) => (
+                      <Input
+                        id={id}
+                        type="date"
+                        value={date}
+                        max={today}
+                        aria-invalid={invalid}
+                        aria-errormessage={errorId}
+                        aria-describedby={describedBy}
+                        onChange={(event) => setDate(event.target.value)}
+                      />
+                    )}
+                  </Field>
+                  {precision === "exact" && <Field label="Time" required error={timeError}>
+                    {({ id, describedBy, invalid, errorId }) => (
+                      <Input
+                        id={id}
+                        type="time"
+                        aria-invalid={invalid}
+                        aria-errormessage={errorId}
+                        value={time}
+                        aria-describedby={describedBy}
+                        onChange={(event) => setTime(event.target.value)}
+                      />
+                    )}
+                  </Field>}
+                  <Field
+                    label="How sure are you?"
+                    help="Recorded with the completion, so the history does not overstate what is known."
+                  >
+                    {({ id, describedBy }) => (
+                      <Select
+                        id={id}
+                        describedBy={describedBy}
+                        value={precision}
+                        onValueChange={(value) => setPrecision(value as typeof precision)}
+                        options={[
+                          { value: "exact", label: "Exact date and time" },
+                          { value: "day", label: "That day" },
+                          { value: "month", label: "Sometime that month" },
+                        ]}
+                      />
+                    )}
+                  </Field>
+                </div>
+              ) : null}
+            </fieldset>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Who did it" required>
+                {({ id, describedBy }) => (
+                  <Select
+                    id={id}
+                    describedBy={describedBy}
+                    value={performer}
+                    onValueChange={setPerformer}
+                    options={performerOptions}
+                  />
+                )}
+              </Field>
+              <Field label="How long did it take" error={effortError}
+                help={estimatedMinutes === null ? "Minutes, if known." : `Planned estimate: ${estimatedMinutes} min. Enter actual minutes only if known.`}>
+                {({ id, describedBy, invalid, errorId }) => (
+                  <Input
+                    id={id}
+                    type="number"
+                    min={0}
+                    max={100_000}
+                    step={1}
+                    aria-invalid={invalid}
+                    aria-errormessage={errorId}
+                    inputMode="numeric"
+                    value={effort}
+                    aria-describedby={describedBy}
+                    onChange={(event) => setEffort(event.target.value)}
+                  />
+                )}
+              </Field>
+            </div>
+
+            <Field label="How did it go">
+              {({ id, describedBy }) => (
+                <Select
+                  id={id}
+                  describedBy={describedBy}
+                  value={outcome}
+                  onValueChange={(value) => setOutcome(value as typeof outcome)}
+                  options={OUTCOMES}
+                />
+              )}
+            </Field>
+
+            <Field label="Notes">
+              {({ id, describedBy }) => (
+                <Textarea
+                  id={id}
+                  rows={3}
+                  value={notes}
+                  aria-describedby={describedBy}
+                  maxLength={4000}
+                  placeholder="What did you notice?"
+                  onChange={(event) => setNotes(event.target.value)}
+                />
+              )}
+            </Field>
+          </div>
+        </div>
+
+        {assetName !== null && (isConditionTask || detailsOpen || replacing) ? (
           <fieldset className="flex flex-col gap-3 border-t border-line pt-4">
             <legend className="text-sm font-semibold text-ink">
               {isConditionTask ? "Was the unit replaced?" : "Equipment replacement"}
@@ -750,15 +796,9 @@ function CompletionDraft({
           </p>
         ) : null}
 
-        <p className="text-xs text-ink-3">
-          Recorded as done by you.{" "}
-          {performer.startsWith("provider:") ? (
-            <>The provider is recorded as who performed the work; you are recorded as who logged it.</>
-          ) : null}{" "}
-          <Badge tone="neutral" size="sm">
-            Submitting twice is safe — the same form only ever produces one completion.
-          </Badge>
-        </p>
+        {performer !== `user:${viewerId}` && (
+          <p className="text-xs text-ink-3">You are recording this work on behalf of {performerName}.</p>
+        )}
       </fieldset>
     </Dialog>
   );

@@ -7,10 +7,10 @@
  * branch on — `insufficient_stock` has to reach the completion form with its lines (§5.3), and
  * `successor_touched` has to reach the void dialog with what is blocking it.
  */
-import { useCallback, useState, useTransition } from "react";
+import { useCallback, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { savingEditor } from "@/features/forms/unsaved";
-import { toast } from "@/ui";
+import { dismissToast, toast } from "@/ui";
 
 /**
  * The shape `action()` returns. Declared here rather than type-imported from
@@ -29,6 +29,8 @@ export interface ActionFailure {
 export interface UseActionOptions {
   /** Shown as a success toast. Omit for actions whose result is visible on the page. */
   success?: string;
+  /** The calling form displays every failure beside its recovery controls. */
+  inlineErrors?: boolean;
   /** Refresh the route's server components after a success. Default `true`. */
   refresh?: boolean;
   /** Called on success, before the refresh. */
@@ -97,11 +99,16 @@ export function useAction<I, O>(
   const [pending, startTransition] = useTransition();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<ActionFailure | null>(null);
+  const errorToast = useRef<string | null>(null);
   const [requestKey, setRequestKey] = useState(newRequestKey);
 
   const run = useCallback(
     async (input: I): Promise<O | null> => {
       const editorSaved = savingEditor();
+      if (errorToast.current) {
+        dismissToast(errorToast.current);
+        errorToast.current = null;
+      }
       setBusy(true);
       setFailure(null);
       try {
@@ -109,8 +116,8 @@ export function useAction<I, O>(
         if (!result.ok) {
           setFailure({ error: result.error, details: result.details });
           // These recoverable conflicts have an inline review that must remain visible.
-          if (result.error !== "insufficient_stock" && result.error !== "occurrence_due_date_changed" && result.error !== "booking_changed") {
-            toast({ title: messageFor({ error: result.error }), tone: "error", duration: 0 });
+          if (!options.inlineErrors && result.error !== "insufficient_stock" && result.error !== "occurrence_due_date_changed" && result.error !== "booking_changed") {
+            errorToast.current = toast({ title: messageFor({ error: result.error }), tone: "error", duration: 0 });
           }
           return null;
         }
@@ -128,7 +135,7 @@ export function useAction<I, O>(
         return result.data;
       } catch {
         setFailure({error:"connection_lost"});
-        toast({title:ERROR_MESSAGES.connection_lost!,tone:"error",duration:0});
+        if (!options.inlineErrors) errorToast.current = toast({title:ERROR_MESSAGES.connection_lost!,tone:"error",duration:0});
         return null;
       } finally {
         setBusy(false);

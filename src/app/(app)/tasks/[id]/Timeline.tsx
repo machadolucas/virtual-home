@@ -15,7 +15,7 @@ import { formatQty } from "@/features/maintenance/materials";
 const EVENT_TEXT: Record<OccurrenceEventKind, string> = {
   created: "Task created",
   became_due: "Became due",
-  completed: "Recorded as done",
+  completed: "Work recorded",
   completion_voided: "Completion voided",
   postponed: "Due date moved",
   snoozed: "Reminder snoozed",

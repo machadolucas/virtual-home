@@ -45,6 +45,13 @@ describe("prefillMaterials", () => {
 });
 
 describe("diffMaterials", () => {
+  it("allows zero used even when a previous discrepancy left a negative balance", () => {
+    const rows = diffMaterials([line({ partId: "filter", availableMilli: -1000 })],
+      [{ partId: "filter", actualQtyMilli: 0 }]);
+    expect(shortLines(rows)).toEqual([]);
+    expect(resolutionsComplete(rows)).toBe(true);
+  });
+
   it("reports the delta against what was expected", () => {
     const lines = [line({ partId: "filter", expectedQtyMilli: 2000 })];
     const rows = diffMaterials(lines, [{ partId: "filter", actualQtyMilli: 3000 }]);
