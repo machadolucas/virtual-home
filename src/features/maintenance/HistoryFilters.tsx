@@ -3,13 +3,14 @@ import type { Route } from "next";
 /**
  * History filters.
  *
- * The filter state lives in the URL, not in component state (`docs/ux.md` §4, `DataTable`): a
- * filtered view is then shareable between the two household members and survives a reload.
+ * The URL holds the committed filters, so a view is shareable and survives a reload.
+ * Pending selections also appear immediately and build on each other while the route loads.
  */
+import { startTransition, useOptimistic } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Filter, RotateCcw } from "lucide-react";
 import { Button, Checkbox, Field, Input, Select } from "@/ui";
-import { HISTORY_TYPES, HISTORY_TYPE_LABEL, type HistoryType } from "./historyTypes";
+import { DEFAULT_HISTORY_TYPES, HISTORY_TYPES, HISTORY_TYPE_LABEL, type HistoryType } from "./historyTypes";
 
 export interface HistoryFiltersProps {
   targets: readonly { value: string; label: string; hint: string }[];
@@ -20,18 +21,22 @@ export interface HistoryFiltersProps {
 }
 
 const ALL_TARGETS = "__all__";
+type Filters = Omit<HistoryFiltersProps, "targets">;
 
 export function HistoryFilters({ targets, from, to, target, types }: HistoryFiltersProps) {
   const router = useRouter();
   const params = useSearchParams();
+  const [optimistic, showOptimistic] = useOptimistic({ from, to, target, types, query: params.toString() });
 
-  function apply(next: {
-    from?: string | null;
-    to?: string | null;
-    target?: string | null;
-    types?: readonly HistoryType[];
-  }): void {
-    const query = new URLSearchParams(params.toString());
+  function navigate(filters: Filters & { query: string }) {
+    startTransition(() => {
+      showOptimistic(filters);
+      router.replace((filters.query ? `/history?${filters.query}` : "/history") as Route);
+    });
+  }
+
+  function apply(next: Partial<Filters>): void {
+    const query = new URLSearchParams(optimistic.query);
     if (next.from !== undefined) setOrDelete(query, "from", next.from);
     if (next.to !== undefined) setOrDelete(query, "to", next.to);
     if (next.target !== undefined) setOrDelete(query, "target", next.target);
@@ -39,12 +44,13 @@ export function HistoryFilters({ targets, from, to, target, types }: HistoryFilt
       query.delete("type");
       for (const type of next.types) query.append("type", type);
     }
-    router.replace((`/history${query.toString() === "" ? "" : `?${query.toString()}`}`) as Route);
+    navigate({ ...optimistic, ...next, query: query.toString() });
   }
 
   function toggleType(type: HistoryType): void {
-    const has = types.includes(type);
-    const next = has ? types.filter((entry) => entry !== type) : [...types, type];
+    const selected = optimistic.types;
+    const has = selected.includes(type);
+    const next = has ? selected.filter((entry) => entry !== type) : [...selected, type];
     // An empty selection would silently mean "the defaults", which is confusing; keep one on.
     apply({ types: next.length === 0 ? [type] : next });
   }
@@ -61,7 +67,7 @@ export function HistoryFilters({ targets, from, to, target, types }: HistoryFilt
             <Input
               id={id}
               type="date"
-              value={from ?? ""}
+              value={optimistic.from ?? ""}
               onChange={(event) => apply({ from: event.target.value === "" ? null : event.target.value })}
             />
           )}
@@ -71,7 +77,7 @@ export function HistoryFilters({ targets, from, to, target, types }: HistoryFilt
             <Input
               id={id}
               type="date"
-              value={to ?? ""}
+              value={optimistic.to ?? ""}
               onChange={(event) => apply({ to: event.target.value === "" ? null : event.target.value })}
             />
           )}
@@ -80,7 +86,7 @@ export function HistoryFilters({ targets, from, to, target, types }: HistoryFilt
           {({ id }) => (
             <Select
               id={id}
-              value={target ?? ALL_TARGETS}
+              value={optimistic.target ?? ALL_TARGETS}
               onValueChange={(value) => apply({ target: value === ALL_TARGETS ? null : value })}
               options={[
                 { value: ALL_TARGETS, label: "Everything" },
@@ -100,7 +106,7 @@ export function HistoryFilters({ targets, from, to, target, types }: HistoryFilt
           {HISTORY_TYPES.map((type) => (
             <Checkbox
               key={type}
-              checked={types.includes(type)}
+              checked={optimistic.types.includes(type)}
               onCheckedChange={() => toggleType(type)}
               label={HISTORY_TYPE_LABEL[type]}
             />
@@ -112,7 +118,7 @@ export function HistoryFilters({ targets, from, to, target, types }: HistoryFilt
           variant="ghost"
           size="sm"
           icon={<RotateCcw aria-hidden="true" />}
-          onClick={() => router.replace("/history")}
+          onClick={() => navigate({ query: "", from: null, to: null, target: null, types: DEFAULT_HISTORY_TYPES })}
         >
           Clear filters
         </Button>
