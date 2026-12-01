@@ -1,4 +1,4 @@
-import type { EquipmentHaControlsResponse, HaControlCommand, HaControlEntity, HaRgbColor } from "@/domain/haControl";
+import { assertSupportedCommand, type EquipmentHaControlsResponse, type HaControlCommand, type HaRgbColor } from "@/domain/haControl";
 import { request, sendEquipmentCommand } from "@/features/assets/equipmentControlClient";
 import { classifyState, haStore, readEntityState, readingConnection } from "../store/haStore";
 import type { Placement } from "../model/types";
@@ -10,9 +10,10 @@ export class HeadsetEquipment {
   private readonly base: string;
   private entityId: string | null = null;
   private alive = true;
-  private pending = false;
+  private readonly pending = new Set<string>();
+  private readonly notices = new Map<string, string>();
   private loading = false;
-  private notice = "";
+  private readError = "";
   private lastRead = -Infinity;
   private draft: Extract<HaControlCommand, { type: "turn_on" }> = { type: "turn_on" };
 
@@ -21,22 +22,26 @@ export class HeadsetEquipment {
   }
   dispose() { this.alive = false; }
   async refresh() {
-    if (this.loading) return;
+    if (!this.alive || this.loading) return;
     this.loading = true; this.lastRead = performance.now();
-    try { this.data = await request<EquipmentHaControlsResponse>(this.base); }
-    catch (error) { this.data = null; this.notice = error instanceof Error ? error.message : "Controls unavailable"; }
+    try { this.data = await request<EquipmentHaControlsResponse>(this.base); this.readError = ""; }
+    catch (error) { this.readError = error instanceof Error ? error.message : "Controls unavailable"; }
     finally { this.loading = false; }
   }
-  private async send(entity: HaControlEntity, command: HaControlCommand) {
-    if (this.pending || !this.data?.connected || !entity.available) return;
-    this.pending = true; this.notice = "Sending to Home Assistant…";
+  private async send(id: string, command: HaControlCommand) {
+    const entity = this.data?.entities.find(e => e.registryId === id);
+    if (!this.alive || id !== this.entityId || this.pending.has(id) || this.readError || !this.data?.connected || !entity?.available) return;
+    if (assertSupportedCommand(entity.entityId.split(".")[0]!, entity.capabilities, command)) return;
+    this.pending.add(id);
+    this.notices.set(id, "Sending to Home Assistant…");
+    const submittedDraft = this.draft;
     try {
       await sendEquipmentCommand(this.base, entity.registryId, command, () => this.alive);
-      this.notice = "Sent to Home Assistant. Reported state updates separately.";
-      this.draft = { type: "turn_on" };
+      this.notices.set(id, "Sent to Home Assistant. Reported state updates separately.");
+      if (this.draft === submittedDraft) this.draft = { type: "turn_on" };
       if (this.alive) await this.refresh();
-    } catch (error) { this.notice = error instanceof Error ? error.message : "Command failed"; }
-    finally { this.pending = false; }
+    } catch (error) { this.notices.set(id, error instanceof Error ? error.message : "Command failed"); }
+    finally { this.pending.delete(id); }
   }
   menu(): PanelPage {
     if (performance.now() - this.lastRead > 5000) void this.refresh();
@@ -45,32 +50,45 @@ export class HeadsetEquipment {
     const entity = this.data?.entities.find(e => e.registryId === this.entityId);
     if (entity) {
       const caps = entity.capabilities;
-      const enabled = this.data?.connected && entity.available && !this.pending;
-      const action = (label: string, command: HaControlCommand) => rows.push({ label, act: enabled ? () => void this.send(entity, command) : undefined });
+      const id = entity.registryId;
+      const enabled = !this.readError && this.data?.connected && entity.available && !this.pending.has(id);
+      const domain = entity.entityId.split(".")[0]!;
+      const validDraft = !assertSupportedCommand(domain, caps, this.draft);
+      const action = (label: string, command: HaControlCommand, supported = true) => rows.push({
+        id: id + "/" + label, label, act: enabled && supported ? () => void this.send(id, command) : undefined,
+      });
       action("Turn on", { type: "turn_on" }); action("Turn off", { type: "turn_off" });
       if (caps.brightness) {
         const value = this.draft.brightness ?? entity.brightness ?? 255;
-        rows.push({ label: `Brightness  ${Math.round(value / 2.55)}%`, value: value / 255,
-          act: f => { this.draft.brightness = Math.max(1, Math.round(f * 255)); } });
+        rows.push({ id: id + "/brightness", label: `Brightness  ${Math.round(value / 2.55)}%`, value: value / 255,
+          act: enabled ? f => { this.draft.brightness = Math.max(1, Math.round(f * 255)); } : undefined });
       }
       if (caps.colorTemperature && caps.minKelvin != null && caps.maxKelvin != null) {
         const low = caps.minKelvin, high = caps.maxKelvin;
         const value = this.draft.colorTempKelvin ?? entity.colorTempKelvin ?? low;
-        rows.push({ label: `White temperature  ${value} K`, value: (value - low) / Math.max(1, high - low),
-          act: f => { delete this.draft.rgbColor; this.draft.colorTempKelvin = Math.round(low + f * (high - low)); } });
+        rows.push({ id: `${id}/white/${low}/${high}`, label: `White temperature  ${value} K`, value: (value - low) / Math.max(1, high - low),
+          act: enabled ? f => { delete this.draft.rgbColor; this.draft.colorTempKelvin = Math.round(low + f * (high - low)); } : undefined });
       }
       if (caps.color) {
         const rgb = this.draft.rgbColor ?? entity.rgbColor ?? [255, 255, 255];
         ["Red", "Green", "Blue"].forEach((label, i) => {
-          rows.push({ label: `${label}  ${rgb[i]}`, value: rgb[i]! / 255, act: f => {
-            const changed: HaRgbColor = [...rgb]; changed[i] = Math.round(f * 255);
+          rows.push({ id: id + "/" + label, label: `${label}  ${rgb[i]}`, value: rgb[i]! / 255, act: enabled ? f => {
+            const changed: HaRgbColor = [...(this.draft.rgbColor ?? rgb)]; changed[i] = Math.round(f * 255);
             delete this.draft.colorTempKelvin; this.draft.rgbColor = changed;
-          } });
+          } : undefined });
         });
       }
-      if (Object.keys(this.draft).length > 1) action("Apply settings and turn on", { ...this.draft });
+      if (Object.keys(this.draft).length > 1) action("Apply settings and turn on", { ...this.draft }, validDraft);
+      if (!validDraft) rows.push({ id: id + "/remove-unavailable", label: "Remove unavailable edits", act: () => {
+        if (!caps.brightness) delete this.draft.brightness;
+        if (!caps.color) delete this.draft.rgbColor;
+        if (this.draft.colorTempKelvin !== undefined && assertSupportedCommand(domain, caps, {
+          type: "turn_on", colorTempKelvin: this.draft.colorTempKelvin,
+        })) delete this.draft.colorTempKelvin;
+      } });
       rows.push({ label: "Back to equipment readings", act: () => { this.entityId = null; } });
-      return { title: entity.name, lines: [`Reported: ${entity.state}`, !enabled && !this.pending ? "Control unavailable" : "", this.notice], rows };
+      return { title: entity.name, lines: [`Reported: ${entity.state}`, this.readError || (!enabled && !this.pending.has(id) ? "Control unavailable" : ""),
+        validDraft ? "" : "Settings changed. Adjust your draft or remove unavailable edits.", this.notices.get(id) ?? ""], rows };
     }
     const links = this.placement.linkedEntities ?? [];
     const primaryId = this.placement.entityId;
@@ -83,9 +101,11 @@ export class HeadsetEquipment {
       const status = classifyState(reading, readingConnection(ha), Date.now());
       rows.push({ label: `${name} · ${status === "live" ? [reading?.state, reading?.unit].filter(Boolean).join(" ") : status}` });
     }
-    const controls = (this.data?.entities ?? []).map(e => ({ label: `Control · ${e.name}`, act: () => {
+    const entities = this.data?.entities ?? [];
+    const controls = entities.map(e => ({ id: "control/" + e.registryId, label: `Control · ${e.name}`,
+      detail: entities.some(other => other !== e && other.name === e.name) ? e.entityId : undefined, act: () => {
       this.entityId = e.registryId; this.draft = { type: "turn_on" };
     } }));
-    return { title: this.placement.name, lines: [this.notice || (!this.data ? "Reading controls…" : !this.data.connected ? "Home Assistant disconnected" : "Equipment readings and controls")], rows: [...controls, ...rows] };
+    return { title: this.placement.name, lines: [this.readError || (!this.data ? "Reading controls…" : !this.data.connected ? "Home Assistant disconnected" : "Equipment readings and controls")], rows: [...controls, ...rows] };
   }
 }

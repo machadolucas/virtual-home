@@ -188,4 +188,81 @@ describe("immersive walkthrough", () => {
     expect(control.menu().rows.find(r => r.label === "Turn on")?.act).toBeUndefined();
     control.dispose();
   });
+
+  it("keeps a delayed receipt on its own device and checks edited settings against the refreshed capabilities", async () => {
+    const item = { id: "p", equipmentId: "fixture", name: "Fixture lights", linkedEntities: [] } as unknown as Placement;
+    const lights = ["a", "b"].map(id => ({
+      registryId: id, entityId: `light.${id}`, name: "Ceiling light", available: true, state: "off",
+      capabilities: { brightness: true, colorTemperature: true, color: false, minKelvin: 2000, maxKelvin: 6500 },
+    }));
+    const first = Promise.withResolvers<Response>();
+    const commands: Array<{ registryId: string; command: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ connected: true, entities: lights });
+      commands.push(JSON.parse(String(init.body)));
+      return commands.length === 1 ? first.promise : Response.json({ status: "sent" });
+    }));
+    const control = new HeadsetEquipment(item);
+    await control.refresh();
+    const row = (label: string) => control.menu().rows.find(r => r.label.startsWith(label))!;
+    const choose = (id: string) => control.menu().rows.find(r => r.detail === `light.${id}`)!.act!(0);
+    choose("a");
+    row("Turn on").act!(0);
+    row("Back to equipment").act!(0);
+    choose("b");
+    row("Brightness").act!(.5);
+    row("White temperature").act!(1);
+    const oldApply = row("Apply settings").act!;
+    first.resolve(Response.json({ status: "sent" }));
+    await vi.waitFor(() => expect(control["pending"].size).toBe(0));
+    expect(control.menu().lines.join(" ")).not.toContain("Sent to Home Assistant");
+    expect(row("White temperature").label).toContain("6500 K");
+    lights[1]!.capabilities.maxKelvin = 4000;
+    await control.refresh();
+    oldApply(0);
+    expect(commands).toHaveLength(1);
+    expect(row("Apply settings").act).toBeUndefined();
+    expect(control.menu().lines.join(" ")).toContain("Adjust your draft");
+    row("Remove unavailable edits").act!(0);
+    expect(row("Apply settings").act).toBeTypeOf("function");
+    row("White temperature").act!(.5);
+    row("Apply settings").act!(0);
+    await vi.waitFor(() => expect(control.menu().lines.join(" ")).toContain("Sent to Home Assistant"));
+    expect(commands[1]).toMatchObject({ registryId: "b", command: { type: "turn_on", colorTempKelvin: 3000, brightness: 128 } });
+    expect(control.menu().lines[0]).toBe("Reported: off");
+    control.dispose();
+  });
+
+  it("disables stale headset actions after a read stalls and recovers the open control on the next read", async () => {
+    const item = { id: "p", equipmentId: "fixture", name: "Fixture", linkedEntities: [] } as unknown as Placement;
+    const snapshot = { connected: true, entities: [{ registryId: "r", entityId: "switch.test", name: "Relay",
+      available: true, state: "off", capabilities: { brightness: false, color: false, colorTemperature: false } }] };
+    const fetcher = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>()
+      .mockImplementation(async () => Response.json(snapshot));
+    vi.stubGlobal("fetch", fetcher);
+    const control = new HeadsetEquipment(item);
+    await control.refresh();
+    control.menu().rows[0]!.act!(0);
+    const stale = control.menu().rows.find(row => row.label === "Turn on")!.act!;
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    fetcher.mockImplementationOnce(async (_url, init) => new Response(new ReadableStream({
+      start(stream) {
+        init!.signal!.addEventListener("abort", () => stream.error(new Error("Fixture connection interrupted")), { once: true });
+      },
+    })));
+    const read = control.refresh();
+    deadline.abort();
+    await read;
+    expect(timeout).toHaveBeenCalledWith(12_000);
+    timeout.mockRestore();
+    expect(control.menu().title).toBe("Relay");
+    expect(control.menu().rows.find(row => row.label === "Turn on")?.act).toBeUndefined();
+    stale(0);
+    expect(fetcher.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+    await control.refresh();
+    expect(control.menu().rows.find(row => row.label === "Turn on")?.act).toBeTypeOf("function");
+    expect(control.menu().lines.join(" ")).not.toContain("Could not read");
+    control.dispose();
+  });
 });

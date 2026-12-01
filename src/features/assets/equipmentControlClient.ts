@@ -18,9 +18,19 @@ const ERROR_LABELS: Record<string, string> = {
 };
 
 export async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, { credentials: "same-origin", cache: "no-store", ...init });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(ERROR_LABELS[body.error] ?? body.message ?? body.hint ?? "Could not contact Home Assistant. Refresh and try again.");
+  const deadline = AbortSignal.timeout(12_000);
+  const signal = init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
+  let response: Response;
+  let body: { error?: string; message?: string; hint?: string };
+  try {
+    response = await fetch(url, { credentials: "same-origin", cache: "no-store", ...init, signal });
+    body = await response.json();
+    if (!body || typeof body !== "object") throw new Error("Invalid response");
+  } catch {
+    if (init?.method === "POST") throw new Error(ERROR_LABELS.result_unknown);
+    throw new Error("Could not read the latest Home Assistant response. Refresh and try again.");
+  }
+  if (!response.ok) throw new Error(ERROR_LABELS[body.error ?? ""] ?? body.message ?? body.hint ?? "Could not contact Home Assistant. Refresh and try again.");
   return body as T;
 }
 
@@ -34,7 +44,8 @@ export async function sendEquipmentCommand(base: string, registryId: string, com
   while ((status === "queued" || status === "sending") && Date.now() < deadline && alive()) {
     await new Promise((resolve) => setTimeout(resolve, 500));
     if (!alive()) return;
-    const receipt = await request<{ status: string; error?: string | null }>(`${base}/${encodeURIComponent(queued.commandId)}`);
+    const receipt = await request<{ status: string; error?: string | null }>(`${base}/${encodeURIComponent(queued.commandId)}`)
+      .catch(() => { throw new Error("The command was queued, but its result is unknown. Refresh the device state before retrying."); });
     status = receipt.status;
     if (status === "failed" || status === "expired") throw new Error(ERROR_LABELS[receipt.error ?? status] ?? receipt.error ?? "Home Assistant could not complete the command.");
   }

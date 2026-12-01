@@ -16,26 +16,30 @@ export function EquipmentHaControls({ assetId }: { assetId: string }) {
   const [data, setData] = useState<EquipmentHaControlsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
-  const requestSequence = useRef(0);
+  const reading = useRef<AbortController | null>(null);
   const base = `/api/equipment/${encodeURIComponent(assetId)}/controls`;
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (background = false) => {
     if (!mounted.current) return;
-    const sequence = ++requestSequence.current;
+    if (background && reading.current) return;
+    reading.current?.abort();
+    const controller = new AbortController();
+    reading.current = controller;
     try {
-      const value = await request<EquipmentHaControlsResponse>(base);
-      if (mounted.current && sequence === requestSequence.current) { setData(value); setError(null); }
+      const value = await request<EquipmentHaControlsResponse>(base, { signal: controller.signal });
+      if (!controller.signal.aborted) { setData(value); setError(null); }
     } catch (err) {
-      if (mounted.current && sequence === requestSequence.current) setError(err instanceof Error ? err.message : "Could not load controls.");
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Could not load controls.");
+    } finally {
+      if (reading.current === controller) reading.current = null;
     }
   }, [base]);
 
   useEffect(() => {
     if (!active) return;
     mounted.current = true;
-    const sequenceRef = requestSequence;
-    const start = setTimeout(() => void refresh(), 0);
-    const timer = setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 5_000);
-    return () => { mounted.current = false; sequenceRef.current++; clearTimeout(start); clearInterval(timer); };
+    const start = setTimeout(() => void refresh(true), 0);
+    const timer = setInterval(() => { if (document.visibilityState === "visible") void refresh(true); }, 5_000);
+    return () => { mounted.current = false; reading.current?.abort(); reading.current = null; clearTimeout(start); clearInterval(timer); };
   }, [active, refresh]);
 
   if (data?.entities.length === 0 && !error) return null;

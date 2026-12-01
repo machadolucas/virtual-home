@@ -1,5 +1,42 @@
 import { expect, test } from "@playwright/test";
 import { haFixtureKey, login, nextClientIp } from "./fixtures";
+import { disableServiceWorkerRegistration } from "./helpers/house";
+
+test("the equipment card accepts a slow controls read and recovers after a failed refresh", async ({ page }) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  const first = Promise.withResolvers<void>();
+  let reads = 0;
+  let available = true;
+  const fixture = { connected: true, entities: [{ registryId: "fixture-switch", entityId: "switch.fixture",
+    name: "Fixture switch", available: true, state: "off", capabilities: { brightness: false, colorTemperature: false, color: false } }] };
+  await page.route("**/api/equipment/*/controls", async route => {
+    expect(route.request().method()).toBe("GET");
+    if (++reads === 1) await first.promise;
+    await route.fulfill(available ? { json: fixture } : { status: 503, json: { error: "ha_disconnected" } });
+  });
+  await login(page, "lucas", { next: "/equipment" });
+  await page.getByRole("link", { name: /^Yard lamp/ }).click();
+  await page.getByRole("tab", { name: "Connections" }).click();
+  const panel = page.getByRole("region", { name: "Home Assistant controls" });
+  const refresh = panel.getByRole("button", { name: "Refresh device controls" });
+  const device = panel.getByRole("switch", { name: "Fixture switch" });
+  try {
+    await expect.poll(() => reads).toBe(1);
+    // Keep the first read outstanding through an entire real five-second polling interval.
+    await page.waitForTimeout(5400);
+    expect(reads).toBe(1);
+  } finally { first.resolve(); }
+  await expect(device).toBeEnabled();
+  available = false;
+  await refresh.click();
+  await expect(device).toBeDisabled();
+  await expect(panel.getByRole("alert")).toContainText("disconnected");
+  available = true;
+  await refresh.click();
+  await expect(device).toBeEnabled();
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+});
 
 test("bulk import readings, link primary, and remove equipment for reimport", async ({ page }, testInfo) => {
   page.setDefaultTimeout(10_000);
