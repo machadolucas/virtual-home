@@ -1309,6 +1309,36 @@ describe("Quest motion and pointing", () => {
   const center = (rect: { x: number; y: number; width: number; height: number }) =>
     [rect.x + rect.width / 2, rect.y + rect.height / 2] as const;
 
+  it("paints measurement instructions inside the same card that receives the controller click", () => {
+    const save = vi.fn();
+    const hint = "Add the point and overlay image to pending fixes";
+    const help = "Useful when the dot sits on the wrong surface";
+    const { panel, paint, layout, ray } = panelFixture({ title: "Measure real position", lines: [], rows: [
+      { label: "Save measured fix", detail: hint, style: "primary", act: save },
+      { label: "Use two aims", detail: help, act: vi.fn() },
+      { label: "Read task", detail: "Read the instructions for the selected room before marking the first opening.", style: "secondary", act: vi.fn() },
+      { label: "Locate room", style: "secondary" },
+    ] });
+    const [card, fallback, task, adjacent] = layout.rows;
+    for (const row of [card!, fallback!, task!]) {
+      expect(row.detailLines?.join(" ")).toBe(row.detail);
+      for (const line of row.detailLines!) {
+        const ink = paint.fillText.mock.calls.find(([value]) => value === line);
+        expect(ink).toBeDefined();
+        expect(ink![2]).toBeGreaterThan(row.y);
+        expect(ink![2]).toBeLessThan(row.y + row.height);
+      }
+    }
+    expect(task!.detailLines!.length).toBeGreaterThan(1);
+    expect(adjacent!.height).toBe(task!.height);
+    const hit = panel.hit(ray(card!.x + 80, card!.y + card!.height - 12))!;
+    const hand = {} as XRInputSource;
+    panel.start(hand, hit);
+    expect(panel.end(hand, hit)).toBe(true);
+    expect(save).toHaveBeenCalledOnce();
+    panel.dispose();
+  });
+
   it("uses one layout for hover and click, retains small release jitter and cancels by tracking loss", () => {
     const first = vi.fn(),
       second = vi.fn();

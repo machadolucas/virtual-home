@@ -45,6 +45,7 @@ export interface PanelRect {
 
 export interface PanelButton extends PanelRow, PanelRect {
   key: string;
+  detailLines?: string[];
   kind: "row" | "back" | "home" | "exit" | "close";
   keycap?: true;
   keyTone?: PanelKey["keyTone"];
@@ -104,6 +105,19 @@ function wrap(text: string, width: number, measure: (text: string) => number) {
   }
   if (line) lines.push(line);
   return lines;
+}
+
+function actionTextWidth(row: PanelRow, width: number) {
+  if (row.style === "primary") return width - 127;
+  if (row.style === "secondary") return width - 90;
+  return width - 82;
+}
+
+function actionDetail(row: PanelRow, width: number, measure: (text: string) => number) {
+  if (!row.detail || row.value !== undefined || row.style === "travel" || row.style === "choice") return;
+  // A short identifier fits beside an ordinary action. Instructions need their own line.
+  if (!row.style && measure(row.detail) + 24 <= width * .36) return;
+  return wrap(row.detail, actionTextWidth(row, width), measure);
 }
 
 export function layoutPanel(
@@ -167,7 +181,7 @@ export function layoutPanel(
         next.style === item.style &&
         (item.style === "travel" || item.style === "secondary" || item.style === "choice");
       const width = pair ? (rowWidth - GAP) / 2 : rowWidth;
-      const height =
+      const baseHeight =
         item.style === "travel"
           ? 177
           : item.style === "choice"
@@ -177,9 +191,14 @@ export function layoutPanel(
               : item.value === undefined
                 ? NORMAL_ROW
                 : SLIDER_ROW;
-      const add = (value: PanelRow, x: number, ordinal: number) =>
+      const firstDetail = actionDetail(item, width, measure);
+      const nextDetail = pair ? actionDetail(next, width, measure) : undefined;
+      const lineCount = Math.max(firstDetail?.length ?? 0, nextDetail?.length ?? 0);
+      const height = Math.max(baseHeight, lineCount ? 65 + lineCount * 30 : 0);
+      const add = (value: PanelRow, x: number, ordinal: number, detailLines?: string[]) =>
         rows.push({
           ...value,
+          detailLines,
           x,
           y: cursor,
           width,
@@ -190,8 +209,8 @@ export function layoutPanel(
             "/row/" +
             (value.id ?? (value.value === undefined ? value.label + "/" + ordinal : "slider-" + ordinal)),
         });
-      add(item, INSET, index);
-      if (pair) add(next, INSET + width + GAP, ++index);
+      add(item, INSET, index, firstDetail);
+      if (pair) add(next, INSET + width + GAP, ++index, nextDetail);
       cursor += height + GAP;
     }
     cursor += Math.max(0, (page.keyboard?.resultSlots ?? 0) - items.length) * (NORMAL_ROW + GAP);
@@ -519,13 +538,22 @@ function paintHomeButton(c: CanvasRenderingContext2D, row: PanelButton, rect: Pa
     return;
   }
   const primary = row.style === "primary";
-  fill(c, rect, 14, primary ? "#244746" : "#1b2936");
-  stroke(c, rect, 14, primary ? "#689f95" : "#405669", primary ? 2 : 1.4);
+  fill(c, rect, 14, primary && row.act ? "#244746" : "#1b2936");
+  stroke(c, rect, 14, primary && row.act ? "#689f95" : "#405669", primary ? 2 : 1.4);
   drawToolIcon(c, row.icon, x + 22, y + height / 2 - 13);
-  c.fillStyle = "#edf6f9";
+  c.fillStyle = row.act ? "#edf6f9" : "#a9b9c7";
   c.font = `650 ${primary ? 32 : 24}px ${FONT}`;
-  text(c, row.label, x + 68, y + height / 2 + (primary ? 11 : 8), width - (primary ? 127 : 90));
-  if (primary) drawArrow(c, x + width - 37, y + height / 2, "row");
+  const labelY = row.detailLines?.length ? 40 : height / 2 + (primary ? 11 : 8);
+  text(c, row.label, x + 68, y + labelY, actionTextWidth(row, width));
+  paintActionDetail(c, row, x + 68, y);
+  if (primary && row.act) drawArrow(c, x + width - 37, y + height / 2, "row");
+}
+
+function paintActionDetail(c: CanvasRenderingContext2D, row: PanelButton, x: number, top: number) {
+  if (!row.detailLines?.length) return;
+  panelFont(c);
+  c.fillStyle = "#c2d5dd";
+  row.detailLines.forEach((line, index) => text(c, line, x, top + 73 + index * 30, actionTextWidth(row, row.width)));
 }
 
 function paintKey(c: CanvasRenderingContext2D, row: PanelButton, rect: PanelRect) {
@@ -604,7 +632,7 @@ function paintButton(c: CanvasRenderingContext2D, row: PanelButton, offset = 0) 
   stroke(c, rect, 14, active ? "#70cbbb" : act ? "#456075" : "#344350", active ? 2 : 1.3);
   if (active) fill(c, { x: x + 6, y: y + 14, width: 4, height: height - 28 }, 2, "#78d6bd");
   let labelWidth = width - 82;
-  if (row.detail) {
+  if (row.detail && !row.detailLines) {
     c.font = `530 21px ${FONT}`;
     const badgeWidth = Math.min(width * 0.36, c.measureText(row.detail).width + 24);
     const badgeX = x + width - badgeWidth - 47;
@@ -615,7 +643,8 @@ function paintButton(c: CanvasRenderingContext2D, row: PanelButton, offset = 0) 
   }
   c.fillStyle = act ? "#f2f7fc" : "#a9b9c7";
   c.font = `600 29px ${FONT}`;
-  text(c, label.replace(/^✓\s+/, ""), x + 23, y + (value === undefined ? 47 : 36), labelWidth);
+  text(c, label.replace(/^✓\s+/, ""), x + 23, y + (value === undefined && !row.detailLines ? 47 : 36), labelWidth);
+  paintActionDetail(c, row, x + 23, y);
   if (value !== undefined) {
     const [start, end] = sliderRange(row);
     const fraction = Math.max(0, Math.min(1, value));
