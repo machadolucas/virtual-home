@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { login, nextClientIp } from "./fixtures";
 import { syntheticPdf } from "../helpers/pdf";
+import { disableServiceWorkerRegistration } from "./helpers/house";
 
 test("a phrase inside a manual opens its matching page from Documents and the house search", async ({ page }) => {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
@@ -12,6 +13,7 @@ test("a phrase inside a manual opens its matching page from Documents and the ho
   await search.press("Enter");
   const match = page.getByRole("link", { name: /Indicator reference\.pdf.*Match on page 2/ });
   await expect(match).toBeVisible();
+  await expect(match.locator('canvas[aria-label="PDF page 2"]')).toBeVisible();
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(rootTime);
   const origin = page.url();
   await match.click();
@@ -27,6 +29,35 @@ test("a phrase inside a manual opens its matching page from Documents and the ho
   await expect(hit).toContainText("PDF · Page 2");
   await hit.click();
   await expect(record.getByText("Page 2 / 3", { exact: true })).toBeVisible();
+});
+
+test("a slow document search preserves the next phrase and input focus", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await disableServiceWorkerRegistration(page);
+  await login(page, "lucas", { next: "/documents?category=manuals" });
+  const search = page.getByRole("textbox", { name: "Search documents", exact: true });
+  const firstSearch = "amber indicator";
+  const secondSearch = "missing fixture phrase";
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/documents" && url.searchParams.get("q") === firstSearch, async route => {
+    started.resolve();
+    await release.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await search.fill(firstSearch);
+    await search.press("Enter");
+    await started.promise;
+    await search.fill(secondSearch);
+  } finally { release.resolve(); }
+  await expect(page.getByRole("link", { name: /Indicator reference\.pdf.*Match on page 2/ })).toBeVisible();
+  await expect(search).toHaveValue(secondSearch);
+  await expect(search).toBeFocused();
+  await search.press("Enter");
+  await expect(page.getByRole("heading", { name: "No matching manuals" })).toBeVisible();
+  await page.goBack();
+  await expect(search).toHaveValue(firstSearch);
 });
 
 async function chooseServiceEquipment(page: Page) {

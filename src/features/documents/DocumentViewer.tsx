@@ -149,7 +149,7 @@ export function DocumentLink({ document, children, className, gallery, page }: {
 }
 
 /** Keep thumbnail renderers and their PDF workers close to the visible scroll area. */
-export function DocumentThumbnail({ document }: { document: PreviewDocument }) {
+export function DocumentThumbnail({ document, page }: { document: PreviewDocument; page?: number }) {
   const root = useRef<HTMLDivElement>(null);
   const [nearViewport, setNearViewport] = useState(false);
   useEffect(() => {
@@ -161,5 +161,5 @@ export function DocumentThumbnail({ document }: { document: PreviewDocument }) {
     observer.observe(root.current);
     return () => observer.disconnect();
   }, []);
-  return <div ref={root} className="h-36 w-full overflow-hidden rounded border border-line bg-surface-2" aria-hidden="true">{nearViewport ? <DocumentPreview document={document} compact /> : <span className="block p-3 text-xs text-ink-3">Preview</span>}</div>;
+  return <div ref={root} className="h-36 w-full overflow-hidden rounded border border-line bg-surface-2" aria-hidden="true">{nearViewport ? <DocumentPreview document={document} compact initialPage={page} /> : <span className="block p-3 text-xs text-ink-3">Preview</span>}</div>;
 }

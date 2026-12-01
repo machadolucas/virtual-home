@@ -1,12 +1,12 @@
 import type { Route } from "next";
-import Form from "next/form";
 import Link from "next/link";
 import { getDb } from "@/db/client";
 import { DocumentThumbnail } from "@/features/documents/DocumentViewer";
+import { DocumentLibrarySearch } from "@/features/documents/DocumentLibrarySearch";
 import { LibraryControls } from "@/features/documents/LibraryControls";
 import { requireSessionPage } from "@/server/auth/session";
 import { readDocumentLibrary } from "@/server/queries/documents";
-import { Badge, Button, EmptyState } from "@/ui";
+import { Badge, EmptyState } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 
 function firstValue(value: string | string[] | undefined) {
@@ -51,26 +51,14 @@ export default async function DocumentsPage({ searchParams }: {
         ))}
       </nav>
       <LibraryControls key={manualsOnly ? "manuals" : "all"} manualsOnly={manualsOnly} />
-      <Form action="/documents" scroll={false} className="flex flex-wrap gap-2">
-        {manualsOnly ? <input type="hidden" name="category" value="manuals" /> : null}
-        <input
-          key={query}
-          name="q"
-          aria-label="Search documents"
-          defaultValue={query}
-          maxLength={200}
-          placeholder="Search title, equipment or PDF text"
-          className="min-h-11 min-w-0 flex-1 rounded-md border border-line bg-surface px-3"
-        />
-        <Button type="submit" variant="secondary">Search</Button>
-      </Form>
+      <DocumentLibrarySearch query={query} manualsOnly={manualsOnly} />
       {rows.length ? (
         <ul className="divide-y divide-line rounded-lg border border-line">
           {rows.map((row) => (
             <li key={row.id}>
               <Link href={row.matchPage ? `/documents/${row.id}?page=${row.matchPage}` : `/documents/${row.id}`} className="flow-root p-3 hover:bg-surface-2">
                 {row.file ? (
-                  <span className="float-left mr-3 block w-24"><DocumentThumbnail document={row.file} /></span>
+                  <span className="float-left mr-3 block w-24"><DocumentThumbnail document={row.file} page={row.matchPage} /></span>
                 ) : null}
                 <span className="font-medium">{row.name}</span>
                 {row.manual ? <Badge tone="neutral" size="sm" className="ml-2">Manual</Badge> : null}
