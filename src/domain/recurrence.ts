@@ -79,6 +79,11 @@ export function isCompletionAnchored(rule: RecurrenceRule): boolean {
   return COMPLETION_ANCHORED_KINDS.includes(rule.kind);
 }
 
+/** Calendar series can include today; a completion-based interval begins counting today. */
+export function startNowAnchor(rule: RecurrenceRule, today: LocalDate): LocalDate {
+  return rule.kind === "one_off" || isCompletionAnchored(rule) ? today : addDaysLocal(today, -1);
+}
+
 /** Same value set as `maintenance_plan.schedule_anchor_source`, by construction. */
 export type AnchorSource = ScheduleAnchorSource;
 

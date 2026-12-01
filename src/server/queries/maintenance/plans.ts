@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNull, like, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { part, type PartUnit } from "@/db/schema/inventory";
 import {
@@ -336,8 +336,7 @@ export interface PartOption {
 }
 
 /** Part search for the "required materials" step and the completion form. */
-export function searchParts(db: Db, query: string, limit = 25): PartOption[] {
-  const term = `%${query.trim()}%`;
+export function listMaterialOptions(db: Db): PartOption[] {
   const rows = db
     .select({
       id: part.id,
@@ -348,16 +347,8 @@ export function searchParts(db: Db, query: string, limit = 25): PartOption[] {
       productCode: part.productCode,
     })
     .from(part)
-    .where(
-      and(
-        isNull(part.archivedAtMs),
-        query.trim() === ""
-          ? undefined
-          : or(like(part.name, term), like(part.productCode, term), like(part.spec, term)),
-      ),
-    )
+    .where(isNull(part.archivedAtMs))
     .orderBy(asc(part.name))
-    .limit(limit)
     .all();
 
   return rows.map((row) => ({

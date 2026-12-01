@@ -66,7 +66,7 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
         description={formatDate(today)}
         actions={
           <>
-            <Link href="/plans/new" className={buttonClasses({ variant: "primary", size: "sm" })}>
+            <Link href="/tasks/new" className={buttonClasses({ variant: "primary", size: "sm" })}>
               Add work
             </Link>
             <Link href="/procedures" className={buttonClasses({ variant: "ghost", size: "sm" })}>

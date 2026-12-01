@@ -109,10 +109,15 @@ restore apply to explicit selections. Removed cache entries remain restorable in
 
 ## Today and supplies
 
-Today begins with a compact relationship guide explaining how the house, planned work, preparations and records
-relate. Its collapsed state is remembered on the device; Trees, Tasks, Shopping and secondary
-notifications, search and settings links remain available through their normal navigation. The work queue can show everyone or mine/shared, then all work, needs action, upcoming or
-waiting. Counts and task grouping use the same underlying records; filters do not change tasks.
+Today opens with household health and the work queue. Choose everyone or mine/shared, then all
+work, needs action, upcoming or waiting. The optional guide below the queue and recent work
+explains how the records fit together and remembers whether it was open on this device.
+
+**Add work** opens a one-time task with today's household date and shared, normal priority.
+Enter a name, choose equipment, a system or a location, and adjust the due date if needed.
+**Create task** opens the resulting task. **Repeat or add details** keeps those entries while
+you add a schedule, assignment, instructions or materials. A recurring schedule has its own
+starting point. **Plans → New plan** opens the full planner directly.
 A snooze delays only your reminder. Today offers a one-day snooze when tomorrow would delay the
 first notification. Open an upcoming task to choose a later reminder date. If another member
 postpones a task while your dialog is open, it shows you their new due date and keeps your proposal

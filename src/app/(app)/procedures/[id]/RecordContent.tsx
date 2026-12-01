@@ -7,7 +7,7 @@ import { formatInstant, formatMinutes } from "@/features/maintenance/dueDate";
 import { formatQty } from "@/features/maintenance/materials";
 import { ProcedureEditor } from "@/features/maintenance/ProcedureEditor";
 import { loadMembers, maintenanceContext } from "@/server/queries/maintenance/context";
-import { searchParts } from "@/server/queries/maintenance/plans";
+import { listMaterialOptions } from "@/server/queries/maintenance/plans";
 import { loadProcedureDetail } from "@/server/queries/maintenance/procedures";
 
 export const metadata: Metadata = { title: "Procedure" };
@@ -66,7 +66,7 @@ export default async function ProcedurePage(props: {
         <ProcedureEditor
           procedureId={detail.id}
           expectedVersionId={shown.versionId}
-          parts={searchParts(db, "", 200)}
+          parts={listMaterialOptions(db)}
           initial={{
             title: detail.title,
             summary: detail.summary ?? "",

@@ -3,34 +3,29 @@ import { requireSessionPage } from "@/server/auth/session";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { PlanForm } from "@/features/maintenance/PlanForm";
 import { loadMembers, maintenanceContext } from "@/server/queries/maintenance/context";
-import { loadProcedureOptions, loadProviders, searchParts } from "@/server/queries/maintenance/plans";
-import { searchTargets } from "@/server/queries/maintenance/targets";
+import { loadProcedureOptions, loadProviders, listMaterialOptions } from "@/server/queries/maintenance/plans";
+import { listPlanTargets } from "@/server/queries/maintenance/targets";
 
 export const metadata: Metadata = { title: "New plan" };
 
-/**
- * A new maintenance plan.
- *
- * The pickers are handed the whole (small) lists rather than a search endpoint: this household has
- * tens of assets and tens of parts, and a round-trip per keystroke would be slower and more code
- * for no benefit.
- */
-export default async function NewPlanPage() {
-  const session = await requireSessionPage("/plans/new");
+/** Today and Plans share the same target catalog and authoring controls. */
+export default async function NewPlanPage({ taskEntry = false }: { taskEntry?: boolean }) {
+  const session = await requireSessionPage(taskEntry ? "/tasks/new" : "/plans/new");
   const { db, today } = maintenanceContext(session.user.id);
 
   return (
     <PageScroll>
-      <PageHeader
+      {!taskEntry && <PageHeader
         eyebrow="Maintenance plans"
         title="New plan"
         description="What needs doing, to what, how often — and, honestly, when it was last done."
-      />
+      />}
       <PlanForm
         mode="create"
-        targets={searchTargets(db, "", 200)}
+        taskEntry={taskEntry}
+        targets={listPlanTargets(db)}
         procedures={loadProcedureOptions(db)}
-        parts={searchParts(db, "", 200)}
+        parts={listMaterialOptions(db)}
         providers={loadProviders(db).map((provider) => ({
           value: provider.id,
           label: provider.name,

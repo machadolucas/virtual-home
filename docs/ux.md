@@ -350,6 +350,7 @@ actions for every write, client components only where a decision needs a form.
 | `/today` | The daily list. Sections, an honest health banner, two quick actions per row. |
 | `/tasks/[id]` | One task. The primary phone screen. |
 | `/plans`, `/plans/new`, `/plans/[id]` | The recurring obligations and the form that defines them. |
+| `/tasks/new` | Add one-time work from Today. Recurrence, instructions, assignment and materials are available under **Repeat or add details**. |
 | `/procedures`, `/procedures/[id]` | Written instructions, versioned on each save. |
 | `/history` | What was actually done — and what was not. |
 | `GET /api/exports/maintenance` | JSON (all datasets) or CSV (one dataset), with the §8.4 envelope. |

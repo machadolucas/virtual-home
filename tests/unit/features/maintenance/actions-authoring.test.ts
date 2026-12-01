@@ -30,6 +30,12 @@ vi.mock("@/server/auth/session", () => ({
 }));
 
 import { eq } from "drizzle-orm";
+import { writeTx } from "@/db/client";
+import { asset, system } from "@/db/schema/assets";
+import { location } from "@/db/schema/model";
+import { part } from "@/db/schema/inventory";
+import { listPlanTargets } from "@/server/queries/maintenance/targets";
+import { listMaterialOptions } from "@/server/queries/maintenance/plans";
 import {
   completion,
   maintenanceOccurrence,
@@ -94,6 +100,34 @@ const SIX_MONTHS = {
   every: 6,
   unit: "month" as const,
 };
+
+it("keeps every eligible room, system and supply searchable in a large household catalog", () => {
+  const { db } = world.handle;
+  const timestamps = { createdAtMs: world.clock.now(), updatedAtMs: world.clock.now() };
+  writeTx(db, (tx) => {
+    for (let i = 0; i < 215; i++) {
+      const id = String(i);
+      tx.insert(asset).values({ id, name: `Device ${id}`, category: "other", status: "installed", ...timestamps }).run();
+      tx.insert(part).values({ id, name: `Supply ${id}`, unit: "pcs", trackingMode: "discrete", ...timestamps }).run();
+    }
+    tx.insert(system).values({ id: "system-a", name: "Electrical", kind: "electrical", ...timestamps }).run();
+    tx.insert(location).values([
+      { id: "property-a", name: "Home", slug: "home", kind: "property", ...timestamps },
+      { id: "zone-a", name: "Garden", slug: "garden", kind: "zone", parentId: "property-a", ...timestamps },
+    ]).run();
+    tx.update(asset).set({ status: "retired" }).where(eq(asset.id, "0")).run();
+    tx.update(part).set({ archivedAtMs: world.clock.now() }).where(eq(part.id, "0")).run();
+  });
+  const targets = listPlanTargets(db).map(option => option.value);
+  expect(targets).toHaveLength(216);
+  expect(targets).toEqual(expect.arrayContaining(["asset:99", "location:zone-a", "system:system-a"]));
+  expect(targets).not.toContain("asset:0");
+  expect(targets).not.toContain("location:property-a");
+  const materials = listMaterialOptions(db).map(option => option.value);
+  expect(materials).toHaveLength(214);
+  expect(materials).toContain("99");
+  expect(materials).not.toContain("0");
+});
 
 function planFields(assetId: string, overrides: Record<string, unknown> = {}) {
   return {

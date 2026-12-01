@@ -13,9 +13,9 @@ import {
   loadPlanDetail,
   loadProcedureOptions,
   loadProviders,
-  searchParts,
+  listMaterialOptions,
 } from "@/server/queries/maintenance/plans";
-import { searchTargets } from "@/server/queries/maintenance/targets";
+import { listPlanTargets } from "@/server/queries/maintenance/targets";
 
 export const metadata: Metadata = { title: "Plan" };
 
@@ -266,9 +266,9 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
               })),
               status: plan.status === "paused" ? "paused" : "active",
             }}
-            targets={searchTargets(db, "", 200)}
+            targets={listPlanTargets(db)}
             procedures={loadProcedureOptions(db)}
-            parts={searchParts(db, "", 200)}
+            parts={listMaterialOptions(db)}
             providers={loadProviders(db).map((provider) => ({
               value: provider.id,
               label: provider.name,

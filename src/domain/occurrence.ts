@@ -41,6 +41,7 @@ import { clearRecipients, rearmRecipientStates } from "./notify/recipients";
 import {
   computeNextDue,
   isCompletionAnchored,
+  startNowAnchor,
   parseRecurrenceRule,
   type Anchor,
   type AnchorSource,
@@ -1293,9 +1294,7 @@ export function seedPlanSchedule(
       anchorSource = "user_chosen";
       break;
     case "start_now":
-      // Completion-anchored kinds start the clock today; calendar kinds need a lower bound that
-      // lets a series date landing *on* today still count, so they use yesterday.
-      anchorDate = rule.kind === "one_off" || isCompletionAnchored(rule) ? today : addDaysLocal(today, -1);
+      anchorDate = startNowAnchor(rule, today);
       anchorSource = "user_chosen";
       break;
     case "install_date": {

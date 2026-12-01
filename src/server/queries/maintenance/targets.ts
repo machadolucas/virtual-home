@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, inArray, like, or } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset, assetPlacement, system } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
@@ -191,44 +191,32 @@ export interface TargetOption {
   value: string;
   label: string;
   hint: string;
+  installedOn?: string | null;
 }
 
 /**
- * Search assets, systems and locations for the plan wizard's target picker. One flat list with a
- * `kind:id` value, because a plan targets exactly one of the three and a single combo box is
- * simpler to use than three tabs.
+ * The picker searches locally, so it needs every eligible target from each category.
  */
-export function searchTargets(db: Db, query: string, limit = 40): TargetOption[] {
-  const term = `%${query.trim().toLowerCase()}%`;
-  const matchAll = query.trim() === "";
-
+export function listPlanTargets(db: Db): TargetOption[] {
   const assets = db
     .select({
       id: asset.id,
       name: asset.name,
       manufacturer: asset.manufacturer,
       modelName: asset.modelName,
+      installedOn: asset.installedOn,
       locationId: asset.locationId,
     })
     .from(asset)
-    .where(
-      matchAll
-        ? eq(asset.status, "installed")
-        : and(
-            eq(asset.status, "installed"),
-            or(like(asset.name, term), like(asset.modelName, term), like(asset.manufacturer, term)),
-          ),
-    )
+    .where(eq(asset.status, "installed"))
     .orderBy(asc(asset.name))
-    .limit(limit)
     .all();
 
   const systems = db
     .select({ id: system.id, name: system.name, kind: system.kind })
     .from(system)
-    .where(matchAll ? eq(system.status, "active") : and(eq(system.status, "active"), like(system.name, term)))
+    .where(eq(system.status, "active"))
     .orderBy(asc(system.name))
-    .limit(limit)
     .all();
 
   const locations = db
@@ -249,6 +237,7 @@ export function searchTargets(db: Db, query: string, limit = 40): TargetOption[]
     out.push({
       value: `asset:${row.id}`,
       label: row.name,
+      installedOn: row.installedOn,
       hint: [trail.join(" · "), [row.manufacturer, row.modelName].filter(Boolean).join(" ")]
         .filter((part) => part.length > 0)
         .join(" — "),
@@ -259,14 +248,13 @@ export function searchTargets(db: Db, query: string, limit = 40): TargetOption[]
   }
   for (const row of locations) {
     if (row.kind === "property") continue;
-    if (!matchAll && !row.name.toLowerCase().includes(query.trim().toLowerCase())) continue;
     out.push({
       value: `location:${row.id}`,
       label: row.name,
       hint: locationTrail(locationById, row.id).slice(1).join(" · ") || row.kind,
     });
   }
-  return out.slice(0, limit);
+  return out;
 }
 
 /** `"asset:abc"` → a `TargetRef`. Returns `null` for anything malformed. */

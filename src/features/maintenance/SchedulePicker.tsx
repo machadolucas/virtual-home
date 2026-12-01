@@ -14,7 +14,7 @@
  * scheduler uses and in the household time zone. A preview computed in the browser's zone would
  * quietly be a different answer.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { CalendarRange, Info } from "lucide-react";
 import { Badge, Checkbox, Field, Input, RadioGroup, Select, Spinner } from "@/ui";
 import type { RecurrenceUnit } from "@/domain/recurrence";
@@ -56,16 +56,19 @@ export interface SchedulePickerProps {
   onChange: (next: ScheduleFormState) => void;
   /** The plan's anchor, so the preview can start from the right place. */
   anchorDate: string | null;
+  showPreview?: boolean;
 }
 
-export function SchedulePicker({ value, onChange, anchorDate }: SchedulePickerProps) {
+export function SchedulePicker({ value, onChange, anchorDate, showPreview = true }: SchedulePickerProps) {
+  const radioName = useId();
   const ruleResult = useMemo(() => toRecurrenceRule(value), [value]);
   const [preview, setPreview] = useState<SchedulePreview | null>(null);
   const [loading, setLoading] = useState(false);
   /** The preview never arrived — a lost session, the server down, the network gone. */
   const [unavailable, setUnavailable] = useState(false);
 
-  const ruleJson = ruleResult.ok ? JSON.stringify(ruleResult.rule) : null;
+  const previewVisible = showPreview && value.kind !== "one_off";
+  const ruleJson = ruleResult.ok && previewVisible ? JSON.stringify(ruleResult.rule) : null;
 
   useEffect(() => {
     // An invalid rule has nothing to preview. The render branch below shows the validation message
@@ -123,6 +126,7 @@ export function SchedulePicker({ value, onChange, anchorDate }: SchedulePickerPr
       <fieldset className="flex flex-col gap-2">
         <legend className="text-sm font-semibold text-ink">How often?</legend>
         <RadioGroup
+          name={radioName}
           ariaLabel="Kind of schedule"
           value={value.kind}
           onValueChange={(next) => patch({ kind: next as ScheduleFormKind })}
@@ -381,7 +385,7 @@ export function SchedulePicker({ value, onChange, anchorDate }: SchedulePickerPr
         </div>
       ) : null}
 
-      <section className="rounded-md border border-line bg-surface-2 px-3 py-3">
+      {(!ruleResult.ok || previewVisible) && <section className="rounded-md border border-line bg-surface-2 px-3 py-3">
         <h4 className="flex items-center gap-2 text-sm font-semibold text-ink">
           <CalendarRange aria-hidden="true" className="size-4 text-ink-3" />
           Next three dates
@@ -425,7 +429,7 @@ export function SchedulePicker({ value, onChange, anchorDate }: SchedulePickerPr
             </p>
           </>
         )}
-      </section>
+      </section>}
     </div>
   );
 }
