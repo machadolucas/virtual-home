@@ -84,10 +84,29 @@
   --vh-sidebar-w-collapsed: 3.5rem;
   --vh-topbar-h: 3.25rem;
   --vh-tabbar-h: 3.75rem;
+  --vh-floating-bottom: calc(var(--vh-tabbar-h) + env(safe-area-inset-bottom) + 0.75rem);
 
   /* --- hit targets ------------------------------------------------------- */
   --vh-hit-min: 1.5rem; /* 24px: absolute floor for any control */
   --vh-hit-touch: 2.75rem; /* 44px: touch target on phones */
+}
+
+@media (min-width: 48rem) {
+  :root {
+    --vh-floating-bottom: max(1rem, env(safe-area-inset-bottom));
+  }
+}
+
+.vh-toast-stack {
+  max-height: max(0px, min(45dvh, calc(100dvh - var(--vh-floating-bottom) - env(safe-area-inset-top) - 4.5rem)));
+}
+
+.vh-record-drafts {
+  --vh-drafts-bottom: calc(var(--vh-floating-bottom) + var(--vh-toast-height, 0px) + 0.5rem);
+  bottom: var(--vh-drafts-bottom);
+  right: max(0.75rem, env(safe-area-inset-right));
+  max-width: min(20rem, calc(100vw - max(0.75rem, env(safe-area-inset-left)) - max(0.75rem, env(safe-area-inset-right))));
+  max-height: calc(100dvh - var(--vh-drafts-bottom) - env(safe-area-inset-top) - 0.5rem);
 }
 
 /* Dark palette — system preference (unless the user pinned light). */

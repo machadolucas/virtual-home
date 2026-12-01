@@ -11,6 +11,9 @@ export function editorScope(target: EventTarget | null): HTMLElement | null {
 export function markEditorDirty(scope: HTMLElement) {
   dirty.set(scope, (dirty.get(scope) ?? 0) + 1); listeners.forEach(fn=>fn());
 }
+export function clearEditorDirty(scope: HTMLElement) {
+  if (dirty.delete(scope)) listeners.forEach(fn=>fn());
+}
 export function hasUnsavedEdits(transientOnly = false) {
   for (const scope of dirty.keys()) if (!scope.isConnected) dirty.delete(scope);
   return [...dirty.keys()].some(scope => !transientOnly || !scope.closest("[data-record-scope]"));

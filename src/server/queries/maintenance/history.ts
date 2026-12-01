@@ -244,6 +244,8 @@ export function loadHistory(db: Db, filters: HistoryFilters, limit = 300): Histo
       conditions.push(gte(serviceBooking.scheduledLocalDate, filters.from));
     }
     if (filters.to !== null) conditions.push(lte(serviceBooking.scheduledLocalDate, filters.to));
+    const targetFilter = occurrenceTargetFilter(filters.target, true);
+    if (targetFilter !== null) conditions.push(targetFilter);
 
     const bookings = db
       .select({
@@ -271,10 +273,6 @@ export function loadHistory(db: Db, filters: HistoryFilters, limit = 300): Histo
 
     const targets = resolveTargets(db, bookings);
     for (const row of bookings) {
-      if (filters.target !== null) {
-        const key = targetOf(targets, row);
-        if (key === null || `${key.kind}:${key.id}` !== filters.target) continue;
-      }
       rows.push({
         id: row.id,
         type: "bookings",
@@ -318,13 +316,22 @@ function completionTargetFilter(target: string | null): SQL | null {
   return null;
 }
 
-function occurrenceTargetFilter(target: string | null): SQL | null {
+function occurrenceTargetFilter(target: string | null, effectiveOnly = false): SQL | null {
   if (target === null) return null;
   const [kind, ...rest] = target.split(":");
   const id = rest.join(":");
   if (kind === "asset") return eq(maintenanceOccurrence.assetId, id);
-  if (kind === "system") return eq(maintenanceOccurrence.systemId, id);
-  if (kind === "location") return eq(maintenanceOccurrence.locationId, id);
+  // Booking rows show the same effective target as targetKey(), including older multi-target rows.
+  if (kind === "system") {
+    return and(eq(maintenanceOccurrence.systemId, id), effectiveOnly ? isNull(maintenanceOccurrence.assetId) : undefined) ?? null;
+  }
+  if (kind === "location") {
+    return and(
+      eq(maintenanceOccurrence.locationId, id),
+      effectiveOnly ? isNull(maintenanceOccurrence.assetId) : undefined,
+      effectiveOnly ? isNull(maintenanceOccurrence.systemId) : undefined,
+    ) ?? null;
+  }
   return null;
 }
 

@@ -53,6 +53,28 @@ test("the documents library unloads offscreen PDF thumbnails and recreates them 
   await expect(bottomCanvas).toHaveCount(0);
 });
 
+test("equipment documents link back to a fileless service record", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/documents" });
+  const documentNumber = `Service note ${Date.now()}`;
+  const note = "Checked the fixture and recorded the result without an attachment.";
+  await page.getByRole("button", { name: "New service record", exact: true }).click();
+  await page.getByLabel("Document number", { exact: true }).fill(documentNumber);
+  await page.getByRole("main").locator("select[name=assetId]").selectOption({ label: "Yard lamp" });
+  await page.getByLabel("Notes", { exact: true }).fill(note);
+  await page.getByRole("button", { name: "Save service record", exact: true }).click();
+  const service = page.getByRole("dialog", { name: "Document", exact: true });
+  await expect(service.getByRole("heading", { name: documentNumber, exact: true })).toBeVisible();
+  const serviceUrl = page.url();
+
+  await service.getByRole("link", { name: "Yard lamp", exact: true }).click();
+  const equipment = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await equipment.getByRole("tab", { name: "Documents", exact: true }).click();
+  await equipment.getByRole("link", { name: documentNumber, exact: true }).click();
+  await expect(page).toHaveURL(serviceUrl);
+  await expect(service.getByText(note, { exact: true })).toBeVisible();
+});
+
 test("record documents retain drafts through close and browser history", async ({page})=>{
   await page.context().setExtraHTTPHeaders({"x-forwarded-for":nextClientIp()});
   await login(page,"lucas",{next:"/documents"});

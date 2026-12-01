@@ -106,9 +106,9 @@ function claimable(tx: Db, now: number, limit: number): NotifyCommandRow[] {
     .all();
 }
 
-function reminderStillDue(tx: Db, command: NotifyCommandRow): boolean {
-  if (command.slotId === null) return false;
-  return tx.select({ id: reminderSlot.id }).from(reminderSlot)
+function dueReminderRecipient(tx: Db, command: NotifyCommandRow): string | null {
+  if (command.kind !== "notify" || command.slotId === null) return null;
+  return tx.select({ userId: notificationRecipientState.recipientUserId }).from(reminderSlot)
     .innerJoin(notificationRecipientState, eq(notificationRecipientState.id, reminderSlot.recipientStateId))
     .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, notificationRecipientState.occurrenceId))
     .where(and(
@@ -119,7 +119,7 @@ function reminderStillDue(tx: Db, command: NotifyCommandRow): boolean {
       eq(maintenanceOccurrence.status, "due"),
       eq(notificationRecipientState.anchorDate, maintenanceOccurrence.dueDate),
     ))
-    .get() !== undefined;
+    .get()?.userId ?? null;
 }
 
 /**
@@ -170,12 +170,36 @@ function currentDigestPayload(tx: Db, command: NotifyCommandRow): string | null 
   return count > 0 ? JSON.stringify({ ...payload, message: digestMessage(count) }) : null;
 }
 
-function currentPayload(tx: Db, command: NotifyCommandRow): string | null {
+function currentPayload(tx: Db, command: NotifyCommandRow, recipient: string | null): string | null {
   if (command.kind === "clear") return command.payloadJson;
   if (command.slotId === null && command.tag.startsWith("vh:digest:")) {
     return currentDigestPayload(tx, command);
   }
-  return reminderStillDue(tx, command) ? command.payloadJson : null;
+  return recipient !== null && activeDevices(tx, recipient).some((device) =>
+    device.notifyService === command.notifyService,
+  ) ? command.payloadJson : null;
+}
+
+function settleSlot(tx: Db, ctx: DomainCtx, settings: HouseholdSettings, slotId: string): boolean {
+  const siblings = tx
+    .select({ state: haNotifyCommand.state, error: haNotifyCommand.lastError, sentAtMs: haNotifyCommand.sentAtMs })
+    .from(haNotifyCommand)
+    .where(and(eq(haNotifyCommand.slotId, slotId), eq(haNotifyCommand.kind, "notify")))
+    .all();
+  const destinations = siblings.filter((row) => row.state !== "abandoned" || row.error !== SUPERSEDED_COMMAND);
+  if (destinations.some((row) => row.state !== "sent")) return false;
+  const sentAtMs = destinations.reduce<number | null>((latest, row) =>
+    row.sentAtMs === null ? latest : Math.max(latest ?? row.sentAtMs, row.sentAtMs),
+  null);
+  if (sentAtMs !== null) return advanceSeriesAfterSend(tx, ctx, settings, slotId, "push", sentAtMs) !== null;
+
+  // Every queued destination was retired. Let the next tick heal the slot using current
+  // devices without recording a send or advancing the recipient's schedule.
+  tx.update(reminderSlot)
+    .set({ state: "failed", cancelReason: "notify_devices_changed" })
+    .where(and(eq(reminderSlot.id, slotId), inArray(reminderSlot.state, [...SLOT_OPEN_STATES])))
+    .run();
+  return false;
 }
 
 export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxResult> {
@@ -225,12 +249,16 @@ export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxR
       if (!holdsLease(tx, LEASE_OUTBOX_DRAIN, workerId, fence)) return null;
       const current = tx.select().from(haNotifyCommand).where(eq(haNotifyCommand.id, id)).get();
       if (!current || current.state !== "queued") return null;
-      const payloadJson = currentPayload(tx, current);
+      const recipient = dueReminderRecipient(tx, current);
+      const payloadJson = currentPayload(tx, current, recipient);
       if (payloadJson === null) {
         tx.update(haNotifyCommand)
           .set({ state: "abandoned", nextAttemptAtMs: null, lastError: SUPERSEDED_COMMAND })
           .where(eq(haNotifyCommand.id, id))
           .run();
+        if (recipient !== null && current.slotId !== null && settleSlot(tx, ctx, settings, current.slotId)) {
+          result.slotsSent += 1;
+        }
         return null;
       }
       const attemptNo = current.attemptCount + 1;
@@ -342,15 +370,7 @@ export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxR
       if (changed.changes !== 1) return;
       result.sent += 1;
 
-      if (command.kind !== "notify" || command.slotId === null) return;
-      // The slot is `sent` only once *every* device of the recipient has been told.
-      const siblings = tx
-        .select({ state: haNotifyCommand.state })
-        .from(haNotifyCommand)
-        .where(and(eq(haNotifyCommand.slotId, command.slotId), eq(haNotifyCommand.kind, "notify")))
-        .all();
-      if (siblings.some((row) => row.state !== "sent")) return;
-      if (advanceSeriesAfterSend(tx, ctx, settings, command.slotId, "push") !== null) {
+      if (command.kind === "notify" && command.slotId !== null && settleSlot(tx, ctx, settings, command.slotId)) {
         result.slotsSent += 1;
       }
     });

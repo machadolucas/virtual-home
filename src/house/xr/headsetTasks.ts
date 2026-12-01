@@ -17,7 +17,7 @@ interface HeadsetTaskActions {
 type Page = "find" | "categories" | "results" | "target" | "maintenance" | "task" | "step" | "checklist" |
   "entry" | "materials" | "part" | "providers" | "review" | "confirm";
 type Entry = { title: string; text: string; symbols: boolean; uppercase: boolean } & (
-  { kind: "text" | "number"; accept(text: string): void } | { kind: "search" }
+  { kind: "text" | "number"; accept(text: string, finish: () => void): void } | { kind: "search" }
 );
 type LiveSearch = { query: string; matches?: HeadsetSearchPage; error?: string };
 type Outcome = Extract<HeadsetTaskWrite, { kind: "complete" }>["outcome"];
@@ -90,6 +90,7 @@ export class HeadsetTasks {
   private target: HeadsetLocateTarget | null = null;
   private overview: HeadsetMaintenanceOverview | null = null;
   private task: HeadsetMaintenanceTask | null = null;
+  private taskNeedsRefresh = false;
   private stepIndex = 0;
   private looseChecklist = false;
   private permanentPin = false;
@@ -146,6 +147,7 @@ export class HeadsetTasks {
     this.endEntry();
     this.epoch++;
     this.busy = false;
+    this.taskNeedsRefresh = false;
     this.page = null;
     this.stack.length = 0;
   }
@@ -180,14 +182,14 @@ export class HeadsetTasks {
     return `${this.runtime.base}/headset/equipment/${encodeURIComponent(placementId)}${task ? `?task=${encodeURIComponent(task)}` : ""}`;
   }
 
-  private async run<T>(load: () => Promise<T>, accept: (value: T) => void) {
+  private async run<T>(load: () => Promise<T>, accept: (value: T) => void | Promise<void>) {
     if (this.busy) return;
     const epoch = this.epoch;
     this.busy = true;
     this.note = "";
     try {
       const value = await load();
-      if (this.epoch === epoch) accept(value);
+      if (this.epoch === epoch) await accept(value);
     } catch (error) {
       if (this.epoch === epoch) {
         if (error instanceof HeadsetTaskError && error.code === "insufficient_stock" && this.task) {
@@ -283,18 +285,32 @@ export class HeadsetTasks {
 
   private write(input: HeadsetTaskWrite, after?: () => void) {
     const placement = this.target?.placementId;
-    if (!placement) return;
-    void this.run(async () => {
-      const result = await request<{ completionId?: string }>(this.url(placement), input);
-      if (input.kind === "complete") return { result };
-      return { result, task: await request<HeadsetMaintenanceTask>(this.url(placement, input.occurrenceId)) };
-    }, ({ result, task }) => {
-      if (task) this.task = task;
-      if (result.completionId) {
+    if (!placement || this.taskNeedsRefresh || this.task?.id !== input.occurrenceId) return;
+    void this.run(() => request<{ completionId?: string }>(this.url(placement), input), async (result) => {
+      if (input.kind === "complete") {
+        if (!result.completionId) throw new Error("Could not confirm the completion. Retry to check.");
         this.actions.tell("Maintenance completion recorded.");
         this.maintenance(placement);
-      } else after?.();
+        return;
+      }
+      after?.();
+      this.taskNeedsRefresh = true;
+      await this.refreshTask(placement, input.occurrenceId);
     });
+  }
+
+  private async refreshTask(placement: string, occurrenceId: string) {
+    const epoch = this.epoch;
+    try {
+      const task = await request<HeadsetMaintenanceTask>(this.url(placement, occurrenceId));
+      if (this.epoch !== epoch) return;
+      this.task = task;
+      this.drafts = task.materials.map(({ partId, expectedQtyMilli }) =>
+        this.drafts.find(draft => draft.partId === partId) ?? { partId, actualQtyMilli: expectedQtyMilli });
+      this.taskNeedsRefresh = false;
+    } catch {
+      // The write was already acknowledged. Only the read should be retried.
+    }
   }
 
   private currentStep() { return this.task?.procedure?.steps[this.stepIndex]; }
@@ -322,7 +338,7 @@ export class HeadsetTasks {
     if (this.permanentPin) this.pinStep();
   }
 
-  private beginEntry(title: string, kind: "text" | "number", accept: (text: string) => void, initial = "") {
+  private beginEntry(title: string, kind: "text" | "number", accept: (text: string, finish: () => void) => void, initial = "") {
     this.entry = { title, kind, accept, text: initial, symbols: false, uppercase: false };
     this.go("entry");
   }
@@ -332,21 +348,37 @@ export class HeadsetTasks {
     this.go("entry");
   }
 
-  private checklistValue(item: HeadsetChecklistField, value?: string | number, state: "done" | "todo" = "done") {
+  private checklistValue(item: HeadsetChecklistField, value?: string | number, state: "done" | "todo" = "done", after?: () => void) {
     if (!this.task) return;
-    this.write({ kind: "checklist", occurrenceId: this.task.id, itemId: item.id, state, value }, () => { this.photoItem = null; });
+    this.write({ kind: "checklist", occurrenceId: this.task.id, itemId: item.id, state, value }, () => {
+      this.photoItem = null;
+      after?.();
+    });
   }
 
   private editChecklist(item: HeadsetChecklistField) {
     const prior = this.task?.progress.find((row) => row.checklistItemId === item.id);
     if (!item.requiresValue) { this.checklistValue(item, undefined, prior?.state === "done" ? "todo" : "done"); return; }
     if (item.requiresValue === "photo") { this.photoItem = item; return; }
-    this.beginEntry(item.unit ? `${item.text} · ${item.unit}` : item.text, item.requiresValue, (text) => {
-      this.checklistValue(item, item.requiresValue === "number" ? Number(text) : text);
+    this.beginEntry(item.unit ? `${item.text} · ${item.unit}` : item.text, item.requiresValue, (text, finish) => {
+      this.checklistValue(item, item.requiresValue === "number" ? Number(text) : text, "done", finish);
     }, item.requiresValue === "number" ? String(prior?.valueNumber ?? "") : prior?.valueText ?? "");
   }
 
   private panel(title: string, contents: (string | null | undefined)[], rows: PanelRow[] = []): PanelPage {
+    if (this.taskNeedsRefresh) {
+      const placement = this.target?.placementId, task = this.task;
+      const retry = !this.busy && placement && task ? () => {
+        if (this.taskNeedsRefresh && this.task === task)
+          void this.run(() => this.refreshTask(placement, task.id), () => {});
+      } : undefined;
+      return {
+        title,
+        lines: [this.busy ? "Changes saved. Refreshing task…" : "Changes saved. Could not refresh the task."],
+        rows: [{ label: "Retry task refresh", act: retry }],
+        back: () => { this.back(); },
+      };
+    }
     return { title, lines: lines(this.note, this.busy ? "Updating…" : "", ...contents), rows: this.busy
       ? rows.map((row) => ({ ...row, act: undefined })) : rows, back: () => { this.back(); } };
   }
@@ -528,11 +560,10 @@ export class HeadsetTasks {
   private entryMenu() {
     const entry = this.entry;
     if (!entry) return this.panel("Enter value", []);
-    const text = entry.text.trim();
     const numeric = entry.kind === "number";
-    const valid = text !== "" && (!numeric || Number.isFinite(Number(text)));
+    const valid = (text: string) => text !== "" && (!numeric || Number.isFinite(Number(text)));
     const apply = (operation: () => void) => () => {
-      if (this.page === "entry" && this.entry === entry) operation();
+      if (!this.busy && this.page === "entry" && this.entry === entry) operation();
     };
     const change = (value: string) => {
       entry.text = value.slice(0, entry.kind === "text" ? 500 : 80);
@@ -549,7 +580,7 @@ export class HeadsetTasks {
     ): PanelKey => ({
       id,
       label,
-      act: operation && apply(operation),
+      act: !this.busy && operation ? apply(operation) : undefined,
       span,
       keyTone,
       active,
@@ -582,10 +613,15 @@ export class HeadsetTasks {
       key(
         "accept",
         "Use value",
-        accept && valid
+        accept && valid(entry.text.trim())
           ? () => {
-              this.back();
-              accept(text);
+              const value = entry.text.trim();
+              if (!valid(value)) return;
+              accept(value, () => {
+                this.endEntry();
+                this.page = this.stack.pop()!;
+                this.note = "";
+              });
             }
           : undefined,
         span,
@@ -746,11 +782,15 @@ export class HeadsetTasks {
         part?.lastUseDate ? `Last recorded use · ${part.lastUseDate}` : "",
       material && draft ? `Actual use · ${formatQty(draft.actualQtyMilli, material.unit)}` : "",
     ], material && draft ? [
-      { label: "Enter actual quantity", act: () => this.beginEntry("Actual quantity", "number", (value) => {
-        const qty = Math.round(Number(value) * 1000);
-        if (qty < 0 || qty > 1_000_000_000 || (material.trackingMode === "discrete" && qty % 1000 !== 0))
+      { label: "Enter actual quantity", act: () => this.beginEntry("Actual quantity", "number", (value, finish) => {
+        const quantity = Number(value);
+        if (quantity < 0 || quantity > 1_000_000 || (material.trackingMode === "discrete" && !Number.isInteger(quantity))) {
           this.note = "Enter a valid nonnegative quantity for this part.";
-        else { draft.actualQtyMilli = qty; delete draft.resolutionIfShort; }
+          return;
+        }
+        draft.actualQtyMilli = Math.round(quantity * 1000);
+        delete draft.resolutionIfShort;
+        finish();
       }, String(draft.actualQtyMilli / 1000)) },
       { label: "Use the planned quantity", act: () => { draft.actualQtyMilli = material.expectedQtyMilli; delete draft.resolutionIfShort; } },
       { label: "Record none used", act: () => { draft.actualQtyMilli = 0; delete draft.resolutionIfShort; } },

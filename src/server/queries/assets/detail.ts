@@ -20,6 +20,7 @@ import {
   maintenancePlan,
   part,
   partStock,
+  serviceDocument,
   system,
   systemAsset,
   user,
@@ -136,6 +137,7 @@ export interface AssetDetail {
   history: AssetHistory;
   completions: CompletionEntry[];
   documents: DocumentEntry[];
+  serviceDocuments: Pick<typeof serviceDocument.$inferSelect, "id" | "kind" | "documentNo" | "issuedOn">[];
   closeUpPhotos: DocumentEntry[];
   conditionRules: ConditionRuleEntry[];
   replacedBy: { id: string; name: string } | null;
@@ -295,6 +297,17 @@ export function readAssetDetail(
         .sort((a, b) => history.chain.indexOf(a.id) - history.chain.indexOf(b.id));
 
   const allDocuments = readDocuments(tx, assetId);
+  const serviceDocuments = tx
+    .select({
+      id: serviceDocument.id,
+      kind: serviceDocument.kind,
+      documentNo: serviceDocument.documentNo,
+      issuedOn: serviceDocument.issuedOn,
+    })
+    .from(serviceDocument)
+    .where(eq(serviceDocument.assetId, assetId))
+    .orderBy(desc(serviceDocument.issuedOn), desc(serviceDocument.createdAtMs), asc(serviceDocument.id))
+    .all();
 
   const conditionRules: ConditionRuleEntry[] = tx
     .select({
@@ -361,6 +374,7 @@ export function readAssetDetail(
     history,
     completions,
     documents: allDocuments.filter((doc) => doc.role !== "close_up"),
+    serviceDocuments,
     closeUpPhotos: allDocuments.filter((doc) => doc.role === "close_up"),
     conditionRules,
     replacedBy,

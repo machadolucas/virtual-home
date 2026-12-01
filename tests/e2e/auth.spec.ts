@@ -13,7 +13,7 @@
  */
 import { expect, test, type APIRequestContext, type BrowserContext } from "@playwright/test";
 import sharp from "sharp";
-import { E2E_USERS, login, openContext } from "./fixtures";
+import { E2E_USERS, login, nextClientIp, openContext } from "./fixtures";
 
 /** Tests share one server, so they must not fight over state; they are ordered and independent. */
 test.describe.configure({ mode: "serial" });
@@ -285,4 +285,31 @@ test("the health endpoint is public and says nothing else", async ({ browser }) 
   } finally {
     await anonymous.close();
   }
+});
+
+test("Quest phone pairing accepts the grouped headset code and confirms the reviewed request", async ({ page, request }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/quest" });
+  const grant = await request.post("/api/auth/device/code", {
+    headers: { origin: new URL(page.url()).origin, "x-forwarded-for": nextClientIp() },
+    data: { client_id: "virtual-home-quest" },
+  });
+  expect(grant.status()).toBe(200);
+  const { user_code: code } = await grant.json() as { user_code: string };
+  const field = page.getByRole("textbox", { name: /eight letters or digits/ });
+  await field.fill(code.slice(0, 4) + "  " + code.slice(4).toLowerCase());
+  await expect(field).toHaveValue(code);
+
+  // Loss of Wi-Fi during verification leaves the same code ready to retry.
+  await page.route("**/api/auth/device?*", (route) => route.abort(), { times: 1 });
+  await page.getByRole("button", { name: "Check code" }).click();
+  await expect(page.getByRole("status")).toContainText("Your code is still here");
+  await expect(field).toHaveValue(code);
+
+  await page.getByRole("button", { name: "Check code" }).click();
+  await expect(page.getByText(code.slice(0, 4) + " " + code.slice(4), { exact: true })).toBeVisible();
+  const approval = page.waitForRequest((req) => new URL(req.url()).pathname === "/api/auth/device/approve");
+  await page.getByRole("button", { name: "Approve Quest" }).click();
+  expect((await approval).postDataJSON()).toEqual({ userCode: code });
+  await expect(page.getByRole("status")).toContainText("Approved.");
 });

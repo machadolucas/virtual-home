@@ -35,6 +35,10 @@ const fields = z.object({
 });
 
 export const POST = authed(async (session, req) => {
+  const expectedAccount = req.headers.get("x-vh-photo-account");
+  if (expectedAccount !== null && expectedAccount !== session.user.id) {
+    throw new HttpError(403, "photo_account_changed");
+  }
   const maxBytes = loadEnv().VH_UPLOAD_MAX_BYTES;
 
   const declared = Number(req.headers.get("content-length") ?? "0");

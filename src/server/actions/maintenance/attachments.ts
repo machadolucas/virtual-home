@@ -16,6 +16,7 @@ import { completion, maintenanceOccurrence } from "@/db/schema/maintenance";
 import { NotFoundError } from "@/domain/errors";
 import { writeAuditLog } from "@/domain/occurrence";
 import { action } from "@/server/api/action";
+import { HttpError } from "@/server/api/handler";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
 import { domainCall, id, idempotencyKey, revalidateMaintenance } from "./shared";
 
@@ -30,9 +31,13 @@ export const linkTaskPhoto = action(
     role: z.string().trim().max(40).nullish(),
     /** For revalidation, and so the caller does not have to look it up again. */
     occurrenceId: id,
+    expectedAccountId: id.optional(),
     idempotencyKey: idempotencyKey.optional(),
   }),
   async (input, session) => {
+    if (input.expectedAccountId !== undefined && input.expectedAccountId !== session.user.id) {
+      throw new HttpError(403, "photo_account_changed");
+    }
     const { handle, ctx } = maintenanceContext(session.user.id);
     const linkId = domainCall("link_photo", () =>
       writeTx(handle.db, (tx) => {

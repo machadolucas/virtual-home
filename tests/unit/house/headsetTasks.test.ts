@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { HeadsetTasks } from "@/house/xr/headsetTasks";
 import { contains, layoutPanel } from "@/house/xr/panelLayout";
-import type { HeadsetMaintenanceOverview, HeadsetMaintenanceTask } from "@/house/xr/headsetTasksTypes";
+import type { HeadsetMaintenanceOverview, HeadsetMaintenanceTask, HeadsetTaskWrite } from "@/house/xr/headsetTasksTypes";
 import type { HouseRuntime } from "@/house/runtime";
 
 const target = {
@@ -120,25 +120,33 @@ it("keeps the QWERTY keys stable while debouncing, discarding stale matches and 
   state.dispose();
 });
 
-it("uses a numeric keypad with sign, decimal, clear and explicit submit", async () => {
-  const withChecklist = {
+it("keeps a numeric checklist value through a failed write and retries only the read after acknowledgement", async () => {
+  const withChecklist: HeadsetMaintenanceTask = {
     ...detail,
     procedure: {
       ...detail.procedure!,
-      looseChecklist: [{ id: "level", text: "Reading", stepId: null, requiresValue: "number", unit: "Pa" }],
+      looseChecklist: [{ id: "level", text: "Reading", seq: 0, requiresValue: "number", unit: "Pa" }],
     },
   };
   const writes: unknown[] = [];
+  let respond: ((response: Response) => void) | undefined;
+  let reads = 0;
+  const savedChecklist: HeadsetMaintenanceTask = {
+    ...withChecklist,
+    progress: [{ id: "reading-progress", itemKind: "checklist", stepId: null, checklistItemId: "level",
+      state: "done", valueNumber: -2.5, valueText: null, attachmentId: null, changedAtMs: 200, changedBy: "fixture-user" }],
+  };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string, init?: RequestInit) => {
       if (init?.method === "PATCH") {
         writes.push(JSON.parse(String(init.body)));
-        return Response.json({});
+        return new Promise<Response>(resolve => { respond = resolve; });
       }
-      return Response.json(
-        input.includes("?task=") ? withChecklist : { target, tasks: [task], lastWork: null, parts: [] },
-      );
+      if (!input.includes("?task=")) return Response.json({ target, tasks: [task], lastWork: null, parts: [] });
+      reads++;
+      if (reads === 2) return Response.json({}, { status: 503 });
+      return Response.json(reads === 1 ? withChecklist : savedChecklist);
     }),
   );
   const state = new HeadsetTasks({ base: "/api/fixture" } as HouseRuntime, {
@@ -181,12 +189,86 @@ it("uses a numeric keypad with sign, decimal, clear and explicit submit", async 
   key("char-5");
   expect(state.menu().keyboard?.text).toBe("-2.5");
   expect(writes).toHaveLength(0);
+  const submit = findKey("accept")!.act!;
+  const staleErase = findKey("erase")!.act!;
+  submit(0.5);
+  expect(findKey("accept")?.act).toBeUndefined();
+  expect(findKey("erase")?.act).toBeUndefined();
+  submit(0.5);
+  staleErase(0.5);
+  expect(state.back()).toBe(false);
+  expect(state.menu().keyboard?.text).toBe("-2.5");
+  expect(writes).toHaveLength(1);
+  respond!(Response.json({ error: "headset_checklist_value_required" }, { status: 400 }));
+  await vi.waitFor(() => expect(state.menu().lines.join(" ")).toContain("Record the required checklist values"));
+  expect(state.menu().keyboard?.text).toBe("-2.5");
   key("accept");
-  await vi.waitFor(() =>
-    expect(writes).toEqual([
-      { kind: "checklist", occurrenceId: task.id, itemId: "level", state: "done", value: -2.5 },
-    ]),
-  );
+  const entry = { kind: "checklist", occurrenceId: task.id, itemId: "level", state: "done", value: -2.5 };
+  expect(writes).toEqual([entry, entry]);
+  respond!(Response.json({ progressId: "reading-progress" }));
+  await vi.waitFor(() => expect(state.menu().lines).toContain("Changes saved. Could not refresh the task."));
+  expect(state.menu().keyboard).toBeUndefined();
+  submit(0.5);
+  click("Retry task refresh");
+  await vi.waitFor(() => expect(state.menu().rows.find(row => row.label === "Reading")?.detail).toBe("-2.5 Pa"));
+  expect(reads).toBe(3);
+  expect(writes).toEqual([entry, entry]);
+  state.dispose();
+});
+
+it("retains a weighted material entry through local validation and a stock-short completion retry", async () => {
+  const withMaterial: HeadsetMaintenanceTask = { ...detail, materials: [{
+    partId: "pellet", partName: "Fixture pellets", spec: null, unit: "kg", trackingMode: "measured",
+    expectedQtyMilli: 1_000, availableMilli: 3_000, isRequired: true, source: "plan",
+  }] };
+  const writes: HeadsetTaskWrite[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+    if (init?.method === "PATCH") {
+      writes.push(JSON.parse(String(init.body)) as HeadsetTaskWrite);
+      return writes.length === 1
+        ? Response.json({ error: "insufficient_stock", details: { lines: [{ partId: "pellet", availableMilli: 500 }] } }, { status: 409 })
+        : Response.json({ completionId: "fixture-completion" });
+    }
+    return Response.json(input.includes("?task=") ? withMaterial : { target, tasks: [task], lastWork: null, parts: [] });
+  }));
+  const actions = { locate: vi.fn(), openPinned: vi.fn(), tell: vi.fn(), exit: vi.fn() };
+  const state = new HeadsetTasks({ base: "/api/fixture" } as HouseRuntime, actions);
+  const click = (label: string) => state.menu().rows.find(row => row.label === label)!.act!(0.5);
+  const key = (id: string) => state.menu().keyboard!.keys.flat().find(key => key.id === id)!.act!(0.5);
+  state.maintenance("placement-a");
+  await vi.waitFor(() => expect(state.menu().title).toBe("Sample fan"));
+  click(task.title);
+  await vi.waitFor(() => expect(state.menu().title).toBe(task.title));
+  click("Materials and stock");
+  click("Fixture pellets");
+  click("Enter actual quantity");
+  for (const id of ["clear", "sign", "char-2", "char-.", "char-1", "char-2", "char-5", "accept"]) key(id);
+  expect(state.menu().lines.join(" ")).toContain("valid nonnegative quantity");
+  expect(state.menu().keyboard?.text).toBe("-2.125");
+  key("sign");
+  key("accept");
+  expect(state.menu().lines).toContain("Actual use · 2.125 kg");
+  expect(writes).toHaveLength(0);
+  state.back();
+  state.back();
+  click("Review completion");
+  click("Continue to confirmation");
+  click("Record completion now");
+  await vi.waitFor(() => expect(state.menu().title).toBe("Review completion"));
+  click("Review actual material use");
+  click("Fixture pellets");
+  expect(state.menu().lines).toContain("Actual use · 2.125 kg");
+  click("Record discrepancy");
+  state.back();
+  state.back();
+  click("Continue to confirmation");
+  click("Record completion now");
+  await vi.waitFor(() => expect(actions.tell).toHaveBeenCalledWith("Maintenance completion recorded."));
+  expect(writes).toEqual([
+    { kind: "complete", occurrenceId: task.id, requestId: expect.any(String), confirmed: true, outcome: "done",
+      materials: [{ partId: "pellet", actualQtyMilli: 2_125 }] },
+    { ...writes[0], materials: [{ partId: "pellet", actualQtyMilli: 2_125, resolutionIfShort: "note_discrepancy" }] },
+  ]);
   state.dispose();
 });
 

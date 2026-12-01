@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { Check, CircleAlert, Info, TriangleAlert, X } from "lucide-react";
 import { cn } from "./cn";
 import { IconButton } from "./IconButton";
@@ -171,17 +171,32 @@ function Toast({ item }: { item: ToastItem }) {
  */
 export function ToastViewport() {
   const queue = useToasts();
+  const stack = useRef<HTMLUListElement>(null);
+  useLayoutEffect(() => {
+    const list = stack.current;
+    if (!list) return;
+    const style = document.documentElement.style;
+    const publishHeight = () => style.setProperty("--vh-toast-height", `${list.getBoundingClientRect().height}px`);
+    const observer = new ResizeObserver(publishHeight);
+    publishHeight();
+    observer.observe(list);
+    return () => {
+      observer.disconnect();
+      style.removeProperty("--vh-toast-height");
+    };
+  }, []);
+
   return (
     <div
       aria-live="polite"
       aria-relevant="additions text"
       className={cn(
-        "pointer-events-none fixed inset-x-0 z-70 flex justify-center px-3",
-        "bottom-[calc(var(--vh-tabbar-h)+env(safe-area-inset-bottom)+0.75rem)]",
-        "md:inset-x-auto md:bottom-4 md:right-4 md:justify-end md:px-0",
+        "pointer-events-none fixed inset-x-0 bottom-[var(--vh-floating-bottom)] z-70 flex justify-center",
+        "pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]",
+        "md:inset-x-auto md:right-[max(1rem,env(safe-area-inset-right))] md:justify-end md:px-0",
       )}
     >
-      <ul className="flex w-full max-w-sm list-none flex-col gap-2">
+      <ul ref={stack} className="vh-toast-stack pointer-events-auto flex w-full max-w-sm list-none flex-col gap-2 overflow-y-auto overscroll-contain [&>li]:shrink-0">
         {queue.map((item) => (
           <Toast key={item.id} item={item} />
         ))}

@@ -33,7 +33,7 @@ export interface StockActionsProps {
   storagePlaces: readonly { value: string; label: string }[];
   lots: readonly { value: string; label: string; hint?: string }[];
   /** Open lot with a known full size — the only lot an estimate can be set on. */
-  estimateLot: { id: string; label: string; estimatePct: number | null } | null;
+  estimateLot: { id: string; label: string; estimatePct: number | null; updatedAtMs: number } | null;
   undoableGroups: readonly { groupId: string; occurredAtMs: number; kitQtyMilli: number }[];
   today: string;
 }
@@ -564,21 +564,26 @@ function UndoDialog(props: StockActionsProps) {
 
 function EstimateDialog(props: StockActionsProps) {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
   const lot = props.estimateLot;
-  const [pct, setPct] = useState(lot?.estimatePct ?? 50);
+  const [draft, setDraft] = useState<{ lot: NonNullable<StockActionsProps["estimateLot"]>; pct: number } | null>(null);
+  const changedMessage = "The open lot changed. Close this dialog and reopen it to review the current estimate.";
 
   const call = useAction(setEstimate, {
     successTitle: "Estimate saved",
+    showErrorToast: false,
     successDescription: (data) =>
       `${data.estimatePct ?? 0} % — the ledger now reads ${formatQuantity(data.remainingMilli, props.unit, false)}.`,
+    messages: { estimate_lot_changed: changedMessage },
+    onError: (message) => { if (message === changedMessage) router.refresh(); },
     onSuccess: () => {
-      setOpen(false);
+      setDraft(null);
       router.refresh();
     },
   });
+  const changed = draft !== null && (call.error === changedMessage || !lot || lot.id !== draft.lot.id ||
+    lot.updatedAtMs !== draft.lot.updatedAtMs || lot.estimatePct !== draft.lot.estimatePct);
 
-  if (lot === null) {
+  if (lot === null && draft === null) {
     return (
       <Button variant="secondary" size="sm" icon={<Gauge aria-hidden="true" />} disabled>
         Set estimate
@@ -588,10 +593,17 @@ function EstimateDialog(props: StockActionsProps) {
 
   return (
     <Dialog
-      open={open}
-      onOpenChange={setOpen}
+      open={draft !== null}
+      onOpenChange={(open) => {
+        if (call.pending) return;
+        if (!open) setDraft(null);
+        else if (lot) {
+          call.reset();
+          setDraft({ lot, pct: lot.estimatePct ?? 50 });
+        }
+      }}
       trigger={
-        <Button variant="secondary" size="sm" icon={<Gauge aria-hidden="true" />}>
+        <Button variant="secondary" size="sm" icon={<Gauge aria-hidden="true" />} disabled={!lot}>
           Set estimate
         </Button>
       }
@@ -599,23 +611,30 @@ function EstimateDialog(props: StockActionsProps) {
       description="For something you cannot weigh: judge it by eye and the ledger records the implied change, so the two never drift apart."
       footer={
         <>
-          <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>
+          <Button variant="ghost" onClick={() => setDraft(null)} disabled={call.pending}>
             Cancel
           </Button>
           <Button
             loading={call.pending}
-            onClick={() =>
-              call.run({ partId: props.partId, lotId: lot.id, estimatePct: pct })
-            }
+            disabled={!draft || changed}
+            onClick={() => {
+              if (!draft || changed) return;
+              call.run({
+                partId: props.partId,
+                lotId: draft.lot.id,
+                estimatePct: draft.pct,
+                expectedLot: { updatedAtMs: draft.lot.updatedAtMs, estimatePct: draft.lot.estimatePct },
+              });
+            }}
           >
             Save the estimate
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-4">
+      {draft && <div className="flex flex-col gap-4">
         <p className="text-sm text-ink-2">
-          Lot <strong className="font-semibold text-ink">{lot.label}</strong>
+          Lot <strong className="font-semibold text-ink">{draft.lot.label}</strong>
         </p>
 
         {/* A native range input: it is the one control where the platform's keyboard support
@@ -630,9 +649,10 @@ function EstimateDialog(props: StockActionsProps) {
               type="range"
               min={0}
               max={100}
-              step={5}
-              value={pct}
-              onChange={(event) => setPct(Number.parseInt(event.target.value, 10))}
+              step={1}
+              value={draft.pct}
+              disabled={changed || call.pending}
+              onChange={(event) => setDraft({ ...draft, pct: event.target.valueAsNumber })}
               className="h-11 flex-1 accent-accent"
               aria-describedby="estimate-value"
             />
@@ -640,20 +660,17 @@ function EstimateDialog(props: StockActionsProps) {
               id="estimate-value"
               className="vh-tnum w-14 text-right text-sm font-semibold text-ink"
             >
-              {pct} %
+              {draft.pct} %
             </output>
           </div>
-          <p className="text-xs leading-5 text-ink-3">
-            In steps of five, because nobody can tell 43 % from 45 % by looking at a bottle.
-          </p>
         </div>
 
-        {call.error === null ? null : (
+        {!changed && call.error === null ? null : (
           <p role="alert" className="text-sm font-medium text-overdue">
-            {call.error}
+            {changed ? changedMessage : call.error}
           </p>
         )}
-      </div>
+      </div>}
     </Dialog>
   );
 }

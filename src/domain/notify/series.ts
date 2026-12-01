@@ -34,8 +34,10 @@ export function advanceSeriesAfterSend(
   settings: HouseholdSettings,
   slotId: string,
   via: SendVia,
+  acceptedAtMs?: number,
 ): string | null {
   const now = ctx.clock.now();
+  const sentAtMs = acceptedAtMs ?? now;
   const slot = tx.select().from(reminderSlot).where(eq(reminderSlot.id, slotId)).all()[0];
   if (!slot) return null;
   if (slot.state !== "claimed" && slot.state !== "pending") return null;
@@ -48,13 +50,13 @@ export function advanceSeriesAfterSend(
   if (!state) return null;
 
   tx.update(reminderSlot)
-    .set({ state: "sent", sentAtMs: now })
+    .set({ state: "sent", sentAtMs })
     .where(eq(reminderSlot.id, slot.id))
     .run();
 
   tx.update(notificationRecipientState)
     .set({
-      lastSentAtMs: now,
+      lastSentAtMs: sentAtMs,
       lastSentSlotIndex: slot.slotIndex,
       nextSlotIndex: slot.slotIndex + 1,
       // A snooze fire is over; the anchored series takes back over.
@@ -100,7 +102,7 @@ export function advanceSeriesAfterSend(
       consolidatedFromIndex: slot.consolidatedFromIndex,
       isSnooze: slot.isSnooze,
       via,
-      sentLocalDate: localDateOf(now, settings.timezone),
+      sentLocalDate: localDateOf(sentAtMs, settings.timezone),
     },
   });
 

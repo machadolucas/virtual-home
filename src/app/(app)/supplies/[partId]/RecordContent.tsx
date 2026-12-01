@@ -207,6 +207,7 @@ export default async function PartDetailPage({
                       id: openEstimateLot.id,
                       label: openEstimateLot.label,
                       estimatePct: openEstimateLot.estimatePct,
+                      updatedAtMs: openEstimateLot.updatedAtMs,
                     }
               }
               undoableGroups={detail.undoableExplodeGroups}

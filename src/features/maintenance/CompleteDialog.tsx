@@ -13,7 +13,7 @@
  *     and each short line gets the three honest choices. Submitting again carries the same
  *     `requestId`.
  */
-import { useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { AlertTriangle, Check, PackageX } from "lucide-react";
 import {
   Badge,
@@ -27,6 +27,7 @@ import {
   Textarea,
 } from "@/ui";
 import type { ReplacementReason } from "@/db/schema/assets";
+import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import type { ButtonProps } from "@/ui/Button";
 import { completeTask } from "@/server/actions/maintenance/complete";
@@ -163,14 +164,28 @@ export function CompleteDialog({
   const [open, setOpen] = useState(false);
   const [hasDraft, setHasDraft] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
+  // The dialog portal unmounts on dismissal. Its draft belongs to the retained task record.
+  const draftScope = useRef<HTMLSpanElement>(null);
+  const markDraft = useCallback(() => {
+    if (draftScope.current) markEditorDirty(draftScope.current);
+  }, []);
+
+  useEffect(() => {
+    const scope = draftScope.current;
+    return () => { if (scope) clearEditorDirty(scope); };
+  }, []);
 
   function close(discard: boolean) {
     setOpen(false);
-    if (discard) setHasDraft(false);
+    if (discard) {
+      if (draftScope.current) clearEditorDirty(draftScope.current);
+      setHasDraft(false);
+    }
   }
 
   return (
     <>
+      <span ref={draftScope} data-unsaved hidden />
       <Button
         {...trigger}
         ref={opener}
@@ -185,6 +200,7 @@ export function CompleteDialog({
           {...fields}
           open={active && open}
           returnFocusRef={opener}
+          onEdit={markDraft}
           onDismiss={() => close(false)}
           onFinish={() => close(true)}
         />
@@ -196,6 +212,7 @@ export function CompleteDialog({
 function CompletionDraft({
   open,
   returnFocusRef,
+  onEdit,
   onDismiss,
   onFinish,
   occurrenceId,
@@ -212,9 +229,20 @@ function CompletionDraft({
 }: CompletionFields & {
   open: boolean;
   returnFocusRef: RefObject<HTMLButtonElement | null>;
+  onEdit: () => void;
   onDismiss: () => void;
   onFinish: () => void;
 }) {
+  const trackFields = useCallback((fieldset: HTMLFieldSetElement | null) => {
+    if (!fieldset) return;
+    // Select reports changes on its trigger because its options live in a separate portal.
+    fieldset.addEventListener("input", onEdit);
+    fieldset.addEventListener("change", onEdit);
+    return () => {
+      fieldset.removeEventListener("input", onEdit);
+      fieldset.removeEventListener("change", onEdit);
+    };
+  }, [onEdit]);
   const [whenMode, setWhenMode] = useState<"now" | "date">("now");
   const [date, setDate] = useState(today);
   const [time, setTime] = useState("12:00");
@@ -310,6 +338,8 @@ function CompletionDraft({
   function submit(): void {
     const lines = readyLines(drafts);
     if (lines === null) return;
+    // A lost response must keep its request ID even when defaults were submitted unchanged.
+    onEdit();
     const performedByUserId = performer.startsWith("user:") ? performer.slice(5) : null;
     const performedByProviderId = performer.startsWith("provider:") ? performer.slice(9) : null;
     void run({
@@ -390,7 +420,7 @@ function CompletionDraft({
         </>
       }
     >
-      <fieldset disabled={pending} className="flex flex-col gap-5">
+      <fieldset ref={trackFields} disabled={pending} className="flex flex-col gap-5">
         {serverShortLines.length > 0 ? (
           <div role="alert" className="rounded-lg border border-blocked/45 bg-blocked-soft px-3 py-3">
             <p className="flex items-center gap-2 text-sm font-medium text-blocked">
@@ -411,7 +441,10 @@ function CompletionDraft({
             ariaLabel="When was it done"
             orientation="horizontal"
             value={whenMode}
-            onValueChange={(value) => setWhenMode(value as typeof whenMode)}
+            onValueChange={(value) => {
+              onEdit();
+              setWhenMode(value as typeof whenMode);
+            }}
             options={[
               { value: "now", label: "Just now" },
               { value: "date", label: "On an earlier date" },
@@ -637,7 +670,10 @@ function CompletionDraft({
             </legend>
             <Checkbox
               checked={replacing}
-              onCheckedChange={(value) => setReplacing(value === true)}
+              onCheckedChange={(value) => {
+                onEdit();
+                setReplacing(value === true);
+              }}
               label={`This completion replaced ${assetName}`}
               hint="Creates a new unit and keeps the old one's whole history. Plans move to the new unit; past completions stay on the old one."
             />
@@ -686,13 +722,19 @@ function CompletionDraft({
                 <div className="flex flex-col gap-2 sm:col-span-2">
                   <Checkbox
                     checked={cloneConsumables}
-                    onCheckedChange={(value) => setCloneConsumables(value === true)}
+                    onCheckedChange={(value) => {
+                      onEdit();
+                      setCloneConsumables(value === true);
+                    }}
                     label="Copy what the old unit consumes"
                     hint="Filters, batteries and the like, so the next task pre-fills correctly."
                   />
                   <Checkbox
                     checked={cloneHaLinks}
-                    onCheckedChange={(value) => setCloneHaLinks(value === true)}
+                    onCheckedChange={(value) => {
+                      onEdit();
+                      setCloneHaLinks(value === true);
+                    }}
                     label="Copy the Home Assistant links"
                     hint="Only correct when the new unit is the same physical registry entry. Otherwise re-link it afterwards."
                   />

@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { writeTx } from "@/db/client";
 import { completion, maintenanceOccurrence } from "@/db/schema/maintenance";
 import { haNotifyCommand, reminderSlot } from "@/db/schema/notifications";
+import { userNotifyDevice } from "@/db/schema/household";
 import { stockTransaction } from "@/db/schema/inventory";
 import { CLAIM_TTL_MS } from "@/domain/notify/tick";
 import { BACKOFF_MS, SUPERSEDED_COMMAND } from "@/domain/notify/outbox";
@@ -652,6 +653,9 @@ describe("the transport outbox", () => {
       notifyCommands(w).map((command) => command.notifyService).sort(),
     );
     expect(clearCommands(w).every((c) => c.state === "queued")).toBe(true);
+    // A clear already queued for this phone can still remove its old banner after it is muted.
+    writeTx(w.handle.db, (tx) => tx.update(userNotifyDevice).set({ isActive: false })
+      .where(eq(userNotifyDevice.notifyService, "notify.mobile_app_lucas_tablet")).run());
 
     w.clock.advance(BACKOFF_MS[0]!);
     sender.connected = true;
@@ -669,6 +673,62 @@ describe("the transport outbox", () => {
     await drain(w, sender);
     expect(notifyCommands(w).every((c) => c.state === "abandoned" && c.lastError === SUPERSEDED_COMMAND)).toBe(true);
     expect(sender.calls.map((command) => command.kind)).toEqual(["clear", "clear", "clear"]);
+  });
+
+  it.each(["mute", "remove"] as const)("does not retry a queued push after device %s", async (change) => {
+    const w = open("2027-01-04T07:00:00Z");
+    const { occId } = soloTask(w);
+    const retiringService = "notify.mobile_app_fixture_tablet";
+    const retiring = makeDevice(w, w.lucas.id, { label: "Fixture tablet", notifyService: retiringService });
+    tick(w);
+    const sender = fakeHaSender();
+    sender.onSend = (command) => command.notifyService === retiringService ? "ha_unavailable" : "accepted";
+    await drain(w, sender);
+    const original = openSlot(w, stateOf(w, occId, w.lucas.id).id)!;
+    expect(sender.calls).toHaveLength(1);
+    expect(notifyCommands(w).find((row) => row.notifyService === retiringService)?.state).toBe("queued");
+
+    writeTx(w.handle.db, (tx) => {
+      if (change === "mute") tx.update(userNotifyDevice).set({ isActive: false }).where(eq(userNotifyDevice.id, retiring)).run();
+      else tx.delete(userNotifyDevice).where(eq(userNotifyDevice.id, retiring)).run();
+    });
+    w.clock.advance(BACKOFF_MS[0]);
+    sender.onSend = undefined;
+    const resumed = await drain(w, sender);
+    expect(resumed.attempted).toBe(0);
+    expect(resumed.slotsSent).toBe(1);
+    expect(sender.calls).toHaveLength(1);
+    const ledger = notifyCommands(w).find((row) => row.notifyService === retiringService)!;
+    expect(ledger).toMatchObject({ state: "abandoned", lastError: SUPERSEDED_COMMAND });
+    expect(attemptsOf(w, ledger.id)).toHaveLength(1);
+    expect(w.handle.db.select().from(reminderSlot).where(eq(reminderSlot.id, original.id)).get()).toMatchObject({
+      state: "sent", sentAtMs: T[0],
+    });
+    expect(openSlot(w, original.recipientStateId)).toMatchObject({ scheduledAtMs: T[1] });
+  });
+
+  it("replans a slot when its only queued route belonged to a replaced phone", async () => {
+    const w = open("2027-01-04T07:00:00Z");
+    const { occId } = soloTask(w);
+    tick(w);
+    const state = stateOf(w, occId, w.lucas.id);
+    const original = openSlot(w, state.id)!;
+    const sender = fakeHaSender();
+    sender.connected = false;
+    await drain(w, sender);
+    writeTx(w.handle.db, (tx) => tx.delete(userNotifyDevice).where(eq(userNotifyDevice.userId, w.lucas.id)).run());
+    const replacementService = "notify.mobile_app_fixture_replacement";
+    makeDevice(w, w.lucas.id, { label: "Replacement phone", notifyService: replacementService });
+    w.clock.advance(BACKOFF_MS[0]);
+    sender.connected = true;
+    expect((await drain(w, sender)).attempted).toBe(0);
+    expect(openSlot(w, state.id)).toBeUndefined();
+    expect(stateOf(w, occId, w.lucas.id)).toMatchObject({ lastSentAtMs: null, nextSlotIndex: 0 });
+
+    tick(w);
+    expect((await drain(w, sender)).slotsSent).toBe(1);
+    expect(sender.calls.map((command) => command.notifyService)).toEqual([replacementService]);
+    expect(sender.calls[0]?.slotId).not.toBe(original.id);
   });
 
   it.each(["accepted", "timeout"] as const)(

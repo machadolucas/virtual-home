@@ -9,12 +9,14 @@ import { DocumentLink } from "@/features/documents/DocumentViewer";
  * then calls one server action to record the link. `capture="environment"` opens the rear camera
  * directly on iOS and Android instead of the photo library.
  */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { Camera, Trash2, Upload } from "lucide-react";
 import { Button, IconButton, Panel, toast } from "@/ui";
+import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
 import { linkTaskPhoto, unlinkTaskPhoto } from "@/server/actions/maintenance/attachments";
-import { useAction } from "./useAction";
+import { messageFor, useAction } from "./useAction";
 
 export interface TaskPhotoView {
   linkId: string;
@@ -27,6 +29,7 @@ export interface TaskPhotoView {
 }
 
 export interface PhotoUploaderProps {
+  accountId: string;
   occurrenceId: string;
   /** Where new photos attach: the open task, or the completion that closed it. */
   scope: "occurrence" | "completion";
@@ -37,60 +40,98 @@ export interface PhotoUploaderProps {
 }
 
 const ACCEPT = "image/jpeg,image/png,image/webp";
+const ACCOUNT_CHANGED = "The signed-in account changed. Sign back into the original account to retry, or discard this photo draft.";
+type PhotoDraft =
+  | { stage: "upload"; file: File }
+  | { stage: "link"; attachmentId: string; name: string };
 
 export function PhotoUploader({
+  accountId,
   occurrenceId,
   scope,
   entityId,
   photos,
   readOnly = false,
 }: PhotoUploaderProps) {
+  const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
-  const [uploading, setUploading] = useState(false);
-  const link = useAction(linkTaskPhoto, { success: "Photo attached." });
+  const draftScope = useRef<HTMLSpanElement>(null);
+  const attempt = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState<PhotoDraft | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const unlink = useAction(unlinkTaskPhoto, { success: "Photo detached. The file itself is kept." });
 
-  async function upload(file: File): Promise<void> {
-    setUploading(true);
+  useEffect(() => {
+    const owner = draftScope.current;
+    return () => {
+      attempt.current?.abort();
+      if (owner) clearEditorDirty(owner);
+    };
+  }, []);
+
+  function clearDraft() {
+    setDraft(null);
+    setError(null);
+    if (draftScope.current) clearEditorDirty(draftScope.current);
+  }
+
+  async function retry(photo: PhotoDraft): Promise<void> {
+    if (attempt.current || readOnly) return;
+    const controller = new AbortController();
+    attempt.current = controller;
+    setBusy(true);
+    setError(null);
+    let current = photo;
     try {
-      const body = new FormData();
-      body.set("file", file);
-      body.set("kind", "photo");
-      const response = await fetch("/api/upload", { method: "POST", body });
-      const payload: unknown = await response.json().catch(() => null);
-      if (!response.ok) {
-        toast({
-          title: "The photo was not stored",
-          description: readUploadMessage(payload) ?? `Upload failed (${response.status}).`,
-          tone: "error",
-          duration: 0,
+      if (current.stage === "upload") {
+        const body = new FormData();
+        body.set("file", current.file);
+        body.set("kind", "photo");
+        const response = await fetch("/api/upload", {
+          method: "POST",
+          headers: { "x-vh-photo-account": accountId },
+          body,
+          signal: controller.signal,
         });
-        return;
+        const payload: unknown = await response.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          setError(readUploadMessage(payload) ?? `The photo upload was not confirmed (${response.status}).`);
+          return;
+        }
+        if (!payload || typeof payload !== "object" || !("id" in payload) || typeof payload.id !== "string") {
+          setError("The upload returned no confirmation. Retry with the same photo.");
+          return;
+        }
+        current = { stage: "link", attachmentId: payload.id, name: current.file.name };
+        setDraft(current);
       }
-      const attachmentId =
-        typeof payload === "object" && payload !== null && typeof (payload as { id?: unknown }).id === "string"
-          ? (payload as { id: string }).id
-          : null;
-      if (attachmentId === null) {
-        toast({ title: "The upload returned no file id", tone: "error", duration: 0 });
-        return;
-      }
-      await link.run({ attachmentId, scope, entityId, occurrenceId, role: null });
-    } catch {
-      // A rejected `fetch` is the phone losing the network mid-upload, or the server going away.
-      // Without this the rejection escapes the `void upload(file)` at the call site unhandled: the
-      // spinner simply stops and nothing on screen says the photo was not stored. This is the
-      // flow that happens standing in a plant room on one bar of signal.
-      toast({
-        title: "The photo was not sent",
-        description:
-          "The connection dropped before the upload finished. Nothing was stored — try again.",
-        tone: "error",
-        duration: 0,
+      const result = await linkTaskPhoto({
+        attachmentId: current.attachmentId,
+        scope,
+        entityId,
+        occurrenceId,
+        role: null,
+        expectedAccountId: accountId,
       });
+      if (controller.signal.aborted) return;
+      if (!result.ok) {
+        setError(result.error === "photo_account_changed" ? ACCOUNT_CHANGED : messageFor(result));
+        return;
+      }
+      clearDraft();
+      toast({ title: "Photo attached.", tone: "success" });
+      router.refresh();
+    } catch {
+      if (!controller.signal.aborted) {
+        setError(current.stage === "upload"
+          ? "The connection dropped before the upload was confirmed. Retry with the same photo."
+          : "The connection dropped before the attachment was confirmed. Retry attaching the uploaded photo.");
+      }
     } finally {
-      setUploading(false);
-      if (inputRef.current) inputRef.current.value = "";
+      attempt.current = null;
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
 
@@ -107,7 +148,7 @@ export function PhotoUploader({
           <Button
             variant="secondary"
             size="sm"
-            loading={uploading || link.pending}
+            disabled={draft !== null || busy}
             icon={<Camera aria-hidden="true" />}
             onClick={() => inputRef.current?.click()}
           >
@@ -116,6 +157,7 @@ export function PhotoUploader({
         )
       }
     >
+      <span ref={draftScope} data-unsaved hidden />
       <input
         ref={inputRef}
         type="file"
@@ -123,11 +165,37 @@ export function PhotoUploader({
         capture="environment"
         className="sr-only"
         aria-label="Take or choose a photo"
+        disabled={readOnly || draft !== null || busy}
         onChange={(event) => {
           const file = event.target.files?.[0];
-          if (file) void upload(file);
+          event.target.value = "";
+          if (!file || draft !== null || attempt.current || readOnly) return;
+          const next = { stage: "upload" as const, file };
+          if (draftScope.current) markEditorDirty(draftScope.current);
+          setDraft(next);
+          void retry(next);
         }}
       />
+
+      {draft && !readOnly && (
+        <div className="mb-3 rounded-md border border-line p-3 text-sm">
+          <p className="break-all font-medium">{draft.stage === "upload" ? draft.file.name : draft.name}</p>
+          {busy ? (
+            <p role="status">{draft.stage === "upload" ? "Uploading photo…" : "Attaching photo…"}</p>
+          ) : (
+            <>
+              {error && <p role="alert" className="text-overdue">{error}</p>}
+              {draft.stage === "link" && <p className="text-ink-2">The uploaded photo is in Documents.</p>}
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button size="sm" onClick={() => void retry(draft)}>
+                  {draft.stage === "upload" ? "Retry upload" : "Retry attaching photo"}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={clearDraft}>Discard photo draft</Button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       {photos.length === 0 ? (
         <p className="text-sm text-ink-3">
@@ -189,5 +257,5 @@ function readUploadMessage(payload: unknown): string | null {
     if (typeof message === "string") return message;
   }
   const error = (payload as { error?: unknown }).error;
-  return typeof error === "string" ? error : null;
+  return error === "photo_account_changed" ? ACCOUNT_CHANGED : typeof error === "string" ? error : null;
 }

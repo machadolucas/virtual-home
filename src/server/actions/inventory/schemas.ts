@@ -174,6 +174,10 @@ export const setEstimateInput = z.object({
   partId: z.string().min(1),
   lotId: z.string().min(1),
   estimatePct: z.number().int().min(0).max(100),
+  expectedLot: z.object({
+    updatedAtMs: z.number().int().nonnegative(),
+    estimatePct: z.number().int().min(0).max(100).nullable(),
+  }).optional(),
   notes: optionalText,
 });
 

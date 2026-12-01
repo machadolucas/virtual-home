@@ -4,7 +4,7 @@ vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 vi.mock("@/server/auth/session", () => ({ requireSession: async () => ({ user: { id: "01900000-0000-7000-8000-000000000001" } }), requireFreshSession: async () => ({ user: { id: "01900000-0000-7000-8000-000000000001" } }), UnauthorizedError: class extends Error {} }));
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
-import { completion, maintenanceOccurrence, maintenancePlan, serviceBooking } from "@/db/schema";
+import { completion, location, maintenanceOccurrence, maintenancePlan, serviceBooking, system } from "@/db/schema";
 import { createProviderRecord, updateProviderRecord, archiveProviderRecord, getProvider, listProviders } from "@/server/services/providers";
 import { bookProfessional, updateBooking } from "@/server/actions/maintenance/bookings";
 import { searchLinkCandidates } from "@/server/queries/infrastructure/linkSearch";
@@ -53,6 +53,49 @@ describe("provider management and professional bookings", () => {
     expect(changed.scheduledStartMs).toBe(instantOf("2026-10-26", "09:30", ctx.tz));
     expect(changed.scheduledEndMs).toBe(instantOf("2026-10-26", "11:00", ctx.tz));
     expect(h.handle.db.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.id, "first")).get()?.status).toBe("due");
+  });
+  it("filters booking history before its limit using the displayed target", () => {
+    const { providerId } = createProviderRecord(h.handle.db, ctx, { name: "Fixture technician" });
+    const assetId = seedAsset(h.handle, "Fixture pump");
+    const otherAssetId = seedAsset(h.handle, "Another fixture pump");
+    const systemId = "fixture-system";
+    const locationId = "fixture-room";
+    for (const id of ["asset-task", "system-task", "room-task", "combined-task"]) seedTask(id);
+    writeTx(h.handle.db, (tx) => {
+      tx.insert(system).values({ id: systemId, name: "Fixture system", kind: "ventilation", ...audit }).run();
+      tx.insert(location).values([
+        { id: "fixture-property", name: "Property", kind: "property", slug: "fixture-property", ...audit },
+        { id: "fixture-building", name: "Building", kind: "building", slug: "fixture-building", parentId: "fixture-property", ...audit },
+        { id: "fixture-floor", name: "Floor", kind: "floor", slug: "fixture-floor", parentId: "fixture-building", ...audit },
+        { id: locationId, name: "Fixture room", kind: "room", slug: locationId, parentId: "fixture-floor", ...audit },
+      ]).run();
+      tx.update(maintenanceOccurrence).set({ assetId }).where(eq(maintenanceOccurrence.id, "asset-task")).run();
+      tx.update(maintenanceOccurrence).set({ systemId, locationId }).where(eq(maintenanceOccurrence.id, "system-task")).run();
+      tx.update(maintenanceOccurrence).set({ locationId }).where(eq(maintenanceOccurrence.id, "room-task")).run();
+      tx.update(maintenanceOccurrence).set({ assetId: otherAssetId, systemId, locationId })
+        .where(eq(maintenanceOccurrence.id, "combined-task")).run();
+      tx.insert(serviceBooking).values([
+        { id: "asset-booking", occurrenceId: "asset-task", providerId, requestedAtMs: audit.createdAtMs, ...audit },
+        { id: "room-booking", occurrenceId: "room-task", providerId, requestedAtMs: audit.createdAtMs + 1, ...audit },
+        { id: "system-booking", occurrenceId: "system-task", providerId, requestedAtMs: audit.createdAtMs + 2, ...audit },
+        { id: "combined-booking", occurrenceId: "combined-task", providerId, requestedAtMs: audit.createdAtMs + 3, ...audit },
+        { id: "unlinked-booking", providerId, requestedAtMs: audit.createdAtMs + 4, ...audit },
+      ]).run();
+    });
+
+    for (const [target, id] of [
+      [`asset:${assetId}`, "asset-booking"],
+      [`asset:${otherAssetId}`, "combined-booking"],
+      [`system:${systemId}`, "system-booking"],
+      [`location:${locationId}`, "room-booking"],
+    ] as const) {
+      const filters = parseHistoryFilters(new URLSearchParams({ type: "bookings", target }));
+      expect(loadHistory(h.handle.db, filters, 1).map((row) => row.id)).toEqual([id]);
+    }
+    const unfiltered = parseHistoryFilters(new URLSearchParams({ type: "bookings" }));
+    expect(loadHistory(h.handle.db, unfiltered, 1)).toMatchObject([
+      { id: "unlinked-booking", occurrenceId: null, target: null },
+    ]);
   });
   it("opens an exact old voided completion even after its task was reopened", () => {
     seedTask("reopened");

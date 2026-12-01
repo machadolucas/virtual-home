@@ -402,6 +402,29 @@ export default async function EquipmentDetailPage({
               }))}
             />
           </Panel>
+          {detail.serviceDocuments.length > 0 && (
+            <Panel title="Service records">
+              <ul className="divide-y divide-line">
+                {detail.serviceDocuments.map((document) => {
+                  const kind = document.kind.replaceAll("_", " ");
+                  return (
+                    <li key={document.id} className="py-2">
+                      <Link
+                        href={`/documents/${document.id}`}
+                        scroll={false}
+                        className="text-sm font-medium text-accent-text underline"
+                      >
+                        {document.documentNo || kind}
+                      </Link>
+                      <p className="text-sm text-ink-3">
+                        {[document.documentNo ? kind : null, document.issuedOn].filter(Boolean).join(" · ")}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Panel>
+          )}
 
           </TabsPanel>
           <TabsPanel value="connections" className="flex flex-col gap-4 pt-4">

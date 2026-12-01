@@ -462,6 +462,27 @@ describe("setEstimate", () => {
     expect(again.transactionId).toBeNull();
   });
 
+  it("rejects a stale estimate snapshot without changing the new estimate or its ledger", async () => {
+    const partId = seedPart(world, { trackingMode: "estimated", unit: "l", tracksLots: true });
+    const { lotId } = unwrap(await upsertLot({ partId, label: "Fixture can", initialQtyMilli: 5_000, isOpen: true }));
+    const lot = () => world.handle.db.select().from(partLot).where(eq(partLot.id, lotId)).get()!;
+    const read = lot();
+    const expectedLot = { updatedAtMs: read.updatedAtMs, estimatePct: read.estimatePct };
+    const result = unwrap(await setEstimate({ partId, lotId, estimatePct: 43, expectedLot }));
+    expect(result.remainingMilli).toBe(2_150);
+    expect(expectRefusal(await setEstimate({ partId, lotId, estimatePct: 80, expectedLot }))).toBe("estimate_lot_changed");
+    const current = lot();
+    expect(current.estimatePct).toBe(43);
+    expect(getStock(world.handle.db, partId).onHandMilli).toBe(2_150);
+
+    unwrap(await upsertLot({ partId, lotId, label: "Fixture can", initialQtyMilli: 5_000, isOpen: false }));
+    expect(expectRefusal(await setEstimate({
+      partId, lotId, estimatePct: 80,
+      expectedLot: { updatedAtMs: current.updatedAtMs, estimatePct: current.estimatePct },
+    }))).toBe("estimate_lot_changed");
+    expect(getStock(world.handle.db, partId).onHandMilli).toBe(2_150);
+  });
+
   it("refuses a percentage on an item that is not tracked as an estimate", async () => {
     const partId = seedPart(world, { tracksLots: true });
     const { lotId } = unwrap(await upsertLot({ partId, label: "box", isOpen: true }));

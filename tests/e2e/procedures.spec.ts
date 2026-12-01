@@ -156,3 +156,129 @@ test("task action failures preserve the procedure reading, completion draft and 
   await complete.press("Enter");
   await expect(notes).toBeEmpty();
 });
+
+test("a completion-only draft survives record eviction and keeps its retry ID", async ({ page, isMobile }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/plans/new" });
+  await page.getByLabel(/^What needs doing/).fill(`Completion draft fixture ${Date.now()}`);
+  await page.getByRole("combobox", { name: /^What it is attached to/ }).click();
+  await page.getByRole("option", { name: /Yard lamp/ }).click();
+  await page.getByRole("radio", { name: /^Once only/ }).check();
+  await page.getByLabel(/^Due date/).fill("2026-09-13");
+  await page.getByRole("button", { name: "Create the plan", exact: true }).click();
+  await expect(page).toHaveURL(/\/plans\/[0-9a-f-]+$/);
+  const planPath = new URL(page.url()).pathname;
+  await page.goto("/plans");
+
+  const main = page.getByRole("main");
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  const complete = task.getByRole("button", { name: "Complete…", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Record this as done" });
+  const outcome = dialog.getByRole("combobox", { name: "How did it go", exact: true });
+  const notes = dialog.getByRole("textbox", { name: "Notes", exact: true });
+  const submit = dialog.getByRole("button", { name: "Record completion", exact: true });
+  const draft = page.getByText("1 unsaved draft", { exact: true });
+  const changeOutcome = async (label: string) => {
+    await outcome.click();
+    await page.getByRole("option", { name: label, exact: true }).click();
+  };
+  const openTask = async () => {
+    await main.locator(`a[href="${planPath}"]`).first().click();
+    await page.getByRole("dialog", { name: "Maintenance plan", exact: true })
+      .locator('a[href^="/tasks/"]:visible').first().click();
+    await expect(task).toBeVisible();
+  };
+  const parkTask = async () => {
+    await dialog.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await task.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(task).toBeHidden();
+  };
+  const reopenDraft = async () => {
+    const link = page.getByRole("link", { name: "Task", exact: true });
+    if (!await link.isVisible()) await draft.click();
+    await link.click();
+    await complete.click();
+  };
+
+  await openTask();
+  await complete.click();
+  await changeOutcome("Done");
+  await parkTask();
+  await expect(draft).toHaveCount(0);
+
+  await openTask();
+  const taskPath = new URL(page.url()).pathname;
+  await complete.click();
+  await changeOutcome("Partly done");
+  await parkTask();
+  await expect(draft).toBeVisible();
+  await reopenDraft();
+  await expect(outcome).toHaveText("Partly done");
+  await expect(notes).toBeEmpty();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(draft).toHaveCount(0);
+
+  await complete.click();
+  await notes.fill("Only the completion note was edited.");
+  await parkTask();
+  await expect(draft).toBeVisible();
+  await reopenDraft();
+  await expect(notes).toHaveValue("Only the completion note was edited.");
+  await expect(outcome).toHaveText("Done");
+  const isAction = (request: Request) =>
+    request.method() === "POST" && Boolean(request.headers()["next-action"]);
+  await page.route(taskPath, (route) => isAction(route.request()) ? route.abort() : route.continue());
+  const submitAndReadKey = async () => {
+    const request = page.waitForRequest(isAction);
+    await submit.click();
+    const key = (await request).postData()?.match(/"requestId":"([^"]+)"/)?.[1];
+    expect(key).toBeTruthy();
+    await expect(dialog.getByRole("alert")).toContainText("The connection was interrupted");
+    return key;
+  };
+  const originalKey = await submitAndReadKey();
+  await parkTask();
+
+  const section = async (href: string, inMore = false) => {
+    if (isMobile && inMore) {
+      await page.getByRole("button", { name: "More sections", exact: true }).click();
+      await page.getByRole("dialog", { name: "All sections", exact: true }).locator(`a[href="${href}"]`).click();
+    } else {
+      await page.getByRole("navigation", { name: "Sections", exact: true }).locator(`a[href="${href}"]`).click();
+    }
+    await expect(page).toHaveURL(new RegExp(`${href}$`));
+  };
+  const visit = async (href: string, title: string) => {
+    await main.locator(`a[href="${href}"]`).first().click();
+    const record = page.getByRole("dialog", { name: title, exact: true });
+    await record.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(record).toBeHidden();
+  };
+  await section("/equipment");
+  const equipmentHrefs = await main.locator('a[href^="/equipment/"]').evaluateAll((links) =>
+    links.flatMap((link) => {
+      const href = link.getAttribute("href");
+      return href && /^\/equipment\/[0-9a-f-]{36}$/.test(href) ? [href] : [];
+    }),
+  );
+  const uniqueEquipment = [...new Set(equipmentHrefs)];
+  expect(uniqueEquipment.length).toBeGreaterThanOrEqual(4);
+  for (const href of uniqueEquipment.slice(0, 4)) await visit(href, "Equipment");
+  await visit("/equipment/new", "New equipment");
+  await section("/supplies", true);
+  await visit("/supplies/new", "New supply");
+  await section("/projects", true);
+  await visit("/projects/new", "New project");
+
+  await expect(page.locator(`[data-record-scope="${taskPath}"]`)).toHaveCount(1);
+  const failureToast = page.getByRole("alert").filter({ hasText: "The connection was interrupted." });
+  await expect(failureToast.getByRole("button", { name: "Dismiss", exact: true })).toBeVisible();
+  await reopenDraft();
+  await expect(notes).toHaveValue("Only the completion note was edited.");
+  expect(await submitAndReadKey()).toBe(originalKey);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(draft).toHaveCount(0);
+});

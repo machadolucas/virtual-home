@@ -36,6 +36,8 @@ export interface UseActionOptions<O> {
   successTitle?: string;
   successDescription?: (data: O) => string | undefined;
   onSuccess?: (data: O) => void;
+  /** Set to false when the editor displays every failure inline. Defaults to true. */
+  showErrorToast?: boolean;
   /**
    * Called with the mapped message when the action refuses.
    *
@@ -145,9 +147,16 @@ export function useAction<I, O>(
       setFieldErrors({});
       startTransition(async () => {
         let result: ActionResult<O>;
-        try { result = await fn(input); } catch {
+        try {
+          result = await fn(input);
+        } catch {
           const message = "The connection was interrupted. Your edits are kept; retry to confirm the save.";
-          setError(message); options.onError?.(message); toast({title:"Save not confirmed",description:message,tone:"error",duration:0}); return;
+          setError(message);
+          options.onError?.(message);
+          if (options.showErrorToast !== false) {
+            toast({ title: "Save not confirmed", description: message, tone: "error", duration: 0 });
+          }
+          return;
         }
         if (result.ok) {
           editorSaved();
@@ -171,7 +180,9 @@ export function useAction<I, O>(
         setError(message);
         setFieldErrors(extractFieldErrors(result.details));
         options.onError?.(message);
-        toast({ title: "Not saved", description: message, tone: "error", duration: 0 });
+        if (options.showErrorToast !== false) {
+          toast({ title: "Not saved", description: message, tone: "error", duration: 0 });
+        }
       });
     },
     // `options` is recreated on every render by every caller, so depending on it would rebuild

@@ -507,6 +507,18 @@ describe("photo linking", () => {
         .run();
     });
 
+    const mismatch = expectFail(
+      await linkTaskPhoto({
+        attachmentId,
+        scope: "occurrence",
+        entityId: occurrenceId,
+        occurrenceId,
+        expectedAccountId: world.marja.id,
+      }),
+    );
+    expect(mismatch.error).toBe("photo_account_changed");
+    expect(world.handle.db.select().from(attachmentLink).all()).toHaveLength(0);
+
     const first = expectOk(
       await linkTaskPhoto({
         attachmentId,

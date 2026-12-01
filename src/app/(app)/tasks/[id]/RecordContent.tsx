@@ -414,6 +414,8 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
       />
 
       <PhotoUploader
+        key={`${viewerId}:${task.id}:${task.completionId ?? "occurrence"}`}
+        accountId={viewerId}
         occurrenceId={task.id}
         scope={task.completionId === null ? "occurrence" : "completion"}
         entityId={task.completionId ?? task.id}
