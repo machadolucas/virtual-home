@@ -130,8 +130,8 @@ test("record pickers retain the draft across timeouts and search changes", async
   await expect(page).toHaveURL(/\/plans\/[0-9a-f-]+$/);
   await page.getByRole("dialog", { name: "Maintenance plan", exact: true }).locator('a[href^="/tasks/"]').first().click();
   await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]+$/);
-  await page.getByRole("button", { name: "Add to project", exact: true }).click();
-  const add = page.getByRole("dialog", { name: "Add to project", exact: true });
+  await page.getByRole("button", { name: "Add task to project", exact: true }).click();
+  const add = page.getByRole("dialog", { name: "Add task to project", exact: true });
   await choose(page, "Matching record", project);
   const projectSearch = add.getByRole("searchbox", { name: "Search records", exact: true });
   await projectSearch.fill("another project");

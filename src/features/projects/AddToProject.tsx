@@ -6,7 +6,9 @@ import { addProjectLink } from "@/server/actions/infrastructure/projects";
 import { useAction } from "@/features/settings/actionClient";
 import { Button, Dialog, Field } from "@/ui";
 import { RecordPicker, type RecordCandidate } from "./RecordPicker";
-export function AddToProject({ entityKind, entityId }: { entityKind: ProjectLinkEntityKind; entityId: string }) {
+export function AddToProject({ entityKind, entityId, label = "Add to project" }: {
+  entityKind: ProjectLinkEntityKind; entityId: string; label?: string;
+}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [project, setProject] = useState<RecordCandidate | null>(null);
@@ -15,8 +17,8 @@ export function AddToProject({ entityKind, entityId }: { entityKind: ProjectLink
     messages: { link_exists: "This record is already linked to that project." },
     onSuccess: () => { setOpen(false); router.refresh(); },
   });
-  return <Dialog open={open} onOpenChange={(next) => { if (!save.pending) setOpen(next); }} title="Add to project"
-    trigger={<Button variant="ghost" size="sm">Add to project</Button>}
+  return <Dialog open={open} onOpenChange={(next) => { if (!save.pending) setOpen(next); }} title={label}
+    trigger={<Button variant="ghost" size="sm">{label}</Button>}
     footer={<Button disabled={!project} loading={save.pending} onClick={() => {
       if (project) save.run({ projectId: project.id, entityKind, entityId, role: null });
     }}>Add link</Button>}>

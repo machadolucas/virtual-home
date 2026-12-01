@@ -25,6 +25,7 @@ import { ProcedureRunner } from "@/features/maintenance/ProcedureRunner";
 import { bookingDateText, BOOKING_STATUS_PREFIX } from "@/features/maintenance/bookingSummary";
 import { ReassignControl, ReopenButton } from "@/features/maintenance/TaskActions";
 import { TaskActionBar } from "@/features/maintenance/TaskActionBar";
+import { TaskReceiptFocus } from "@/features/maintenance/TaskReceiptFocus";
 import { VoidCompletionButton } from "@/features/maintenance/VoidDialog";
 import { formatQty } from "@/features/maintenance/materials";
 import { loadMembers, maintenanceContext } from "@/server/queries/maintenance/context";
@@ -88,8 +89,112 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
     assetName: task.target?.kind === "asset" ? task.target.name : null,
   };
 
+  const recordedWork = task.liveCompletion === null ? null : (
+    <div id={`completion-${task.liveCompletion.id}`} tabIndex={-1} role="region" aria-label="Work receipt">
+      <Panel
+        title={
+          task.liveCompletion.voidedAtMs === null
+            ? "Recorded work"
+            : "Recorded work, then voided"
+        }
+        subtitle={
+          task.liveCompletion.voidedAtMs === null
+            ? undefined
+            : "Kept on purpose: a void is a visible correction, not a deletion."
+        }
+      >
+        <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+          <div>
+            <dt className="text-ink-3">When</dt>
+            <dd className="vh-tnum text-ink">
+              {recordedWhen(task.liveCompletion.precision, task.liveCompletion.completedLocalDate, task.liveCompletion.completedAtMs, tz)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-ink-3">Who</dt>
+            <dd className="text-ink">
+              {recordedWho(historicalMembers, task.liveCompletion.performedByUserId, task.liveCompletion.performedByProviderName, task.liveCompletion.recordedBy)}
+            </dd>
+          </div>
+          {task.liveCompletion.effortMinutes !== null ? (
+            <div>
+              <dt className="text-ink-3">Effort</dt>
+              <dd className="vh-tnum text-ink">
+                {formatMinutes(task.liveCompletion.effortMinutes)}
+              </dd>
+            </div>
+          ) : null}
+          <div>
+            <dt className="text-ink-3">Outcome</dt>
+            <dd className="text-ink">
+              {recordedOutcome(task.liveCompletion.outcome, task.liveCompletion.voidedAtMs)}
+              {task.liveCompletion.stockResolution === "none" ||
+              task.liveCompletion.stockResolution === "sufficient"
+                ? ""
+                : ` · stock: ${task.liveCompletion.stockResolution.replace(/_/g, " ")}`}
+            </dd>
+          </div>
+          {task.liveCompletion.voidedAtMs !== null ? (
+            <div className="sm:col-span-2">
+              <dt className="text-ink-3">Voided</dt>
+              <dd className="text-overdue">
+                {formatInstant(task.liveCompletion.voidedAtMs, tz)}
+                {task.liveCompletion.voidReason === null
+                  ? ""
+                  : ` — ${task.liveCompletion.voidReason}`}
+              </dd>
+            </div>
+          ) : null}
+        </dl>
+
+        {task.liveCompletion.materials.length > 0 ? (
+          <ul className="mt-3 flex flex-col gap-1 text-sm text-ink-2">
+            {task.liveCompletion.materials.map((line) => (
+              <li key={line.partId} className="vh-tnum">
+                {line.partName}: {formatQty(line.actualQtyMilli, line.unit)}
+                {line.expectedQtyMilli === null || line.expectedQtyMilli === line.actualQtyMilli
+                  ? ""
+                  : ` (expected ${formatQty(line.expectedQtyMilli, line.unit)})`}
+                {line.shortfallMilli > 0
+                  ? ` · ${formatQty(line.shortfallMilli, line.unit)} short, ${line.resolution.replace(/_/g, " ")}`
+                  : ""}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
+        {task.liveCompletion.notes !== null ? (
+          <p className="mt-3 whitespace-pre-wrap text-sm text-ink-2">
+            {task.liveCompletion.notes}
+          </p>
+        ) : null}
+        <div className="mt-3 flex flex-wrap items-start justify-between gap-2">
+          <Link
+            href={`/history/completions/${encodeURIComponent(task.liveCompletion.id)}`}
+            prefetch={false}
+            scroll={false}
+            className="inline-flex min-h-11 items-center text-sm font-medium text-accent-text underline-offset-4 hover:underline"
+          >
+            View in History
+          </Link>
+          <details className="text-sm">
+            <summary className="cursor-pointer rounded px-2 py-3 text-ink-2">Receipt actions</summary>
+            <div className="flex flex-col items-start gap-2 pb-2">
+              <AddToProject entityKind="completion" entityId={task.liveCompletion.id} label="Add receipt to project" />
+              {task.liveCompletion.voidedAtMs === null && (
+                <VoidCompletionButton completionId={task.liveCompletion.id} occurrenceId={task.id}
+                  completedLocalDate={task.liveCompletion.completedLocalDate} successorDueDate={null} />
+              )}
+            </div>
+          </details>
+        </div>
+      </Panel>
+    </div>
+  );
+
   return (
     <PageScroll>
+      <TaskReceiptFocus completionId={task.liveCompletion?.id ?? null} />
       <PageHeader
         eyebrow={
           task.plan === null ? (
@@ -105,14 +210,16 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
         actions={<StatusBadge kind={kind} />}
       />
 
-      <div className="flex justify-end"><AddToProject entityKind="occurrence" entityId={task.id} /></div>
+      {!open && recordedWork}
+
+      <div className="flex justify-end"><AddToProject entityKind="occurrence" entityId={task.id} label="Add task to project" /></div>
       <Panel>
         <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
           <div>
             <dt className="text-xs uppercase tracking-[0.06em] text-ink-3">Due</dt>
             <dd className="vh-tnum mt-0.5 text-ink">
               <time dateTime={task.dueDate}>{formatDate(task.dueDate)}</time>
-              {timing && <span className={kind === "overdue" ? "ml-2 text-overdue" : "ml-2 text-ink-3"}>{timing}</span>}
+              {open && timing && <span className={kind === "overdue" ? "ml-2 text-overdue" : "ml-2 text-ink-3"}>{timing}</span>}
             </dd>
             {task.originalDueDate !== task.dueDate ? (
               <dd className="vh-tnum text-xs text-ink-3">
@@ -257,7 +364,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
         {window !== null ? (
           <p className="mt-3 text-sm text-ink-2">
             This task belongs to a season: {window.label}.
-            {window.closed
+            {open && window.closed
               ? " The window has closed. The task stays open, and completing it late still satisfies this year."
               : ""}
           </p>
@@ -383,96 +490,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
         readOnly={!open && task.completionId === null}
       />
 
-      {task.liveCompletion !== null ? (
-        <div id={`completion-${task.liveCompletion.id}`}><div className="flex justify-end"><AddToProject entityKind="completion" entityId={task.liveCompletion.id} /></div><Panel
-          title={
-            task.liveCompletion.voidedAtMs === null
-              ? "Recorded work"
-              : "Recorded work, then voided"
-          }
-          subtitle={
-            task.liveCompletion.voidedAtMs === null
-              ? undefined
-              : "Kept on purpose: a void is a visible correction, not a deletion."
-          }
-          actions={
-            task.liveCompletion.voidedAtMs === null ? (
-              <VoidCompletionButton
-                completionId={task.liveCompletion.id}
-                occurrenceId={task.id}
-                completedLocalDate={task.liveCompletion.completedLocalDate}
-                successorDueDate={null}
-              />
-            ) : null
-          }
-        >
-          <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
-            <div>
-              <dt className="text-ink-3">When</dt>
-              <dd className="vh-tnum text-ink">
-                {recordedWhen(task.liveCompletion.precision, task.liveCompletion.completedLocalDate, task.liveCompletion.completedAtMs, tz)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-ink-3">Who</dt>
-              <dd className="text-ink">
-                {recordedWho(historicalMembers, task.liveCompletion.performedByUserId, task.liveCompletion.performedByProviderName, task.liveCompletion.recordedBy)}
-              </dd>
-            </div>
-            {task.liveCompletion.effortMinutes !== null ? (
-              <div>
-                <dt className="text-ink-3">Effort</dt>
-                <dd className="vh-tnum text-ink">
-                  {formatMinutes(task.liveCompletion.effortMinutes)}
-                </dd>
-              </div>
-            ) : null}
-            <div>
-              <dt className="text-ink-3">Outcome</dt>
-              <dd className="text-ink">
-                {recordedOutcome(task.liveCompletion.outcome, task.liveCompletion.voidedAtMs)}
-                {task.liveCompletion.stockResolution === "none" ||
-                task.liveCompletion.stockResolution === "sufficient"
-                  ? ""
-                  : ` · stock: ${task.liveCompletion.stockResolution.replace(/_/g, " ")}`}
-              </dd>
-            </div>
-            {task.liveCompletion.voidedAtMs !== null ? (
-              <div className="sm:col-span-2">
-                <dt className="text-ink-3">Voided</dt>
-                <dd className="text-overdue">
-                  {formatInstant(task.liveCompletion.voidedAtMs, tz)}
-                  {task.liveCompletion.voidReason === null
-                    ? ""
-                    : ` — ${task.liveCompletion.voidReason}`}
-                </dd>
-              </div>
-            ) : null}
-          </dl>
-
-          {task.liveCompletion.materials.length > 0 ? (
-            <ul className="mt-3 flex flex-col gap-1 text-sm text-ink-2">
-              {task.liveCompletion.materials.map((line) => (
-                <li key={line.partId} className="vh-tnum">
-                  {line.partName}: {formatQty(line.actualQtyMilli, line.unit)}
-                  {line.expectedQtyMilli === null || line.expectedQtyMilli === line.actualQtyMilli
-                    ? ""
-                    : ` (expected ${formatQty(line.expectedQtyMilli, line.unit)})`}
-                  {line.shortfallMilli > 0
-                    ? ` · ${formatQty(line.shortfallMilli, line.unit)} short, ${line.resolution.replace(/_/g, " ")}`
-                    : ""}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-
-          {task.liveCompletion.notes !== null ? (
-            <p className="mt-3 whitespace-pre-wrap text-sm text-ink-2">
-              {task.liveCompletion.notes}
-            </p>
-          ) : null}
-        </Panel></div>
-      ) : null}
+      {open && recordedWork}
 
       <Timeline events={task.events} members={historicalMembers} tz={tz} />
       <PlanHistory entries={task.history} members={historicalMembers} tz={tz} />

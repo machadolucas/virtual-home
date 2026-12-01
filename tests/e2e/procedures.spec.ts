@@ -347,13 +347,14 @@ test("task action failures preserve the procedure reading, completion draft and 
 
   await page.route(taskUrl, (route) => route.abort(), { times: 1 });
   const retryRequest = page.waitForRequest(isAction);
-  await submit.click();
+  await expect(notes).toBeDisabled();
+  await dialog.getByRole("button", { name: "Confirm previous submission", exact: true }).click();
   const originalKey = (await firstRequest).postData()?.match(/"requestId":"([^"]+)"/)?.[1];
   const retryKey = (await retryRequest).postData()?.match(/"requestId":"([^"]+)"/)?.[1];
   expect(originalKey).toBeTruthy();
   expect(retryKey).toBe(originalKey);
   await expect(dialog.getByRole("alert")).toContainText("The connection was interrupted");
-  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await dialog.getByRole("button", { name: "Discard draft", exact: true }).click();
   await expect(complete).toBeFocused();
   await complete.press("Enter");
   await openCompletionDetails(dialog);
@@ -435,9 +436,10 @@ test("a completion-only draft survives record eviction and keeps its retry ID", 
   const isAction = (request: Request) =>
     request.method() === "POST" && Boolean(request.headers()["next-action"]);
   await page.route(taskPath, (route) => isAction(route.request()) ? route.abort() : route.continue());
-  const submitAndReadKey = async () => {
+  const submitAndReadKey = async (retry = false) => {
     const request = page.waitForRequest(isAction);
-    await submit.click();
+    if (retry) await dialog.getByRole("button", { name: "Confirm previous submission", exact: true }).click();
+    else await submit.click();
     const key = (await request).postData()?.match(/"requestId":"([^"]+)"/)?.[1];
     expect(key).toBeTruthy();
     await expect(dialog.getByRole("alert")).toContainText("The connection was interrupted");
@@ -482,8 +484,8 @@ test("a completion-only draft survives record eviction and keeps its retry ID", 
   await reopenDraft();
   await expect(dialog.getByRole("alert")).toContainText("The connection was interrupted.");
   await expect(notes).toHaveValue("Only the completion note was edited.");
-  expect(await submitAndReadKey()).toBe(originalKey);
-  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(await submitAndReadKey(true)).toBe(originalKey);
+  await dialog.getByRole("button", { name: "Discard draft", exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(draft).toHaveCount(0);
 });

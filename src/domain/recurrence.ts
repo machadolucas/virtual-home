@@ -424,6 +424,14 @@ function monthDayText(md: MonthDay): string {
   return md.day === "last" ? `the last day of ${monthName(md.month)}` : `${md.day} ${monthName(md.month)}`;
 }
 
+export function describeStoredRule(json: string): string {
+  try {
+    return describeRule(parseRecurrenceRule(json));
+  } catch {
+    return "Schedule could not be read";
+  }
+}
+
 /** Human wording for a rule, e.g. `"Every 6 months after completion"`. */
 export function describeRule(rule: RecurrenceRule): string {
   switch (rule.kind) {

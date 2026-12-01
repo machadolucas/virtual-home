@@ -32,6 +32,7 @@ import {
   type HaLinkRole,
   type HaLinkState,
 } from "@/db/schema";
+import { describeStoredRule } from "@/domain/recurrence";
 import { recordedWho } from "@/features/maintenance/recordedWork";
 import { assetHistory, type AssetHistory } from "@/domain/assets";
 import { batteryDisplay, type BatteryDisplay } from "@/features/assets/battery";
@@ -78,6 +79,7 @@ export interface PlanEntry {
   title: string;
   status: string;
   scheduleKind: string;
+  ruleText: string;
   priority: string;
 }
 
@@ -86,6 +88,8 @@ export interface TaskEntry {
   title: string;
   status: string;
   dueDate: string;
+  blockedReason: string | null;
+  serviceBookingId: string | null;
   priority: string;
 }
 
@@ -252,12 +256,14 @@ export function readAssetDetail(
       title: maintenancePlan.title,
       status: maintenancePlan.status,
       scheduleKind: maintenancePlan.scheduleKind,
+      recurrenceJson: maintenancePlan.recurrenceJson,
       priority: maintenancePlan.priority,
     })
     .from(maintenancePlan)
     .where(eq(maintenancePlan.assetId, assetId))
     .orderBy(asc(maintenancePlan.title))
-    .all();
+    .all()
+    .map(({ recurrenceJson, ...plan }) => ({ ...plan, ruleText: describeStoredRule(recurrenceJson) }));
 
   const openTasks: TaskEntry[] = tx
     .select({
@@ -265,6 +271,8 @@ export function readAssetDetail(
       title: maintenanceOccurrence.title,
       status: maintenanceOccurrence.status,
       dueDate: maintenanceOccurrence.dueDate,
+      blockedReason: maintenanceOccurrence.blockedReason,
+      serviceBookingId: maintenanceOccurrence.serviceBookingId,
       priority: maintenanceOccurrence.priority,
     })
     .from(maintenanceOccurrence)

@@ -14,7 +14,7 @@ import {
 } from "@/db/schema/maintenance";
 import { procedure, procedureVersion } from "@/db/schema/procedures";
 import { availableMilli } from "@/domain/inventory";
-import { describeRule, parseRecurrenceRule, type RecurrenceRule } from "@/domain/recurrence";
+import { describeStoredRule, parseRecurrenceRule, type RecurrenceRule } from "@/domain/recurrence";
 import type { LocalDate } from "@/domain/time";
 import type { MaterialLine } from "@/features/maintenance/materials";
 import { resolveTargets, targetOf, type TaskTarget } from "./targets";
@@ -152,7 +152,7 @@ export function loadPlans(db: Db, includeCancelled = false): ListedPlan[] {
     title: row.title,
     status: row.status,
     scheduleKind: row.scheduleKind,
-    ruleText: safeRuleText(row.recurrenceJson),
+    ruleText: describeStoredRule(row.recurrenceJson),
     priority: row.priority,
     assignmentMode: row.assignmentMode,
     assigneeUserId: row.assigneeUserId,
@@ -259,7 +259,7 @@ export function loadPlanDetail(db: Db, planId: string): PlanDetail | null {
     description: row.description,
     status: row.status,
     scheduleKind: row.scheduleKind,
-    ruleText: safeRuleText(row.recurrenceJson),
+    ruleText: describeStoredRule(row.recurrenceJson),
     rule: safeRule(row.recurrenceJson),
     priority: row.priority,
     assignmentMode: row.assignmentMode,
@@ -325,11 +325,6 @@ function safeRule(json: string): RecurrenceRule | null {
   } catch {
     return null;
   }
-}
-
-function safeRuleText(json: string): string {
-  const rule = safeRule(json);
-  return rule === null ? "Schedule could not be read" : describeRule(rule);
 }
 
 export interface ProcedureOption {

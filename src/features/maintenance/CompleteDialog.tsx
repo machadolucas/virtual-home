@@ -284,6 +284,12 @@ function CompletionDraft({
     onDone: onFinish,
   });
 
+  const submitted = useRef<ReturnType<typeof completionInput> | null>(null);
+  const [confirmingPrevious, setConfirmingPrevious] = useState(false);
+  const accountUnavailable = failure?.error === "completion_account_changed" || failure?.error === "unauthorized";
+  const unconfirmed = failure?.error === "connection_lost" || failure?.error === "internal" ||
+    (confirmingPrevious && accountUnavailable);
+
   const serverShortLines = useMemo(
     () => (failure?.error === "insufficient_stock" ? readShortLines(failure.details) : []),
     [failure],
@@ -346,15 +352,12 @@ function CompletionDraft({
     );
   }
 
-  function submit(): void {
-    const lines = readyLines(drafts);
-    if (blocked || lines === null) return;
-    // A lost response must keep its request ID even when defaults were submitted unchanged.
-    onEdit();
+  function completionInput(lines: MaterialDraft[]) {
     const performedByUserId = performer.startsWith("user:") ? performer.slice(5) : null;
     const performedByProviderId = performer.startsWith("provider:") ? performer.slice(9) : null;
-    void run({
+    return {
       occurrenceId,
+      expectedAccountId: viewerId,
       requestId: requestKey,
       completedAt:
         whenMode === "now"
@@ -392,7 +395,20 @@ function CompletionDraft({
             },
           }
         : {}),
-    });
+    };
+  }
+
+  function submit(): void {
+    setConfirmingPrevious(unconfirmed);
+    if (unconfirmed) {
+      if (submitted.current) void run(submitted.current);
+      return;
+    }
+    const lines = readyLines(drafts);
+    if (blocked || lines === null) return;
+    onEdit();
+    submitted.current = completionInput(lines);
+    void run(submitted.current);
   }
 
   const performerOptions = [
@@ -409,7 +425,7 @@ function CompletionDraft({
 
   const performerName = performerOptions.find((option) => option.value === performer)?.label ??
     (performer === `user:${viewerId}` ? "You" : "Previously selected performer");
-  let when = "Just now";
+  let when = unconfirmed ? "At time of recording" : "Just now";
   if (whenMode === "date") {
     when = dateError ? "Choose a date" : precision === "month" ? formatMonth(date) : formatDate(date);
     if (!dateError && precision === "exact") when += timeError ? " · Choose a time" : ` at ${time}`;
@@ -434,21 +450,32 @@ function CompletionDraft({
       footer={
         <>
           <Button variant="ghost" disabled={pending} onClick={onFinish}>
-            Cancel
+            {unconfirmed ? "Discard draft" : "Cancel"}
           </Button>
           <Button
             variant="primary"
             loading={pending}
-            disabled={blocked || pending}
+            disabled={pending || (!unconfirmed && blocked)}
             icon={<Check aria-hidden="true" />}
             onClick={submit}
           >
-            {serverShortLines.length > 0 ? "Submit again" : "Record completion"}
+            {unconfirmed ? "Confirm previous submission" : serverShortLines.length > 0 ? "Submit again" : "Record completion"}
           </Button>
         </>
       }
     >
       <fieldset ref={trackFields} disabled={pending} className="flex min-w-0 flex-col gap-4">
+        {unconfirmed && (
+          <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
+            {accountUnavailable ? messageFor(failure) : (
+              <>
+                {failure.error === "connection_lost" ? "The connection was interrupted." : "The save could not be confirmed."}
+                {" "}The work may already be recorded. Confirm the original submission to check.
+                {whenMode === "now" && " If it did not arrive, confirming records the work now."}
+              </>
+            )}
+          </p>
+        )}
         <p className="text-base font-medium text-ink">{summary}</p>
         {outcome === "partial" && (
           <p className="text-sm text-ink-2">Recording partial work closes this task. To keep it open, cancel and postpone it or mark it as waiting.</p>
@@ -467,7 +494,7 @@ function CompletionDraft({
         ) : null}
 
         {materials.length > 0 ? (
-          <fieldset className="flex flex-col gap-3">
+          <fieldset disabled={unconfirmed} className="flex flex-col gap-3">
             <legend className="text-sm font-semibold text-ink">Materials used</legend>
             <p className="text-sm text-ink-3">
               Review the quantities that will be deducted. Enter 0 for anything you did not use.
@@ -576,12 +603,12 @@ function CompletionDraft({
         <Button type="button" variant="secondary" aria-expanded={detailsOpen} aria-controls={detailsId}
           className="self-start" onClick={() => setDetailsOpen(!detailsOpen)}
           iconTrailing={<ChevronDown aria-hidden="true" className={detailsOpen ? "size-4 rotate-180" : "size-4"} />}>
-          Change details or add notes
+          {unconfirmed ? "Review submitted details" : "Change details or add notes"}
         </Button>
         {!detailsOpen && detailError && (
           <p role="alert" className="text-sm text-overdue">{detailError} Select “Change details or add notes” to correct it.</p>
         )}
-        <div id={detailsId} hidden={!detailsOpen}>
+        <fieldset id={detailsId} hidden={!detailsOpen} disabled={unconfirmed} className="min-w-0">
           <div className="flex flex-col gap-4">
             <fieldset className="flex flex-col gap-3">
               <legend className="text-sm font-semibold text-ink">When was it done?</legend>
@@ -707,10 +734,10 @@ function CompletionDraft({
               )}
             </Field>
           </div>
-        </div>
+        </fieldset>
 
         {assetName !== null && (isConditionTask || detailsOpen || replacing) ? (
-          <fieldset className="flex flex-col gap-3 border-t border-line pt-4">
+          <fieldset disabled={unconfirmed} className="flex flex-col gap-3 border-t border-line pt-4">
             <legend className="text-sm font-semibold text-ink">
               {isConditionTask ? "Was the unit replaced?" : "Equipment replacement"}
             </legend>
@@ -790,7 +817,7 @@ function CompletionDraft({
           </fieldset>
         ) : null}
 
-        {failure !== null && failure.error !== "insufficient_stock" ? (
+        {failure !== null && !unconfirmed && failure.error !== "insufficient_stock" ? (
           <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
             {messageFor(failure)}
           </p>

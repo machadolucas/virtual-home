@@ -168,16 +168,25 @@ describe("completeTask", () => {
     expect(data.nextDueDate).toBe("2027-03-05");
   });
 
-  it("replays the same requestId instead of completing twice", async () => {
+  it("keeps a shared-browser draft and its retry with the account that started it", async () => {
     const { occurrenceId, partId } = filterPlan(5000);
     const input = {
       occurrenceId,
       requestId: "req-complete-0003",
+      expectedAccountId: world.lucas.id,
       completedAt: { mode: "now" as const },
-      performedByUserId: world.lucas.id,
+      performedByUserId: world.marja.id,
       materials: [{ partId, actualQtyMilli: 2000 }],
     };
+    signIn(world.marja.id);
+    expect(expectFail(await completeTask(input)).error).toBe("completion_account_changed");
+    expect(world.handle.db.select().from(completion).all()).toHaveLength(0);
+    expect(availableMilli(world.handle.db, partId)).toBe(5000);
+    signIn(world.lucas.id);
     const first = expectOk(await completeTask(input));
+    signIn(world.marja.id);
+    expect(expectFail(await completeTask(input)).error).toBe("completion_account_changed");
+    signIn(world.lucas.id);
     const second = expectOk(await completeTask(input));
 
     expect(second.completionId).toBe(first.completionId);

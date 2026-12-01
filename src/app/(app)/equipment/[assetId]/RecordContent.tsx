@@ -7,7 +7,7 @@ import { formatDate } from "@/features/maintenance/dueDate";
 import { DocumentLink } from "@/features/documents/DocumentViewer";
 import { recordedOutcome, recordedWhen } from "@/features/maintenance/recordedWork";
 import { requireSessionPage } from "@/server/auth/session";
-import { Badge, EmptyState, Panel, StatusBadge, StatusDot, buttonClasses } from "@/ui";
+import { Badge, EmptyState, Panel, StatusDot, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { pageContext } from "@/server/queries/settings/household";
 import { listLocationOptions } from "@/server/queries/assets/list";
@@ -309,44 +309,41 @@ export default async function EquipmentDetailPage({
           <Panel
             title="Scheduled work"
             actions={addWork}
-            subtitle={
-              detail.plans.length === 0
-                ? "No plan targets this unit yet."
-                : `${detail.plans.length} plan(s), ${detail.openTasks.length} open task(s).`
-            }
           >
-            {detail.plans.length === 0 && detail.openTasks.length === 0 ? (
-              <p className="text-sm text-ink-3">
-                Nothing is scheduled. A plan is what turns “this needs doing every year” into a
-                task that appears on the right day.
-              </p>
+            {detail.openTasks.length === 0 ? (
+              <p className="text-sm text-ink-2">No open tasks for this equipment.</p>
             ) : (
-              <div className="flex flex-col gap-4">
-                {detail.plans.length === 0 ? null : (
-                  <ul className="flex list-none flex-col gap-2">
-                    {detail.plans.map((plan) => (
-                      <li key={plan.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        <Link href={`/plans/${plan.id}`} className="text-sm font-medium text-accent-text">{plan.title}</Link>
-                        <Badge tone={plan.status === "active" ? "accent" : "neutral"} size="sm">
-                          {plan.status}
-                        </Badge>
-                        <span className="text-xs text-ink-3">{plan.scheduleKind}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {detail.openTasks.length === 0 ? null : (
-                  <ul className="flex list-none flex-col gap-2 border-t border-line pt-4">
-                    {detail.openTasks.map((task) => (
-                      <li key={task.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        <StatusBadge kind={task.status === "due" ? "due" : "unknown"} size="sm" />
-                        <Link href={`/tasks/${task.id}`} className="text-sm text-accent-text">{task.title}</Link>
-                        <span className="vh-tnum text-xs text-ink-3">due {task.dueDate}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+              <ul aria-label="Open tasks" className="flex flex-col divide-y divide-line">
+                {detail.openTasks.map(task => {
+                  const waiting = task.blockedReason !== null || task.serviceBookingId !== null;
+                  const tone = waiting ? "blocked" : task.dueDate < today ? "overdue" : task.dueDate === today ? "due" : "neutral";
+                  const status = task.blockedReason !== null ? "Waiting" : task.serviceBookingId !== null ? "Professional visit"
+                    : task.dueDate < today ? "Overdue" : task.dueDate === today ? "Due today" : "Upcoming";
+                  return (
+                    <li key={task.id}>
+                      <Link href={`/tasks/${task.id}`} aria-label={task.title} aria-describedby={`work-date-${task.id} work-status-${task.id}`} className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 py-2 hover:underline">
+                        <span className="min-w-0 flex-1 text-sm font-medium text-accent-text">{task.title}</span>
+                        <time id={`work-date-${task.id}`} dateTime={task.dueDate} className="vh-tnum text-xs text-ink-2">{formatDate(task.dueDate)}</time>
+                        <span id={`work-status-${task.id}`}><Badge tone={tone} size="sm">{status}</Badge></span>
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {detail.plans.length > 0 && (
+              <details className="mt-3 border-t border-line pt-2" open={detail.openTasks.length === 0}>
+                <summary className="cursor-pointer py-2 text-sm font-medium text-ink">Maintenance plans ({detail.plans.length})</summary>
+                <ul className="flex flex-col gap-2 pb-2">
+                  {detail.plans.map(plan => (
+                    <li key={plan.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <Link href={`/plans/${plan.id}`} className="text-sm font-medium text-accent-text hover:underline">{plan.title}</Link>
+                      <span className="text-xs text-ink-2">{plan.ruleText}</span>
+                      {plan.status !== "active" && <Badge tone="neutral" size="sm" className="capitalize">{plan.status}</Badge>}
+                    </li>
+                  ))}
+                </ul>
+              </details>
             )}
           </Panel>
 

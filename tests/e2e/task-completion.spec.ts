@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { addDaysLocal, localDateOf } from "@/domain/time";
 import { formatDate, formatMonth } from "@/features/maintenance/dueDate";
-import { login, nextClientIp } from "./fixtures";
+import { loggedIn, login, nextClientIp } from "./fixtures";
 
 test.use({ serviceWorkers: "block" });
 
@@ -33,7 +33,7 @@ async function openDueTask(page: Page, title: string, part?: string) {
   return { task, dialog, details, due };
 }
 
-test("a member confirms ordinary work with their own name and no inferred time spent", async ({ page }, info) => {
+test("a member confirms ordinary work with their own name and no inferred time spent", async ({ page, browser }, info) => {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas");
   const title = `Completion fixture ${info.project.name} ${Date.now()}`;
@@ -55,19 +55,31 @@ test("a member confirms ordinary work with their own name and no inferred time s
   });
   const save = dialog.getByRole("button", { name: "Record completion", exact: true });
   await save.press("Enter");
-  await expect(dialog.getByRole("alert")).toContainText("The connection was interrupted");
+  await expect(dialog.getByRole("alert")).toContainText("The work may already be recorded");
+  await dialog.getByRole("button", { name: "Review submitted details", exact: true }).press("Enter");
+  await expect(dialog.getByRole("combobox", { name: "How did it go", exact: true })).toBeDisabled();
+  await expect(dialog.getByRole("textbox", { name: "Notes", exact: true })).toBeDisabled();
   await page.keyboard.press("Escape");
   await task.getByRole("button", { name: "Complete…", exact: true }).click();
-  await expect(dialog.getByText("Done · Just now · Lucas (you)", { exact: true })).toBeVisible();
-  await save.click();
+  await expect(dialog.getByText("Done · At time of recording · Lucas (you)", { exact: true })).toBeVisible();
+  const confirm = dialog.getByRole("button", { name: "Confirm previous submission", exact: true });
+  const originalCookies = await page.context().cookies();
+  const other = await loggedIn(browser, "marja");
+  await page.context().addCookies(await other.context.cookies());
+  await other.context.close();
+  await confirm.click();
+  await expect(dialog.getByRole("alert")).toContainText(/account/i);
+  await expect(dialog.getByRole("textbox", { name: "Notes", exact: true })).toBeDisabled();
+  await page.context().addCookies(originalCookies);
+  await confirm.click();
   const receipt = task.locator("section").filter({ has: page.getByRole("heading", { name: "Recorded work", exact: true }) });
   await expect(receipt.getByText("Lucas", { exact: true })).toBeVisible();
   await expect(receipt.getByText("Done", { exact: true })).toBeVisible();
   await expect(receipt.getByText("Effort", { exact: true })).toHaveCount(0);
-  expect(submissions).toHaveLength(2);
+  expect(submissions).toHaveLength(3);
   const keys = submissions.map(body => body.match(/"requestId":"([^"]+)"/)?.[1]);
   expect(keys[0]).toBeTruthy();
-  expect(keys[1]).toBe(keys[0]);
+  expect(new Set(submissions).size).toBe(1);
 });
 
 test("stock and partial work on an earlier date are reviewed before saving", async ({ page }, info) => {

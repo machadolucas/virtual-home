@@ -27,7 +27,7 @@ import {
   type ChecklistValueKind,
 } from "@/db/schema/procedures";
 import { availableMilli, expectedMaterialsFor, loadOccurrenceLike } from "@/domain/inventory";
-import { parseRecurrenceRule, describeRule } from "@/domain/recurrence";
+import { describeStoredRule } from "@/domain/recurrence";
 import type { LocalDate } from "@/domain/time";
 import type { MaterialLine } from "@/features/maintenance/materials";
 import { loadBookings, loadConditionInfo, readGenerationNote, type ConditionInfo, type TaskBooking } from "./today";
@@ -295,7 +295,7 @@ export function loadTaskDetail(db: Db, occurrenceId: string): TaskDetail | null 
             id: planRow.id,
             title: planRow.title,
             status: planRow.status,
-            ruleText: safeRuleText(planRow.recurrenceJson),
+            ruleText: describeStoredRule(planRow.recurrenceJson),
             scheduleAnchorDate: planRow.scheduleAnchorDate,
             scheduleAnchorSource: planRow.scheduleAnchorSource,
             scheduleAnchorNote: planRow.scheduleAnchorNote,
@@ -311,14 +311,6 @@ export function loadTaskDetail(db: Db, occurrenceId: string): TaskDetail | null 
     history: loadTaskHistory(db, occ.planId, occ.assetId, occ.id),
     liveCompletion: pickCompletion(db, completionRows, occ.completionId),
   };
-}
-
-function safeRuleText(json: string): string {
-  try {
-    return describeRule(parseRecurrenceRule(json));
-  } catch {
-    return "Schedule could not be read";
-  }
 }
 
 /** The frozen procedure version, with its steps and checklists in `seq` order. */

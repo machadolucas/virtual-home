@@ -18,6 +18,7 @@ import {
   type CompletionInput,
 } from "@/domain/completion";
 import { instantOf } from "@/domain/time";
+import { HttpError } from "@/server/api/handler";
 import { defineOperation as action } from "@/server/operations/core";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
 import {
@@ -73,6 +74,7 @@ const replacement = z.object({
 export const completeTask = action(
   z.object({
     occurrenceId: id,
+    expectedAccountId: id.optional(),
     /** Client-generated, stable across retries of the same form. */
     requestId: z.string().min(8).max(128),
     /**
@@ -98,6 +100,9 @@ export const completeTask = action(
     replacement: replacement.optional(),
   }),
   (input, session) => {
+    if (input.expectedAccountId !== undefined && input.expectedAccountId !== session.user.id) {
+      throw new HttpError(403, "completion_account_changed");
+    }
     const { handle, ctx, settings, nowMs } = maintenanceContext(session.user.id);
     const completedAtMs =
       input.completedAt.mode === "now"

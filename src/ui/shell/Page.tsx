@@ -18,7 +18,7 @@ export function PageScroll({
   bleed?: boolean;
 }) {
   return (
-    <div className="h-full overflow-y-auto overscroll-contain">
+    <div data-page-scroll className="h-full overflow-y-auto overscroll-contain">
       <div
         className={cn(
           "flex flex-col gap-5 py-5",

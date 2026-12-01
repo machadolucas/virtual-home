@@ -90,7 +90,7 @@ export function Sheet({
     (slot ?? parkingRef.current)?.appendChild(host);
   }, []);
   const body = <div style={{display:"contents"}} onPointerDownCapture={event=>bodyEvents.current.add(event.nativeEvent)} onFocusCapture={event=>bodyEvents.current.add(event.nativeEvent)}>
-    {children ? <div className={cn("min-h-0 flex-1 overscroll-contain px-4 py-4 text-sm leading-6 text-ink-2 sm:px-5", scrollBody ? "overflow-y-auto" : "overflow-hidden")}>{children}</div> : null}
+    {children ? <div className={cn("min-h-0 flex-1 overscroll-contain px-4 py-4 text-sm leading-6 text-ink-2 sm:px-5", scrollBody ? "overflow-y-auto" : "overflow-clip")}>{children}</div> : null}
     {footer ? <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-surface-2 px-4 py-3">{footer}</div> : null}
   </div>;
   return (
@@ -115,7 +115,10 @@ export function Sheet({
             if (target?.isConnected) { event.preventDefault(); target.focus(); }
           }}
           className={cn(
-            "fixed z-50 flex flex-col overflow-hidden border-line bg-surface shadow-overlay",
+            "fixed z-50 flex flex-col border-line bg-surface shadow-overlay",
+            // Retained records scroll inside their own page. Focus restoration must never scroll
+            // the sheet itself, which would carry its fixed-height header and Close out of reach.
+            scrollBody ? "overflow-hidden" : "overflow-clip",
             side === "bottom" && [
               "inset-x-0 bottom-0 max-h-[88dvh] rounded-t-xl border-t",
               "pb-[env(safe-area-inset-bottom)]",
