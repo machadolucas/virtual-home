@@ -19,6 +19,7 @@ async function openBookingTask(page: Page, defaultProvider = false) {
   await page.getByRole("radio", { name: /^Once only/ }).check();
   await page.getByLabel(/^Due date/).fill("2026-09-13");
   if (defaultProvider) {
+    await page.locator("summary").filter({ hasText: "More plan details" }).press("Enter");
     await page.getByRole("checkbox", { name: "This normally needs a professional", exact: true }).check();
     await page.getByRole("combobox", { name: "Usual provider", exact: true }).click();
     await page.getByRole("option", { name: providerName, exact: true }).click();

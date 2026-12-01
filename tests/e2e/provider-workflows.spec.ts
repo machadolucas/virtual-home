@@ -127,6 +127,7 @@ test("an inline provider retains the submitted contact and confirms a lost reply
   await login(page, "lucas", { next: "/plans/new" });
   const title = page.getByLabel("What needs doing", { exact: false });
   await title.fill("Synthetic draft remains here");
+  await page.locator("summary").filter({ hasText: "More plan details" }).press("Enter");
   await page.getByRole("checkbox", { name: "This normally needs a professional", exact: false }).check();
   const add = page.getByRole("button", { name: "Add provider", exact: true });
   await add.click();

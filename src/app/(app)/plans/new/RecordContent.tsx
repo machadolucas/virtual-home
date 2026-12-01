@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { requireSessionPage } from "@/server/auth/session";
-import { PageHeader, PageScroll } from "@/ui/shell";
+import { PageScroll } from "@/ui/shell";
 import { PlanForm } from "@/features/maintenance/PlanForm";
 import { loadMembers, maintenanceContext } from "@/server/queries/maintenance/context";
 import { loadProcedureOptions, loadProviders, listMaterialOptions } from "@/server/queries/maintenance/plans";
@@ -15,11 +15,6 @@ export default async function NewPlanPage({ taskEntry = false }: { taskEntry?: b
 
   return (
     <PageScroll>
-      {!taskEntry && <PageHeader
-        eyebrow="Maintenance plans"
-        title="New plan"
-        description="What needs doing, to what, how often — and, honestly, when it was last done."
-      />}
       <PlanForm
         mode="create"
         taskEntry={taskEntry}

@@ -15,8 +15,8 @@
  * quietly be a different answer.
  */
 import { useEffect, useId, useMemo, useState } from "react";
-import { CalendarRange, Info } from "lucide-react";
-import { Badge, Checkbox, Field, Input, RadioGroup, Select, Spinner } from "@/ui";
+import { CalendarRange, ChevronDown, Info } from "lucide-react";
+import { Badge, Button, Checkbox, Field, Input, RadioGroup, Select, Spinner } from "@/ui";
 import type { RecurrenceUnit } from "@/domain/recurrence";
 import { previewSchedule } from "@/server/actions/maintenance/plans";
 import { formatDate } from "./dueDate";
@@ -57,49 +57,44 @@ export interface SchedulePickerProps {
   /** The plan's anchor, so the preview can start from the right place. */
   anchorDate: string | null;
   showPreview?: boolean;
+  compactChoices?: boolean;
 }
 
-export function SchedulePicker({ value, onChange, anchorDate, showPreview = true }: SchedulePickerProps) {
+export function SchedulePicker({
+  value, onChange, anchorDate, showPreview = true, compactChoices = false,
+}: SchedulePickerProps) {
   const radioName = useId();
+  const [calendarChoicesOpen, setCalendarChoicesOpen] = useState(false);
+  const choices = SCHEDULE_EXPLANATIONS.filter((entry) =>
+    !compactChoices || calendarChoicesOpen || entry.kind === value.kind ||
+    entry.kind === "interval_from_completion" || entry.kind === "one_off",
+  );
   const ruleResult = useMemo(() => toRecurrenceRule(value), [value]);
-  const [preview, setPreview] = useState<SchedulePreview | null>(null);
-  const [loading, setLoading] = useState(false);
-  /** The preview never arrived — a lost session, the server down, the network gone. */
-  const [unavailable, setUnavailable] = useState(false);
-
+  const [preview, setPreview] = useState<{
+    ruleJson: string;
+    anchorDate: string | null;
+    result: SchedulePreview | null;
+  } | null>(null);
   const previewVisible = showPreview && value.kind !== "one_off";
   const ruleJson = ruleResult.ok && previewVisible ? JSON.stringify(ruleResult.rule) : null;
+  const currentPreview = previewVisible && preview !== null && preview.ruleJson === ruleJson && preview.anchorDate === anchorDate
+    ? preview
+    : null;
+  const previewResult = currentPreview?.result ?? null;
+  const loading = ruleJson !== null && currentPreview === null;
+  const unavailable = currentPreview !== null && previewResult === null;
 
   useEffect(() => {
-    // An invalid rule has nothing to preview. The render branch below shows the validation message
-    // instead, so the stale preview is never displayed and no state has to be cleared here — which
-    // also keeps this effect free of a synchronous setState.
     if (ruleJson === null) return;
     let cancelled = false;
-    // Debounced: typing "12" in the interval box should not fire two previews.
+    // Keep an earlier preview out of sight while the new rule or starting date is being checked.
     const timer = setTimeout(() => {
-      setLoading(true);
-      setUnavailable(false);
-      void previewSchedule({
-        rule: JSON.parse(ruleJson),
-        anchorDate,
-        count: 3,
-      })
+      void previewSchedule({ rule: JSON.parse(ruleJson), anchorDate, count: 3 })
         .then((result) => {
-          if (cancelled) return;
-          setLoading(false);
-          setPreview(result.ok ? result.data : null);
-          setUnavailable(!result.ok);
+          if (!cancelled) setPreview({ ruleJson, anchorDate, result: result.ok ? result.data : null });
         })
-        // A rejected call is a lost network or a dead server, not a bad rule. Without this the
-        // rejection escapes the `void` unhandled and `setLoading(false)` never runs, so the
-        // spinner turns forever under "Working it out…" and the form looks broken rather than
-        // offline. The plan itself is still perfectly saveable — the preview is a courtesy.
         .catch(() => {
-          if (cancelled) return;
-          setLoading(false);
-          setPreview(null);
-          setUnavailable(true);
+          if (!cancelled) setPreview({ ruleJson, anchorDate, result: null });
         });
     }, 250);
     return () => {
@@ -124,28 +119,44 @@ export function SchedulePicker({ value, onChange, anchorDate, showPreview = true
   return (
     <div className="flex flex-col gap-4">
       <fieldset className="flex flex-col gap-2">
-        <legend className="text-sm font-semibold text-ink">How often?</legend>
-        <RadioGroup
-          name={radioName}
-          ariaLabel="Kind of schedule"
-          value={value.kind}
-          onValueChange={(next) => patch({ kind: next as ScheduleFormKind })}
-          options={SCHEDULE_EXPLANATIONS.map((entry) => ({
-            value: entry.kind,
-            label: entry.label,
-            hint: entry.plain,
-          }))}
-        />
+        {!compactChoices && <legend className="text-sm font-semibold text-ink">How often?</legend>}
+        <div id={`${radioName}-choices`}>
+          <RadioGroup
+            name={radioName}
+            ariaLabel="Kind of schedule"
+            value={value.kind}
+            onValueChange={(next) => patch({ kind: next as ScheduleFormKind })}
+            options={choices.map((entry) => ({
+              value: entry.kind,
+              label: compactChoices && entry.kind === "interval_from_completion" ? "Repeat after each completion" : entry.label,
+              hint: entry.plain,
+            }))}
+          />
+        </div>
+        {compactChoices && (
+          <Button
+            variant="ghost"
+            className="self-start"
+            aria-expanded={calendarChoicesOpen}
+            aria-controls={`${radioName}-choices`}
+            iconTrailing={<ChevronDown aria-hidden="true" className={calendarChoicesOpen ? "rotate-180" : undefined} />}
+            onClick={() => setCalendarChoicesOpen(!calendarChoicesOpen)}
+          >
+            Calendar and seasonal schedules
+          </Button>
+        )}
       </fieldset>
 
-      <div className="rounded-md border border-line bg-surface-2 px-3 py-2.5">
-        <p className="flex items-start gap-2 text-sm text-ink-2">
-          <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-ink-3" />
-          <span>
-            <span className="text-ink">{explanation.example}</span> {explanation.drift}
-          </span>
-        </p>
-      </div>
+      {(!compactChoices || value.kind !== "interval_from_completion" && value.kind !== "one_off") && (
+        <div className="rounded-md border border-line bg-surface-2 px-3 py-2.5">
+          <p className="flex items-start gap-2 text-sm text-ink-2">
+            <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-ink-3" />
+            <span>
+              <span className="text-ink">{explanation.example}</span> {explanation.drift}
+            </span>
+          </p>
+        </div>
+      )}
 
       {value.kind === "interval_from_completion" || value.kind === "fixed_interval" ? (
         <div className="grid gap-3 sm:grid-cols-3">
@@ -398,16 +409,16 @@ export function SchedulePicker({ value, onChange, anchorDate, showPreview = true
             The preview could not be worked out just now — it is computed on the server, in the
             household time zone. The schedule itself is fine and the plan can still be saved.
           </p>
-        ) : preview === null ? (
+        ) : previewResult === null ? (
           <p className="mt-1 text-sm text-ink-3">Working it out…</p>
-        ) : preview.error !== null ? (
-          <p className="mt-1 text-sm text-overdue">{preview.error}</p>
-        ) : preview.entries.length === 0 ? (
-          <p className="mt-1 text-sm text-ink-3">{preview.assumption}</p>
+        ) : previewResult.error !== null ? (
+          <p className="mt-1 text-sm text-overdue">{previewResult.error}</p>
+        ) : previewResult.entries.length === 0 ? (
+          <p className="mt-1 text-sm text-ink-3">{previewResult.assumption}</p>
         ) : (
           <>
             <ol className="vh-tnum mt-2 flex flex-col gap-1 text-sm text-ink">
-              {preview.entries.map((entry, index) => (
+              {previewResult.entries.map((entry, index) => (
                 <li key={`${entry.dueDate}-${index}`} className="flex flex-wrap items-baseline gap-2">
                   <span>{formatDate(entry.dueDate)}</span>
                   {entry.windowStartDate !== null && entry.windowEndDate !== null ? (
@@ -425,7 +436,7 @@ export function SchedulePicker({ value, onChange, anchorDate, showPreview = true
               ))}
             </ol>
             <p className="mt-2 text-xs text-ink-3">
-              {preview.ruleText}. {preview.assumption}
+              {previewResult.ruleText}. {previewResult.assumption}
             </p>
           </>
         )}

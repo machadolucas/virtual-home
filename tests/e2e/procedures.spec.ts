@@ -188,6 +188,7 @@ async function openProcedureTask(page: Page, title: string) {
   await page.getByLabel(/^What needs doing/).fill(title);
   await page.getByRole("combobox", { name: /^What it is attached to/ }).click();
   await page.getByRole("option", { name: /Yard lamp/ }).click();
+  await page.locator("summary").filter({ hasText: "More plan details" }).press("Enter");
   await page.getByRole("combobox", { name: "Instructions", exact: true }).click();
   await page.getByRole("option", { name: `${title} v1`, exact: true }).click();
   await page.getByRole("radio", { name: /^Once only/ }).check();

@@ -127,7 +127,10 @@ explains how the records fit together and remembers whether it was open on this 
 Enter a name, choose equipment, a system or a location, and adjust the due date if needed.
 **Create task** opens the resulting task. **Repeat or add details** keeps those entries while
 you add a schedule, assignment, instructions or materials. A recurring schedule has its own
-starting point. **Plans → New plan** opens the full planner directly.
+starting point. **Plans → New plan** asks you to choose what the plan applies to and when its
+schedule starts. Use **Start today** to begin without a previous service date, or **Ask me later**
+to save a paused plan until you can set it up. Calendar schedules and optional plan details are
+available in the same form.
 A snooze delays only your reminder. Today offers a one-day snooze when tomorrow would delay the
 first notification. Open an upcoming task to choose a later reminder date. If another member
 postpones a task while your dialog is open, it shows you their new due date and keeps your proposal

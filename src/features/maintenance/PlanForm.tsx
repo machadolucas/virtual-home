@@ -12,6 +12,7 @@
  * immediately-overdue first task and an empty history, which is the truth (§2.4).
  */
 import { ProviderPicker } from "@/features/providers/ProviderPicker";
+import { isValidLocalDate } from "@/domain/time";
 import { startNowAnchor } from "@/domain/recurrence";
 import { useId, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
@@ -91,7 +92,7 @@ export interface PlanFormProps {
   today: string;
   /** The plan's current anchor, for the preview. Ignored while creating. */
   anchorDate: string | null;
-  /** Show the "when was this last done?" section (always on create; on edit when unanswered). */
+  /** Show the starting-point section on create and when an existing plan still needs setup. */
   askSetup: boolean;
   canCancel?: boolean;
 }
@@ -124,9 +125,12 @@ export function PlanForm({
   const router = useRouter();
 
   const optionsId = useId();
+  const creating = mode === "create";
+  const compactPlan = creating && !taskEntry;
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [seedOptionsOpen, setSeedOptionsOpen] = useState(false);
   const showOptions = !taskEntry || optionsOpen;
-  const [target, setTarget] = useState(initial?.target ?? (taskEntry ? "" : targets[0]?.value ?? ""));
+  const [target, setTarget] = useState(initial?.target ?? "");
   const [title, setTitle] = useState(initial?.title ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
   const [procedureId, setProcedureId] = useState(initial?.procedureId ?? NO_PROCEDURE);
@@ -150,13 +154,17 @@ export function PlanForm({
   const [materials, setMaterials] = useState<PlanFormMaterial[]>(initial?.materials ?? []);
   const [status, setStatus] = useState<"active" | "paused">(initial?.status ?? "active");
 
-  const [seedKind, setSeedKind] = useState<SeedExplanationKind | undefined>(taskEntry ? undefined : "baseline_exact");
-  const [startingDate, setStartingDate] = useState(taskEntry ? "" : today);
-  const [dueDate, setDueDate] = useState(today);
-  const quickOnce = taskEntry && schedule.kind === "one_off";
-  // A one-time deadline must never become evidence of when recurring work last happened.
-  const seedDate = quickOnce ? dueDate : startingDate;
-  const setSeedDate = quickOnce ? setDueDate : setStartingDate;
+  const [seedKind, setSeedKind] = useState<SeedExplanationKind | undefined>();
+  const [startingDates, setStartingDates] = useState<Partial<Record<SeedExplanationKind, string>>>({});
+  const [dueDate, setDueDate] = useState(taskEntry ? today : "");
+  const once = schedule.kind === "one_off";
+  const quickOnce = taskEntry && once;
+  // A deadline and the date of previous work are separate answers.
+  const seedDate = once ? dueDate : seedKind ? startingDates[seedKind] ?? "" : "";
+  function setSeedDate(value: string) {
+    if (once) setDueDate(value);
+    else if (seedKind) setStartingDates((dates) => ({ ...dates, [seedKind]: value }));
+  }
   const [seedNote, setSeedNote] = useState("");
 
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -169,18 +177,26 @@ export function PlanForm({
 
   const ruleResult = toRecurrenceRule(schedule);
   const installDate = targets.find(option => option.value === target)?.installedOn ?? null;
+  const dateRequired = once || seedNeedsDate(seedKind);
+  const previousWork = !once && (seedKind === "baseline_exact" || seedKind === "baseline_approx");
+  const dateError = seedDate !== "" && !isValidLocalDate(seedDate) ? "Enter a valid calendar date."
+    : previousWork && seedDate > today ? "Choose today or an earlier date for previous work."
+      : undefined;
+  const missingInstallDate = !once && seedKind === "install_date" && !installDate;
+  const seedReady = (once || seedKind !== undefined) &&
+    (!dateRequired || seedDate !== "" && !dateError) && !missingInstallDate;
   let previewAnchor = anchorDate;
-  if (askSetup) {
+  if (askSetup && !once) {
     if (seedKind === "start_now" && ruleResult.ok) previewAnchor = startNowAnchor(ruleResult.rule, today);
     else if (seedKind === "install_date") previewAnchor = installDate;
-    else previewAnchor = seedNeedsDate(seedKind) ? seedDate || null : null;
+    else previewAnchor = seedNeedsDate(seedKind) && !dateError ? seedDate || null : null;
   }
-  const hasSetup = !askSetup || (schedule.kind === "one_off"
-    ? seedDate !== ""
-    : !taskEntry || (seedKind !== undefined && (!seedNeedsDate(seedKind) || seedDate !== "")));
-  const missingInstallDate = schedule.kind !== "one_off" && seedKind === "install_date" && !installDate;
-  const canSave = target !== "" && title.trim() !== "" && ruleResult.ok && hasSetup &&
-    (mode !== "create" || !missingInstallDate);
+  const canSave = target !== "" && title.trim() !== "" && ruleResult.ok && (!creating || seedReady);
+
+  const seedOptions = SEED_EXPLANATIONS.filter((entry) =>
+    !compactPlan || seedOptionsOpen || entry.kind === seedKind ||
+    entry.kind === "start_now" || entry.kind === "baseline_exact" || entry.kind === "ask_later",
+  );
 
   function seedPayload() {
     if (schedule.kind === "one_off") return { kind: "user_chosen" as const, date: seedDate };
@@ -188,7 +204,7 @@ export function PlanForm({
     return {
       kind: seedKind,
       date: seedNeedsDate(seedKind) ? seedDate : undefined,
-      note: seedNote.trim() === "" ? undefined : seedNote.trim(),
+      note: seedKind === "baseline_approx" ? seedNote.trim() || undefined : undefined,
     };
   }
 
@@ -218,7 +234,7 @@ export function PlanForm({
 
   async function save(): Promise<void> {
     if (!canSave) return;
-    if (mode === "create") {
+    if (creating) {
       const result = await create.run({
         plan: planPayload(),
         seed: seedPayload(),
@@ -240,20 +256,23 @@ export function PlanForm({
 
   const dateField = (
     <Field
-      label={schedule.kind === "one_off" ? "Due date" : seedKind === "baseline_approx" ? "Approximate date" : "Date"}
+      label={once ? "Due date" : seedKind === "baseline_approx" ? "Approximate date" : compactPlan && seedKind === "baseline_exact" ? "Last done on" : "Date"}
       required
+      error={dateError}
       help={
         schedule.kind !== "one_off" && seedKind === "baseline_approx"
           ? "Pick roughly the middle of the period you mean, and say what you meant in the note below."
           : undefined
       }
     >
-      {({ id, describedBy }) => (
+      {({ id, describedBy, invalid }) => (
         <Input
           id={id}
           type="date"
           value={seedDate}
+          max={previousWork ? today : undefined}
           aria-describedby={describedBy}
+          aria-invalid={invalid || undefined}
           onChange={(event) => setSeedDate(event.target.value)}
         />
       )}
@@ -263,35 +282,179 @@ export function PlanForm({
     ? "Shared with the household"
     : members.find(member => member.id === assigneeUserId)?.name;
   let disabledHint: string | undefined;
-  if (taskEntry && !canSave) {
+  if (creating && !canSave) {
     if (targets.length === 0) disabledHint = "Add equipment or a room before creating work.";
     else if (!target) disabledHint = "Choose equipment, a system or a room.";
     else if (!title.trim()) disabledHint = "Enter what needs doing.";
-    else if (quickOnce) disabledHint = "Choose a due date.";
-    else disabledHint = "Review the schedule and choose its starting point.";
+    else if (dateError) disabledHint = dateError;
+    else if (once) disabledHint = "Choose a due date.";
+    else if (!ruleResult.ok) disabledHint = "Review the schedule.";
+    else if (missingInstallDate) disabledHint = "Choose equipment with an installation date or use another starting point.";
+    else if (seedKind !== undefined && dateRequired) disabledHint = "Enter the starting date.";
+    else disabledHint = "Choose a starting point for the schedule.";
   }
-  const Container = taskEntry ? "form" : "div";
-  function submitTask(event: FormEvent) {
+  const Container = creating ? "form" : "div";
+  function submitPlan(event: FormEvent) {
     if (event.target !== event.currentTarget) return;
     event.preventDefault();
     if (!pending) void save();
   }
 
+  const notesFields = (
+    <div className="space-y-4">
+      <Field label="Notes" help="Anything worth knowing that is not a step in a procedure.">
+        {({ id, describedBy }) => (
+          <Textarea
+            id={id}
+            rows={2}
+            value={description}
+            aria-describedby={describedBy}
+            onChange={(event) => setDescription(event.target.value)}
+          />
+        )}
+      </Field>
+
+      <Field
+        label="Instructions"
+        help="Each task keeps the procedure version it started with, so later edits never change work already in progress."
+      >
+        {({ id, describedBy }) => (
+          <Select
+            id={id}
+            describedBy={describedBy}
+            value={procedureId}
+            onValueChange={setProcedureId}
+            options={[
+              { value: NO_PROCEDURE, label: "No procedure" },
+              ...procedures.map((option) => ({
+                value: option.value,
+                label: option.label,
+                hint: option.hint,
+              })),
+            ]}
+          />
+        )}
+      </Field>
+    </div>
+  );
+  const optionalPanels = (
+    <>
+      <Panel title="Who and how urgent">
+        <div className="flex flex-col gap-4">
+          <Field label="Assigned to" required>
+            {({ id, describedBy }) => (
+              <Select
+                id={id}
+                describedBy={describedBy}
+                value={assignmentMode === "shared" ? "shared" : `user:${assigneeUserId}`}
+                onValueChange={(value) => {
+                  if (value === "shared") {
+                    setAssignmentMode("shared");
+                  } else {
+                    setAssignmentMode("user");
+                    setAssigneeUserId(value.slice(5));
+                  }
+                }}
+                options={[
+                  { value: "shared", label: "Shared", hint: "All active members are reminded." },
+                  ...members.map((member) => ({
+                    value: `user:${member.id}`,
+                    label: member.name,
+                  })),
+                ]}
+              />
+            )}
+          </Field>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Priority">
+              {({ id, describedBy }) => (
+                <Select
+                  id={id}
+                  describedBy={describedBy}
+                  value={priority}
+                  onValueChange={(value) => setPriority(value as Priority)}
+                  options={PRIORITY_OPTIONS}
+                />
+              )}
+            </Field>
+            <Field label="Roughly how long" help="Minutes. Shown on the task so it can be slotted in.">
+              {({ id, describedBy }) => (
+                <Input
+                  id={id}
+                  type="number"
+                  min={1}
+                  step={5}
+                  inputMode="numeric"
+                  value={estimatedMinutes}
+                  aria-describedby={describedBy}
+                  onChange={(event) => setEstimatedMinutes(event.target.value)}
+                />
+              )}
+            </Field>
+          </div>
+
+          <Checkbox
+            checked={requiresProfessional}
+            onCheckedChange={(value) => setRequiresProfessional(value === true)}
+            label="This normally needs a professional"
+            hint="Puts “Book a professional” forward on the task. It does not stop you doing it yourself, and booking one still is not a completion."
+          />
+
+          {requiresProfessional ? (
+            <Field label="Usual provider">
+              {({ id, describedBy }) => (
+                <ProviderPicker id={id} describedBy={describedBy} value={defaultProviderId} onValueChange={setDefaultProviderId} options={providers} emptyValue={NO_PROVIDER} emptyLabel="No default" />
+              )}
+            </Field>
+          ) : null}
+
+          {!compactPlan && (
+            <Field
+              label="Status"
+              help="A paused plan keeps its history and its schedule but generates no new tasks."
+            >
+              {({ id, describedBy }) => (
+                <Select
+                  id={id}
+                  describedBy={describedBy}
+                  value={status}
+                  onValueChange={(value) => setStatus(value as "active" | "paused")}
+                  options={[
+                    { value: "active", label: "Active" },
+                    { value: "paused", label: "Paused" },
+                  ]}
+                />
+              )}
+            </Field>
+          )}
+        </div>
+      </Panel>
+
+      <Panel
+        title="What it needs"
+        subtitle="Pre-fills the completion form and feeds the reorder list. The procedure's own materials are added on top of these."
+      >
+        <MaterialEditor parts={parts} materials={materials} onChange={setMaterials} />
+      </Panel>
+    </>
+  );
+
   return (
-    <Container data-unsaved className="flex flex-col gap-5" noValidate={taskEntry || undefined}
-      onSubmit={taskEntry ? submitTask : undefined}>
+    <Container data-unsaved className="flex flex-col gap-5" noValidate={creating || undefined}
+      onSubmit={creating ? submitPlan : undefined}>
       <Panel title={taskEntry ? undefined : "What and where"}>
         <div className="flex flex-col gap-4">
           <Field
             label="What needs doing"
             required
-            help={taskEntry ? undefined : "How it should read on Today. “Replace the ventilation filters”, not “Maintenance”."}
+            help={taskEntry || compactPlan ? undefined : "How it should read on Today. “Replace the ventilation filters”, not “Maintenance”."}
           >
             {({ id, describedBy }) => (
               <Input
                 id={id}
                 value={title}
-                placeholder={taskEntry ? "Replace the ventilation filters" : undefined}
+                placeholder={creating ? "Replace the ventilation filters" : undefined}
                 aria-describedby={describedBy}
                 onChange={(event) => setTitle(event.target.value)}
               />
@@ -301,7 +464,7 @@ export function PlanForm({
           <Field
             label="What it is attached to"
             required
-            help={taskEntry ? undefined : "One piece of equipment, one system, or one room. This is what the “Locate in house” link points at."}
+            help={creating ? undefined : "One piece of equipment, one system, or one room. This is what the “Locate in house” link points at."}
           >
             {({ id, describedBy }) =>
               targets.length === 0 && !taskEntry ? (
@@ -345,83 +508,75 @@ export function PlanForm({
               </Button>
             </>
           )}
-          <div id={`${optionsId}-notes`} hidden={!showOptions} className="space-y-4">
-            <Field label="Notes" help="Anything worth knowing that is not a step in a procedure.">
-              {({ id, describedBy }) => (
-                <Textarea
-                  id={id}
-                  rows={2}
-                  value={description}
-                  aria-describedby={describedBy}
-                  onChange={(event) => setDescription(event.target.value)}
-                />
-              )}
-            </Field>
-
-            <Field
-              label="Instructions"
-              help="Each task keeps the procedure version it started with, so later edits never change work already in progress."
-            >
-              {({ id, describedBy }) => (
-                <Select
-                  id={id}
-                  describedBy={describedBy}
-                  value={procedureId}
-                  onValueChange={setProcedureId}
-                  options={[
-                    { value: NO_PROCEDURE, label: "No procedure" },
-                    ...procedures.map((option) => ({
-                      value: option.value,
-                      label: option.label,
-                      hint: option.hint,
-                    })),
-                  ]}
-                />
-              )}
-            </Field>
-          </div>
+          {!compactPlan && <div id={`${optionsId}-notes`} hidden={!showOptions}>{notesFields}</div>}
         </div>
       </Panel>
 
       <div id={optionsId} hidden={!showOptions} className="space-y-5">
-        <Panel title="How often">
+        <Panel title={compactPlan ? "Schedule" : "How often"}>
           {showOptions && <SchedulePicker
             value={schedule}
             onChange={setSchedule}
             anchorDate={previewAnchor}
             showPreview={!askSetup || previewAnchor !== null}
+            compactChoices={compactPlan}
           />}
+          {compactPlan && !once && seedKind === undefined && ruleResult.ok && (
+            <p className="mt-3 text-sm text-ink-2">Choose a starting point below to preview the dates.</p>
+          )}
         </Panel>
 
         {askSetup && !quickOnce ? (
           <Panel
-            title={schedule.kind === "one_off" ? "Due date" : "When was this last done?"}
+            title={once ? "Due date" : "Schedule starting point"}
             subtitle={
               schedule.kind === "one_off"
                 ? "Create one task for this date. Completing or skipping it will not create another task."
                 : mode === "create"
-                ? "This sets the starting point the schedule is measured from. It is never recorded as a completion — History stays empty until real work is logged."
+                ? schedule.kind === "fixed_interval"
+                  ? "Choose when to begin generating tasks. The date that sets the interval pattern is in Schedule."
+                  : "This sets the schedule. Record completed work from the task in Today."
                 : "This plan is still waiting for a starting point, so it is paused and generates nothing. Answering here writes the anchor the schedule is measured from — never a completion, so History stays empty until real work is logged. It is its own act, separate from saving the rest of the form."
             }
           >
             <div className="flex flex-col gap-4">
-              {schedule.kind !== "one_off" ? (
-                <RadioGroup
-                  name={`${optionsId}-seed`}
-                  ariaLabel="Starting point"
-                  value={seedKind ?? ""}
-                  onValueChange={(value) => setSeedKind(value as SeedExplanationKind)}
-                  options={SEED_EXPLANATIONS.map((entry) => ({
-                    value: entry.kind,
-                    label: entry.label,
-                    disabled: entry.kind === "install_date" && !installDate,
-                    hint: entry.kind === "install_date" && !installDate
-                      ? "Choose equipment with a recorded installation date to use this option."
-                      : entry.plain,
-                  }))}
-                />
-              ) : null}
-              {schedule.kind === "one_off" || seedNeedsDate(seedKind) ? (
+              {!once && (
+                <>
+                  <div id={`${optionsId}-seed-choices`}>
+                    <RadioGroup
+                      name={`${optionsId}-seed`}
+                      ariaLabel="Starting point"
+                      value={seedKind ?? ""}
+                      onValueChange={(value) => setSeedKind(value as SeedExplanationKind)}
+                      options={seedOptions.map((entry) => ({
+                        value: entry.kind,
+                        label: compactPlan && entry.kind === "start_now" ? "Start today"
+                          : compactPlan && entry.kind === "baseline_exact" ? "Use the last-done date"
+                            : entry.label,
+                        disabled: entry.kind === "install_date" && !installDate,
+                        hint: entry.kind === "install_date" && !installDate
+                          ? "Choose equipment with a recorded installation date to use this option."
+                          : compactPlan && entry.kind === "start_now" ? "Start the schedule today, without recording completed work."
+                            : compactPlan && entry.kind === "baseline_exact" ? "Use a previous date you know."
+                              : entry.plain,
+                      }))}
+                    />
+                  </div>
+                  {compactPlan && (
+                    <Button
+                      variant="ghost"
+                      className="self-start"
+                      aria-expanded={seedOptionsOpen}
+                      aria-controls={`${optionsId}-seed-choices`}
+                      iconTrailing={<ChevronDown aria-hidden="true" className={seedOptionsOpen ? "rotate-180" : undefined} />}
+                      onClick={() => setSeedOptionsOpen(!seedOptionsOpen)}
+                    >
+                      More starting points
+                    </Button>
+                  )}
+                </>
+              )}
+              {dateRequired ? (
                 dateField
               ) : null}
               {schedule.kind !== "one_off" && seedKind === "baseline_approx" ? (
@@ -454,9 +609,7 @@ export function PlanForm({
                     variant="primary"
                     loading={seed.pending}
                     disabled={
-                      (schedule.kind !== "one_off" && seedKind === "ask_later") ||
-                      missingInstallDate ||
-                      ((schedule.kind === "one_off" || seedNeedsDate(seedKind)) && seedDate.trim() === "")
+                      !seedReady || (!once && seedKind === "ask_later")
                     }
                     onClick={() =>
                       void seed.run({
@@ -477,106 +630,24 @@ export function PlanForm({
           </Panel>
         ) : null}
 
-        <Panel title="Who and how urgent">
-          <div className="flex flex-col gap-4">
-            <Field label="Assigned to" required>
-              {({ id, describedBy }) => (
-                <Select
-                  id={id}
-                  describedBy={describedBy}
-                  value={assignmentMode === "shared" ? "shared" : `user:${assigneeUserId}`}
-                  onValueChange={(value) => {
-                    if (value === "shared") {
-                      setAssignmentMode("shared");
-                    } else {
-                      setAssignmentMode("user");
-                      setAssigneeUserId(value.slice(5));
-                    }
-                  }}
-                  options={[
-                    { value: "shared", label: "Shared", hint: "All active members are reminded." },
-                    ...members.map((member) => ({
-                      value: `user:${member.id}`,
-                      label: member.name,
-                    })),
-                  ]}
-                />
-              )}
-            </Field>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Priority">
-                {({ id, describedBy }) => (
-                  <Select
-                    id={id}
-                    describedBy={describedBy}
-                    value={priority}
-                    onValueChange={(value) => setPriority(value as Priority)}
-                    options={PRIORITY_OPTIONS}
-                  />
-                )}
-              </Field>
-              <Field label="Roughly how long" help="Minutes. Shown on the task so it can be slotted in.">
-                {({ id, describedBy }) => (
-                  <Input
-                    id={id}
-                    type="number"
-                    min={1}
-                    step={5}
-                    inputMode="numeric"
-                    value={estimatedMinutes}
-                    aria-describedby={describedBy}
-                    onChange={(event) => setEstimatedMinutes(event.target.value)}
-                  />
-                )}
-              </Field>
-            </div>
-
-            <Checkbox
-              checked={requiresProfessional}
-              onCheckedChange={(value) => setRequiresProfessional(value === true)}
-              label="This normally needs a professional"
-              hint="Puts “Book a professional” forward on the task. It does not stop you doing it yourself, and booking one still is not a completion."
-            />
-
-            {requiresProfessional ? (
-              <Field label="Usual provider">
-                {({ id, describedBy }) => (
-                  <ProviderPicker id={id} describedBy={describedBy} value={defaultProviderId} onValueChange={setDefaultProviderId} options={providers} emptyValue={NO_PROVIDER} emptyLabel="No default" />
-                )}
-              </Field>
-            ) : null}
-
-            <Field
-              label="Status"
-              help="A paused plan keeps its history and its schedule but generates no new tasks."
-            >
-              {({ id, describedBy }) => (
-                <Select
-                  id={id}
-                  describedBy={describedBy}
-                  value={status}
-                  onValueChange={(value) => setStatus(value as "active" | "paused")}
-                  options={[
-                    { value: "active", label: "Active" },
-                    { value: "paused", label: "Paused" },
-                  ]}
-                />
-              )}
-            </Field>
-          </div>
-        </Panel>
-
-        <Panel
-          title="What it needs"
-          subtitle="Pre-fills the completion form and feeds the reorder list. The procedure's own materials are added on top of these."
-        >
-          <MaterialEditor parts={parts} materials={materials} onChange={setMaterials} />
-        </Panel>
+        {!compactPlan && optionalPanels}
       </div>
 
+      {compactPlan && (
+        <details className="rounded-lg border border-line bg-surface">
+          <summary className="cursor-pointer rounded-lg px-4 py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2">
+            More plan details
+            <span className="ms-2 font-normal text-ink-3">{scopeLabel} · {priority} priority</span>
+          </summary>
+          <div className="space-y-4 border-t border-line px-3 py-3">
+            <Panel title="Notes and instructions">{notesFields}</Panel>
+            {optionalPanels}
+          </div>
+        </details>
+      )}
+
       {failure !== null ? (
-        <p className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
+        <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
           {messageFor(failure)}
         </p>
       ) : null}
@@ -589,12 +660,12 @@ export function PlanForm({
           disabled={!canSave}
           aria-describedby={disabledHint ? `${optionsId}-hint` : undefined}
           icon={<Save aria-hidden="true" />}
-          type={taskEntry ? "submit" : "button"}
-          onClick={taskEntry ? undefined : () => void save()}
+          type={creating ? "submit" : "button"}
+          onClick={creating ? undefined : () => void save()}
         >
           {quickOnce ? "Create task" : mode === "create" ? "Create the plan" : "Save changes"}
         </Button>
-        {taskEntry ? (
+        {creating ? (
           <SheetClose asChild>
             <Button data-discard-editor variant="ghost" size="lg">Cancel</Button>
           </SheetClose>
