@@ -106,6 +106,7 @@ export const stockTake = action(stockTakeInput, (input, session) => {
       const row = adjustStockTake(tx, ctx, {
         partId: input.partId,
         countedMilli: input.countedMilli,
+        expectedBalanceMilli: input.expectedBalanceMilli,
         lotId: input.lotId ?? null,
         notes: input.notes ?? null,
         occurredAtMs:

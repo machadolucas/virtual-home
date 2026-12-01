@@ -385,6 +385,8 @@ export interface AdjustStockTakeInput {
   partId: string;
   /** What was actually on the shelf, in thousandths. */
   countedMilli: number;
+  /** Ledger balance reviewed before counting, for this part or the selected lot. */
+  expectedBalanceMilli?: number;
   notes?: string | null;
   lotId?: string | null;
   occurredAtMs?: number;
@@ -405,6 +407,12 @@ export function adjustStockTake(
     });
   }
   const recorded = availableMilli(tx, input.partId, input.lotId ?? null);
+  if (input.expectedBalanceMilli !== undefined && recorded !== input.expectedBalanceMilli) {
+    throw new ConflictError("stock_count_balance_changed", "The ledger balance changed while counting", {
+      expectedBalanceMilli: input.expectedBalanceMilli,
+      currentBalanceMilli: recorded,
+    });
+  }
   const delta = input.countedMilli - recorded;
   if (delta === 0) return null;
 

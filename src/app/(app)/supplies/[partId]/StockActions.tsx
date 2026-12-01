@@ -254,11 +254,16 @@ function PurchaseDialog(props: StockActionsProps) {
 function StockTakeDialog(props: StockActionsProps) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [reviewedBalance, setReviewedBalance] = useState(props.onHandMilli);
   const [counted, setCounted] = useState("");
   const [notes, setNotes] = useState("");
+  const balanceChanged = "The ledger changed while you were counting. Close and reopen Stock take to review the balance and count again.";
 
   const call = useAction(stockTake, {
     successTitle: "Counted",
+    showErrorToast: false,
+    messages: { stock_count_balance_changed: balanceChanged },
+    onError: (message) => { if (message === balanceChanged) router.refresh(); },
     successDescription: (data) =>
       data.matched
         ? "The shelf matched the ledger. Nothing was changed."
@@ -274,12 +279,22 @@ function StockTakeDialog(props: StockActionsProps) {
   const fieldError = (name: string): string | undefined => call.fieldErrors[name]?.[0];
 
   const countedMilli = parseQuantityToMilli(counted);
-  const delta = countedMilli === null ? null : countedMilli - props.onHandMilli;
+  const delta = countedMilli === null ? null : countedMilli - reviewedBalance;
+  const stale = call.error === balanceChanged;
 
   return (
     <Dialog
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => {
+        if (call.pending) return;
+        if (next && !call.unconfirmed) {
+          call.reset();
+          setReviewedBalance(props.onHandMilli);
+          setCounted("");
+          setNotes("");
+        }
+        setOpen(next);
+      }}
       trigger={
         <Button variant="secondary" size="sm" icon={<ClipboardList aria-hidden="true" />}>
           Stock take
@@ -294,15 +309,17 @@ function StockTakeDialog(props: StockActionsProps) {
           </Button>
           <Button
             loading={call.pending}
-            disabled={countedMilli === null}
-            onClick={() =>
+            disabled={countedMilli === null || stale}
+            onClick={() => {
+              if (countedMilli === null || stale) return;
               call.run({
                 partId: props.partId,
-                countedMilli: countedMilli ?? 0,
+                countedMilli,
+                expectedBalanceMilli: reviewedBalance,
                 notes,
                 idempotencyKey: call.idempotencyKey,
-              })
-            }
+              });
+            }}
           >
             Record the count
           </Button>
@@ -311,9 +328,9 @@ function StockTakeDialog(props: StockActionsProps) {
     >
       <div className="flex flex-col gap-4">
         <p className="text-sm leading-6 text-ink-2">
-          The ledger currently says{" "}
+          When you opened this count, the ledger showed{" "}
           <strong className="vh-tnum font-semibold text-ink">
-            {formatQuantity(props.onHandMilli, props.unit, props.isKit)}
+            {formatQuantity(reviewedBalance, props.unit, props.isKit)}
           </strong>
           .
         </p>
@@ -331,6 +348,7 @@ function StockTakeDialog(props: StockActionsProps) {
               aria-invalid={invalid || undefined}
               aria-errormessage={errorId}
               value={counted}
+              disabled={call.pending || call.unconfirmed || stale}
               onChange={(event) => setCounted(event.target.value)}
               inputMode="decimal"
               autoFocus
@@ -339,7 +357,7 @@ function StockTakeDialog(props: StockActionsProps) {
           )}
         </Field>
 
-        {delta === null ? null : delta === 0 ? (
+        {stale || delta === null ? null : delta === 0 ? (
           <p className="text-sm text-ink-3">
             That matches. Nothing will be written to the ledger, but the count is recorded in the
             audit trail — which is what makes the number trustworthy.
@@ -363,6 +381,7 @@ function StockTakeDialog(props: StockActionsProps) {
               aria-errormessage={errorId}
               rows={2}
               value={notes}
+              disabled={call.pending || call.unconfirmed || stale}
               onChange={(event) => setNotes(event.target.value)}
               placeholder="Two were used last spring and never recorded."
             />

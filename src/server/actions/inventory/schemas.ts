@@ -143,6 +143,7 @@ export const addPurchaseInput = z.object({
 export const stockTakeInput = z.object({
   partId: z.string().min(1),
   countedMilli: milli.nonnegative(),
+  expectedBalanceMilli: milli.optional(),
   lotId: z.string().min(1).nullable().optional(),
   occurredOn: localDate.optional(),
   notes: optionalText,

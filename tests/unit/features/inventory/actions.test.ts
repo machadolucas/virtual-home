@@ -301,6 +301,28 @@ describe("addPurchase", () => {
 });
 
 describe("stockTake", () => {
+  it("rejects a stale count after a purchase and only accepts a fresh recount", async () => {
+    const partId = seedPart(world);
+    unwrap(await addPurchase({ partId, qtyMilli: 5000 }));
+    const expectedBalanceMilli = getStock(world.handle.db, partId).onHandMilli;
+    unwrap(await addPurchase({ partId, qtyMilli: 2000 }));
+
+    expect(await stockTake({ partId, countedMilli: 4000, expectedBalanceMilli })).toMatchObject({
+      ok: false,
+      error: "stock_count_balance_changed",
+      details: { expectedBalanceMilli: 5000, currentBalanceMilli: 7000 },
+    });
+    expect(getStock(world.handle.db, partId).onHandMilli).toBe(7000);
+    expect(world.handle.db.select().from(stockTransaction).where(eq(stockTransaction.partId, partId)).all()).toHaveLength(2);
+    expect(world.handle.db.select().from(auditLog).where(eq(auditLog.action, "stock_counted")).all()).toHaveLength(0);
+
+    const recount = { partId, countedMilli: 6000, expectedBalanceMilli: 7000, idempotencyKey: "fixture-recount" };
+    const saved = unwrap(await stockTake(recount));
+    expect(saved.deltaMilli).toBe(-1000);
+    expect(unwrap(await stockTake(recount))).toEqual(saved);
+    expect(getStock(world.handle.db, partId).onHandMilli).toBe(6000);
+  });
+
   it("writes the difference, not the count", async () => {
     const partId = seedPart(world);
     unwrap(await addPurchase({ partId, qtyMilli: 5000 }));
