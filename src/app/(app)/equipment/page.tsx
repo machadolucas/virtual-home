@@ -85,8 +85,8 @@ export default async function EquipmentPage({
       />
 
       {placeId && total === 0 ? (
-        <EmptyState icon={<Wrench />} title={scope ? "No equipment assigned here" : "Location unavailable"}
-          description={scope ? "Equipment assigned to this place or one of its rooms appears here." : "This location may have been removed."} />
+        <EmptyState icon={<Wrench />} title={scope ? "No equipment here" : "Location unavailable"}
+          description={scope ? "Equipment with a recorded location or a room placement in House appears here." : "This location may have been removed."} />
       ) : total === 0 ? (
         <EmptyState
           icon={trash ? <Trash2 /> : <Wrench />}

@@ -21,6 +21,7 @@ import { findSectionDestination } from "@/ui/shell/sectionDestinations";
 import type { Db } from "@/db/client";
 import { documentFormat, matchingPdfPages } from "./documents";
 import { locationRecordHref, mappedHouseLocations } from "./houseLocations";
+import { equipmentDirectoryLocationId } from "./equipmentHouse";
 import { loadMembers } from "@/server/queries/maintenance/context";
 import { householdTimezone } from "@/server/queries/settings/household";
 import { recordedOutcome, recordedWhen, recordedWho } from "@/features/maintenance/recordedWork";
@@ -112,12 +113,13 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
         name: asset.name,
         manufacturer: asset.manufacturer,
         modelName: asset.modelName,
+        assignedLocationId: asset.locationId,
         locationName: location.name,
         status: asset.status,
         replacedByAssetId: asset.replacedByAssetId,
       })
       .from(asset)
-      .leftJoin(location, sql`${location.id} = ${asset.locationId}`)
+      .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
       .where(matchesFields(asset.name, asset.manufacturer, asset.modelName, asset.serialNumber, asset.productCode, location.name))
       .orderBy(
         sql`case when ${asset.name} = ${query} collate nocase then 0 when ${contains(asset.name, query)} then 1 else 2 end`,
@@ -134,7 +136,7 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
         label: row.name,
         secondary: [
           row.replacedByAssetId ? "Replaced" : ASSET_STATUS_LABEL[row.status],
-          row.locationName,
+          row.locationName && !row.assignedLocationId ? `Placed in ${row.locationName}` : row.locationName,
           [row.manufacturer, row.modelName].filter(Boolean).join(" "),
         ].filter(Boolean).join(" · "),
         href: `/equipment/${row.id}`,

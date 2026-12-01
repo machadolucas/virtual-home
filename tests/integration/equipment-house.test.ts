@@ -1,8 +1,10 @@
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeTx, type DbHandle } from "@/db/client";
 import { asset, assetPlacement, householdSetting, location, modelNode, modelRevision } from "@/db/schema";
 import { equipmentHouseDestinations, legacyEquipmentHouseHref } from "@/server/queries/equipmentHouse";
+import { listEquipment } from "@/server/queries/assets/list";
+import { searchRecords } from "@/server/queries/search";
 import { testDb } from "../helpers/db";
 vi.mock("server-only", () => ({}));
 
@@ -42,6 +44,31 @@ beforeEach(() => {
 afterEach(() => handle.close());
 
 describe("equipment and compatible supply map destinations", () => {
+  it("finds equipment by its recorded or mapped room without assigning a location", () => {
+    const db = handle.db;
+    writeTx(db, tx => {
+      tx.insert(location).values({ id: "garage", parentId: "site", kind: "room", slug: "fixture-garage", name: "Garage",
+        modelNodeId: "r-l-b", modelRevisionId: "rev", createdAtMs: 1, updatedAtMs: 1 }).run();
+      tx.update(asset).set({ locationId: null }).where(inArray(asset.id, ["old-model", "old-revision", "partial", "pending", "retired", "virtual"])).run();
+    });
+    const options = { nowMs: 2000, batteryThresholdPct: 20, batteryStaleHours: 24 };
+    const roomRows = () => listEquipment(db, { ...options, locationIds: ["room"], includeHistoric: true }).groups.flatMap(group => group.rows);
+    expect(roomRows().map(row => row.id).sort()).toEqual(["both-rooms", "placed", "room-only"]);
+    expect(roomRows().find(row => row.id === "placed")).toMatchObject({ locationId: "room", roomFromMap: true });
+    expect(roomRows().find(row => row.id === "both-rooms")).toMatchObject({ locationId: "room", roomFromMap: false });
+    const garage = () => listEquipment(db, { ...options, locationIds: ["garage"] }).groups.flatMap(group => group.rows.map(row => row.id));
+    expect(garage()).toEqual(["legacy-room"]);
+    const hits = (query: string) => searchRecords(db, query, { kind: "equipment" }).flatMap(group => group.hits.map(hit => hit.id));
+    expect(hits("Workshop placed")).toEqual(["placed"]);
+    expect(hits("Garage")).toEqual(["legacy-room"]);
+    expect(db.select({ assigned: asset.locationId }).from(asset).where(eq(asset.id, "placed")).get()?.assigned).toBeNull();
+    writeTx(db, tx => tx.update(location).set({ needsReconciliation: true }).where(eq(location.id, "garage")).run());
+    expect(garage()).toEqual([]);
+    writeTx(db, tx => tx.update(modelNode).set({ kind: "floor" }).where(eq(modelNode.id, "room-node")).run());
+    expect(roomRows().map(row => row.id).sort()).toEqual(["both-rooms", "room-only"]);
+    expect(hits("Workshop placed")).toEqual([]);
+  });
+
   it("uses a current physical placement even without a text location, or names the verified assigned room", () => {
     const places = equipmentHouseDestinations(handle.db, ids);
     expect(places.get("placed")).toEqual({ href: "/house?sel=equipment:pin-placed", selection: { kind: "equipment", id: "pin-placed" }, label: "Locate equipment in House" });

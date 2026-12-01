@@ -1,6 +1,49 @@
+import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { login, nextClientIp } from "./fixtures";
 import { disableServiceWorkerRegistration } from "./helpers/house";
+
+test("a room placement leads from directory search to the exact marker without assigning the inventory record", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja", { next: "/equipment/new" });
+  const name = `Fixture hygrometer ${Date.now()}`;
+  const form = page.getByRole("dialog", { name: "New equipment", exact: true });
+  await form.getByRole("textbox", { name: /^Name/ }).fill(name);
+  await form.getByRole("button", { name: "Add the equipment", exact: true }).click();
+  const record = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await expect(record.getByRole("heading", { name, exact: true })).toBeVisible();
+  const equipmentId = new URL(page.url()).pathname.split("/").at(-1)!;
+  const base = "/api/house-model/fixture-house";
+  const { fingerprint } = await (await page.request.get(`${base}/status`)).json() as { fingerprint: string };
+  const marker = randomUUID();
+  const saved = await page.request.put(`${base}/placements`, { data: {
+    fingerprint, viewMode: "normal", placement: { id: marker, equipmentId, placementKind: "body",
+      floorId: "f-lower", roomId: "r-l-a", position: [1, 0.8, 1] },
+  } });
+  expect(saved.ok()).toBe(true);
+
+  await page.goto("/equipment");
+  await page.getByRole("searchbox", { name: "Filter equipment", exact: true }).fill(`Room A ${name}`);
+  const item = page.getByRole("link", { name: new RegExp(name) });
+  await expect(item).toContainText("Placed in House");
+  await item.click();
+  await expect(record.getByRole("link", { name: /Locate equipment in House.*Room A/ }))
+    .toHaveAttribute("href", `/house?sel=equipment:${marker}`);
+  await record.getByRole("button", { name: "Edit details", exact: true }).click();
+  const location = record.getByRole("combobox", { name: "Location", exact: true });
+  await expect(location).toHaveText("Use room from House · Room A");
+  await location.click();
+  await page.getByRole("option", { name: /^Room B(?:\s|$)/ }).click();
+  await record.getByRole("group", { name: "Equipment form actions" }).getByRole("button", { name: "Save changes" }).click();
+  await expect(record.getByRole("button", { name: "Edit details", exact: true })).toBeVisible();
+  await record.getByRole("button", { name: "Edit details", exact: true }).click();
+  await expect(location).toHaveText("Room B");
+  await location.click();
+  await page.getByRole("option", { name: "Use room from House · Room A" }).click();
+  await record.getByRole("group", { name: "Equipment form actions" }).getByRole("button", { name: "Save changes" }).click();
+  await expect(record.getByRole("link", { name: /Locate equipment in House.*Room A/ }))
+    .toHaveAttribute("href", `/house?sel=equipment:${marker}`);
+});
 
 test("equipment combines search clues and selects only the filtered rows", async ({ page }) => {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });

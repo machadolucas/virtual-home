@@ -1,5 +1,6 @@
 import "server-only";
 import { and, asc, desc, eq, inArray, isNull, ne, or } from "drizzle-orm";
+import { alias } from "drizzle-orm/sqlite-core";
 import type { Db } from "@/db/client";
 import {
   asset,
@@ -34,6 +35,7 @@ import {
 import { recordedWho } from "@/features/maintenance/recordedWork";
 import { assetHistory, type AssetHistory } from "@/domain/assets";
 import { batteryDisplay, type BatteryDisplay } from "@/features/assets/battery";
+import { equipmentPlacedRoomId } from "../equipmentHouse";
 import { suggestRelinks, type CandidateEntity, type RelinkSuggestion } from "@/features/assets/haLink";
 
 export type AssetRow = typeof asset.$inferSelect;
@@ -132,6 +134,7 @@ export interface AssetDetail {
   asset: AssetRow;
   locationName: string | null;
   locationPath: string | null;
+  placedRoomName: string | null;
   battery: BatteryDisplay | null;
   consumables: ConsumableEntry[];
   systems: { id: string; name: string; kind: string; role: string | null }[];
@@ -164,13 +167,17 @@ export function readAssetDetail(
   assetId: string,
   options: ReadAssetOptions,
 ): AssetDetail | null {
-  const row = tx.select().from(asset).where(eq(asset.id, assetId)).get();
-  if (!row) return null;
-
-  const locationRow =
-    row.locationId === null
-      ? null
-      : (tx.select().from(location).where(eq(location.id, row.locationId)).get() ?? null);
+  const mappedRoom = alias(location, "mappedRoom");
+  const found = tx.select({
+    row: asset, assigned: { name: location.name, parentId: location.parentId },
+    placed: { name: mappedRoom.name, parentId: mappedRoom.parentId },
+  }).from(asset)
+    .leftJoin(location, eq(location.id, asset.locationId))
+    .leftJoin(mappedRoom, eq(mappedRoom.id, equipmentPlacedRoomId))
+    .where(eq(asset.id, assetId)).get();
+  if (!found) return null;
+  const { row } = found;
+  const locationRow = found.assigned ?? found.placed;
   const parentName =
     locationRow?.parentId == null
       ? null
@@ -366,6 +373,7 @@ export function readAssetDetail(
   return {
     asset: row,
     locationName: locationRow?.name ?? null,
+    placedRoomName: found.placed?.name ?? null,
     locationPath:
       locationRow === null
         ? null

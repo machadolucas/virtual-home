@@ -104,6 +104,7 @@ export function EquipmentForm({
   parents,
   parts,
   systems,
+  placedRoomName,
   onDiscard,
   onSaved,
   directCreate = false,
@@ -113,6 +114,7 @@ export function EquipmentForm({
   parents: readonly Option[];
   parts: readonly Option[];
   systems: readonly Option[];
+  placedRoomName?: string | null;
   directCreate?: boolean;
   onDiscard?: () => void;
   onSaved?: () => void;
@@ -270,12 +272,12 @@ export function EquipmentForm({
       </Field>
 
       <Field
-        label={editing ? "Where it is" : "Location"}
+        label="Location"
         error={fieldError("locationId")}
         help={
           form.isVirtual
             ? "A software unit has no room, so this is disabled."
-            : "Choose a room or zone if you know it."
+            : placedRoomName ? "Choose another location to override the room in the directory." : "Choose a room or zone if you know it."
         }
       >
         {({ id, describedBy, invalid }) => (
@@ -286,7 +288,7 @@ export function EquipmentForm({
             disabled={form.isVirtual}
             value={form.locationId === "" ? NONE : form.locationId}
             onValueChange={(value) => set("locationId", value === NONE ? "" : value)}
-            options={[{ value: NONE, label: "No location" }, ...locations]}
+            options={[{ value: NONE, label: placedRoomName && !form.isVirtual ? `Use room from House · ${placedRoomName}` : "No location" }, ...locations]}
           />
         )}
       </Field>

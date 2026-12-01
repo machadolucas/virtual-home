@@ -100,6 +100,11 @@ The desktop toolbar's **3D help** opens gesture instructions on demand. Phones s
 touch hint beside the model.
 Phone Browse/Add, Details and View sheets reuse the desktop contents around a persistent canvas.
 
+The directory and header search find equipment by a current room placement when its record has
+no assigned location. Those rows say **Placed in House**. Equipment → Edit details → Location
+offers the mapped room or an explicit location. Changing the directory location keeps the marker
+at its saved coordinates. A floor marker alone does not identify a room.
+
 Equipment records enter **Edit details** locally inside their current panel. Save and Discard
 controls stay available at the top and bottom of the form. Save returns to details only after a
 successful write; Discard confirms unsaved work. Neither action navigates away from a House

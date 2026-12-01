@@ -260,6 +260,7 @@ export function EquipmentList({
                         <Badge tone="neutral" size="sm">
                           {CATEGORY_LABEL[row.category]}
                         </Badge>
+                        {row.roomFromMap && <span className="text-xs text-ink-3">Placed in House</span>}
                         {row.status === "installed" ? null : (
                           <Badge tone={ASSET_STATUS_TONE[row.status]} size="sm">
                             {ASSET_STATUS_LABEL[row.status]}

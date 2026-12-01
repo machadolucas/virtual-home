@@ -14,6 +14,7 @@ import {
   type HaLinkState,
 } from "@/db/schema";
 import { batteryDisplay, type BatteryDisplay } from "@/features/assets/battery";
+import { equipmentDirectoryLocationId } from "../equipmentHouse";
 
 export interface EquipmentListRow {
   id: string;
@@ -25,6 +26,7 @@ export interface EquipmentListRow {
   isVirtual: boolean;
   locationId: string | null;
   locationName: string | null;
+  roomFromMap: boolean;
   /** `floor > room` trail, for grouping. */
   locationPath: string | null;
   /** Worst link state among this asset's links, or null when it has none (the normal case). */
@@ -84,18 +86,19 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       manufacturer: asset.manufacturer,
       modelName: asset.modelName,
       isVirtual: asset.isVirtual,
-      locationId: asset.locationId,
+      assignedLocationId: asset.locationId,
+      locationId: location.id,
       locationName: location.name,
       locationKind: location.kind,
       parentLocationId: location.parentId,
     })
     .from(asset)
-    .leftJoin(location, eq(location.id, asset.locationId))
+    .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
     .where(and(
       options.includeHistoric === true
         ? undefined
         : and(isNull(asset.replacedByAssetId), inArray(asset.status, ["planned", "installed"])),
-      options.locationIds ? inArray(asset.locationId, options.locationIds) : undefined,
+      options.locationIds ? inArray(location.id, options.locationIds) : undefined,
     ))
     .orderBy(asc(location.name), asc(asset.name))
     .all();
@@ -198,6 +201,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       isVirtual: row.isVirtual,
       locationId: row.locationId,
       locationName: row.locationName,
+      roomFromMap: row.assignedLocationId === null && row.locationId !== null,
       locationPath:
         row.locationName === null
           ? null

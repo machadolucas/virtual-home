@@ -85,6 +85,10 @@ export default async function EquipmentDetailPage({
   const mapDestination = equipmentHouseDestinations(db, [asset.id]).get(asset.id);
 
   const combinesRecordedRoom = mapDestination?.recordedRoomLocationId === asset.locationId && Boolean(detail.locationPath);
+  const roomFromMap = asset.locationId === null && Boolean(detail.locationPath);
+  const mapLabel = combinesRecordedRoom || (roomFromMap && mapDestination?.selection.kind === "room")
+    ? `Show room in House · ${detail.locationPath}`
+    : roomFromMap ? `Locate equipment in House · ${detail.locationPath}` : mapDestination?.label;
   const nextTask = detail.openTasks[0];
   const manuals = detail.documents.filter(document => document.role === "manual");
   const singleManual = manuals.length === 1 ? manuals[0] : undefined;
@@ -127,6 +131,7 @@ export default async function EquipmentDetailPage({
 
   const editForm = {
     initial: toFormInitial(detail),
+    placedRoomName: detail.placedRoomName,
     locations: listLocationOptions(db).map((location) => ({
       value: location.id,
       label: location.name,
@@ -171,14 +176,14 @@ export default async function EquipmentDetailPage({
         <div className="flex flex-wrap items-center gap-3">
           <Badge tone={ASSET_STATUS_TONE[asset.status]}>{ASSET_STATUS_LABEL[asset.status]}</Badge>
           {asset.isVirtual ? <Badge tone="neutral">Software</Badge> : null}
-          {!combinesRecordedRoom && (detail.locationPath || !mapDestination) && (
+          {!combinesRecordedRoom && !roomFromMap && (detail.locationPath || !mapDestination) && (
             <span className="text-xs text-ink-3">{detail.locationPath ?? "No location recorded"}</span>
           )}
           {mapDestination && (
             <Link href={mapDestination.href as Route}
               className="inline-flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-md border border-line px-2.5 text-xs font-medium text-accent-text hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ring md:min-h-8">
               <MapPin aria-hidden="true" className="size-3.5 shrink-0" />
-              <span className="min-w-0 [overflow-wrap:anywhere]">{combinesRecordedRoom ? `Show room in House · ${detail.locationPath}` : mapDestination.label}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{mapLabel}</span>
             </Link>
           )}
           {detail.battery === null ? null : (

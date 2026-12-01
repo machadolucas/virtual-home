@@ -1,8 +1,25 @@
 import "server-only";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset, assetPlacement, householdSetting, location, modelNode, modelRevision } from "@/db/schema";
 import { mappedHouseLocations } from "./houseLocations";
+
+/** Browsing can use a saved room marker without assigning a location to the inventory record. */
+export const equipmentPlacedRoomId = sql<string | null>`(
+  select room.id
+  from asset_placement p
+  join household_setting h on h.id = 'household' and h.current_model_revision_id = p.model_revision_id
+  join model_revision r on r.id = p.model_revision_id and r.model_id = h.current_model_id and r.status = 'current'
+  join model_node n on n.revision_id = r.id and n.node_id = p.model_node_id and n.kind = 'room'
+  join location room on room.model_revision_id = r.id and room.model_node_id = n.node_id
+    and room.kind = 'room' and room.needs_reconciliation = 0
+  where p.asset_id = ${asset.id} and p.placement_kind = 'body' and p.needs_reconciliation = 0
+    and ${asset.isVirtual} = 0 and ${asset.replacedByAssetId} is null and ${asset.status} in ('planned','installed')
+    and ((p.pos_x is not null and p.pos_y is not null and p.pos_z is not null)
+      or (p.pos_x is null and p.pos_y is null and p.pos_z is null))
+)`;
+
+export const equipmentDirectoryLocationId = sql<string | null>`coalesce(${asset.locationId}, ${equipmentPlacedRoomId})`;
 
 export interface EquipmentHouseDestination {
   selection: { kind: "equipment" | "room"; id: string };
