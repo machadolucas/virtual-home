@@ -11,7 +11,7 @@ Where this document and the code disagree, the code wins — but change both.
 
 ## 1. Navigation
 
-Desktop sections are grouped as Work (Today, Projects, Plans), House (House, Equipment, Supplies, Shopping) and Records (Procedures, Providers, Documents, History). Phones have five fixed destinations: Today, House, Equipment, Shopping and More. More exposes every remaining destination and marks the current section.
+Desktop sections are grouped as Work (Today, Projects, Maintenance plans), House (House, Equipment, Supplies, Shopping) and Records (Procedures, Providers, Documents, History). Phones have five fixed destinations: Today, House, Equipment, Shopping and More. More exposes every remaining destination and marks the current section.
 
 | Section | Route | What it answers |
 |---|---|---|
@@ -19,7 +19,7 @@ Desktop sections are grouped as Work (Today, Projects, Plans), House (House, Equ
 | House | `/house` | The 3D house: rooms, surfaces, equipment, their history. |
 | Equipment | `/equipment` | Equipment records, links and bulk removal. |
 | Projects | `/projects` | Household projects. |
-| Plans | `/plans` | Recurring work. |
+| Maintenance plans | `/plans` | Maintenance schedules and due dates. |
 | Procedures | `/procedures` | Instructions. |
 | Shopping list | `/supplies/shopping` | What to buy. |
 | Supplies | `/supplies` | What is in stock, what to buy. |
@@ -37,6 +37,10 @@ on desktop and inside the account menu on phones. Its sub-navigation is
 The nav table is `src/ui/shell/nav.ts` — a single source for the sidebar, the phone tab bar, the
 settings sub-navigation and the settings index. `isActive(href, pathname)` decides selection by
 longest prefix, so `/house/room/kitchen` still highlights House.
+
+Projects, Maintenance plans and Procedures show their purpose when a desktop sidebar link is
+focused or hovered. The header and full search page accept their names and terms such as
+“instructions” and “maintenance schedules” under **Go to section**.
 
 ## 2. Layout rules
 
@@ -88,6 +92,9 @@ expanded equipment label remains open, and outside interactions collapse it.
 Camera, floors/walls, fullscreen and image export remain immediately available. View opens one
 popover with Visibility, Cut and separation, Lighting, Appearance and Advanced disclosures. There
 are no nested view/rendering tabs. All existing rendering controls and preference scopes remain.
+The route inspector names the filters hiding the selected route. For an active pipe or duct, it
+can turn on the corresponding presentation switches without changing the historical date or
+the current active-only setting.
 The desktop toolbar's **3D help** opens gesture instructions on demand. Phones show a dismissible
 touch hint beside the model.
 Phone Browse/Add, Details and View sheets reuse the desktop contents around a persistent canvas.
@@ -425,6 +432,11 @@ the typed timeline, and earlier work on the same plan or unit.
   server action; the input is `capture="environment"`, so a phone opens the camera.
 - **Actions** live in a sticky bottom bar: Complete…, Snooze, Postpone, Waiting for…, Book a
   professional, Skip. Big targets, thumb reach, and `Complete…` first.
+- **Record work** confirms the outcome, performer and time. It starts with the signed-in member
+  and “Just now”. Expected material quantities are visible and editable before saving. **Change
+  details or add notes** exposes other performers, earlier dates, outcomes, actual minutes and
+  notes. Actual minutes start blank. An earlier date starts at day precision, and exact
+  precision requires a time. A partial completion closes the task.
 - **Insufficient stock** (§5.3) is handled inside the completion dialog: the response comes back
   with its lines, every field the user typed stays, each short line gets *Adjust stock up /
   Consume what's there / Note the discrepancy*, and resubmitting reuses the same `requestId` so a
@@ -480,7 +492,7 @@ quantities, battery levels and health figures.
 |---|---|
 | `/supplies` | What is on the shelf, and what to buy. Filter chips (`To buy · Expiring · Kits · Everything`) and the search live in the URL, so a filtered list is a link. |
 | `/supplies/new`, `/supplies/[partId]` | Define an item; see its ledger. `?edit=1` on the detail page swaps the panels for the form. |
-| `/supplies/shopping` | Reorder suggestions grouped by supplier, plus copy-as-text. No purchasing, ever. |
+| `/supplies/shopping` | Reorder suggestions grouped by supplier, with copy-as-text and **Record arrival** on each line. Only confirming actual receipt adds stock. |
 | `/equipment` | Every unit, grouped by location, with battery, HA link state and open-task count. |
 | `/equipment/new`, `/equipment/[assetId]` | Add a unit; see one unit's whole record. `?edit=1` as above. |
 | `/equipment/systems` | The groupings that span rooms: ventilation, water, electrical, network. |
@@ -874,7 +886,9 @@ Move mode keeps fixture clicks available but never selects or highlights propert
 
 ## Documents and protected edits
 
-`/documents` lists attachment files and service-document records together. A service record must
+`/documents` lists attachment files and service-document records together. Search includes
+titles, filenames, linked equipment model details, and available PDF text. The Manuals view lists
+files explicitly marked as manuals or attached to equipment as manuals. A service record must
 reference equipment, a booking or a completion; a report may contain authored notes without a file.
 The detail page previews private PDF/image bytes inline, edits metadata, and links/unlinks equipment
 and projects. Unlinking retains the original. Service-record deletion removes its polymorphic links,
