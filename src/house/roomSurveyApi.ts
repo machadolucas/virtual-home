@@ -21,22 +21,30 @@ function surveyUrl(base: string, id: string) {
 }
 
 async function request<T>(url: string, method = "GET", value?: unknown, expectedUserId?: string): Promise<T> {
-  const response = await fetch(url, {
-    method, cache: "no-store",
-    ...(value === undefined ? {} : {
-      headers: {
-        "content-type": "application/json", "x-vh-room-survey": "1",
-        ...(expectedUserId ? { "x-vh-room-survey-account": expectedUserId } : {}),
-      },
-      body: JSON.stringify(value),
-    }),
-  });
-  if (!response.ok) {
-    const data = await response.json().catch(() => null) as { error?: string } | null;
-    const code = data?.error ?? "";
-    throw new Error(messages[code] ?? (response.status === 401 ? "Sign in again to continue." : "The room survey request could not be completed."));
+  const deadline = AbortSignal.timeout(45_000);
+  try {
+    const response = await fetch(url, {
+      method, cache: "no-store", signal: deadline,
+      ...(value === undefined ? {} : {
+        headers: {
+          "content-type": "application/json", "x-vh-room-survey": "1",
+          ...(expectedUserId ? { "x-vh-room-survey-account": expectedUserId } : {}),
+        },
+        body: JSON.stringify(value),
+      }),
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null) as { error?: string } | null;
+      const code = data?.error ?? "";
+      throw new Error(messages[code] ?? (response.status === 401 ? "Sign in again to continue." : "The room survey request could not be completed."));
+    }
+    return await response.json() as T;
+  } catch (error) {
+    if (deadline.aborted) throw new Error(method === "GET"
+      ? "The survey took too long to load. Try again."
+      : "The server took too long to confirm the change. Check Room surveys when the connection returns.");
+    throw error;
   }
-  return response.json() as Promise<T>;
 }
 
 export function saveRoomSurvey(base: string, input: RoomSurveyCapture, expectedUserId?: string) {

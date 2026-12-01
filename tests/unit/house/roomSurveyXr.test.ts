@@ -358,6 +358,48 @@ describe("survey room WebXR", () => {
     survey.dispose();
   });
 
+  it("recovers a room capture when Wi-Fi stalls after the server sends the response headers", async () => {
+    const { survey, runtime } = buildSurvey();
+    const actual = await vi.importActual<typeof api>("@/house/roomSurveyApi");
+    const save = vi.mocked(api.saveRoomSurvey);
+    save.mockImplementationOnce(actual.saveRoomSurvey).mockImplementationOnce(actual.saveRoomSurvey);
+    const deadline = new AbortController();
+    const timer = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    const reading = Promise.withResolvers<void>();
+    const fetchSurvey = vi.fn<typeof fetch>()
+      .mockImplementationOnce(async (_url, init) => {
+        expect(init?.signal).toBe(deadline.signal);
+        const body = new ReadableStream({
+          start(stream) {
+            deadline.signal.addEventListener("abort", () => stream.error(deadline.signal.reason), { once: true });
+          },
+        });
+        reading.resolve();
+        return new Response(body);
+      })
+      .mockResolvedValueOnce(Response.json(summary));
+    vi.stubGlobal("fetch", fetchSurvey);
+    try {
+      click(survey, "Measure or mark points");
+      click(survey, "Mark a physical point");
+      survey.capture(tracked(1, 5, 1));
+      click(survey, "Survey tools");
+      click(survey, "Save the preview as a room reference");
+      await reading.promise;
+      expect(getPendingRoomSurvey(runtime)?.status).toBe("saving");
+      deadline.abort(new DOMException("Deadline expired", "TimeoutError"));
+      await vi.waitFor(() => expect(getPendingRoomSurvey(runtime)).toMatchObject({
+        status: "retry", message: expect.stringContaining("too long to confirm"),
+      }));
+      await expect(retryPendingRoomSurvey(runtime)).resolves.toEqual(summary);
+      expect(fetchSurvey.mock.calls[1]?.[1]?.body).toBe(fetchSurvey.mock.calls[0]?.[1]?.body);
+      expect(getPendingRoomSurvey(runtime)).toBeNull();
+    } finally {
+      timer.mockRestore();
+      survey.dispose();
+    }
+  });
+
   it("keeps a failed staged reference after session disposal and retries within the original workspace", async () => {
     const { survey, runtime, state } = buildSurvey();
     const sent = vi.mocked(api.saveRoomSurvey);

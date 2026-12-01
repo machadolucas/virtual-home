@@ -39,7 +39,9 @@ export function RoomSurveys() {
   const immersive = useHouseStore((s) => s.immersiveMode);
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState<RoomSurveyPage | null>(null);
-  const [survey, setSurvey] = useState<RoomSurvey | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [loadedSurvey, setLoadedSurvey] = useState<RoomSurvey | null>(null);
+  const survey = loadedSurvey?.id === selectedId ? loadedSurvey : null;
   const [fix, setFix] = useState<ModelFix | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [waiting, setWaiting] = useState(false);
@@ -51,16 +53,17 @@ export function RoomSurveys() {
 
   const show = useCallback(async (id?: string, cursor?: string) => {
     const load = ++generation.current;
+    setSelectedId(id ?? null);
+    setLoadedSurvey(null);
+    setFix(null);
+    setConfirming(null);
     setWaiting(true);
     setError(null);
+    setMessage(null);
     try {
       if (id) {
         const record = await getRoomSurvey(base, id);
-        if (generation.current === load) {
-          setSurvey(record);
-          setFix(null);
-          setConfirming(null);
-        }
+        if (generation.current === load) setLoadedSurvey(record);
       } else {
         const next = await listRoomSurveys(base, undefined, cursor);
         if (generation.current === load) setPage((previous) => cursor && previous
@@ -148,7 +151,8 @@ export function RoomSurveys() {
       if (state.editing || state.routeDraft || state.furnishingsEditing)
         throw new Error("Finish the open edit before changing a surveyed placement.");
       const stored = await reviewRoomSurveyMove(runtime, survey, move, action);
-      setSurvey({ ...survey, moves: survey.moves.map((item) => item.id === stored.id ? stored : item) });
+      setLoadedSurvey((current) => current?.id === survey.id
+        ? { ...current, moves: current.moves.map((item) => item.id === stored.id ? stored : item) } : current);
       setConfirming(null);
       setMessage(action === "apply" ? "Survey move applied." : "Previous placement restored.");
     } catch (err) {
@@ -168,25 +172,23 @@ export function RoomSurveys() {
 
   return <div className="flex flex-wrap items-center gap-1">
     <Dialog open={open} onOpenChange={(next) => {
-      if (waiting && open) return;
+      if (waiting && open && survey) return;
       setOpen(next);
       setError(null);
       setMessage(null);
-      if (next && !survey) void show();
+      if (next) void show(selectedId ?? undefined);
     }} trigger={<Button size="sm" variant="ghost" icon={<ScanLine className="size-4" />}>Room surveys</Button>}
-      title={survey?.roomName ?? "Room surveys"} size="lg"
-      description={survey ? "Review saved geometry, measurements and proposed placement changes." : "Saved whole-room surveys from mixed reality."}>
+      title={survey?.roomName ?? (selectedId ? "Room survey" : "Room surveys")} size="lg"
+      description={selectedId ? "Review saved geometry, measurements and proposed placement changes." : "Saved whole-room surveys from mixed reality."}>
       {error && <p role="alert" className="mb-3 text-overdue">{error}</p>}
       {message && <p role="status" className="mb-3">{message}</p>}
+      {selectedId && <div className="mb-3 flex flex-wrap gap-2">
+        <Button size="sm" variant="ghost" disabled={waiting && !!survey} onClick={() => void show()}>All surveys</Button>
+        {survey
+          ? <Button size="sm" disabled={waiting || survey.fingerprint !== fingerprint} onClick={() => void previewSurvey(survey)}>Preview in house</Button>
+          : !waiting && <Button size="sm" onClick={() => void show(selectedId)}>Retry survey</Button>}
+      </div>}
       {survey ? <div className="grid gap-4">
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="ghost" disabled={waiting} onClick={() => {
-            setSurvey(null);
-            setConfirming(null);
-            void show();
-          }}>All surveys</Button>
-          <Button size="sm" disabled={waiting || survey.fingerprint !== fingerprint} onClick={() => void previewSurvey(survey)}>Preview in house</Button>
-        </div>
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
           <dt>Captured</dt><dd>{new Date(survey.capturedAtMs).toLocaleString()}</dd>
           <dt>Alignment residual</dt><dd>{number(survey.registrationErrorM * 100)} cm</dd>
@@ -248,7 +250,7 @@ export function RoomSurveys() {
             {fix?.id === entry.fixId && <p>{fix.status === "pending" ? "Pending" : "Resolved"} · {fix.description}</p>}
           </div>)}
         </section>}
-      </div> : <div className="grid gap-3">
+      </div> : selectedId ? (waiting && <p role="status">Loading room survey…</p>) : <div className="grid gap-3">
         {page === null ? waiting ? <p role="status">Loading surveys…</p> : <Button size="sm" onClick={() => void show()}>Load surveys</Button>
           : page.items.length === 0 ? <p>No room surveys have been saved.</p>
             : <ul className="grid gap-2">{page.items.map((record) => <li key={record.id}>

@@ -114,3 +114,66 @@ test("the House toolbar retries the exact survey request after its response is l
   expect(requests[1]).toEqual(requests[0]);
   expect(await (await page.request.get(`${base}/surveys/${savedId}/geometry`)).json()).toEqual(capture.geometry);
 });
+
+test("a failed survey cross-link offers retry without showing the previous survey", async ({ page, isMobile }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await disableServiceWorkerRegistration(page);
+  await login(page, "marja", { next: "/house" });
+  const base = `/api/house-model/${manifest.modelId}`;
+  const status = await page.request.get(`${base}/status`);
+  expect(status.ok(), await status.text()).toBe(true);
+  const { fingerprint } = await status.json();
+  const headers = { "x-vh-room-survey": "1" };
+  const roomA = manifest.rooms.find(room => room.id === "r-l-a")!;
+  const roomB = manifest.rooms.find(room => room.id === "r-l-b")!;
+  const residualA = isMobile ? 0.045 : 0.047;
+  const saveSurvey = async (room: typeof roomA, x: number, registrationErrorM: number) => {
+    const saved = await page.request.post(`${base}/surveys`, { headers, data: {
+      requestId: randomUUID(), fingerprint, floorId: room.floorId, roomId: room.id, registrationErrorM,
+      geometry: { surfaces: [{ source: "manual", points: [[x, 0.8, 1]] }], measurements: [] },
+    } satisfies RoomSurveyCapture });
+    expect(saved.ok(), await saved.text()).toBe(true);
+    return (await saved.json()).id as string;
+  };
+  await saveSurvey(roomA, 1, residualA);
+  const id = await saveSurvey(roomB, 3.5, 0.046);
+  const record = `${base}/surveys/${id}`;
+  const note = `Fixture linked observation ${randomUUID()}`;
+  const observation = await page.request.post(`${record}/observations`, {
+    headers,
+    data: { kind: "new_object", requestId: randomUUID(), position: [3.5, 0.8, 1], description: note },
+  });
+  expect(observation.ok(), await observation.text()).toBe(true);
+
+  const view = page.getByRole("button", { name: "View", exact: true });
+  if (isMobile) await view.click();
+  await page.getByRole("button", { name: "Room surveys", exact: true }).click();
+  await page.getByRole("button", { name: new RegExp(`Room A.*${(residualA * 100).toFixed(1)} cm alignment residual`) }).first().click();
+  const previous = page.getByRole("dialog", { name: "Room A", exact: true });
+  await expect(previous.getByRole("button", { name: "Preview in house" })).toBeVisible();
+  await previous.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(previous).toBeHidden();
+
+  if (!isMobile) await view.click();
+  await page.getByRole("button", { name: "Model fixes", exact: true }).click();
+  await page.getByRole("button", { name: new RegExp(note) }).click();
+  const fix = page.getByRole("dialog", { name: "Model fix", exact: true });
+  const finish = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === record, async route => {
+    await finish.promise;
+    await route.fulfill({ status: 503, json: { error: "fixture_unavailable" } });
+  }, { times: 1 });
+  const pending = page.getByRole("dialog", { name: "Room survey", exact: true });
+  try {
+    await fix.getByRole("button", { name: "Open room survey", exact: true }).press("Enter");
+    await expect(pending.getByText("Loading room survey…", { exact: true })).toBeVisible();
+    await expect(previous).toBeHidden();
+  } finally { finish.resolve(); }
+  await expect(pending.getByRole("alert")).toBeVisible();
+  await expect(previous).toBeHidden();
+  await expect(pending.getByRole("button", { name: "Preview in house" })).toHaveCount(0);
+  await pending.getByRole("button", { name: "Retry survey", exact: true }).press("Enter");
+  const linked = page.getByRole("dialog", { name: "Room B", exact: true });
+  await expect(linked.getByRole("button", { name: "New object observation", exact: true })).toBeVisible();
+  await expect(previous).toBeHidden();
+});
