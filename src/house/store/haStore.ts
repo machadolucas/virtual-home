@@ -192,6 +192,7 @@ export function classifyState(
   entity: EntityState | undefined,
   connection: ConnectionState,
   now: number,
+  linkedDeviceClass?: string | null,
 ): StateClass {
   if (!entity) return "unlinked";
   if (connection !== "open") return "disconnected";
@@ -200,7 +201,7 @@ export function classifyState(
   // A connected HA stream is authoritative for event-driven lights. A lamp can remain steadily
   // on or off for days without emitting another state change.
   if (entity.entityId.startsWith("light.") || entity.entityId.startsWith("climate.")) return "live";
-  const freshnessClass = entity.deviceClass ?? (entity.entityId.startsWith("weather.") ? "weather" : null);
+  const freshnessClass = entity.deviceClass ?? linkedDeviceClass ?? (entity.entityId.startsWith("weather.") ? "weather" : null);
   if (now - entity.lastUpdated > staleMs(freshnessClass)) return "stale";
   return "live";
 }

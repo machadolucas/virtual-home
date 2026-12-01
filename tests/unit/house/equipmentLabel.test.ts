@@ -53,6 +53,27 @@ describe("equipment label readings", () => {
       .toMatchObject({ text: "HA offline", batteryPercent: 68, className: "vh-label-disconnected" });
   });
 
+  it.each([
+    ["binary_sensor.charging", "battery_charging", "on", "On"],
+    ["binary_sensor.running", "running", "off", "Off"],
+    ["switch.motion_setting", "motion", "on", "On"],
+    ["binary_sensor.movement", "motion", "off", "Clear"],
+    ["binary_sensor.moisture", "moisture", "on", "Detected"],
+  ])("formats %s according to its domain and known binary class", (entityId, deviceClass, state, expected) => {
+    const link: PlacementLinkedEntity = { entityId, role: "primary", deviceClass, name: "Sensor", unit: null };
+    expect(equipmentLabelReading(entityId, [link], { [entityId]: { entityId, state, lastUpdated: 1000 } }, "open", 1000, true))
+      .toMatchObject({ text: expected, details: [{ value: expected }] });
+  });
+
+  it("uses the saved measurement unit and freshness class when an event omits them", () => {
+    const lastUpdated = 1000;
+    const entityId = "sensor.temp";
+    expect(equipmentLabelReading(entityId, links, { [entityId]: { entityId, state: "0", lastUpdated } },
+      "open", lastUpdated + 3 * 3_600_000, true)).toMatchObject({
+      text: "0 °C", className: "vh-label-stale", details: [{ value: "0 °C", tone: "stale" }],
+    });
+  });
+
   it("shows only directly linked useful readings in the expanded card", () => {
     const allLinks: PlacementLinkedEntity[] = [
       ...links,

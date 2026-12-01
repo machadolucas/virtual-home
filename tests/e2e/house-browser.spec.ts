@@ -63,6 +63,14 @@ test("whole-property search finds room contents and Outside opens its own scope"
       widthM: 0.6, depthM: 0.6, heightM: 1,
     }] },
   }));
+  await page.route(url => url.pathname === "/api/house-model/fixture-house/placements" && url.searchParams.get("options") === "placeable",
+    route => route.fulfill({ json: {
+      placeable: [
+        {assetId:"spare-sensor", name:"Spare sensor", category:"other", status:"installed", locationName:null},
+        {assetId:"cupboard-gauge", name:"Cupboard gauge", category:"other", status:"planned", locationName:"Room A"},
+      ],
+      roomAssignments: [{assetId:"spare-sensor", name:"Spare sensor", roomId:"r-l-a"}],
+    } }));
   await login(page, "lucas", { next: "/house" });
   if (isMobile) await page.getByRole("button", { name: "Browse / Add", exact: true }).click();
   const search = page.getByRole("searchbox", { name: "Search the property", exact: true });
@@ -76,11 +84,64 @@ test("whole-property search finds room contents and Outside opens its own scope"
   await page.getByRole("button", { name: "Equipment", exact: true }).click();
   await expect(list.getByRole("button", { name: /^Water sensor/ })).toBeVisible();
   await expect(list.getByRole("button", { name: /^Reading chair/ })).toHaveCount(0);
+  const chips = page.getByRole("group", { name: "Browse category" });
+  const unplaced = page.getByRole("region", { name: "Equipment not placed yet" });
+  const toggle = unplaced.getByRole("button", { name: "Not placed yet 1", exact: true });
+  const spare = unplaced.getByRole("button", { name: "Place Spare sensor in the model", exact: true });
+  await toggle.press("Enter");
+  await expect(spare).toBeVisible();
+  await expect(unplaced).not.toContainText("Cupboard gauge");
+
+  await search.fill("sénsor   huone");
+  await expect(chips.getByRole("button", { name: "All", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("2 matches across the property", { exact: true })).toBeVisible();
+  await expect(list.getByRole("button", { name: /^Water sensor .*Room A$/ })).toBeVisible();
+  await expect(spare).toBeVisible();
+  await toggle.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(spare).toBeHidden();
+  await toggle.press("Space");
+  await expect(spare).toBeVisible();
+  await chips.getByRole("button", { name: "Furniture", exact: true }).press("Enter");
+  await expect(search).toHaveValue("sénsor   huone");
+  await expect(page.getByText("0 matches across the property", {exact:true})).toBeVisible();
+  await expect(unplaced).toBeHidden();
+  await chips.getByRole("button", { name: "Equipment", exact: true }).press("Enter");
+  await expect(spare).toBeVisible();
+
+  await search.fill("gauge cupboard");
+  await expect(page.getByText("1 match across the property", {exact:true})).toBeVisible();
+  await expect(list.getByRole("listitem")).toHaveCount(0);
+  await expect(page.getByText(/No matching items/)).toBeHidden();
+  await expect(unplaced.getByRole("button", {name:"Place Cupboard gauge in the model"})).toBeVisible();
+  await page.getByRole("button", { name: "Clear property search", exact: true }).press("Enter");
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("");
+  await expect(chips.getByRole("button", { name: "Equipment", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("navigation", { name: "House location" })).toContainText("Room A");
+  await expect(unplaced.getByRole("button", {name:"Not placed yet 1"})).toBeVisible();
   await page.getByRole("button", { name: "Rooms", exact: true }).click();
   await page.getByRole("button", { name: "Property", exact: true }).click();
   await list.getByRole("button", { name: "Browse Outside", exact: true }).click();
   await expect(page.getByRole("navigation", { name: "House location" })).toContainText("Outside");
   await expect(page.getByRole("dialog", { name: "Selected item", exact: true })).toHaveCount(0);
+});
+
+test("open an unplaced equipment record and return to the same House search", async ({ page, isMobile }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await disableServiceWorkerRegistration(page);
+  await login(page, "lucas", { next: "/house" });
+  if (isMobile) await page.getByRole("button", { name: "Browse / Add", exact: true }).click();
+  const search = page.getByRole("searchbox", { name: "Search the property" });
+  await search.fill("spot eave");
+  const link = page.getByRole("link", { name: "Open record for Eave spot", exact: true });
+  await link.press("Enter");
+  const record = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await expect(record.getByRole("heading", { name: "Eave spot", exact: true })).toBeVisible();
+  await record.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(page).toHaveURL("/house");
+  await expect(search).toHaveValue("spot eave");
+  await expect(link).toBeVisible();
 });
 
 test("the House search shortcut opens a collapsed browser and F6 skips hidden panels", async ({ page, isMobile }) => {

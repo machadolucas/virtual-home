@@ -1,0 +1,102 @@
+import { searchTerms } from "@/features/search/terms";
+import type { PlaceableEquipment, RoomEquipmentAssignment } from "../store/dataApi";
+import type { ManifestIndex } from "./manifestIndex";
+import type { PropertyTreeNode } from "./propertyTree";
+
+export type BrowseCategory = "places" | "equipment" | "furniture" | "infrastructure" | "trees";
+
+export const isPlace = (node: PropertyTreeNode) =>
+  node.kind === "building" || node.kind === "floor" || node.kind === "room" || node.kind === "outside";
+
+// Retain the model browser's compatibility folding, including marks outside the Latin block.
+const fold = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().trim();
+export const propertyTerms = (query: string) => searchTerms(fold(query));
+
+function searchFields(names: readonly string[], context: string) {
+  return { names: names.map(fold), text: fold([...names, context].join(" ")) };
+}
+
+/** Exact own names/aliases, then prefixes, then matches with more words in the item's own name. */
+function ranked<T extends ReturnType<typeof searchFields>>(rows: T[], terms: string[]) {
+  if (!terms.length) return rows;
+  const phrase = terms.join(" ");
+  const matches = [];
+  for (const row of rows) {
+    if (!terms.every(term => row.text.includes(term))) continue;
+    const score = row.names.includes(phrase) ? terms.length + 2
+      : row.names.some(name => name.startsWith(phrase)) ? terms.length + 1
+      : terms.filter(term => row.names.some(name => name.includes(term))).length;
+    matches.push({ row, score });
+  }
+  return matches.sort((a, b) => b.score - a.score).map(match => match.row);
+}
+
+function names(node: PropertyTreeNode, index: ManifestIndex | null) {
+  const location = node.selection?.kind === "room" ? index?.rooms.get(node.selection.id)
+    : node.selection?.kind === "floor" ? index?.floors.get(node.selection.id)
+    : node.selection?.kind === "building" ? index?.buildings.get(node.selection.id) : undefined;
+  return [node.label, location?.name, location && "nameFi" in location ? location.nameFi : null]
+    .filter((name): name is string => typeof name === "string" && name.length > 0);
+}
+
+export function propertyRows(nodes: Map<string, PropertyTreeNode>, index: ManifestIndex | null) {
+  return [...nodes.values()].map(node => {
+    const ancestors: PropertyTreeNode[] = [];
+    const assigned = node.roomId ? nodes.get(`room:${node.roomId}`) : undefined;
+    const room = assigned?.floorId === node.floorId ? assigned : undefined;
+    let parent = room ?? (node.parent ? nodes.get(node.parent) : undefined);
+    while (parent) {
+      ancestors.unshift(parent);
+      parent = parent.parent ? nodes.get(parent.parent) : undefined;
+    }
+    const places = ancestors.filter(isPlace);
+    const context = ancestors.flatMap(entry => [...names(entry, index), entry.secondary]).concat(node.secondary);
+    return { node, places, location: places.map(place => place.label).join(" · "),
+      ...searchFields(names(node, index), context.filter(Boolean).join(" ")) };
+  });
+}
+type PropertyRow = ReturnType<typeof propertyRows>[number];
+
+function matchesCategory(node: PropertyTreeNode, category: BrowseCategory) {
+  switch (category) {
+    case "places": return isPlace(node) || node.kind === "surface" || node.kind === "element";
+    case "equipment": return node.kind === "equipment" && !node.tree;
+    case "furniture": return node.kind === "furnishing";
+    case "infrastructure": return node.kind === "route";
+    case "trees": return node.kind === "equipment" && node.tree;
+  }
+}
+
+export function visiblePropertyRows(entries: PropertyRow[], current: PropertyTreeNode | undefined,
+  category: BrowseCategory | null, terms: string[]) {
+  const candidates = entries.filter(({ node, places }) => {
+    if (node.kind === "section" || node.kind === "route-group") return false;
+    if (category && !matchesCategory(node, category)) return false;
+    if (terms.length) return true;
+    if (current && !places.includes(current)) return false;
+    return category !== "places" || places.at(-1) === current;
+  });
+  const seen = new Set<string>();
+  return ranked(candidates, terms).filter(({ node }) => {
+    const key = node.selection ? `${node.selection.kind}:${node.selection.id}` : node.id;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+export function placeableRows(items: readonly PlaceableEquipment[], assignments: readonly RoomEquipmentAssignment[],
+  entries: PropertyRow[]) {
+  const rooms = new Map(entries.filter(entry => entry.node.kind === "room").map(entry => [entry.node.id, entry]));
+  const assigned = new Map(assignments.map(item => [item.assetId, rooms.get(`room:${item.roomId}`)]));
+  return items.map(item => {
+    const room = assigned.get(item.assetId);
+    return { item, room, ...searchFields([item.name], [item.category, item.locationName, room?.text].join(" ")) };
+  });
+}
+
+export function visiblePlaceableRows(rows: ReturnType<typeof placeableRows>, current: PropertyTreeNode | undefined, terms: string[]) {
+  // Unassigned records remain discoverable property-wide. Only a confirmed room establishes scope.
+  const scoped = terms.length || !current ? rows : rows.filter(({ room }) => room?.node === current || room?.places.includes(current));
+  return ranked(scoped, terms).map(({ item, room }) => room ? { ...item, locationName: room.node.label } : item);
+}

@@ -59,6 +59,7 @@ function effectiveClass(link: PlacementLinkedEntity, entity?: EntityState): stri
 function humanState(state: string, deviceClass: string | null, entityId: string): string {
   if (state !== "on" && state !== "off") return state;
   const active = state === "on";
+  if (!entityId.startsWith("binary_sensor.")) return active ? "On" : "Off";
   switch (deviceClass) {
     case "occupancy":
     case "presence":
@@ -80,16 +81,12 @@ function humanState(state: string, deviceClass: string | null, entityId: string)
     case "problem":
     case "safety":
       return active ? "Detected" : "Clear";
-    case "light":
-      return active ? "On" : "Off";
     default:
-      return entityId.startsWith("binary_sensor.")
-        ? active ? "Detected" : "Clear"
-        : active ? "On" : "Off";
+      return active ? "On" : "Off";
   }
 }
 
-function valueOf(entity: EntityState | undefined, link?: PlacementLinkedEntity): string {
+export function formatEquipmentReading(entity: EntityState | undefined, link?: PlacementLinkedEntity): string {
   if (!entity || entity.state === "unknown") return "—";
   if (entity.state === "unavailable") return "Unavailable";
   if (entity.entityId.startsWith("climate.")) {
@@ -101,7 +98,8 @@ function valueOf(entity: EntityState | undefined, link?: PlacementLinkedEntity):
     entity.deviceClass ?? link?.deviceClass ?? null,
     entity.entityId,
   );
-  return `${state}${entity.unit ? ` ${entity.unit}` : ""}`;
+  const unit = entity.unit ?? link?.unit;
+  return `${state}${unit ? ` ${unit}` : ""}`;
 }
 
 function batteryPercent(
@@ -137,8 +135,9 @@ function toneOf(
   entity: EntityState | undefined,
   connection: ConnectionState,
   now: number,
+  link?: PlacementLinkedEntity,
 ): EquipmentLabelDetail["tone"] {
-  const cls = classifyState(entity, connection, now);
+  const cls = classifyState(entity, connection, now, link?.deviceClass);
   if (cls === "stale") return "stale";
   if (cls !== "live") return "unknown";
   return entity?.state === "off" ? "inactive" : "live";
@@ -156,7 +155,7 @@ export function equipmentLabelReading(
   void _expanded;
   const mainLink = entityId ? links.find((link) => link.entityId === entityId) : links[0];
   const main = readEntityState(entities, mainLink ?? (entityId ? { entityId } : undefined));
-  const stateClass = classifyState(main, connection, now);
+  const stateClass = classifyState(main, connection, now, mainLink?.deviceClass);
   if (stateClass === "unlinked") return null;
 
   const usefulLinks = explicitUsefulLinks(links);
@@ -167,16 +166,16 @@ export function equipmentLabelReading(
     ? "HA offline"
     : mainLink?.role === "battery_level" && batteryPercentValue !== undefined
       ? ""
-      : valueOf(main, mainLink);
+      : formatEquipmentReading(main, mainLink);
   const details = usefulLinks
     .filter((link) => link.role !== "battery_level")
     .map((link) => {
       const entity = readEntityState(entities, link);
       return {
         label: link.name ?? link.entityId,
-        value: connection === "open" ? valueOf(entity, link) : "—",
+        value: connection === "open" ? formatEquipmentReading(entity, link) : "—",
         icon: iconOf(link, entity),
-        tone: toneOf(entity, connection, now),
+        tone: toneOf(entity, connection, now, link),
       } satisfies EquipmentLabelDetail;
     });
 

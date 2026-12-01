@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EMPTY_LABEL_PREFERENCES } from "@/house/model/labelPreferences";
 import { buildManifestIndex } from "@/house/model/manifestIndex";
+import { placeableRows, propertyRows, propertyTerms, visiblePlaceableRows, visiblePropertyRows } from "@/house/model/propertySearch";
 import { buildPropertyTree } from "@/house/model/propertyTree";
 import type { Furnishing, Manifest, Placement, Route } from "@/house/model/types";
 import { FIXTURE_DIR, loadManifest } from "./glb";
@@ -128,5 +129,46 @@ describe("property tree model", () => {
     const nodes = build({ furnishings: [{ ...furnishing, id: "stale-chair", floorId: "removed-floor" }] });
     expect(nodes.get("section:unassigned-furniture")?.children).toEqual(["furnishing:stale-chair"]);
     expect(nodes.get("furnishing:stale-chair")?.secondary).toBe("Needs a floor");
+  });
+});
+
+describe("property browser search", () => {
+  const nodes = build({
+    placements: [{ ...placement, name: "Water sensor" }],
+    furnishings: [{ ...furnishing, name: "Sensor" }, { ...furnishing, id: "shelf", name: "Sensor shelf" }],
+    labelPreferences: { ...EMPTY_LABEL_PREFERENCES, names: { "r-l-a": "Studio" } },
+  });
+  const entries = propertyRows(nodes, index);
+  const room = nodes.get("room:r-l-a");
+  const floor = nodes.get("floor:f-lower");
+  const building = floor?.parent ? nodes.get(floor.parent) : undefined;
+  const items = [
+    { assetId: "spare", name: "Spare sensor", category: "other", status: "installed", locationName: null },
+    { assetId: "gauge", name: "Sensor gauge", category: "other", status: "planned", locationName: "Studio" },
+  ];
+  const unplaced = placeableRows(items, [{ assetId: "spare", name: "Spare sensor", roomId: "r-l-a" }], entries);
+
+  it("ranks own names and Finnish aliases before descendants, retains compatibility forms, and matches words across fields", () => {
+    const search = (value: string) => visiblePropertyRows(entries, room, null, propertyTerms(value));
+    expect(search("ＳÉＮＳＯＲ").map(row => row.node.label)).toEqual(["Sensor", "Sensor shelf", "Water sensor"]);
+    expect(search("  huone  a ")[0]?.node).toBe(room);
+    expect(search("sensor  lower   huone").map(row => row.node.label)).toEqual(["Water sensor", "Sensor", "Sensor shelf"]);
+    expect(search("studio sensor").map(row => row.node.label)).toContain("Water sensor");
+    expect(search("room a sensor").map(row => row.node.label)).toContain("Water sensor");
+    expect(search("supply").map(row => row.node.label)).toEqual(["Main supply"]);
+    expect(visiblePropertyRows(entries, room, "equipment", propertyTerms("SENSOR")).map(row => row.node.label))
+      .toEqual(["Water sensor"]);
+  });
+
+  it("uses confirmed assignments for scoped equipment and keeps unknown positions discoverable across the property", () => {
+    for (const scope of [room, floor, building]) {
+      expect(scope).toBeDefined();
+      expect(visiblePlaceableRows(unplaced, scope, []).map(row => row.assetId)).toEqual(["spare"]);
+    }
+    expect(visiblePlaceableRows(unplaced, undefined, []).map(row => row.assetId)).toEqual(["spare", "gauge"]);
+    expect(visiblePlaceableRows(unplaced, nodes.get("room:r-l-b"), [])).toEqual([]);
+    expect(visiblePlaceableRows(unplaced, nodes.get("room:r-l-b"), propertyTerms("sénsor   huone")))
+      .toEqual([{ ...items[0], locationName: "Studio" }]);
+    expect(visiblePlaceableRows(unplaced, room, propertyTerms("gauge studio")).map(row => row.assetId)).toEqual(["gauge"]);
   });
 });

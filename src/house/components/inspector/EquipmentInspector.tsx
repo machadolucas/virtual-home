@@ -1,19 +1,11 @@
 "use client";
 import Link from "next/link";
 import { requestEditSwitch } from "../edit/confirmSwitch";
-/**
- * Equipment inspector.
- *
- * A placeholder for the asset/maintenance data that another part of the app owns; what it does own
- * is the placement's authoritative numbers, its HA state and its location note. Two rules from
- * CLAUDE.md show up here directly: an unknown battery is "unknown", never 0 %, and telemetry
- * recovering after a battery change is not evidence of maintenance.
- */
 import { useStore } from "zustand";
 import { EquipmentHaControls } from "@/features/assets/EquipmentHaControls";
 import { Focus, Move3d } from "lucide-react";
 import { displayNameForNode } from "@/house/model/labelPreferences";
-import { explicitUsefulLinks } from "@/house/model/equipmentLabel";
+import { explicitUsefulLinks, formatEquipmentReading } from "@/house/model/equipmentLabel";
 import type { PlacementId, PlacementLinkedEntity } from "@/house/model/types";
 import {
   classifyBattery,
@@ -22,7 +14,9 @@ import {
   placementEntityReference,
   readEntityState,
   readingConnection,
+  type ConnectionState,
   type EntityState,
+  type StateClass,
 } from "@/house/store/haStore";
 import { useHouseRuntime, useHouseStore, useShallow } from "../../hooks/useHouseStore";
 import { useNow } from "../../hooks/useReducedMotion";
@@ -44,7 +38,9 @@ export function EquipmentInspector({ placementId }: { placementId: PlacementId }
   const connection = useStore(haStore, readingConnection);
 
   if (!index || !placement) return null;
-  const readings = explicitUsefulLinks(placement.linkedEntities ?? []);
+  const links = placement.linkedEntities ?? [];
+  const primary = links.find(link => link.entityId === placement.entityId);
+  const readings = explicitUsefulLinks(links).filter(link => link !== primary);
   const room = placement.roomId ? index.rooms.get(placement.roomId) : undefined;
   const floor = index.floors.get(placement.floorId);
   const buildingIssues = room?.buildingId ? index.issuesByAffected.get(room.buildingId) ?? [] : [];
@@ -60,36 +56,44 @@ export function EquipmentInspector({ placementId }: { placementId: PlacementId }
       </header>
 
       <EquipmentHaControls key={placement.equipmentId} assetId={placement.equipmentId} />
-      <HaState entity={entity} connection={connection} separateBattery={readings.some((link) => link.role === "battery_level" || link.deviceClass === "battery")} />
+      {placement.entityId ? (
+        <HaState entity={entity} link={primary} connection={connection}
+          separateBattery={primary?.role === "battery_level" || primary?.deviceClass === "battery" || readings.some(link => link.role === "battery_level" || link.deviceClass === "battery")} />
+      ) : links.length === 0 && (
+        <p className="rounded-md border border-line bg-surface-2 p-2 text-xs text-ink-2">No Home Assistant link.</p>
+      )}
       {readings.length > 0 ? (
         <section aria-label="Sensor readings" className="rounded-md border border-line p-2">
           <h3 className="mb-2 text-xs font-medium text-ink-2">Sensor readings</h3>
           <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 text-xs">
-            {readings.map((link) => <LinkedReading key={link.registryId ?? link.entityId} link={link} connected={connection === "open"} />)}
+            {readings.map((link) => <LinkedReading key={link.registryId ?? link.entityId} link={link} connection={connection} />)}
           </dl>
         </section>
       ) : null}
 
-      <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-        <Row label="X" value={`${placement.position[0].toFixed(3)} m`} />
-        <Row label="Y" value={`${placement.position[1].toFixed(3)} m`} />
-        <Row label="Z" value={`${placement.position[2].toFixed(3)} m`} />
-        <Row label="Rotation" value={`${placement.rotationYDeg}°`} />
-        <Row label="Mount" value={mountLabel(placement.mount)} />
-        <Row
-          label="Height above floor"
-          value={`${placement.mount.height.toFixed(3)} m`}
-        />
-        {placement.symbol === "tree" ? (
-          <Row label="Tree height" value={`${(placement.treeHeightM ?? 5).toFixed(1)} m`} />
-        ) : null}
-        {placement.symbol === "outdoor_wood_storage" && placement.equipmentSize ? (
+      <details className="rounded-md border border-line px-3 py-2">
+        <summary className="cursor-pointer text-xs font-medium text-ink">Placement measurements</summary>
+        <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+          <Row label="X" value={`${placement.position[0].toFixed(3)} m`} />
+          <Row label="Y" value={`${placement.position[1].toFixed(3)} m`} />
+          <Row label="Z" value={`${placement.position[2].toFixed(3)} m`} />
+          <Row label="Rotation" value={`${placement.rotationYDeg}°`} />
+          <Row label="Mount" value={mountLabel(placement.mount)} />
           <Row
-            label="Size"
-            value={`${placement.equipmentSize.widthM} × ${placement.equipmentSize.depthM} × ${placement.equipmentSize.heightM} m`}
+            label="Height above floor"
+            value={`${placement.mount.height.toFixed(3)} m`}
           />
-        ) : null}
-      </dl>
+          {placement.symbol === "tree" ? (
+            <Row label="Tree height" value={`${(placement.treeHeightM ?? 5).toFixed(1)} m`} />
+          ) : null}
+          {placement.symbol === "outdoor_wood_storage" && placement.equipmentSize ? (
+            <Row
+              label="Size"
+              value={`${placement.equipmentSize.widthM} × ${placement.equipmentSize.depthM} × ${placement.equipmentSize.heightM} m`}
+            />
+          ) : null}
+        </dl>
+      </details>
 
       {placement.locationNote ? (
         <section>
@@ -145,74 +149,52 @@ export function EquipmentInspector({ placementId }: { placementId: PlacementId }
         </button>
       </div>
 
-      <section className="rounded-md border border-dashed border-line p-3 text-xs text-ink-3">
-        Camera streams are not part of this view. An &ldquo;Open stream&rdquo; action would mount
-        nothing until tapped.
-      </section>
-
       <IssueList issues={buildingIssues} />
     </div>
   );
 }
 
-function HaState({
-  entity,
-  connection,
-  separateBattery,
-}: {
+/** A saved link can exist before a single sample arrives. Only a connected live sample describes current state. */
+function inspectorValue(
+  entity: EntityState | undefined,
+  link: PlacementLinkedEntity | undefined,
+  connection: ConnectionState,
+  freshness: StateClass,
+): string {
+  if (connection === "connecting" || connection === "idle") return "Waiting for Home Assistant";
+  if (connection !== "open") return "Home Assistant disconnected";
+  if (!entity) return "No reading yet";
+  if (freshness === "unknown" || !entity.state.trim()) return "Unknown";
+  const value = formatEquipmentReading(entity, link);
+  return freshness === "stale" ? `${value} (stale)` : value;
+}
+
+function HaState({ entity, link, connection, separateBattery }: {
   entity: EntityState | undefined;
+  link?: PlacementLinkedEntity;
+  connection: ConnectionState;
   separateBattery: boolean;
-  connection: ReturnType<typeof haStore.getState>["connection"];
 }) {
-  // Staleness is time-based, so this card re-evaluates on a slow shared tick rather than on
-  // every event — and `now` comes from a store, because reading the clock in render is impure.
   const now = useNow();
-  const cls = classifyState(entity, connection, now);
+  const freshness = classifyState(entity, connection, now, link?.deviceClass);
   const battery = classifyBattery(entity?.battery);
-
-  if (cls === "unlinked")
-    return (
-      <p className="rounded-md border border-line bg-surface-2 p-2 text-xs text-ink-2">
-        Not linked to a Home Assistant entity.
-      </p>
-    );
-
+  const showBattery = entity?.battery != null && battery !== "unknown" && (freshness === "live" || freshness === "stale");
+  const batteryLabel = showBattery
+    ? `${entity.battery}%${entity.batteryType ? ` (${entity.batteryType})` : ""}${freshness === "stale" ? " (stale)" : ""}`
+    : "Unknown";
   return (
-    <section className="rounded-md border border-line bg-surface-2 p-3">
+    <section aria-label="Home Assistant state" className="rounded-md border border-line bg-surface-2 p-3">
       <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-        <Row
-          label="State"
-          value={
-            cls === "disconnected"
-              ? "Home Assistant disconnected"
-              : cls === "unavailable"
-                ? "unavailable"
-                : cls === "unknown"
-                  ? "—"
-                  : `${entity?.state ?? "—"}${entity?.unit ? ` ${entity.unit}` : ""}`
-          }
-        />
-        {!separateBattery ? <Row
-          label="Battery"
-          value={
-            battery === "unknown"
-              ? "unknown"
-              : `${entity?.battery}%${entity?.batteryType ? ` (${entity.batteryType})` : ""}`
-          }
-        />
-        : null}
-        <Row
-          label="Last update"
-          value={entity ? new Date(entity.lastUpdated).toLocaleString() : "—"}
-        />
-        <Row label="Freshness" value={cls} />
+        <Row label={link?.name?.trim() || "State"} value={inspectorValue(entity, link, connection, freshness)} />
+        {!separateBattery && (entity?.battery != null || entity?.batteryType) && <Row label="Battery" value={batteryLabel} />}
+        {entity && <Row label="Last update" value={new Date(entity.lastUpdated).toLocaleString()} />}
       </dl>
-      {!separateBattery && (battery === "low" || battery === "critical") ? (
+      {!separateBattery && freshness === "live" && (battery === "low" || battery === "critical") && (
         <p className="mt-2 text-xs text-due">
           Battery {battery}. Replacing it is a recorded completion — telemetry coming back is not
           proof on its own.
         </p>
-      ) : null}
+      )}
     </section>
   );
 }
@@ -230,9 +212,14 @@ function mountLabel(mount: { kind: string; surfaceId?: string }): string {
   }
 }
 
-
-function LinkedReading({ link, connected }: { link: PlacementLinkedEntity; connected: boolean }) {
+function LinkedReading({ link, connection }: { link: PlacementLinkedEntity; connection: ConnectionState }) {
   const entity = useStore(haStore, (state) => readEntityState(state.entities, link));
-  const value = !connected || !entity || entity.state === "unknown" ? "—" : entity.state === "unavailable" ? "Unavailable" : `${entity.state}${entity.unit ?? link.unit ? ` ${entity.unit ?? link.unit}` : ""}`;
-  return <><dt className="min-w-0 break-words text-ink-3">{link.name ?? link.entityId}</dt><dd className="m-0 font-medium text-ink">{value}</dd></>;
+  const now = useNow();
+  const freshness = classifyState(entity, connection, now, link?.deviceClass);
+  return (
+    <>
+      <dt className="min-w-0 break-words text-ink-3">{link.name ?? link.entityId}</dt>
+      <dd className="m-0 font-medium text-ink">{inspectorValue(entity, link, connection, freshness)}</dd>
+    </>
+  );
 }

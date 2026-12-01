@@ -76,8 +76,11 @@ missing.
 
 ### House workspace controls
 
-The left Property browser owns discovery and creation. Spatial breadcrumbs scope short lists;
-search covers the property and matches equipment and furniture by their assigned room. Selecting
+Use the Property browser to find places or add items. Breadcrumbs narrow the list to a place.
+Search accepts name and location words in any order, including Finnish room names. Category buttons
+refine the results. **Clear** returns to the previous place and category. Unplaced equipment has its
+own count. Select its name to open the equipment record or **Place** to position it on the map.
+A scoped list includes unplaced equipment only when its assigned room belongs there. Selecting
 a row inspects it, its chevron browses into it, and Frame is an explicit camera action. The Outside
 row opens its browse scope directly. The search shortcut expands a collapsed browser, and F6 cycles
 the visible regions. Add opens equipment, furniture, tree, route, endpoint or annotation
