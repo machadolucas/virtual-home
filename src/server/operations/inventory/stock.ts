@@ -1,5 +1,6 @@
 import "server-only";
 
+import { saveLot } from "./lot";
 import { createHash } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import { appAlert, idempotencyKey, PURCHASE_RECEIPT_PREFIX, stockTransaction } from "@/db/schema";
@@ -68,6 +69,14 @@ export const addPurchase = action(addPurchaseInput, (input, session) => {
   const { db } = getDb();
   const result = mapDomainErrors(() =>
     writeTx(db, (tx) => {
+      if (input.newLot && input.lotId) {
+        throw new ValidationError("receipt_lot_choice", "Choose an existing lot or create a new one.");
+      }
+      const newLot = input.newLot ? {
+        label: input.newLot.label,
+        expiresOn: input.newLot.expiresOn ?? null,
+        initialQtyMilli: input.newLot.initialQtyMilli ?? null,
+      } : null;
       const values = {
         partId: input.partId,
         qtyMilli: input.qtyMilli,
@@ -85,7 +94,9 @@ export const addPurchase = action(addPurchaseInput, (input, session) => {
       const requestId = input.requestId ?? input.idempotencyKey;
       const receiptKey = requestId === undefined ? null : PURCHASE_RECEIPT_PREFIX + createHash("sha256")
         .update(JSON.stringify([session.user.id, requestId])).digest("hex");
-      const payloadHash = receiptKey === null ? null : createHash("sha256").update(JSON.stringify(receipt)).digest("hex");
+      // Keep old receipts replayable. Hash the entered lot details, never a generated lot id.
+      const payload = newLot ? { ...receipt, newLot } : receipt;
+      const payloadHash = receiptKey === null ? null : createHash("sha256").update(JSON.stringify(payload)).digest("hex");
       if (receiptKey !== null) {
         const previous = tx.select({ response: idempotencyKey.responseJson }).from(idempotencyKey)
           .where(eq(idempotencyKey.key, receiptKey)).get();
@@ -108,9 +119,18 @@ export const addPurchase = action(addPurchaseInput, (input, session) => {
         );
       }
       const { occurredOn, ...movement } = receipt;
+      const occurredAtMs = occurredOn === null ? ctx.clock.now() : instantForLocalDate(occurredOn, ctx.tz);
+      const lotId = newLot ? saveLot(tx, ctx, {
+        ...newLot,
+        partId: input.partId,
+        purchasedOn: localDateOf(occurredAtMs, ctx.tz),
+        storagePlaceId: movement.storagePlaceId ?? (input.leaveStorageUnset ? null : partRow.defaultStoragePlaceId),
+        isOpen: false,
+      }) : movement.lotId;
       const row = purchase(tx, ctx, {
         ...movement,
-        occurredAtMs: occurredOn === null ? undefined : instantForLocalDate(occurredOn, ctx.tz),
+        lotId,
+        occurredAtMs,
       });
       if (receiptKey !== null) {
         tx.insert(idempotencyKey).values({

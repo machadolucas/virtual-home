@@ -1,5 +1,7 @@
 "use client";
 
+import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
+import { useRecordActivity } from "@/features/records/RecordActivity";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { PackagePlus } from "lucide-react";
@@ -7,7 +9,7 @@ import type { PartTrackingMode, PartUnit } from "@/db/schema";
 import { isValidLocalDate } from "@/domain/time";
 import { formatDate } from "@/features/maintenance/dueDate";
 import { Button, Dialog, Field, Input, Select, Textarea } from "@/ui";
-import { formatMilli, formatQuantity, isWholeUnit, parseQuantityToMilli, readPrice } from "@/features/inventory/units";
+import { formatMilli, formatQuantity, isWholeUnit, parseQuantityToMilli, readOptionalQuantity, readPrice } from "@/features/inventory/units";
 import { useAction } from "@/features/settings/actionClient";
 import { addPurchase } from "@/server/actions/inventory/stock";
 
@@ -28,6 +30,7 @@ export interface PurchaseDialogProps {
   unit: PartUnit;
   isKit: boolean;
   trackingMode: PartTrackingMode;
+  tracksLots: boolean;
   storagePlaces: readonly Option[];
   defaultStoragePlaceId?: string | null;
   lots: readonly Option[];
@@ -42,12 +45,15 @@ export interface PurchaseDialogProps {
 }
 
 const NO_LOT = "__none";
+const NEW_LOT = "__new_lot";
 const NO_STORAGE = "__no_storage";
 const OPTIONAL_FIELDS = ["lotId", "storagePlaceId", "unitPriceCents", "occurredOn", "notes"];
 
 export function PurchaseDialog(props: PurchaseDialogProps) {
   const router = useRouter();
   const shopping = props.shopping;
+  const active = useRecordActivity();
+  const draftScope = useRef<HTMLSpanElement>(null);
   const quantityInput = useRef<HTMLInputElement>(null);
   const optionalDetails = useRef<HTMLDetailsElement | null>(null);
   const detailsExpanded = useRef(false);
@@ -56,13 +62,31 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
     if (element) element.open = detailsExpanded.current;
   }, []);
   const [open, setOpen] = useState(false);
+  const [parked, setParked] = useState(false);
   const [qty, setQty] = useState(shopping ? "" : "1");
   const [lotId, setLotId] = useState(NO_LOT);
+  const [lotLabel, setLotLabel] = useState("");
+  const [lotExpiry, setLotExpiry] = useState("");
+  const [fullSize, setFullSize] = useState("");
+  const [labelBlurred, setLabelBlurred] = useState(false);
+  const [sizeBlurred, setSizeBlurred] = useState(false);
+  const [duplicateLot, setDuplicateLot] = useState<Option | null>(null);
   const [placeId, setPlaceId] = useState(NO_LOT);
   const [priceText, setPriceText] = useState("");
   const [occurredOn, setOccurredOn] = useState(props.today);
   const [notes, setNotes] = useState("");
 
+  const newLot = lotId === NEW_LOT;
+  const needsSize = props.trackingMode === "estimated";
+  const size = readOptionalQuantity(fullSize, needsSize ? "positive" : "nonnegative");
+  const sizeError = size.error ?? (needsSize && size.qtyMilli === null ? "Enter the full size of this container." : null);
+  const labelError = lotLabel.trim() === "" ? "Enter a label for the lot." : null;
+  const expiryError = lotExpiry && !isValidLocalDate(lotExpiry) ? "Enter a valid expiry date." : null;
+  const lotError = newLot && Boolean(sizeError || labelError || expiryError);
+  const visibleLotError = newLot && (expiryError || (labelBlurred && labelError) || (sizeBlurred && sizeError));
+  const lots = duplicateLot && !props.lots.some(lot => lot.value === duplicateLot.value)
+    ? [...props.lots, duplicateLot] : props.lots;
+  const offerLots = props.tracksLots || lots.length > 0;
   const price = readPrice(priceText);
   const quantity = parseQuantityToMilli(qty);
   const quantityError = qty.trim() === "" ? null :
@@ -77,7 +101,36 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
   const storagePlaceId = placeId === NO_STORAGE ? null : placeId === NO_LOT ? reviewedStorage : placeId;
   const displayedStorage = shopping || placeId !== NO_LOT ? storagePlaceId : props.defaultStoragePlaceId ?? null;
 
-  const call = useAction(addPurchase, {
+  function resetDirectReceipt() {
+    setParked(false);
+    setQty("1");
+    setPriceText("");
+    setNotes("");
+    setOccurredOn(props.today);
+    setLotId(NO_LOT);
+    setLotLabel("");
+    setLotExpiry("");
+    setFullSize("");
+    setLabelBlurred(false);
+    setSizeBlurred(false);
+    setDuplicateLot(null);
+    setPlaceId(NO_LOT);
+    detailsExpanded.current = false;
+  }
+
+  // A second member may have added this label after the shopping receipt took its snapshot.
+  const submitPurchase = useCallback(async (input: Parameters<typeof addPurchase>[0]) => {
+    const result = await addPurchase(input);
+    if (!result.ok && result.error === "lot_label_in_use") {
+      const match = result.details as { id?: unknown; label?: unknown } | undefined;
+      if (typeof match?.id === "string" && typeof match.label === "string") {
+        setDuplicateLot({ value: match.id, label: match.label });
+      }
+      if (optionalDetails.current) optionalDetails.current.open = true;
+    }
+    return result;
+  }, []);
+  const call = useAction(submitPurchase, {
     successTitle: "Purchase recorded",
     showErrorToast: false,
     messages: {
@@ -91,20 +144,24 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
       if (shopping) shopping.onRecorded();
       else {
         setOpen(false);
-        setQty("1");
-        setPriceText("");
-        setNotes("");
-        setOccurredOn(props.today);
-        setLotId(NO_LOT);
-        setPlaceId(NO_LOT);
-        detailsExpanded.current = false;
+        resetDirectReceipt();
       }
       router.refresh();
     },
   });
 
+  const edited = qty !== (shopping ? "" : "1") || lotId !== NO_LOT || placeId !== NO_LOT ||
+    priceText !== "" || occurredOn !== props.today || notes !== "";
+  const protectReceipt = !shopping && (open || parked) && (edited || call.unconfirmed || call.pending);
+  useEffect(() => {
+    const scope = draftScope.current;
+    if (!scope || !protectReceipt) return;
+    markEditorDirty(scope);
+    return () => clearEditorDirty(scope);
+  }, [protectReceipt]);
+  const matchingLot = newLot && duplicateLot?.label === lotLabel.trim() ? duplicateLot : null;
   const fieldError = (name: string): string | undefined => call.fieldErrors[name]?.[0];
-  const optionalError = price.error !== null || dateError !== null ||
+  const optionalError = visibleLotError || Boolean(fieldError("newLot")) || price.error !== null || dateError !== null ||
     OPTIONAL_FIELDS.some((field) => call.fieldErrors[field]?.length);
   useEffect(() => {
     if (optionalError && optionalDetails.current) optionalDetails.current.open = true;
@@ -113,15 +170,20 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
     if (call.pending) return;
     detailsExpanded.current = optionalDetails.current?.open ?? false;
     if (shopping) {
-      const edited = qty !== "" || lotId !== NO_LOT || placeId !== NO_LOT ||
-        priceText !== "" || occurredOn !== props.today || notes !== "";
       shopping.onDismiss(call.unconfirmed || (!cancel && edited));
-    } else setOpen(false);
+    } else {
+      setOpen(false);
+      setParked(edited || call.unconfirmed);
+      if (cancel && !call.unconfirmed) {
+        call.reset();
+        resetDirectReceipt();
+      }
+    }
   };
 
   const otherFields = (
     <>
-      {props.lots.length === 0 ? null : (
+      {offerLots && (
         <Field
           label="Which lot"
           help="Leave unset if this arrival is not a tracked lot."
@@ -134,10 +196,37 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
               invalid={invalid}
               value={lotId}
               onValueChange={setLotId}
-              options={[{ value: NO_LOT, label: "No particular lot" }, ...props.lots]}
+              options={[
+                { value: NO_LOT, label: "No particular lot" },
+                ...(props.tracksLots ? [{ value: NEW_LOT, label: "New lot" }] : []),
+                ...lots,
+              ]}
             />
           )}
         </Field>
+      )}
+
+      {newLot && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Lot label" required help="Use the batch code or a name for this container."
+            error={(labelBlurred ? labelError : null) ?? fieldError("newLot")}>
+            {({ id, describedBy, invalid }) => <Input id={id} value={lotLabel} maxLength={120} onBlur={() => setLabelBlurred(true)}
+              aria-describedby={describedBy} aria-invalid={invalid || undefined}
+              onChange={event => setLotLabel(event.target.value)} />}
+          </Field>
+          <Field label="Expires on" error={expiryError}>
+            {({ id, describedBy, invalid }) => <Input id={id} type="date" value={lotExpiry}
+              aria-describedby={describedBy} aria-invalid={invalid || undefined}
+              onChange={event => setLotExpiry(event.target.value)} />}
+          </Field>
+          {needsSize && <Field label="Full size of the container" required help="Use the capacity printed on the container."
+            error={sizeBlurred ? sizeError : null}>
+            {({ id, describedBy, invalid }) => <Input id={id} inputMode="decimal" value={fullSize} onBlur={() => setSizeBlurred(true)}
+              aria-describedby={describedBy} aria-invalid={invalid || undefined}
+              trailing={<span className="text-xs text-ink-3">{props.unit}</span>}
+              onChange={event => setFullSize(event.target.value)} />}
+          </Field>}
+        </div>
       )}
 
       {props.storagePlaces.length === 0 && !reviewedStorage ? null : (
@@ -225,9 +314,16 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
   );
 
   return (
+    <>
+    {!shopping && <span ref={draftScope} data-unsaved hidden />}
     <Dialog
-      open={shopping?.open ?? open}
-      onOpenChange={(next) => { if (next) setOpen(true); else dismiss(); }}
+      open={shopping?.open ?? (active && open)}
+      onOpenChange={(next) => {
+        if (next) {
+          if (!shopping && !parked) resetDirectReceipt();
+          setOpen(true);
+        } else dismiss();
+      }}
       returnFocusRef={shopping?.returnFocusRef}
       onOpenAutoFocus={(event) => {
         if (!call.unconfirmed && quantityInput.current) {
@@ -252,13 +348,14 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
           <Button
             variant="primary"
             loading={call.pending}
-            disabled={price.error !== null || quantity === null || quantityError !== null || dateError !== null}
+            disabled={lotError || price.error !== null || quantity === null || quantityError !== null || dateError !== null}
             onClick={() => {
-              if (quantity === null || quantityError !== null || price.error !== null || dateError !== null) return;
+              if (lotError || quantity === null || quantityError !== null || price.error !== null || dateError !== null) return;
               call.run({
                 partId: props.partId,
                 qtyMilli: quantity,
-                lotId: lotId === NO_LOT ? null : lotId,
+                lotId: newLot || lotId === NO_LOT ? null : lotId,
+                ...(newLot ? { newLot: { label: lotLabel.trim(), expiresOn: lotExpiry || null, initialQtyMilli: size.qtyMilli } } : {}),
                 storagePlaceId,
                 ...(shopping && storagePlaceId === null ? { leaveStorageUnset: true as const } : {}),
                 unitPriceCents: price.cents,
@@ -311,9 +408,9 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
         >
           <summary className="cursor-pointer rounded-md px-3 py-2 focus-visible:outline-2 focus-visible:outline-offset-2">
             <span className="font-medium text-ink">Receipt details</span>
-            {props.lots.length > 0 ? (
+            {offerLots ? (
               <span className="ml-2 text-xs text-accent-text">
-                {lotId === NO_LOT ? "Choose a lot" : `Lot: ${props.lots.find((lot) => lot.value === lotId)?.label ?? "Selected lot"}`}
+                {lotId === NO_LOT ? "Choose a lot" : newLot ? lotLabel.trim() || "New lot" : `Lot: ${lots.find((lot) => lot.value === lotId)?.label ?? "Selected lot"}`}
               </span>
             ) : null}
             {optionalError ? <span className="ml-2 text-xs text-overdue">Check receipt details</span> : null}
@@ -330,12 +427,21 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
         </details>
 
         {call.error === null ? null : (
-          <p role="alert" className="text-sm font-medium text-overdue">
-            {call.error}
-          </p>
+          <div className="space-y-2">
+            <p role="alert" className="text-sm font-medium text-overdue">{call.error}</p>
+            {matchingLot && !call.unconfirmed && (
+              <Button type="button" size="sm" variant="secondary" disabled={call.pending} onClick={() => {
+                setLotId(matchingLot.value);
+                call.reset();
+              }}>
+                Use existing lot {matchingLot.label}
+              </Button>
+            )}
+          </div>
         )}
       </fieldset>
     </Dialog>
+    </>
   );
 }
 

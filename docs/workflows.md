@@ -157,7 +157,9 @@ is due further ahead, open **Later**. Blocked work and professional bookings are
 Supplies opens with **Everything**. Search by item, code, shelf or equipment, then narrow the
 list to items to buy, expiring lots or kits. Opening **Search all supplies** keeps the words you typed.
 On an item, **Add purchase** records an arrival. Date, lot, storage, price and notes are in
-**Receipt details**. **Record use** asks how much you used. **Count stock** asks how much you found.
+**Receipt details**. For a tracked batch, choose **Which lot → New lot** on either receipt form.
+Enter the label and optional expiry. Estimated supplies also need the full container size.
+Recording the receipt adds the lot and the stock movement together. **Record use** asks how much you used. **Count stock** asks how much you found.
 The count starts with the whole shelf. For items with labelled lots you can count one lot at a time.
 
 If another member changes the balance while you count, review the new balance in the same form.

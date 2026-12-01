@@ -261,6 +261,56 @@ describe("updatePart", () => {
 });
 
 describe("addPurchase", () => {
+  it("creates a received lot and movement once after a lost response and binds the lot details to replay", async () => {
+    const partId = seedPart(world, { tracksLots: true, trackingMode: "estimated", unit: "l" });
+    const newLot = { label: "Sealed bottle", expiresOn: "2028-03-31", initialQtyMilli: 2000 };
+    const request = { partId, qtyMilli: 1500, newLot, occurredOn: "2025-02-14", storagePlaceId: world.storagePlaceId, requestId: "new-lot-receipt" };
+    mocks.revalidatePath.mockImplementationOnce(() => { throw new Error("fixture cache interruption"); });
+    expect(expectRefusal(await addPurchase(request))).toBe("internal");
+    runHousekeeping({ handle: world.handle, clock: fakeClock(Date.now() + IDEMPOTENCY_RETENTION_MS + 1), checkpoint: false });
+    const replay = unwrap(await addPurchase(request));
+    const db = world.handle.db;
+    const lots = db.select().from(partLot).where(eq(partLot.partId, partId)).all();
+    expect(lots).toEqual([expect.objectContaining({ ...newLot, purchasedOn: "2025-02-14", storagePlaceId: world.storagePlaceId, isOpen: false })]);
+    expect(db.select().from(stockTransaction).where(eq(stockTransaction.partId, partId)).all())
+      .toEqual([expect.objectContaining({ id: replay.transactionId, lotId: lots[0]!.id, qtyMilli: 1500, occurredLocalDate: lots[0]!.purchasedOn })]);
+    expect(expectRefusal(await addPurchase({ ...request, newLot: { ...newLot, expiresOn: "2029-01-01" } }))).toBe("purchase_request_conflict");
+    const duplicate = await addPurchase({ ...request, requestId: "another-new-lot-receipt" });
+    expect(duplicate).toMatchObject({ ok: false, error: "lot_label_in_use", details: { id: lots[0]!.id } });
+    expect(getStock(db, partId).onHandMilli).toBe(1500);
+  });
+
+  it("uses the same household date for a new lot and its movement when no arrival date is entered", async () => {
+    const partId = seedPart(world, { tracksLots: true });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-01-31T23:30:00Z"));
+    try {
+      const result = unwrap(await addPurchase({ partId, qtyMilli: 1000, requestId: "undated-receipt-lot", newLot: { label: "February batch" } }));
+      const row = world.handle.db.select().from(stockTransaction).where(eq(stockTransaction.id, result.transactionId)).get()!;
+      expect(row.occurredLocalDate).toBe("2026-02-01");
+      expect(world.handle.db.select().from(partLot).where(eq(partLot.id, row.lotId!)).get()?.purchasedOn).toBe(row.occurredLocalDate);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("leaves no lot or receipt when the movement fails, and supports a corrected retry", async () => {
+    const partId = seedPart(world, { tracksLots: true });
+    const request = { partId, qtyMilli: 1000, requestId: "new-lot-rollback", newLot: { label: "Batch 42" } };
+    world.handle.sqlite.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON stock_transaction BEGIN SELECT RAISE(ABORT, 'fixture stock failure'); END");
+    expect(expectRefusal(await addPurchase(request))).toBe("internal");
+    world.handle.sqlite.exec("DROP TRIGGER reject_receipt");
+    expect(expectRefusal(await addPurchase({ ...request, occurredOn: "2026-02-31" }))).toBe("invalid_local_date");
+    expect(world.handle.db.select().from(partLot).all()).toHaveLength(0);
+    expect(world.handle.db.select().from(stockTransaction).all()).toHaveLength(0);
+    expect(expectRefusal(await addPurchase({ ...request, lotId: "other-lot" }))).toBe("receipt_lot_choice");
+    expect(expectRefusal(await addPurchase({ ...request, partId: seedPart(world) }))).toBe("part_does_not_track_lots");
+    expect(expectRefusal(await addPurchase({ ...request, partId: seedPart(world, { tracksLots: true, trackingMode: "estimated" }) }))).toBe("lot_initial_qty_missing");
+    expect(expectRefusal(await addPurchase({ ...request, newLot: { ...request.newLot, expiresOn: "2028-02-31" } }))).toBe("invalid_request");
+    unwrap(await addPurchase(request));
+    expect(world.handle.db.select().from(partLot).all()).toHaveLength(1);
+    expect(world.handle.db.select().from(stockTransaction).all()).toHaveLength(1);
+  });
+
   it.each(["requestId", "idempotencyKey"])("confirms one delivery after post-commit invalidation fails (%s)", async (key) => {
     const partId = seedPart(world);
     const request = { partId, qtyMilli: 2000, [key]: "unconfirmed-purchase" };

@@ -163,6 +163,7 @@ export default async function PartDetailPage({
               unit={part.unit}
               isKit={part.isKit}
               trackingMode={part.trackingMode}
+              tracksLots={part.tracksLots}
               shelfMilli={shelfMilli}
               defaultStoragePlaceId={part.defaultStoragePlaceId}
               componentCount={detail.components.length}

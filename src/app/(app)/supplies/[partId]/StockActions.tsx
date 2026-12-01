@@ -31,6 +31,7 @@ export interface StockActionsProps {
   unit: PartUnit;
   isKit: boolean;
   trackingMode: PartTrackingMode;
+  tracksLots: boolean;
   shelfMilli: number;
   defaultStoragePlaceId: string | null;
   componentCount: number;

@@ -1,5 +1,6 @@
 import "server-only";
 
+import { saveLot } from "./lot";
 import { createHash } from "node:crypto";
 import { revalidatePath } from "@/server/operations/core";
 import { and, eq, inArray } from "drizzle-orm";
@@ -11,7 +12,6 @@ import {
   kitComponent,
   part,
   partCompatibility,
-  partLot,
   partSupplier,
   stockTransaction,
   SUPPLIER_CREATE_RECEIPT_PREFIX,
@@ -432,52 +432,7 @@ export const upsertLot = action(upsertLotInput, (input, session) => {
   const lotId = mapDomainErrors(() =>
     writeTx(db, (tx) => {
       const ctx = userContext(session, tx);
-      const partRow = getPart(tx, input.partId);
-      if (!partRow.tracksLots) {
-        throw new ValidationError(
-          "part_does_not_track_lots",
-          "turn on lot tracking for this part before adding a lot",
-          { partId: partRow.id },
-        );
-      }
-      if (partRow.trackingMode === "estimated" && (input.initialQtyMilli ?? 0) <= 0) {
-        throw new ValidationError(
-          "lot_initial_qty_missing",
-          "an estimated part needs the container's full size, or a percentage means nothing",
-        );
-      }
-      const at = nowMs();
-      const values = {
-        partId: input.partId,
-        label: input.label,
-        storagePlaceId: input.storagePlaceId ?? null,
-        purchasedOn: input.purchasedOn ?? null,
-        expiresOn: input.expiresOn ?? null,
-        openedOn: input.openedOn ?? null,
-        initialQtyMilli: input.initialQtyMilli ?? null,
-        isOpen: input.isOpen,
-        notes: input.notes ?? null,
-        updatedAtMs: at,
-        updatedBy: ctx.actorUserId,
-      };
-      let id = input.lotId ?? null;
-      if (id === null) {
-        id = newId();
-        tx.insert(partLot)
-          .values({ id, ...values, createdAtMs: at, createdBy: ctx.actorUserId })
-          .run();
-      } else {
-        const result = tx.update(partLot).set(values)
-          .where(and(eq(partLot.id, id), eq(partLot.partId, input.partId))).run();
-        if (result.changes === 0) throw new NotFoundError("lot", id);
-      }
-      writeAudit(tx, ctx, {
-        entityTable: "part_lot",
-        entityId: id,
-        action: input.lotId === null ? "created" : "updated",
-        summary: `lot ${input.label}`,
-      });
-      return id;
+      return saveLot(tx, ctx, input);
     }),
   );
   revalidateSupplies(input.partId);

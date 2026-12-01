@@ -23,6 +23,7 @@ export interface ShoppingLine {
   packsNeeded: number | null;
   receipt: {
     trackingMode: PartTrackingMode;
+    tracksLots: boolean;
     defaultStoragePlaceId: string | null;
     lots: { value: string; label: string; hint?: string }[];
   } | null;
@@ -111,6 +112,7 @@ export function readShoppingList(
           : Math.ceil(suggestion.suggestedOrderMilli / packQtyMilli),
       receipt: partRow ? {
         trackingMode: partRow.trackingMode,
+        tracksLots: partRow.tracksLots,
         defaultStoragePlaceId: partRow.defaultStoragePlaceId,
         lots: lots.get(suggestion.partId) ?? [],
       } : null,

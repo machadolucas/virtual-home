@@ -184,6 +184,74 @@ test("an unconfirmed arrival keeps its retry after the shopping row disappears",
   await expect(purchase.getByRole("cell", { name: "2025-02-14", exact: true })).toBeVisible();
 });
 
+test("a new lot can be received from Shopping or the supply record without losing the receipt draft", async ({ page }) => {
+  const name = `New receipt lot fixture ${Date.now()}`;
+  const path = await createSuggestion(page, name, "1", "3", true);
+  await page.goto(shoppingPath);
+  await page.getByRole("button", { name: `Record arrival for ${name}`, exact: true }).click();
+  const shopping = page.getByRole("dialog", { name: `Record arrival for ${name}`, exact: true });
+  const amount = shopping.getByRole("textbox", { name: /^How much arrived/ });
+  await amount.fill("1,5");
+  await shopping.getByText("Receipt details", { exact: true }).click();
+  await shopping.getByRole("combobox", { name: "Which lot", exact: true }).click();
+  await page.getByRole("option", { name: "New lot", exact: true }).click();
+  const label = shopping.getByRole("textbox", { name: /^Lot label/ });
+  await expect(shopping.getByRole("alert")).toHaveCount(0);
+  await label.focus();
+  await label.press("Tab");
+  await expect(shopping.getByRole("alert")).toHaveText(/Enter a label for the lot/);
+  await label.fill("Batch A");
+  const save = shopping.getByRole("button", { name: "Record receipt", exact: true });
+  await expect(save).toBeDisabled();
+  await shopping.getByLabel("Expires on", { exact: true }).fill("2035-09-10");
+  const fullSize = shopping.getByRole("textbox", { name: /^Full size/ });
+  await fullSize.focus();
+  await fullSize.press("Tab");
+  await expect(shopping.getByRole("alert")).toHaveText(/Enter the full size/);
+  await fullSize.fill("2");
+  await shopping.getByRole("button", { name: "Close", exact: true }).first().click();
+  await page.getByRole("button", { name: `Resume receipt for ${name}`, exact: true }).click();
+  await expect(label).toHaveValue("Batch A");
+  await expect(amount).toHaveValue("1,5");
+  await save.click();
+  await expect(shopping).toBeHidden();
+
+  await page.goto(path);
+  const lots = page.locator("section").filter({ has: page.getByRole("heading", { name: "Lots", exact: true }) });
+  await expect(lots.getByText("Batch A", { exact: true })).toBeVisible();
+  await expect(lots.getByText("Expires 2035-09-10", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Add purchase", exact: true }).click();
+  const purchase = page.getByRole("dialog", { name: "Record a purchase", exact: true });
+  await purchase.getByText("Receipt details", { exact: true }).click();
+  const choice = purchase.getByRole("combobox", { name: "Which lot", exact: true });
+  await choice.click();
+  await page.getByRole("option", { name: "New lot", exact: true }).click();
+  const directLabel = purchase.getByRole("textbox", { name: /^Lot label/ });
+  await directLabel.fill("Batch A");
+  await purchase.getByRole("textbox", { name: /^Full size/ }).fill("1");
+  const record = purchase.getByRole("button", { name: "Record it", exact: true });
+  await record.click();
+  await expect(purchase.getByRole("alert")).toContainText("A lot already uses this label");
+  await purchase.getByRole("button", { name: "Use existing lot Batch A", exact: true }).click();
+  await expect(choice).toHaveText("Batch A");
+  await expect(purchase.getByRole("alert")).toHaveCount(0);
+  await record.click();
+  await expect(purchase).toBeHidden();
+  await expect(lots.getByRole("listitem")).toHaveCount(1);
+  await expect(page.getByText(/^2 movement\(s\) shown/)).toBeVisible();
+
+  await page.getByRole("button", { name: "Add purchase", exact: true }).click();
+  await purchase.getByText("Receipt details", { exact: true }).click();
+  await choice.click();
+  await page.getByRole("option", { name: "New lot", exact: true }).click();
+  await directLabel.fill("Batch B");
+  await purchase.getByRole("textbox", { name: /^Full size/ }).fill("1");
+  await record.click();
+  await expect(purchase).toBeHidden();
+  await expect(lots.getByText("Batch B", { exact: true })).toBeVisible();
+  await expect(page.getByText(/^3 movement\(s\) shown/)).toBeVisible();
+});
+
 test("estimated supplies can record a measured arrival against their existing lot", async ({ page }) => {
   const name = `Estimated shopping arrival fixture ${Date.now()}`;
   const path = await createSuggestion(page, name, "1,5", "2,25", true);

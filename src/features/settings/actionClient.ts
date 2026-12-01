@@ -67,6 +67,8 @@ const BASE_MESSAGES: Record<string, string> = {
   kit_empty: "This kit has no contents listed yet, so there is nothing to move.",
   not_a_kit_explode: "That group of movements is not a kit being opened.",
   part_not_estimated: "Only an item tracked as an estimate carries a percentage.",
+  lot_label_in_use: "A lot already uses this label. Choose the existing lot or enter a different label.",
+  receipt_lot_choice: "Choose an existing lot or create a new one.",
   lot_initial_qty_missing: "Set the container's full size first, or a percentage means nothing.",
   estimate_pct_invalid: "The estimate must be a whole percentage between 0 and 100.",
   counted_invalid: "The counted amount must be zero or more.",

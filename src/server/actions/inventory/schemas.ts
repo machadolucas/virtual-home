@@ -1,4 +1,5 @@
 import "server-only";
+import { isValidLocalDate } from "@/domain/time";
 import { z } from "zod";
 import {
   COMPATIBILITY_CONFIDENCES,
@@ -128,11 +129,27 @@ export const removeSupplierInput = z.object({
   supplierId: z.string().min(1),
 });
 
+export const upsertLotInput = z.object({
+  partId: z.string().min(1),
+  lotId: z.string().min(1).nullable().optional(),
+  label: z.string().trim().min(1).max(120),
+  storagePlaceId: z.string().min(1).nullable().optional(),
+  purchasedOn: localDate.nullable().optional(),
+  expiresOn: localDate.nullable().optional(),
+  openedOn: localDate.nullable().optional(),
+  initialQtyMilli: milli.nonnegative().nullable().optional(),
+  isOpen: z.boolean().default(false),
+  notes: optionalText,
+});
+
 export const addPurchaseInput = z.object({
   requestId: z.string().min(8).max(200).optional(),
   partId: z.string().min(1),
   qtyMilli: positiveMilli,
   lotId: z.string().min(1).nullable().optional(),
+  newLot: upsertLotInput.pick({ label: true, initialQtyMilli: true }).extend({
+    expiresOn: localDate.refine(isValidLocalDate, "Enter a valid expiry date.").nullable().optional(),
+  }).strict().optional(),
   storagePlaceId: z.string().min(1).nullable().optional(),
   /** Keep a reviewed empty storage location instead of using the item's current default. */
   leaveStorageUnset: z.literal(true).optional(),
@@ -191,19 +208,6 @@ export const setEstimateInput = z.object({
     updatedAtMs: z.number().int().nonnegative(),
     estimatePct: z.number().int().min(0).max(100).nullable(),
   }).optional(),
-  notes: optionalText,
-});
-
-export const upsertLotInput = z.object({
-  partId: z.string().min(1),
-  lotId: z.string().min(1).nullable().optional(),
-  label: z.string().trim().min(1).max(120),
-  storagePlaceId: z.string().min(1).nullable().optional(),
-  purchasedOn: localDate.nullable().optional(),
-  expiresOn: localDate.nullable().optional(),
-  openedOn: localDate.nullable().optional(),
-  initialQtyMilli: milli.nonnegative().nullable().optional(),
-  isOpen: z.boolean().default(false),
   notes: optionalText,
 });
 

@@ -4,7 +4,7 @@ import { createContext, useContext, useRef, useState, type ReactNode } from "rea
 import { Button } from "@/ui";
 import { PurchaseDialog, type PurchaseDialogProps, type ShoppingArrival } from "../PurchaseDialog";
 
-type ReceiptLine = Pick<PurchaseDialogProps, "partId" | "partName" | "unit" | "isKit" | "trackingMode" | "lots"> & {
+type ReceiptLine = Pick<PurchaseDialogProps, "partId" | "partName" | "unit" | "isKit" | "trackingMode" | "tracksLots" | "lots"> & {
   arrival: ShoppingArrival;
 };
 

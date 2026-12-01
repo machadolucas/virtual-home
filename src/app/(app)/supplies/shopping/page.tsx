@@ -136,6 +136,7 @@ export default async function ShoppingListPage() {
                           unit: line.suggestion.unit,
                           isKit: line.suggestion.isKit,
                           trackingMode: line.receipt.trackingMode,
+                          tracksLots: line.receipt.tracksLots,
                           lots: line.receipt.lots,
                           arrival: {
                             suggestedQtyMilli: line.suggestion.suggestedOrderMilli,
