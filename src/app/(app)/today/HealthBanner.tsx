@@ -1,6 +1,6 @@
 import { AlertTriangle, Info } from "lucide-react";
 import Link from "next/link";
-import { ConnectionPill, Panel, buttonClasses } from "@/ui";
+import { ConnectionPill, buttonClasses } from "@/ui";
 import { formatInstant } from "@/features/maintenance/dueDate";
 import type { MaintenanceHealth } from "@/server/queries/maintenance/status";
 
@@ -29,49 +29,46 @@ export function HealthBanner({ health, tz }: { health: MaintenanceHealth; tz: st
   const severe = health.kind === "worker_down" || health.kind === "ha_auth_failed";
 
   return (
-    <Panel
-      className={severe ? "border-overdue/45" : "border-due/45"}
-      title={
-        <span className="flex items-center gap-2">
-          {severe ? (
-            <AlertTriangle aria-hidden="true" className="size-4 text-overdue" />
-          ) : (
-            <Info aria-hidden="true" className="size-4 text-due" />
-          )}
-          {health.title}
-        </span>
-      }
-      actions={<ConnectionPill state={health.connection} />}
-    >
-      <p className="text-sm text-ink-2">{health.detail}</p>
-      {health.consequence !== null ? (
-        <p className="mt-2 text-sm text-ink">{health.consequence}</p>
-      ) : null}
-      <dl className="mt-3 grid gap-x-6 gap-y-1 text-xs text-ink-3 sm:grid-cols-2">
-        <div className="flex gap-2">
-          <dt>Worker heartbeat</dt>
-          <dd className="vh-tnum text-ink-2">
-            {health.heartbeatAtMs === null ? "never" : formatInstant(health.heartbeatAtMs, tz)}
-          </dd>
+    <section aria-label="System status" className={`rounded-lg border bg-surface px-4 py-3 ${severe ? "border-overdue/45" : "border-due/45"}`}>
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+        <div className="min-w-0">
+          <h2 className="flex items-center gap-2 text-sm font-semibold">
+            {severe ? <AlertTriangle aria-hidden="true" className="size-4 text-overdue" /> : <Info aria-hidden="true" className="size-4 text-due" />}
+            {health.title}
+          </h2>
+          <p className="mt-1 text-sm text-ink-2">{health.consequence ?? health.detail}</p>
         </div>
-        <div className="flex gap-2">
-          <dt>Home Assistant last OK</dt>
-          <dd className="vh-tnum text-ink-2">
-            {health.lastOkAtMs === null ? "never" : formatInstant(health.lastOkAtMs, tz)}
-          </dd>
-        </div>
-        {health.lastError !== null ? (
-          <div className="flex gap-2 sm:col-span-2">
-            <dt>Last error</dt>
-            <dd className="font-mono text-ink-2">{health.lastError}</dd>
-          </div>
-        ) : null}
-      </dl>
-      <div className="mt-3">
-        <Link href="/settings/system" className={buttonClasses({ variant: "secondary", size: "sm" })}>
-          Open system settings
+        <Link href="/settings/system" className={buttonClasses({ variant: "ghost", size: "sm" })}>
+          System settings
         </Link>
       </div>
-    </Panel>
+      <details className="mt-1 text-xs text-ink-2">
+        <summary className="w-fit cursor-pointer rounded py-1.5 font-medium focus-visible:outline-2 focus-visible:outline-ring">Connection details</summary>
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <ConnectionPill state={health.connection} />
+          {health.consequence && <span>{health.detail}</span>}
+        </div>
+        <dl className="mt-3 grid gap-x-6 gap-y-1 text-xs text-ink-3 sm:grid-cols-2">
+          <div className="flex gap-2">
+            <dt>Worker heartbeat</dt>
+            <dd className="vh-tnum text-ink-2">
+              {health.heartbeatAtMs === null ? "never" : formatInstant(health.heartbeatAtMs, tz)}
+            </dd>
+          </div>
+          <div className="flex gap-2">
+            <dt>Home Assistant last OK</dt>
+            <dd className="vh-tnum text-ink-2">
+              {health.lastOkAtMs === null ? "never" : formatInstant(health.lastOkAtMs, tz)}
+            </dd>
+          </div>
+          {health.lastError !== null ? (
+            <div className="flex gap-2 sm:col-span-2">
+              <dt>Last error</dt>
+              <dd className="font-mono text-ink-2">{health.lastError}</dd>
+            </div>
+          ) : null}
+        </dl>
+      </details>
+    </section>
   );
 }

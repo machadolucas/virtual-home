@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { loggedIn } from "./fixtures";
+import { loggedIn, login, nextClientIp } from "./fixtures";
 
 test("owners manage access while members retain ordinary household access", async ({ browser }) => {
   const owner = await loggedIn(browser, "lucas", { next: "/settings/users" });
@@ -41,15 +41,65 @@ test("owners manage access while members retain ordinary household access", asyn
   } finally { await owner.context.close(); await member.context.close(); }
 });
 
+test("Today opens on household work and keeps the records guide optional", async ({ page, isMobile }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas");
+  const work = page.locator('main a[href^="/tasks/"]')
+    .or(page.getByRole("heading", { name: "Nothing due in the next 30 days", exact: true })).first();
+  const region = page.getByRole("region", { name: "Home records guide", exact: true });
+  const guide = region.getByRole("button", { name: "Home records guide", exact: true });
+  await expect(page.getByRole("link", { name: "Add work", exact: true })).toHaveCount(1);
+  const system = page.getByRole("region", { name: "System status" });
+  await expect(system.getByRole("heading")).toBeVisible();
+  await expect(system.getByRole("link", { name: "System settings" })).toBeVisible();
+  const details = system.getByText("Connection details", { exact: true });
+  await expect(system.getByText("Worker heartbeat")).toBeHidden();
+  await details.press("Enter");
+  await expect(system.getByText("Worker heartbeat")).toBeVisible();
+  await details.press("Space");
+  await expect(work).toBeVisible();
+  if (!isMobile) await expect(work).toBeInViewport();
+  expect(await work.evaluate(element => {
+    const guideHeading = document.getElementById("home-records-guide-title");
+    return Boolean(guideHeading && (element.compareDocumentPosition(guideHeading) & Node.DOCUMENT_POSITION_FOLLOWING));
+  })).toBe(true);
+  await expect(guide).toHaveAttribute("aria-expanded", "false");
+  await expect(region.getByRole("link")).toHaveCount(0);
+
+  await guide.press("Enter");
+  await expect(region.getByRole("link")).toHaveCount(15);
+  expect(await page.evaluate(() => localStorage.getItem("vh-home-map-collapsed"))).toBe("0");
+  await region.getByRole("link", { name: "Documents", exact: true }).press("Enter");
+  await expect(page).toHaveURL(/\/documents$/);
+  await page.goBack();
+  await expect(guide).toHaveAttribute("aria-expanded", "true");
+  await guide.press("Space");
+  await page.reload();
+  await expect(guide).toHaveAttribute("aria-expanded", "false");
+  expect(await page.evaluate(() => localStorage.getItem("vh-home-map-collapsed"))).toBe("1");
+
+  await page.evaluate(() => {
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get() { throw new DOMException("Storage unavailable", "SecurityError"); },
+    });
+  });
+  await guide.press("Enter");
+  await expect(region.getByRole("link", { name: "Documents", exact: true })).toBeVisible();
+  await guide.press("Space");
+  await expect(region.getByRole("link")).toHaveCount(0);
+});
+
 test("Today relationships and reversible HA ignore remain usable on a narrow phone", async ({ browser }) => {
   const { context, page } = await loggedIn(browser, "lucas");
   try {
     await page.setViewportSize({ width: 360, height: 780 });
     await expect(page.getByRole("heading", { name: "Work queue", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Hide guide", exact: true }).click();
+    const guide = page.getByRole("button", { name: "Home records guide", exact: true });
+    await expect(guide).toHaveAttribute("aria-expanded", "false");
+    await guide.click();
     await page.reload();
-    await expect(page.getByRole("button", { name: "Show guide", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Show guide", exact: true }).click();
+    await expect(guide).toHaveAttribute("aria-expanded", "true");
     await expect(page.getByRole("link", { name: "Trees", exact: true })).toBeVisible();
     await page.getByRole("link", { name: "Mine and shared", exact: true }).click();
     await expect(page).toHaveURL(/scope=mine/);

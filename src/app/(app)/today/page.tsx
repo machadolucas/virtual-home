@@ -63,7 +63,7 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
       <PageHeader
         eyebrow="Household"
         title="Today"
-        description={`${formatDate(today)} · Your house, its records and the work ahead.`}
+        description={formatDate(today)}
         actions={
           <>
             <Link href="/plans/new" className={buttonClasses({ variant: "primary", size: "sm" })}>
@@ -76,14 +76,22 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
         }
       />
 
-      <Relationships/>
       <HealthBanner health={health} tz={tz} />
       <section aria-label="Work filters" id="work" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2"><h2 id="work-queue" className="text-lg font-semibold">Work queue</h2><nav aria-label="Whose work" className="flex gap-2">{[{ label: "Everyone", mine: false }, { label: "Mine and shared", mine: true }].map(item => <Link key={item.label} href={href(queue, item.mine)} aria-current={mine === item.mine ? "page" : undefined} className={buttonClasses({ variant: mine === item.mine ? "secondary" : "ghost", size: "sm" })}>{item.label}</Link>)}</nav></div>
         <nav aria-label="Work status" className="flex flex-wrap gap-2">{TODAY_QUEUES.map(item => <Link key={item} href={href(item, mine)} aria-current={queue === item ? "page" : undefined} className={buttonClasses({ variant: queue === item ? "secondary" : "ghost", size: "sm" })}>{queueLabels[item]} <span className="text-ink-3">{scoped.filter(task => inTodayQueue(task, today, item)).length}</span></Link>)}</nav>
       </section>
 
-      {groups.total === 0 ? <EmptyState icon={<CalendarCheck/>} title="No work in this view" description={tasks.length === 0 ? "Nothing is scheduled in the next 30 days. Add work when you need it." : "Try another work filter or include everyone."} actions={tasks.length === 0 ? <Link href="/plans/new" className={buttonClasses({ variant: "primary" })}>Add work</Link> : <Link href="/today" className={buttonClasses({ variant: "secondary" })}>Show all work</Link>}/> : null}
+      {groups.total === 0 && (
+        <EmptyState
+          icon={<CalendarCheck />}
+          title={tasks.length === 0 ? "Nothing due in the next 30 days" : "No work matches these filters"}
+          description={tasks.length > 0 ? "Try another status or include everyone." : undefined}
+          actions={tasks.length > 0 && (
+            <Link href="/today" className={buttonClasses({ variant: "secondary" })}>Show all work</Link>
+          )}
+        />
+      )}
 
       {attentionBuckets.length > 0 ? (
         <Panel
@@ -202,6 +210,8 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
           What was actually done
         </Link>
       </p>
+
+      <Relationships />
     </PageScroll>
   );
 }
