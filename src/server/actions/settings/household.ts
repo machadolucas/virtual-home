@@ -14,6 +14,7 @@ import {
 import { NotFoundError, ValidationError } from "@/domain/errors";
 import { writeAudit } from "@/domain/inventory";
 import { isActiveMember } from "@/domain/memberAccess";
+import { resolveMissingNotifyDeviceAlerts } from "@/domain/notify/alerts";
 import { ownerAction } from "@/server/auth/owner";
 import { action } from "@/server/api/action";
 import { readHouseholdRow, userContext } from "@/server/queries/settings/household";
@@ -201,10 +202,12 @@ export const addNotifyDevice = ownerAction(addNotifyDeviceInput, async (input, s
         action: "created",
         summary: `${input.label} (${input.notifyService}) added for ${owner.name}`,
       });
+      resolveMissingNotifyDeviceAlerts(tx, ctx, input.userId);
       return id;
     }),
   );
   revalidatePath("/settings/users");
+  revalidatePath("/settings/system");
   return { deviceId };
 });
 
@@ -231,9 +234,11 @@ export const setNotifyDeviceActive = ownerAction(setNotifyDeviceActiveInput, asy
         summary: `${row.label} ${input.isActive ? "enabled" : "muted"}`,
         changes: { is_active: [row.isActive, input.isActive] },
       });
+      if (input.isActive) resolveMissingNotifyDeviceAlerts(tx, ctx, row.userId);
     }),
   );
   revalidatePath("/settings/users");
+  if (input.isActive) revalidatePath("/settings/system");
   return { ok: true as const };
 });
 

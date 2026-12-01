@@ -131,6 +131,7 @@ export function AddDeviceDialog({
   const call = useAction(addNotifyDevice, {
     successTitle: "Device added",
     onSuccess: () => {
+      window.dispatchEvent(new Event("vh:notifications"));
       setOpen(false);
       router.refresh();
     },
@@ -298,7 +299,12 @@ export function DeviceRow({
   };
 }) {
   const router = useRouter();
-  const toggle = useAction(setNotifyDeviceActive, { onSuccess: () => router.refresh() });
+  const toggle = useAction(setNotifyDeviceActive, {
+    onSuccess: () => {
+      window.dispatchEvent(new Event("vh:notifications"));
+      router.refresh();
+    },
+  });
 
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">

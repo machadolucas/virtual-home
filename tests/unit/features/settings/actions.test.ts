@@ -59,6 +59,8 @@ import {
   userNotifyDevice,
 } from "@/db/schema";
 import { raiseAlert } from "@/domain/inventory";
+import { raiseAppAlert } from "@/domain/notify/alerts";
+import { seedUser } from "../../../helpers/db";
 import { systemClock } from "@/domain/time";
 import {
   acknowledgeAlert,
@@ -217,6 +219,37 @@ describe("display colours and notify devices", () => {
       .get();
     expect(row?.isActive).toBe(false);
     expect(row?.haDeviceName).toBe("Lucas iPhone");
+  });
+
+  it.each(["register", "unmute"] as const)("resolves only the repaired recipient alert on %s", async (repair) => {
+    const member = seedUser(world.handle, { username: "member", name: "Other Member" });
+    const addPhone = () => addNotifyDevice({
+      userId: world.user.id,
+      label: "Fixture phone",
+      notifyService: "notify.mobile_app_fixture_phone",
+    });
+    const paused = repair === "unmute" ? unwrap(await addPhone()).deviceId : null;
+    if (paused !== null) unwrap(await setNotifyDeviceActive({ deviceId: paused, isActive: false }));
+
+    const [own, other] = writeTx(world.handle.db, (tx) => [world.user.id, member.id].map((id) =>
+      raiseAppAlert(tx, { clock: systemClock, tz: "Europe/Helsinki", actorUserId: null, actorKind: "worker" }, {
+        kind: "notify_device_missing",
+        severity: "warning",
+        title: "No notification device",
+        entityTable: "user",
+        entityId: id,
+        dedupeKey: `notify_device_missing:${id}`,
+      }),
+    ));
+    const readAlert = (id: string) => world.handle.db.select().from(appAlert).where(eq(appAlert.id, id)).get();
+    unwrap(await acknowledgeAlert({ alertId: own! }));
+
+    if (paused === null) unwrap(await addPhone());
+    else unwrap(await setNotifyDeviceActive({ deviceId: paused, isActive: true }));
+
+    expect(readAlert(own!)?.resolvedAtMs).not.toBeNull();
+    expect(readAlert(own!)?.acknowledgedBy).toBe(world.user.id);
+    expect(readAlert(other!)?.resolvedAtMs).toBeNull();
   });
 
   it("refuses the same notification service twice, because one phone reaches one person", async () => {

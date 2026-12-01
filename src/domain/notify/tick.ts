@@ -38,7 +38,7 @@ import {
   type OccurrenceRow,
 } from "../occurrence";
 import { instantOf, localDateOf, type Clock } from "../time";
-import { raiseAppAlert } from "./alerts";
+import { raiseAppAlert, resolveMissingNotifyDeviceAlerts } from "./alerts";
 import { DEFAULT_LEASE_TTL_MS, LEASE_NOTIFICATION_TICK, acquireLease } from "./lease";
 import {
   allowQuickDone,
@@ -329,17 +329,18 @@ export function runNotificationTick(input: RunTickInput): TickResult {
   }
 
   for (const [userId, entries] of byRecipient) {
-    const devices = writeTx(db, (tx) => activeDevices(tx, userId));
-    const digest = result.inCatchUp && entries.length > settings.catchupDigestThreshold && devices.length > 0;
+    const digest = result.inCatchUp && entries.length > settings.catchupDigestThreshold;
     if (digest) {
-      writeTx(db, (tx) => {
+      const handledAsDigest = writeTx(db, (tx) => {
+        const devices = activeDevices(tx, userId);
+        if (devices.length === 0) return false;
         const digestSlotIds = entries.flatMap((entry) => {
           if (!claimSlot(tx, entry.slot.id, workerId, fence, now, null)) return [];
           // Keep the cadence, and retain the source slots so the drain can check the count later.
           advanceSeriesAfterSend(tx, ctx, settings, entry.slot.id, "digest");
           return [entry.slot.id];
         });
-        if (digestSlotIds.length === 0) return;
+        if (digestSlotIds.length === 0) return true;
         const commandIds: string[] = [];
         for (const device of devices) {
           const id = newId();
@@ -366,8 +367,9 @@ export function runNotificationTick(input: RunTickInput): TickResult {
         }
         result.commandsQueued += commandIds.length;
         result.digestsSent += 1;
+        return true;
       });
-      continue;
+      if (handledAsDigest) continue;
     }
 
     for (const entry of entries) {
@@ -385,6 +387,7 @@ export function runNotificationTick(input: RunTickInput): TickResult {
         if (!claimed) return; // someone else took it — `changes !== 1` is the whole guard
         result.slotsClaimed += 1;
 
+        const devices = activeDevices(tx, userId);
         if (devices.length === 0) {
           tx.update(reminderSlot)
             .set({ state: "failed", cancelReason: "no_device" })
@@ -438,6 +441,7 @@ export function runNotificationTick(input: RunTickInput): TickResult {
   // ---- PHASE 8: heartbeat -------------------------------------------------------------------
   const finishedAt = clock.now();
   writeTx(db, (tx) => {
+    resolveMissingNotifyDeviceAlerts(tx, ctx);
     tx.update(workerHeartbeat)
       .set({
         lastTickFinishedMs: finishedAt,

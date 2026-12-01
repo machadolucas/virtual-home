@@ -2,9 +2,10 @@
  * `app_alert` writes, with the de-duplication the partial unique index expects: re-raising an
  * unresolved alert bumps `last_seen_at_ms`/`seen_count` instead of creating noise.
  */
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { newId } from "@/db/ids";
+import { userNotifyDevice } from "@/db/schema/household";
 import { appAlert, type AppAlertKind, type AppAlertSeverity } from "@/db/schema/inventory";
 import type { DomainCtx } from "../occurrence";
 
@@ -50,4 +51,23 @@ export function raiseAppAlert(tx: Db, ctx: DomainCtx, input: RaiseAlertInput): s
     })
     .run();
   return id;
+}
+
+/** Close the current outage when an enabled phone exists. Without a recipient, reconcile older alerts. */
+export function resolveMissingNotifyDeviceAlerts(tx: Db, ctx: DomainCtx, recipientUserId?: string): void {
+  const enabledRecipients = tx.select({ userId: userNotifyDevice.userId })
+    .from(userNotifyDevice)
+    .where(and(
+      eq(userNotifyDevice.isActive, true),
+      recipientUserId === undefined ? undefined : eq(userNotifyDevice.userId, recipientUserId),
+    ));
+  tx.update(appAlert)
+    .set({ resolvedAtMs: ctx.clock.now() })
+    .where(and(
+      eq(appAlert.kind, "notify_device_missing"),
+      eq(appAlert.entityTable, "user"),
+      isNull(appAlert.resolvedAtMs),
+      inArray(appAlert.entityId, enabledRecipients),
+    ))
+    .run();
 }

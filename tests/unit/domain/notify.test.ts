@@ -17,7 +17,7 @@ import { writeTx } from "@/db/client";
 import { completion, maintenanceOccurrence } from "@/db/schema/maintenance";
 import { haNotifyCommand, reminderSlot } from "@/db/schema/notifications";
 import { userNotifyDevice } from "@/db/schema/household";
-import { stockTransaction } from "@/db/schema/inventory";
+import { appAlert, stockTransaction } from "@/db/schema/inventory";
 import { CLAIM_TTL_MS } from "@/domain/notify/tick";
 import { BACKOFF_MS, SUPERSEDED_COMMAND } from "@/domain/notify/outbox";
 import { DEFAULT_LEASE_TTL_MS, LEASE_OUTBOX_DRAIN, acquireLease } from "@/domain/notify/lease";
@@ -870,6 +870,51 @@ describe("re-anchoring and failures", () => {
       expect(fired.at(-1)!.slotIndex).toBe(0);
       expect(fired.at(-1)!.scheduledAtMs).toBe(instantOf("2027-02-01", "09:00", TZ));
     }
+  });
+
+  it("clears a restored phone alert during quiet hours and raises a fresh one if the phone is muted again", async () => {
+    const w = open("2027-01-04T07:00:00Z");
+    const planId = makePlan(w, { rule: SIX_MONTHS, anchorDate: "2026-07-04" });
+    makeOccurrence(w, { planId, dueDate: "2027-01-04" });
+    const sender = fakeHaSender();
+
+    tick(w);
+    const original = alerts(w).find((row) => row.entityId === w.lucas.id)!;
+    const sibling = alerts(w).find((row) => row.entityId === w.marja.id)!;
+    writeTx(w.handle.db, (tx) => tx.update(appAlert)
+      .set({ acknowledgedAtMs: w.clock.now(), acknowledgedBy: w.lucas.id })
+      .where(eq(appAlert.id, original.id)).run());
+
+    // A configured phone and unresolved alert can coexist in databases from older releases.
+    const phone = makeDevice(w, w.lucas.id, { label: "replacement-phone" });
+    w.clock.set(instantOf("2027-01-05", "03:00", TZ));
+    const quiet = await tickAndDrain(w, sender);
+    expect(quiet.tick.slotsHeld).toBe(2);
+    expect(sender.calls).toHaveLength(0);
+    expect(alerts(w).find((row) => row.id === original.id)).toMatchObject({
+      resolvedAtMs: w.clock.now(),
+      acknowledgedBy: w.lucas.id,
+    });
+    expect(alerts(w).find((row) => row.id === sibling.id)?.resolvedAtMs).toBeNull();
+
+    w.clock.set(instantOf("2027-01-05", "08:00", TZ));
+    await tickAndDrain(w, sender);
+    expect(sender.calls).toHaveLength(1);
+    expect(sender.calls[0]?.tag).toContain(w.lucas.id);
+
+    writeTx(w.handle.db, (tx) => tx.update(userNotifyDevice)
+      .set({ isActive: false }).where(eq(userNotifyDevice.id, phone)).run());
+    w.clock.set(T[1]!);
+    tick(w);
+
+    const ongoing = alerts(w).filter((row) => row.resolvedAtMs === null);
+    expect(ongoing).toHaveLength(2);
+    expect(ongoing.find((row) => row.entityId === w.lucas.id)).toMatchObject({
+      firstSeenAtMs: T[1],
+      acknowledgedAtMs: null,
+      seenCount: 1,
+    });
+    expect(ongoing.find((row) => row.entityId === w.marja.id)?.id).toBe(sibling.id);
   });
 
   // 68
