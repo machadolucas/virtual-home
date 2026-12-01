@@ -1,12 +1,15 @@
 "use client";
 import { requestEditSwitch } from "../edit/confirmSwitch";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Archive, PencilLine, SquarePen, Trash2, X } from "lucide-react";
 import { polylineLength } from "@/house/model/geometry2d";
 import { DUCT_FITTING_LABELS } from "@/domain/ductFitting";
 import { AIR_STREAM_STYLE, classifyAirStream } from "@/domain/airStream";
 import { MEDIUM_LABELS } from "@/features/projects/infraMedium";
-import { isRouteVisible } from "@/house/model/routeVisibility";
+import { canShowRouteInView, routeVisibilityBlockers } from "@/house/model/routeVisibility";
+import { ROUTE_KIND_LABEL, ROUTE_SYSTEM_LABEL } from "@/house/model/propertyTree";
+import { runVisibilityReason } from "@/features/projects/renovationDate";
+import { Button } from "@/ui";
 import { NotPersistedError } from "@/house/store/dataApi";
 import type { RouteDto } from "@/features/projects/wire";
 import type { Route, RouteId } from "@/house/model/types";
@@ -45,6 +48,8 @@ export function RouteInspector({ routeId }: { routeId: RouteId }) {
   const removeRoute = useHouseStore((s) => s.removeRoute);
   const upsertRoute = useHouseStore((s) => s.upsertRoute);
   const setDataError = useHouseStore((s) => s.setDataError);
+  const showRouteInView = useHouseStore((s) => s.showRouteInView);
+  const visibilityStatus = useRef<HTMLParagraphElement>(null);
 
   const [editing, setEditing] = useState(false);
   const [armed, setArmed] = useState<null | "soft" | "hard">(null);
@@ -77,7 +82,18 @@ export function RouteInspector({ routeId }: { routeId: RouteId }) {
     }
   };
 
-  const drawn = isRouteVisible(route, view);
+  const blockers = routeVisibilityBlockers(route, view);
+  const canShow = canShowRouteInView(route, blockers);
+  const hiddenReasons = {
+    layer: "The Infrastructure routes switch is off.",
+    kind: `The ${ROUTE_KIND_LABEL[route.kind]} switch is off.`,
+    system: `The ${ROUTE_SYSTEM_LABEL[route.system]} switch is off.`,
+    "active-only": "Active pipes and ducts only excludes this route.",
+    date: view.renovationDate
+      ? `This route is excluded on ${view.renovationDate}. ${runVisibilityReason(route, view.renovationDate)}`
+      : "Removed routes are excluded from the current view.",
+    draft: "The path editor is showing the draft.",
+  };
   const airStream = classifyAirStream(route.medium, route.airStream);
 
   return (
@@ -121,8 +137,33 @@ export function RouteInspector({ routeId }: { routeId: RouteId }) {
         {route.installedAt ? <Row label="Installed" value={route.installedAt} /> : null}
         {route.removedAt ? <Row label="Removed" value={route.removedAt} /> : null}
         <Row label="Photos" value={String(route.photoIds.length)} />
-        <Row label="Drawn now" value={drawn ? "yes" : "hidden by view settings"} />
       </dl>
+
+      <section aria-label="Route visibility" className="space-y-2 rounded-md border border-line bg-surface-2 p-2 text-xs">
+        <p ref={visibilityStatus} role="status" tabIndex={-1} className="font-medium text-ink">
+          {blockers.length === 0 ? "Included in this view" : "Hidden in this view"}
+        </p>
+        {blockers.length > 0 ? (
+          <ul className="list-disc space-y-0.5 pl-4 text-ink-2">
+            {blockers.map((blocker) => <li key={blocker}>{hiddenReasons[blocker]}</li>)}
+          </ul>
+        ) : null}
+        {canShow ? (
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                visibilityStatus.current?.focus({ preventScroll: true });
+                showRouteInView(routeId);
+              }}
+            >
+              Show route in this view
+            </Button>
+            <p className="text-ink-3">The switches apply to all routes that match the current view filters.</p>
+          </>
+        ) : null}
+      </section>
 
       {route.note ? <p className="text-xs text-ink-2">{route.note}</p> : null}
 

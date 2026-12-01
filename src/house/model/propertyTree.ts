@@ -2,7 +2,7 @@ import type { HouseLabelPreferences } from "./labelPreferences";
 import { displayNameForNode } from "./labelPreferences";
 import type { ManifestIndex } from "./manifestIndex";
 import { routePointPlace } from "./routePlaces";
-import type { Furnishing, Placement, Route, RouteKind, Selection } from "./types";
+import type { Furnishing, Placement, Route, RouteKind, RouteSystem, Selection } from "./types";
 
 export type PropertyTreeNodeKind =
   | "building"
@@ -48,6 +48,16 @@ export function routeFloorIds(route: Route): Set<string> {
   }
   return floorIds;
 }
+
+export const ROUTE_SYSTEM_LABEL: Record<RouteSystem, string> = {
+  ventilation: "Ventilation",
+  water: "Water",
+  electrical: "Electrical",
+  network: "Network",
+  heating: "Heating",
+  drainage: "Drainage",
+  other: "Other",
+};
 
 export const ROUTE_KIND_LABEL: Readonly<Record<RouteKind, string>> = {
   pipe: "Pipes",

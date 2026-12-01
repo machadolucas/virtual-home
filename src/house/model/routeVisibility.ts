@@ -19,14 +19,42 @@ export function isActivePipeOrDuct(route: Pick<Route, "kind" | "lifecycle" | "fl
     (route.kind === "pipe" || route.kind === "duct");
 }
 
+function excludedByActiveOnly(route: Route, scope: RouteScope): boolean {
+  return scope.activeRoutesOnly && !isActivePipeOrDuct(route);
+}
+
+function excludedByDate(route: Route, scope: RouteScope): boolean {
+  return !isRunVisibleOn(route, scope.renovationDate);
+}
+
 /** Available legend choices must survive their own kind and system switches. */
 export function routeInViewScope(route: Route, scope: RouteScope): boolean {
-  return (!scope.activeRoutesOnly || isActivePipeOrDuct(route)) &&
-    isRunVisibleOn(route, scope.renovationDate);
+  return !excludedByActiveOnly(route, scope) && !excludedByDate(route, scope);
+}
+
+type RouteBlocker = "layer" | "kind" | "system" | "active-only" | "date" | "draft";
+
+const VISIBILITY_RULES: ReadonlyArray<{
+  blocker: RouteBlocker;
+  excludes: (route: Route, view: RouteVisibility) => boolean;
+}> = [
+  { blocker: "layer", excludes: (_route, view) => !view.layers.routes },
+  { blocker: "kind", excludes: (route, view) => !view.visibleRouteKinds[route.kind] },
+  { blocker: "system", excludes: (route, view) => !view.visibleSystems[route.system] },
+  { blocker: "active-only", excludes: excludedByActiveOnly },
+  { blocker: "date", excludes: excludedByDate },
+  { blocker: "draft", excludes: (route, view) => route.id === view.routeDraft?.id },
+];
+
+export function routeVisibilityBlockers(route: Route, view: RouteVisibility): RouteBlocker[] {
+  return VISIBILITY_RULES.filter(({ excludes }) => excludes(route, view)).map(({ blocker }) => blocker);
 }
 
 export function isRouteVisible(route: Route, view: RouteVisibility): boolean {
-  return view.layers.routes && route.id !== view.routeDraft?.id &&
-    view.visibleSystems[route.system] && view.visibleRouteKinds[route.kind] &&
-    routeInViewScope(route, view);
+  return !VISIBILITY_RULES.some(({ excludes }) => excludes(route, view));
+}
+
+export function canShowRouteInView(route: Route, blockers: readonly RouteBlocker[]): boolean {
+  return isActivePipeOrDuct(route) && blockers.length > 0 &&
+    blockers.every((blocker) => blocker === "layer" || blocker === "kind" || blocker === "system");
 }

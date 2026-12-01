@@ -14,23 +14,14 @@ import { useVentilationFeedback } from "./VentilationFeedbackContext";
 import { AIR_STREAMS, AIR_STREAM_STYLE, classifyAirStream } from "@/domain/airStream";
 import * as THREE from "three";
 import { colorFor, isDashed, SYSTEM_COLORS } from "@/house/scene/routes";
-import type { Route, RouteSystem } from "@/house/model/types";
+import type { Route } from "@/house/model/types";
 import { hasDocumentedFlow } from "@/house/scene/routeSolids";
 import { useReducedMotion } from "../hooks/useReducedMotion";
 import { isRouteVisible, routeInViewScope } from "@/house/model/routeVisibility";
+import { ROUTE_SYSTEM_LABEL } from "@/house/model/propertyTree";
 import { routePointPlace } from "@/house/model/routePlaces";
 import { useHouseRuntime, useHouseStore, useShallow } from "../hooks/useHouseStore";
 import { useViewerPalette } from "../hooks/useViewerPalette";
-
-const SYSTEM_LABELS: Record<RouteSystem, string> = {
-  ventilation: "Ventilation",
-  water: "Water",
-  electrical: "Electrical",
-  network: "Network",
-  heating: "Heating",
-  drainage: "Drainage",
-  other: "Other",
-};
 
 export function RouteLegend() {
   const view = useHouseStore(
@@ -85,7 +76,7 @@ export function RouteLegend() {
                 className="inline-block h-0.5 w-6 rounded"
                 style={{ backgroundColor: `#${SYSTEM_COLORS[system].toString(16).padStart(6, "0")}` }}
               />
-              {SYSTEM_LABELS[system]}
+              {ROUTE_SYSTEM_LABEL[system]}
             </label>
             {system === "ventilation" && AIR_STREAMS.some((stream) => presentAirStreams.has(stream)) ? (
               <>

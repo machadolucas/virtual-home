@@ -3,6 +3,7 @@ import type { EndpointDto } from "@/features/projects/wire";
 import type { PlaceableEquipment } from "@/house/store/dataApi";
 import type { FloorId, Placement, RoomId, Route, RouteId, RouteKind, RouteSystem, Vec3 } from "@/house/model/types";
 import { routePointPlace } from "@/house/model/routePlaces";
+import { canShowRouteInView, routeVisibilityBlockers } from "@/house/model/routeVisibility";
 import type { HouseStore, Mutators } from "../createHouseStore";
 
 export interface RouteSlice {
@@ -73,6 +74,7 @@ export interface RouteSlice {
   toggleSystem(system: RouteSystem): void;
   toggleRouteKind(kind: RouteKind): void;
   setActiveRoutesOnly(activeRoutesOnly: boolean): void;
+  showRouteInView(routeId: RouteId): void;
   setDataError(message: string | null): void;
 }
 
@@ -303,6 +305,24 @@ export const createRouteSlice: StateCreator<HouseStore, Mutators, [], RouteSlice
     })),
 
   setActiveRoutesOnly: (activeRoutesOnly) => set({ activeRoutesOnly }),
+
+  showRouteInView: (routeId) => set((state) => {
+    if (state.selection?.kind !== "route" || state.selection.id !== routeId) return state;
+    const route = state.routes.find(({ id }) => id === routeId);
+    if (!route) return state;
+    const blockers = routeVisibilityBlockers(route, state);
+    if (!canShowRouteInView(route, blockers)) return state;
+    // One update, only for this run's disabled switches. Keep date, active-only and edits intact.
+    return {
+      ...(blockers.includes("layer") ? { layers: { ...state.layers, routes: true } } : {}),
+      ...(blockers.includes("kind")
+        ? { visibleRouteKinds: { ...state.visibleRouteKinds, [route.kind]: true } }
+        : {}),
+      ...(blockers.includes("system")
+        ? { visibleSystems: { ...state.visibleSystems, [route.system]: true } }
+        : {}),
+    };
+  }),
 
   setDataError: (dataError) => set({ dataError }),
 });

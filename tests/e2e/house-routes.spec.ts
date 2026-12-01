@@ -247,5 +247,8 @@ test("active pipe and duct scope composes with independent kind and system switc
   await page.getByRole("searchbox", { name: "Search the property" }).fill("Retained test water pipe");
   await page.getByRole("list", { name: "House items" })
     .getByRole("button", { name: /^Retained test water pipe/ }).click();
-  await expect(page.getByText("hidden by view settings", { exact: true })).toBeVisible();
+  const visibility = page.getByRole("region", { name: "Route visibility", exact: true });
+  await expect(visibility.getByRole("status")).toHaveText("Hidden in this view");
+  await expect(visibility.getByText("Active pipes and ducts only excludes this route.", { exact: true })).toBeVisible();
+  await expect(visibility.getByRole("button", { name: "Show route in this view", exact: true })).toHaveCount(0);
 });
