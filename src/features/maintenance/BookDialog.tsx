@@ -7,16 +7,13 @@ import { isValidLocalDate } from "@/domain/time";
 import { clearEditorDirty, confirmDiscardEdits, markEditorDirty } from "@/features/forms/unsaved";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { ProviderPicker } from "@/features/providers/ProviderPicker";
+import { ProviderContactLink } from "@/features/providers/ProviderContactLink";
+import type { SavedProvider } from "@/features/providers/ProviderForm";
 import { bookProfessional } from "@/server/actions/maintenance/bookings";
 import { messageFor, useAction } from "./useAction";
 import { formatDate } from "./dueDate";
 
-export interface BookDialogProvider {
-  id: string;
-  name: string;
-  trade: string | null;
-  phone: string | null;
-}
+export type BookDialogProvider = SavedProvider;
 
 export interface BookDialogProps {
   open: boolean;
@@ -64,6 +61,10 @@ export function BookDialog({
     return () => { if (scope) clearEditorDirty(scope); };
   }, []);
   const [providerId, setProviderId] = useState(defaultProviderId ?? "");
+  const [addedProviders, setAddedProviders] = useState<SavedProvider[]>([]);
+  // The dialog portal unmounts while parked. Keep new contacts beside the rest of the booking draft.
+  const choices = [...providers, ...addedProviders.filter(added => !providers.some(row => row.id === added.id))];
+  const selected = choices.find(row => row.id === providerId);
   const [status, setStatus] = useState<"requested" | "confirmed">("requested");
   const [date, setDate] = useState("");
   const [startTime, setStartTime] = useState("");
@@ -158,7 +159,7 @@ export function BookDialog({
         onOpenChange={(next) => { if (!booking.pending) onOpenChange(next); }}
         returnFocusRef={returnFocusRef}
         title="Book a professional"
-        description="Contact the provider separately, then record what you arranged. Log the completed work after the visit."
+        description="Contact the provider, then record your request or the agreed appointment. Log the work after the visit."
         footer={
           <>
             <Button variant="ghost" disabled={booking.pending} onClick={() => {
@@ -197,7 +198,8 @@ export function BookDialog({
                   if (value !== providerId) markDraft();
                   setProviderId(value);
                 }}
-                options={providers.map((row) => ({
+                onProviderAdded={added => setAddedProviders(current => [...current, added])}
+                options={choices.map((row) => ({
                   value: row.id,
                   label: row.name,
                   hint: [row.trade, row.phone].filter(Boolean).join(" · ") || undefined,
@@ -205,6 +207,12 @@ export function BookDialog({
               />
             )}
           </Field>
+          {selected && (selected.phone || selected.email) && (
+            <div role="group" aria-label={`Contact ${selected.name}`} className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+              {selected.phone && <ProviderContactLink kind="phone" value={selected.phone} providerName={selected.name} />}
+              {selected.email && <ProviderContactLink kind="email" value={selected.email} providerName={selected.name} />}
+            </div>
+          )}
           <fieldset>
             <legend className="mb-1.5 text-sm font-medium text-ink">What has been arranged?</legend>
             <div className="grid gap-2 sm:grid-cols-2">

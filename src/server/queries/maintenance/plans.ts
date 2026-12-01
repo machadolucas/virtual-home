@@ -417,6 +417,7 @@ export interface ProviderOption {
   name: string;
   trade: string | null;
   phone: string | null;
+  email: string | null;
   isPreferred: boolean;
 }
 
@@ -427,6 +428,7 @@ export function loadProviders(db: Db): ProviderOption[] {
       name: serviceProvider.name,
       trade: serviceProvider.trade,
       phone: serviceProvider.phone,
+      email: serviceProvider.email,
       isPreferred: serviceProvider.isPreferred,
     })
     .from(serviceProvider)

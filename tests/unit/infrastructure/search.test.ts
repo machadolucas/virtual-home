@@ -55,6 +55,7 @@ describe("global search", () => {
       ["instructions", "Procedures", "/procedures"],
       ["shopping list", "Shopping list", "/supplies/shopping"],
       ["manuals", "Manuals", "/documents?category=manuals"],
+      ["service paperwork", "Service records", "/documents?category=service"],
       ["document library", "Documents", "/documents"],
       ["home improvements", "Projects", "/projects"],
     ] as const) {

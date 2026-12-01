@@ -6,7 +6,7 @@ import { asset, attachment, attachmentLink, completion, maintenanceOccurrence, s
 import { documentText } from "@/db/schema/documentText";
 import { documentMetadataInput, changeEquipmentFileType, linkDocument, markDocumentManual, saveServiceDocument, serviceRecordTargets, updateDocumentMetadata } from "@/server/documents/service";
 import { EXTRACTOR_VERSION, readDocumentText } from "@/server/documents/text";
-import { readDocumentLibrary } from "@/server/queries/documents";
+import { equipmentServicePaperwork, readDocumentLibrary } from "@/server/queries/documents";
 import { searchRecords } from "@/server/queries/search";
 import { seedUser, testDb } from "../../helpers/db";
 let handle: DbHandle; let actor: string;
@@ -167,9 +167,45 @@ describe("document library discovery", () => {
     });
     const global = searchRecords(handle.db, "Fixture Maker D-125", { kind: "documents", limit: 1 });
     expect(global[0]).toMatchObject({
-      hasMore: false, hits: [{ id: "manual", href: "/documents/manual" }],
+      hasMore: true, hits: [{ label: "D-125 service invoice" }],
     });
-    expect(searchRecords(handle.db, "Fixture Maker D-125", { kind: "documents", offset: 1 })).toEqual([]);
+    expect(searchRecords(handle.db, "Fixture Maker D-125", { kind: "documents", offset: 1 })[0]).toMatchObject({
+      hits: [{ id: "manual", href: "/documents/manual" }],
+    });
+  });
+
+  it("finds service paperwork by the equipment, visit, work, provider or original file", () => {
+    const audit = { createdAtMs: 1, updatedAtMs: 1 };
+    const ids = writeTx(handle.db, db => {
+      db.insert(serviceProvider).values({ id: "crew", name: "Fixture Repairs", ...audit }).run();
+      db.insert(maintenanceOccurrence).values({ id: "check", title: "Inspect the seal", source: "manual", status: "due",
+        assetId: "unit", dueDate: "2026-03-15", originalDueDate: "2026-03-15", assignmentMode: "shared", ...audit }).run();
+      db.insert(serviceBooking).values({ id: "visit", occurrenceId: "check", reference: "V%_41", requestedAtMs: 1,
+        providerId: "crew", status: "confirmed", ...audit }).run();
+      db.insert(completion).values({ id: "done", requestId: "req", occurrenceId: "check", performedByProviderId: "crew",
+        completedLocalDate: "2026-03-15", completedAtMs: 1, ...audit }).run();
+      const links = { attachmentId: null, assetId: null, providerId: null, bookingId: null, completionId: null };
+      const visit = saveServiceDocument(db, actor, { ...links, bookingId: "visit", attachmentId: "manual", kind: "invoice" });
+      const work = saveServiceDocument(db, actor, { ...links, completionId: "done", kind: "receipt", documentNo: "R-003" });
+      const unit = saveServiceDocument(db, actor, { ...links, assetId: "unit", providerId: "crew", kind: "report" });
+      return { visit: visit.id, work: work.id, unit: unit.id };
+    });
+    const library = (query: string) => readDocumentLibrary(handle.db, { query, manualsOnly: false, serviceOnly: true, page: 1 }).rows;
+    const cases: [string, string[]][] = [
+      ["Synthetic equipment", [ids.visit, ids.work, ids.unit]], ["Fixture Repairs", [ids.visit, ids.work, ids.unit]],
+      ["Inspect the seal", [ids.visit, ids.work]], ["V%_41", [ids.visit]], ["Vxx41", []], ["Manual.pdf", [ids.visit]],
+    ];
+    for (const [query, expected] of cases) {
+      expect(library(query).map(row => row.id).sort()).toEqual(expected.toSorted());
+      const globalIds = searchRecords(handle.db, query, { kind: "documents" }).flatMap(group => group.hits.map(hit => hit.id));
+      expect(globalIds.filter(id => id !== "manual").sort()).toEqual(expected.toSorted());
+    }
+    expect(library("V%_41")[0]).toMatchObject({ name: "Invoice · Synthetic equipment", info: expect.stringContaining("V%_41") });
+    expect(library("R-003")[0]).toMatchObject({ name: "R-003", info: expect.stringContaining("Inspect the seal") });
+    expect(library("Old title")).toHaveLength(1);
+    expect(library("")).toHaveLength(3);
+    expect(equipmentServicePaperwork(handle.db, "unit").map(row => row.id).sort()).toEqual(Object.values(ids).sort());
+    expect(equipmentServicePaperwork(handle.db, "other")).toEqual([]);
   });
 
   it("preserves current cached text and keeps manual pagination in bounds", () => {

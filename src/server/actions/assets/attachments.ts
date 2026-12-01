@@ -14,7 +14,7 @@ import { revalidatePath } from "next/cache";
 import { getDb, writeTx } from "@/db/client";
 import { newId } from "@/db/ids";
 import { asset, attachment, attachmentLink } from "@/db/schema";
-import { NotFoundError } from "@/domain/errors";
+import { ConflictError, NotFoundError } from "@/domain/errors";
 import { writeAudit } from "@/domain/inventory";
 import { action } from "@/server/api/action";
 import { userContext } from "@/server/queries/settings/household";
@@ -125,6 +125,7 @@ export const unlinkAssetAttachment = action(
   z.object({
     assetId: z.string().min(1),
     attachmentId: z.string().min(1),
+    linkId: z.string().min(1).optional(),
     idempotencyKey: z.string().min(8).max(200).optional(),
   }),
   async (input, session) => {
@@ -132,7 +133,7 @@ export const unlinkAssetAttachment = action(
     mapDomainErrors(() =>
       writeTx(db, (tx) => {
         const ctx = userContext(session, tx);
-        const row = tx
+        const [row, other] = tx
           .select({ id: attachmentLink.id })
           .from(attachmentLink)
           .where(
@@ -140,9 +141,11 @@ export const unlinkAssetAttachment = action(
               eq(attachmentLink.attachmentId, input.attachmentId),
               eq(attachmentLink.entityKind, "asset"),
               eq(attachmentLink.entityId, input.assetId),
+              input.linkId ? eq(attachmentLink.id, input.linkId) : undefined,
             ),
           )
-          .get();
+          .limit(2).all();
+        if (other) throw new ConflictError("equipment_file_link_ambiguous");
         if (!row) throw new NotFoundError("attachment_link", input.attachmentId);
 
         tx.delete(attachmentLink).where(eq(attachmentLink.id, row.id)).run();

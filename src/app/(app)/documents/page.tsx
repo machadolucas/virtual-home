@@ -1,8 +1,9 @@
-import type { Route } from "next";
 import Link from "next/link";
+import { ChevronRight, FileText } from "lucide-react";
 import { getDb } from "@/db/client";
 import { DocumentThumbnail } from "@/features/documents/DocumentViewer";
 import { DocumentLibrarySearch } from "@/features/documents/DocumentLibrarySearch";
+import { libraryCategories, libraryHref, type LibraryCategory } from "@/features/documents/libraryCategory";
 import { LibraryControls } from "@/features/documents/LibraryControls";
 import { requireSessionPage } from "@/server/auth/session";
 import { readDocumentLibrary } from "@/server/queries/documents";
@@ -13,69 +14,71 @@ function firstValue(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value;
 }
 
-function libraryHref(query: string, manuals: boolean, page = 1): Route {
-  const params = new URLSearchParams();
-  if (query) params.set("q", query);
-  if (manuals) params.set("category", "manuals");
-  if (page > 1) params.set("page", String(page));
-  const search = params.toString();
-  return search ? `/documents?${search}` : "/documents";
-}
-
 export default async function DocumentsPage({ searchParams }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   await requireSessionPage("/documents");
   const params = await searchParams;
   const query = firstValue(params.q)?.trim().slice(0, 200) ?? "";
-  const manualsOnly = firstValue(params.category) === "manuals";
+  const requested = firstValue(params.category);
+  const category = requested === "manuals" || requested === "service" ? requested : "all";
   const requestedPage = Number.parseInt(firstValue(params.page) ?? "1", 10) || 1;
   const db = getDb().db;
-  const { rows, total, page, lastPage } = readDocumentLibrary(db, { query, manualsOnly, page: requestedPage });
+  const { rows, total, page, lastPage } = readDocumentLibrary(db, { query, manualsOnly: category === "manuals", serviceOnly: category === "service", page: requestedPage });
+
+  const resultType = category === "service" ? "service record" : category === "manuals" ? "manual" : "document";
 
   return (
     <PageScroll>
       <PageHeader title="Documents" description="Manuals, photos, invoices and service records." />
-      <nav aria-label="Document categories" className="flex flex-wrap gap-2 text-sm">
-        {([false, true] as const).map((manuals) => (
-          <Link
-            key={String(manuals)}
-            href={libraryHref(query, manuals)}
-            aria-current={manualsOnly === manuals ? "page" : undefined}
-            className={manualsOnly === manuals
-              ? "rounded-md bg-surface-3 px-3 py-2 font-semibold text-ink"
-              : "rounded-md px-3 py-2 text-accent-text hover:bg-surface-2"}
-          >
-            {manuals ? "Manuals" : "All documents"}
-          </Link>
-        ))}
-      </nav>
-      <LibraryControls key={manualsOnly ? "manuals" : "all"} manualsOnly={manualsOnly} />
-      <DocumentLibrarySearch query={query} manualsOnly={manualsOnly} />
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <nav aria-label="Document categories" className="mr-auto flex max-w-full flex-wrap gap-1 rounded-lg bg-surface-2 p-1 text-sm">
+            {(Object.keys(libraryCategories) as LibraryCategory[]).map(item => (
+              <Link key={item} href={libraryHref(query, item)}
+                aria-current={category === item ? "page" : undefined}
+                className={category === item
+                  ? "rounded-md bg-surface px-2.5 py-2 font-semibold text-ink shadow-sm ring-1 ring-line"
+                  : "rounded-md px-2.5 py-2 text-ink-2 hover:bg-surface hover:text-ink"}>
+                {libraryCategories[item]}
+              </Link>
+            ))}
+          </nav>
+          <LibraryControls key={category} category={category} />
+        </div>
+        <DocumentLibrarySearch query={query} category={category} />
+      </div>
+      {total > 0 && <div className="flex items-center justify-between gap-2 text-sm text-ink-2">
+        <span>{total} {resultType}{total === 1 ? "" : "s"}</span>
+        {query && <Link href={libraryHref("", category)} className="text-accent-text underline">Clear search</Link>}
+      </div>}
       {rows.length ? (
         <ul className="divide-y divide-line rounded-lg border border-line">
           {rows.map((row) => (
             <li key={row.id}>
-              <Link href={row.matchPage ? `/documents/${row.id}?page=${row.matchPage}` : `/documents/${row.id}`} className="flow-root p-3 hover:bg-surface-2">
-                {row.file ? (
-                  <span className="float-left mr-3 block w-24"><DocumentThumbnail document={row.file} page={row.matchPage} /></span>
-                ) : null}
-                <span className="font-medium">{row.name}</span>
-                {row.manual ? <Badge tone="neutral" size="sm" className="ml-2">Manual</Badge> : null}
-                <p className="truncate text-sm text-ink-3">{row.info}{row.matchPage ? ` · Match on page ${row.matchPage}` : ""}</p>
-                {row.equipmentNames?.length ? (
-                  <p className="text-sm text-ink-3">Equipment: {row.equipmentNames.join(", ")}</p>
-                ) : null}
+              <Link href={row.matchPage ? `/documents/${row.id}?page=${row.matchPage}` : `/documents/${row.id}`} className="group flex items-center gap-3 p-3 hover:bg-surface-2">
+                {row.file
+                  ? <div className="w-24 shrink-0"><DocumentThumbnail document={row.file} page={row.matchPage} /></div>
+                  : <FileText aria-hidden="true" className="size-5 shrink-0 text-ink-3" />}
+                <div className="min-w-0 flex-1">
+                  <span className="font-medium [overflow-wrap:anywhere] group-hover:underline">{row.name}</span>
+                  {row.manual && <Badge tone="neutral" size="sm" className="ml-2">Manual</Badge>}
+                  {row.info && <p className="line-clamp-2 break-words text-sm text-ink-3">{row.info}{row.matchPage ? ` · Match on page ${row.matchPage}` : ""}</p>}
+                  {row.equipmentNames?.length ? <p className="break-words text-sm text-ink-3">Equipment: {row.equipmentNames.join(", ")}</p> : null}
+                </div>
+                <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
               </Link>
             </li>
           ))}
         </ul>
       ) : query ? (
         <EmptyState
-          title={manualsOnly ? "No matching manuals" : "No matching documents"}
-          actions={<Link href={libraryHref("", manualsOnly)} className="text-accent-text underline">Clear search</Link>}
+          title={category === "manuals" ? "No matching manuals" : category === "service" ? "No matching service records" : "No matching documents"}
+          actions={<Link href={libraryHref("", category)} className="text-accent-text underline">Clear search</Link>}
         />
-      ) : manualsOnly ? (
+      ) : category === "service" ? (
+        <EmptyState title="No service records yet" description="Keep an invoice, quote or report with the equipment or work it belongs to." />
+      ) : category === "manuals" ? (
         <EmptyState
           title="No manuals yet"
           description="Upload a PDF or a photo of the instructions. You can link it to equipment after uploading."
@@ -86,11 +89,11 @@ export default async function DocumentsPage({ searchParams }: {
           description="Upload a manual or photo, or create a service record."
         />
       )}
-      {total > 0 ? (
+      {lastPage > 1 ? (
         <nav aria-label="Document pages" className="flex flex-wrap gap-4">
-          {page > 1 ? <Link href={libraryHref(query, manualsOnly, page - 1)}>Previous</Link> : null}
-          <span>{total} {total === 1 ? "document" : "documents"}</span>
-          {page < lastPage ? <Link href={libraryHref(query, manualsOnly, page + 1)}>Next</Link> : null}
+          {page > 1 ? <Link href={libraryHref(query, category, page - 1)}>Previous</Link> : null}
+          <span>Page {page} of {lastPage}</span>
+          {page < lastPage ? <Link href={libraryHref(query, category, page + 1)}>Next</Link> : null}
         </nav>
       ) : null}
     </PageScroll>

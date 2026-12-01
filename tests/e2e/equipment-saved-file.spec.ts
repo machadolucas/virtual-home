@@ -1,0 +1,116 @@
+import sharp from "sharp";
+import { expect, test } from "@playwright/test";
+import { loggedIn, login, nextClientIp } from "./fixtures";
+import { syntheticPdf } from "../helpers/pdf";
+
+test.use({ serviceWorkers: "block" });
+
+test("file a saved manual on equipment, keeping the choice and confirming a lost response", async ({ page, browser }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/documents?category=manuals" });
+  const stamp = `${info.project.name} ${Date.now()}`;
+  const name = `Fixture boiler ${stamp}`;
+  const filename = `Boiler guide ${stamp}.pdf`;
+  await page.getByLabel("Choose manual", { exact: true }).setInputFiles({
+    name: filename, mimeType: "application/pdf", buffer: syntheticPdf([`Synthetic service guide ${stamp}`]),
+  });
+  const document = page.getByRole("dialog", { name: "Document", exact: true });
+  await expect(document.getByRole("heading", { name: filename, exact: true })).toBeVisible();
+  const filePath = new URL(page.url()).pathname;
+  const uploads: string[] = [];
+  page.on("request", r => { if (new URL(r.url()).pathname === "/api/upload" && r.method() === "POST") uploads.push(r.url()); });
+  await page.goto("/equipment/new");
+  const create = page.getByRole("dialog", { name: "New equipment", exact: true });
+  await create.getByRole("textbox", { name: /^Name/ }).fill(name);
+  await create.getByRole("button", { name: "Add the equipment", exact: true }).press("Enter");
+  const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await expect(unit.getByRole("heading", { name, exact: true })).toBeVisible();
+  const equipmentPath = new URL(page.url()).pathname;
+  const tab = unit.getByRole("tab", { name: "Documents", exact: true });
+  await tab.press("Enter");
+  const disclosure = unit.getByText("Link an existing file", { exact: true });
+  const upload = unit.getByRole("button", { name: "Upload a file", exact: true });
+  await expect(upload).toBeVisible();
+  await disclosure.press("Enter");
+  await expect(upload).toBeHidden();
+  const search = unit.getByRole("searchbox", { name: "Search saved files", exact: true });
+  await search.fill(filename);
+  await unit.getByRole("button", { name: `${filename} Manual`, exact: true }).press("Enter");
+  const form = unit.getByRole("form", { name: "File this attachment", exact: true });
+  const role = form.getByRole("combobox", { name: "File type for this link", exact: true });
+  await expect(role).toHaveText("Manual");
+  await disclosure.press("Enter");
+  await expect(upload).toBeVisible();
+  await disclosure.press("Enter");
+  await unit.getByRole("tab", { name: "Maintenance", exact: true }).press("Enter");
+  await tab.press("Enter");
+  await unit.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(page).toHaveURL("/equipment");
+  await page.getByRole("main").getByRole("link", { name: new RegExp(`^${name}\\b`) }).press("Enter");
+  await expect(role).toHaveText("Manual");
+  await expect(form.getByText(filename, { exact: true })).toBeVisible();
+
+  const submissions: string[] = [];
+  await page.route(url => url.pathname === equipmentPath, async route => {
+    const req = route.request();
+    if (req.method() !== "POST" || !req.headers()["next-action"]) return route.continue();
+    submissions.push(req.postData() ?? "");
+    if (submissions.length !== 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    return route.abort();
+  });
+  await form.getByRole("button", { name: "Link file", exact: true }).press("Enter");
+  await expect(form.getByRole("alert")).toContainText("connection was interrupted");
+  await expect(role).toBeDisabled();
+  const original = await page.context().cookies();
+  const other = await loggedIn(browser, "marja");
+  await page.context().addCookies(await other.context.cookies());
+  await other.context.close();
+  const retry = form.getByRole("button", { name: "Confirm file link", exact: true });
+  await retry.press("Enter");
+  await expect(form.getByRole("alert")).toContainText("account that selected this file");
+  await expect(role).toBeDisabled();
+  await page.context().addCookies(original);
+  await retry.press("Enter");
+
+  const row = unit.getByRole("listitem").filter({ has: page.getByRole("link", { name: filename, exact: true }) });
+  await expect(row).toHaveCount(1);
+  await expect(row.getByText("Manual", { exact: true })).toBeVisible();
+  await expect(row.getByRole("link")).toHaveAttribute("href", filePath);
+  await expect(upload).toBeVisible();
+  await expect(page).toHaveURL(url => url.pathname === equipmentPath && url.searchParams.get("tab") === "documents");
+  await disclosure.press("Enter");
+  await search.fill(filename);
+  await expect(unit.getByText("No matching files to link.", { exact: true })).toBeVisible();
+  expect(submissions).toHaveLength(3);
+  expect(new Set(submissions).size).toBe(1);
+  expect(uploads).toHaveLength(0);
+});
+
+test("file a close-up as a nameplate and remove just the nameplate", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja", { next: "/equipment" });
+  await page.getByRole("link", { name: /^Yard lamp\b/ }).click();
+  const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
+  const filename = `Nameplate ${info.project.name}.png`;
+  const width = info.project.name === "desktop" ? 27 : 29;
+  const bytes = await sharp({ create: { width, height: 24, channels: 4, background: "#104452" } }).png().toBuffer();
+  await unit.getByLabel("Take or choose a close-up photo").setInputFiles({ name: filename, mimeType: "image/png", buffer: bytes });
+  const photo = unit.getByRole("img", { name: filename, exact: true });
+  await expect(photo).toBeVisible();
+  await unit.getByRole("tab", { name: "Documents", exact: true }).click();
+  await unit.getByText("Link an existing file", { exact: true }).click();
+  await unit.getByRole("searchbox", { name: "Search saved files" }).fill(filename);
+  await unit.getByRole("button", { name: filename + " Image", exact: true }).click();
+  const form = unit.getByRole("form", { name: "File this attachment" });
+  await form.getByRole("combobox").click();
+  await page.getByRole("option", { name: "Nameplate", exact: true }).click();
+  await form.getByRole("button", { name: "Link file", exact: true }).click();
+  const row = unit.getByRole("listitem").filter({ has: page.getByRole("link", { name: filename, exact: true }) });
+  await expect(row.getByText("Nameplate", { exact: true })).toBeVisible();
+  await row.getByRole("button", { name: `Remove ${filename}` }).click();
+  await page.getByRole("dialog", { name: "Remove this file?" }).getByRole("button", { name: "Remove it" }).click();
+  await expect(row).toHaveCount(0);
+  await unit.getByRole("tab", { name: "Overview", exact: true }).click();
+  await expect(photo).toBeVisible();
+});

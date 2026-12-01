@@ -140,7 +140,7 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1 }: {
 }
 
 export function DocumentLink({ document, children, className, gallery, page }: { document: PreviewDocument; children?: ReactNode; className?: string; gallery?: PreviewDocument[]; page?: number | null }) {
-  const ids = gallery?.slice(0,100).map(item=>item.id);
+  const ids = gallery && [...new Set(gallery.map(item => item.id))].slice(0, 100);
   const params = new URLSearchParams();
   if (ids && ids.length > 1) params.set("gallery", ids.join(","));
   if (page != null && Number.isSafeInteger(page) && page > 0) params.set("page", String(page));

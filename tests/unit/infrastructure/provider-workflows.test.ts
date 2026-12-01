@@ -75,7 +75,13 @@ describe("provider management and professional bookings", () => {
         bookingId, occurrenceId, expectedUpdatedAtMs, status: "requested",
         scheduledDate: "2026-10-23", startTime: "09:30", reference: "Fixture reference",
       };
-      expect(await updateBooking(stale)).toMatchObject({ ok: false, error: "booking_changed" });
+      expect(await updateBooking(stale)).toMatchObject({
+        ok: false, error: "booking_changed",
+        details: { latest: {
+          updatedAtMs: load().updatedAtMs, status: "rescheduled", date: "2026-10-26", start: "10:00",
+          end: "", providerId, providerName: "Fixture electrician", reference: "", contact: "", note: "",
+        } },
+      });
       expect(await updateBooking({ ...stale, status: "cancelled" })).toMatchObject({ ok: false, error: "booking_changed" });
       expect(h.handle.db.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.id, occurrenceId)).get()?.serviceBookingId).toBe(bookingId);
       const changed = load();

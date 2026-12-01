@@ -2,7 +2,7 @@ import "server-only";
 
 import { asc, eq, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { asset, attachment, attachmentLink, serviceDocument } from "@/db/schema";
+import { asset, attachment, attachmentLink } from "@/db/schema";
 import { EXTRACTOR_VERSION } from "@/server/documents/text";
 
 const PAGE_SIZE = 40;
@@ -48,7 +48,7 @@ type LibraryRow = {
 };
 
 /** A single read of equipment links serves display, manual classification, and search. */
-function equipmentByFile(db: Db) {
+function equipmentByFile(db: Db, targetEquipmentId?: string) {
   const links = db.select({
     attachmentId: attachmentLink.attachmentId,
     role: attachmentLink.role,
@@ -62,19 +62,19 @@ function equipmentByFile(db: Db) {
     .orderBy(asc(asset.name), asc(asset.id))
     .all();
 
-  const byFile = new Map<string, { manual: boolean; equipment: Map<string, EquipmentReference> }>();
+  const byFile = new Map<string, { manual: boolean; filedOnTarget: boolean; equipment: Map<string, EquipmentReference> }>();
   for (const { attachmentId, role, ...equipment } of links) {
-    const entry = byFile.get(attachmentId) ?? { manual: false, equipment: new Map() };
+    const entry = byFile.get(attachmentId) ?? { manual: false, filedOnTarget: false, equipment: new Map() };
     entry.manual ||= role === "manual";
+    entry.filedOnTarget ||= equipment.id === targetEquipmentId && role !== "close_up";
     entry.equipment.set(equipment.id, equipment);
     byFile.set(attachmentId, entry);
   }
   return byFile;
 }
 
-export function readDocumentLibrary(db: Db, options: { query: string; manualsOnly: boolean; page: number }) {
-  const { query, manualsOnly } = options;
-  const byFile = equipmentByFile(db);
+function readLibraryFiles(db: Db, query: string, manualsOnly: boolean, filesForEquipmentId?: string) {
+  const byFile = equipmentByFile(db, filesForEquipmentId);
   const pageHits = query ? db.all<{ id: string; matchPage: number }>(matchingPdfPages(query)) : [];
   const textMatches = new Map(pageHits.map(hit => [hit.id, hit.matchPage]));
   const needle = query.toLocaleLowerCase();
@@ -88,6 +88,8 @@ export function readDocumentLibrary(db: Db, options: { query: string; manualsOnl
   }).from(attachment).all();
   for (const { kind, createdAtMs, ...file } of files) {
     const links = byFile.get(file.id);
+    if (filesForEquipmentId && (links?.filedOnTarget ||
+        (file.mime !== "application/pdf" && !file.mime.startsWith("image/")))) continue;
     const manual = kind === "manual" || Boolean(links?.manual);
     if (manualsOnly && !manual) continue;
 
@@ -110,12 +112,58 @@ export function readDocumentLibrary(db: Db, options: { query: string; manualsOnl
     });
   }
 
-  if (!manualsOnly) {
-    for (const record of db.select().from(serviceDocument).all()) {
-      const name = record.documentNo || record.kind.replaceAll("_", " ");
-      const info = [record.kind, record.issuedOn, record.notes].filter(Boolean).join(" · ");
-      if (!matches(`${name} ${info}`)) continue;
-      rows.push({ id: record.id, name, info, timestamp: record.createdAtMs });
+  return rows;
+}
+
+// Every join is to one primary key, so a record linked in several places still appears once.
+export const serviceRecordIndex = sql`
+  SELECT id, createdAtMs, issuedOn, equipmentId, coalesce(documentNo, concat_ws(' · ', kind, subject)) AS name,
+    concat_ws(' · ', CASE WHEN documentNo IS NOT NULL THEN kind END,
+      CASE WHEN documentNo IS NOT NULL OR equipment IS NOT subject THEN equipment END,
+      nullif(concat_ws(' ', manufacturer, model), ''),
+      CASE WHEN provider IS NOT subject OR documentNo IS NOT NULL THEN provider END,
+      visit, work, issuedOn, notes) AS info,
+    concat_ws(' ', kind, equipment, manufacturer, model, provider, visit, work, filename, caption, issuedOn, notes) AS searchText
+  FROM (
+    SELECT s.id, s.created_at_ms AS createdAtMs, nullif(s.document_no, '') AS documentNo,
+      upper(substr(s.kind, 1, 1)) || substr(s.kind, 2) AS kind,
+      coalesce(e.name, wt.title, vt.title, p.name, vp.name, wp.name, f.caption, f.original_filename) AS subject,
+      e.id AS equipmentId, e.name AS equipment, e.manufacturer, e.model_name AS model, p.name AS provider,
+      CASE WHEN b.id IS NOT NULL THEN 'Visit: ' || concat_ws(' · ', vt.title, vp.name, nullif(b.reference,'')) END AS visit,
+      CASE WHEN c.id IS NOT NULL THEN 'Work: ' || concat_ws(' · ', wt.title, wp.name) END AS work,
+      f.original_filename AS filename, f.caption, s.issued_on AS issuedOn, nullif(s.notes,'') AS notes
+    FROM service_document s
+    LEFT JOIN service_provider p ON p.id = s.provider_id
+    LEFT JOIN service_booking b ON b.id = s.booking_id
+    LEFT JOIN service_provider vp ON vp.id = b.provider_id
+    LEFT JOIN maintenance_occurrence vt ON vt.id = b.occurrence_id
+    LEFT JOIN completion c ON c.id = s.completion_id
+    LEFT JOIN maintenance_occurrence wt ON wt.id = c.occurrence_id
+    LEFT JOIN service_provider wp ON wp.id = c.performed_by_provider_id
+    LEFT JOIN asset e ON e.id = coalesce(s.asset_id, c.asset_id, wt.asset_id, vt.asset_id)
+    LEFT JOIN attachment f ON f.id = s.attachment_id
+  )
+`;
+
+export function equipmentServicePaperwork(db: Db, equipmentId: string) {
+  return db.all<{ id: string; name: string; info: string }>(sql`
+    SELECT id, name, info FROM (${serviceRecordIndex}) WHERE equipmentId = ${equipmentId}
+    ORDER BY issuedOn DESC, createdAtMs DESC, id
+  `);
+}
+
+export function readServiceRecordName(db: Db, id: string) {
+  return db.get<{ name: string }>(sql`SELECT name FROM (${serviceRecordIndex}) WHERE id = ${id}`)?.name;
+}
+
+export function readDocumentLibrary(db: Db, options: { query: string; manualsOnly: boolean; serviceOnly?: boolean; filesForEquipmentId?: string; page: number }) {
+  const { query, manualsOnly, serviceOnly } = options;
+  const rows = serviceOnly ? [] : readLibraryFiles(db, query, manualsOnly, options.filesForEquipmentId);
+  if (!manualsOnly && !options.filesForEquipmentId) {
+    const needle = query.toLocaleLowerCase();
+    for (const record of db.all<{ id: string; name: string; info: string; searchText: string; createdAtMs: number }>(serviceRecordIndex)) {
+      if (!`${record.name} ${record.searchText}`.toLocaleLowerCase().includes(needle)) continue;
+      rows.push({ id: record.id, name: record.name, info: record.info, timestamp: record.createdAtMs });
     }
   }
 

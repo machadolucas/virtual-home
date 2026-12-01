@@ -3,13 +3,16 @@ import { formatDate } from "@/features/maintenance/dueDate";
 import { login, nextClientIp } from "./fixtures";
 import { disableServiceWorkerRegistration } from "./helpers/house";
 
-async function openBookingTask(page: Page, defaultProvider = false, equipmentName?: string) {
+async function openBookingTask(page: Page, {
+  defaultProvider = false, equipmentName, providerEmail,
+}: { defaultProvider?: boolean; equipmentName?: string; providerEmail?: string } = {}) {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await disableServiceWorkerRegistration(page);
   await page.route("**/api/events?view=activity", route => route.abort());
   await login(page, "lucas", { next: "/providers/new" });
   const providerName = `Booking provider ${Date.now()}`;
   await page.getByLabel(/^Name/).fill(providerName);
+  if (providerEmail) await page.getByLabel("Email", { exact: true }).fill(providerEmail);
   await page.getByRole("button", { name: "Save provider", exact: true }).click();
   await expect(page.getByRole("heading", { name: providerName, exact: true })).toBeVisible();
 
@@ -46,6 +49,43 @@ async function openBookingTask(page: Page, defaultProvider = false, equipmentNam
   return { providerName, equipmentPath, path: new URL(page.url()).pathname };
 }
 
+test("the selected booking provider can be contacted without leaving the appointment draft", async ({ page }) => {
+  const email = "booking-desk@example.test";
+  const { providerName } = await openBookingTask(page, { defaultProvider: true, providerEmail: email });
+  const open = page.getByRole("button", { name: "Book a professional", exact: true });
+  const book = page.getByRole("dialog", { name: "Book a professional", exact: true });
+  await open.press("Enter");
+  const emailLink = book.getByRole("link", { name: `Email ${providerName} at ${email}`, exact: true });
+  await expect(emailLink).toHaveAttribute("href", `mailto:${email}`);
+  await expect(book.getByRole("link", { name: /^Call / })).toHaveCount(0);
+  await book.getByRole("radio", { name: "Appointment agreed", exact: true }).check();
+  const date = book.getByLabel(/^Appointment date/);
+  await date.fill("2030-01-20");
+
+  await book.getByRole("button", { name: "Add provider", exact: true }).press("Enter");
+  const add = page.getByRole("dialog", { name: "Add provider", exact: true });
+  const name = `Phone-only service ${Date.now()}`;
+  const phone = "+1-202-555-0164";
+  await add.getByLabel(/^Name/).fill(name);
+  await add.getByLabel("Phone", { exact: true }).fill(phone);
+  await add.getByRole("button", { name: "Save provider", exact: true }).press("Enter");
+  const phoneLink = book.getByRole("link", { name: `Call ${name} at ${phone}`, exact: true });
+  await expect(phoneLink).toHaveAttribute("href", `tel:${phone}`);
+  await expect(book.getByRole("link", { name: /^Email / })).toHaveCount(0);
+  await expect(date).toHaveValue("2030-01-20");
+  await book.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await open.press("Enter");
+  await expect(phoneLink).toHaveAttribute("href", `tel:${phone}`);
+  await expect(date).toHaveValue("2030-01-20");
+  await book.getByRole("combobox", { name: /^Provider/ }).press("Enter");
+  const search = page.getByRole("searchbox", { name: "Search options", exact: true });
+  await search.fill(providerName);
+  await search.press("Enter");
+  await expect(emailLink).toHaveAttribute("href", `mailto:${email}`);
+  await expect(phoneLink).toHaveCount(0);
+  await expect(date).toHaveValue("2030-01-20");
+});
+
 test("booking edits keep a newer reschedule and recover after a lost response", async ({ page }) => {
   const { providerName, path } = await openBookingTask(page);
   await page.getByRole("button", { name: "Book a professional", exact: true }).click();
@@ -79,6 +119,23 @@ test("booking edits keep a newer reschedule and recover after a lost response", 
   await expect(stale.getByLabel("From", { exact: true })).toHaveValue("09:30");
   await expect(stale.getByLabel("To", { exact: true })).toBeEmpty();
   await reference.fill("Fixture reference");
+  await stale.getByLabel("Date", { exact: true }).fill("2030-01-19");
+  await reference.press("Escape");
+  await expect(stale).toBeHidden();
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  const trigger = task.getByRole("button", { name: entry, exact: true });
+  await expect(trigger).toBeFocused();
+  await expect(task.getByText(/Request sent to.*Proposed date/s)).toContainText(formatDate("2020-01-20"));
+  const drafts = page.getByText("1 unsaved draft", { exact: true });
+  const reopenTask = async () => {
+    await expect(drafts).toBeVisible();
+    const link = page.getByRole("link", { name: "Task", exact: true });
+    if (!await link.isVisible()) await drafts.press("Enter");
+    await link.press("Enter");
+    await expect(page).toHaveURL(url => url.pathname === path);
+  };
+  await task.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(task).toBeHidden();
 
   const second = await page.context().newPage();
   try {
@@ -93,12 +150,17 @@ test("booking edits keep a newer reschedule and recover after a lost response", 
     await expect(updated).toBeHidden();
   } finally { await second.close(); }
 
+  await reopenTask();
+  await trigger.press("Enter");
+  await expect(reference).toHaveValue("Fixture reference");
+  await expect(stale.getByLabel("Date", { exact: true })).toHaveValue("2030-01-19");
   const save = stale.getByRole("button", { name: "Save the booking", exact: true });
   await save.press("Enter");
   await expect(stale.getByRole("alert")).toContainText("This booking changed while you were editing.");
   await expect(reference).toHaveValue("Fixture reference");
   await expect(save).toBeDisabled();
   await stale.getByRole("button", { name: "Load latest booking", exact: true }).press("Enter");
+  await expect(reference).toBeEmpty();
   await expect(stale.getByLabel("Date", { exact: true })).toHaveValue("2030-01-21");
   await expect(stale.getByLabel("From", { exact: true })).toHaveValue("10:00");
 
@@ -120,7 +182,11 @@ test("booking edits keep a newer reschedule and recover after a lost response", 
   await expect(reference).toBeDisabled();
   await stale.getByRole("button", { name: "Close for now", exact: true }).press("Enter");
   await expect(stale).toBeHidden();
-  await page.getByRole("button", { name: entry, exact: true }).press("Enter");
+  await trigger.press("Enter");
+  await page.goBack();
+  await expect(task).toBeHidden();
+  await expect(stale).toBeHidden();
+  await reopenTask();
   await expect(reference).toHaveValue("Fixture reference");
   await expect(reference).toBeDisabled();
   await retry.press("Enter");
@@ -128,6 +194,7 @@ test("booking edits keep a newer reschedule and recover after a lost response", 
   expect(submissions).toHaveLength(2);
   expect(submissions[0]).toContain("Fixture reference");
   expect(submissions[1]).toBe(submissions[0]);
+  await expect(drafts).toHaveCount(0);
   await expect(page.getByText(/ref Fixture reference/)).toBeVisible();
 
   await page.getByRole("button", { name: entry, exact: true }).press("Enter");
@@ -144,6 +211,17 @@ test("booking edits keep a newer reschedule and recover after a lost response", 
   await page.reload();
   await page.getByRole("button", { name: entry, exact: true }).click();
   await expect(stale.getByLabel("Date", { exact: true })).toHaveValue("2030-01-21");
+  await expect(reference).toHaveValue("Next fixture reference");
+  await reference.fill("Discard this change");
+  const discard = stale.getByRole("button", { name: "Discard changes", exact: true });
+  page.once("dialog", dialog => dialog.dismiss());
+  await discard.press("Enter");
+  await expect(reference).toHaveValue("Discard this change");
+  page.once("dialog", dialog => dialog.accept());
+  await discard.press("Enter");
+  await expect(stale).toBeHidden();
+  await expect(drafts).toHaveCount(0);
+  await trigger.press("Enter");
   await expect(reference).toHaveValue("Next fixture reference");
 });
 
@@ -239,7 +317,7 @@ test("record a request without a date and retry an agreed appointment without du
 });
 
 test("a request using only defaults survives Back and record eviction after a lost response", async ({ page }) => {
-  const { providerName, path } = await openBookingTask(page, true);
+  const { providerName, path } = await openBookingTask(page, { defaultProvider: true });
   const task = page.getByRole("dialog", { name: "Task", exact: true });
   const book = page.getByRole("dialog", { name: "Book a professional", exact: true });
   const open = task.getByRole("button", { name: "Book a professional", exact: true });
@@ -323,7 +401,7 @@ test("a request using only defaults survives Back and record eviction after a lo
 });
 
 test("Waiting distinguishes a proposal from an agreed visit and opens its task for recording work", async ({ page }) => {
-  const { providerName, equipmentPath, path } = await openBookingTask(page, false, `Service fixture ${Date.now()}`);
+  const { providerName, equipmentPath, path } = await openBookingTask(page, { equipmentName: `Service fixture ${Date.now()}` });
   if (!equipmentPath) throw new Error("Missing fixture equipment");
   const task = page.getByRole("dialog", { name: "Task", exact: true });
   const title = await task.getByRole("heading", { level: 1 }).innerText();

@@ -21,7 +21,6 @@ import {
   maintenancePlan,
   part,
   partStock,
-  serviceDocument,
   serviceProvider,
   system,
   systemAsset,
@@ -33,6 +32,7 @@ import {
   type HaLinkState,
 } from "@/db/schema";
 import { describeStoredRule } from "@/domain/recurrence";
+import { equipmentServicePaperwork } from "../documents";
 import { loadClosedOneTimeTasks, type ClosedOneTimeTask } from "../maintenance/plans";
 import { recordedWho } from "@/features/maintenance/recordedWork";
 import { assetHistory, type AssetHistory } from "@/domain/assets";
@@ -113,6 +113,7 @@ export interface CompletionEntry {
 }
 
 export interface DocumentEntry {
+  linkId: string;
   id: string;
   kind: AttachmentKind;
   mime: string;
@@ -154,7 +155,7 @@ export interface AssetDetail {
   history: AssetHistory;
   completions: CompletionEntry[];
   documents: DocumentEntry[];
-  serviceDocuments: Pick<typeof serviceDocument.$inferSelect, "id" | "kind" | "documentNo" | "issuedOn">[];
+  serviceDocuments: ReturnType<typeof equipmentServicePaperwork>;
   closeUpPhotos: DocumentEntry[];
   conditionRules: ConditionRuleEntry[];
   replacedBy: { id: string; name: string } | null;
@@ -330,17 +331,7 @@ export function readAssetDetail(
         .sort((a, b) => history.chain.indexOf(a.id) - history.chain.indexOf(b.id));
 
   const allDocuments = readDocuments(tx, assetId);
-  const serviceDocuments = tx
-    .select({
-      id: serviceDocument.id,
-      kind: serviceDocument.kind,
-      documentNo: serviceDocument.documentNo,
-      issuedOn: serviceDocument.issuedOn,
-    })
-    .from(serviceDocument)
-    .where(eq(serviceDocument.assetId, assetId))
-    .orderBy(desc(serviceDocument.issuedOn), desc(serviceDocument.createdAtMs), asc(serviceDocument.id))
-    .all();
+  const serviceDocuments = equipmentServicePaperwork(tx, assetId);
 
   const conditionRules: ConditionRuleEntry[] = tx
     .select({
@@ -546,6 +537,7 @@ function notInRegistryIds(ids: readonly string[]) {
 export function readDocuments(tx: Db, assetId: string): DocumentEntry[] {
   return tx
     .select({
+      linkId: attachmentLink.id,
       id: attachment.id,
       kind: attachment.kind,
       mime: attachment.mime,

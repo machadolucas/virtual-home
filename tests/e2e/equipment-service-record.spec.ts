@@ -88,4 +88,20 @@ test("file an invoice against the right unit when two equipment records have the
   await expect(saved.getByRole("link", { name, exact: true })).toHaveAttribute("href", selectedUnit);
   await expect(saved.getByText("Series B", { exact: true })).toBeVisible();
   await expect(saved.getByRole("link", { name: "Download", exact: true })).toHaveAttribute("href", download!);
+
+  const savedPath = new URL(page.url()).pathname;
+  await page.goto("/documents");
+  const category = page.getByRole("navigation", { name: "Document categories" }).getByRole("link", { name: "Service records" });
+  await category.click();
+  await expect(page.getByRole("button", { name: "New service record" })).toBeVisible();
+  await expect(page.getByLabel("Choose document", { exact: true })).toHaveCount(0);
+  const search = page.getByRole("textbox", { name: "Search documents" });
+  await search.fill(name);
+  await search.press("Enter");
+  const paperwork = page.getByRole("link", { name: new RegExp(name) });
+  await expect(paperwork).toHaveCount(1);
+  await expect(paperwork).toHaveAttribute("href", savedPath);
+  await expect(category).toHaveAttribute("aria-current", "page");
+  await paperwork.click();
+  await expect(saved.getByRole("link", { name, exact: true })).toHaveAttribute("href", selectedUnit);
 });

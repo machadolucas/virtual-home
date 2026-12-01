@@ -520,6 +520,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
             name: provider.name,
             trade: provider.trade,
             phone: provider.phone,
+            email: provider.email,
           }))}
           materials={task.materials}
           estimatedMinutes={task.estimatedMinutes}

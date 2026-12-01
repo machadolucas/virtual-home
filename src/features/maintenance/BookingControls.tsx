@@ -12,8 +12,11 @@
  * the work was done. Cancelling clears the decorator, so the task leaves the waiting group and
  * "Book a professional" comes back.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { clearEditorDirty, confirmDiscardEdits, markEditorDirty } from "@/features/forms/unsaved";
+import { useRecordActivity } from "@/features/records/RecordActivity";
+import { bookingConflict, type BookingReview } from "./bookingEdit";
 import { CalendarCog } from "lucide-react";
 import { Button, Dialog, Field, Input, Select } from "@/ui";
 import type { BookingStatus } from "@/db/schema/maintenance";
@@ -63,36 +66,56 @@ export function BookingControls({
   reference, startTime = "", endTime = "", providerId = "", providers = [], contactNote,
 }: BookingControlsProps) {
   const router = useRouter();
+  const active = useRecordActivity();
+  const scope = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState(false);
-  const [reviewedUpdatedAtMs, setReviewedUpdatedAtMs] = useState(updatedAtMs);
-  const [nextStatus, setNextStatus] = useState<BookingStatus>(status);
-  const [date, setDate] = useState(scheduledLocalDate ?? "");
-  const [note, setNote] = useState(windowNote ?? "");
-  const [start, setStart] = useState(startTime);
-  const [end, setEnd] = useState(endTime);
-  const [chosenProvider, setChosenProvider] = useState(providerId);
-  const [contact, setContact] = useState(contactNote ?? "");
-  const [ref, setRef] = useState(reference ?? "");
+  const saved: BookingReview = {
+    updatedAtMs, status, date: scheduledLocalDate ?? "", note: windowNote ?? "", reference: reference ?? "",
+    start: startTime, end: endTime, providerId, providerName: providers.find(p => p.value === providerId)?.label ?? "",
+    contact: contactNote ?? "",
+  };
+  const [reviewed, setReviewed] = useState(saved);
+  const [draft, setDraft] = useState<BookingReview | null>(null);
+  const [addedProviders, setAddedProviders] = useState<ProviderChoice[]>([]);
+  const values = draft ?? reviewed;
+  const { status: nextStatus, date, start, end, note, contact, reference: ref, providerId: chosenProvider } = values;
   const [submitted, setSubmitted] = useState<ReturnType<typeof bookingInput> | null>(null);
+
+  // The dialog is portaled. Its dirty marker belongs to the task sheet that retains the draft.
+  function clearDraft() {
+    if (scope.current) clearEditorDirty(scope.current);
+    setDraft(null);
+    setSubmitted(null);
+  }
+  useEffect(() => {
+    const owner = scope.current;
+    return () => { if (owner) clearEditorDirty(owner); };
+  }, []);
+  function edit<K extends keyof BookingReview>(field: K, value: BookingReview[K]) {
+    if (value === values[field]) return;
+    if (scope.current) markEditorDirty(scope.current);
+    setDraft(current => ({ ...(current ?? reviewed), [field]: value }));
+  }
 
   const { run, pending, failure, clearFailure, requestKey } = useAction(updateBooking, {
     success: "Booking updated. The task still needs a recorded completion.",
-    onDone: () => {
-      setSubmitted(null);
-      setOpen(false);
-    },
+    inlineErrors: true,
+    onDone: () => { clearDraft(); setOpen(false); },
   });
   const changed = failure?.error === "booking_changed";
+  // Other dirty editors can keep the task’s server-rendered props frozen across a refresh.
+  const conflict = changed ? bookingConflict.safeParse(failure.details) : null;
   const retry = failure?.error === "connection_lost" || failure?.error === "internal" ? submitted : null;
-  useEffect(() => {
-    if (changed) router.refresh();
-  }, [changed, router]);
+  const options = [...providers, ...addedProviders.filter(p => !providers.some(existing => existing.value === p.value))];
+  if (reviewed.providerName && !options.some(p => p.value === reviewed.providerId)) {
+    options.push({ value: reviewed.providerId, label: reviewed.providerName });
+  }
 
   function bookingInput() {
     return {
       bookingId,
       occurrenceId,
-      expectedUpdatedAtMs: reviewedUpdatedAtMs,
+      expectedUpdatedAtMs: values.updatedAtMs,
       status: nextStatus,
       // An emptied date means no date was agreed.
       scheduledDate: date || null,
@@ -106,26 +129,21 @@ export function BookingControls({
     };
   }
 
-  function loadSavedBooking() {
-    setReviewedUpdatedAtMs(updatedAtMs);
-    setNextStatus(status);
-    setDate(scheduledLocalDate ?? "");
-    setStart(startTime);
-    setEnd(endTime);
-    setChosenProvider(providerId);
-    setContact(contactNote ?? "");
-    setNote(windowNote ?? "");
-    setRef(reference ?? "");
-    setSubmitted(null);
+  function loadSavedBooking(snapshot: BookingReview) {
+    clearDraft();
+    setReviewed(snapshot);
     clearFailure();
   }
 
   return (
+    <span ref={scope} data-unsaved>
     <Dialog
-      open={open}
+      open={active && open}
       onOpenChange={(next) => {
         if (pending) return;
-        if (next && !retry) loadSavedBooking();
+        if (next && !draft && !retry) {
+          loadSavedBooking(saved.updatedAtMs >= reviewed.updatedAtMs ? saved : reviewed);
+        }
         setOpen(next);
       }}
       size="sm"
@@ -138,8 +156,16 @@ export function BookingControls({
       description="Updates the appointment only. The due date, the reminders and the history are untouched — and none of these statuses records the work as done."
       footer={
         <>
-          <Button variant="ghost" onClick={() => setOpen(false)} disabled={pending}>
-            {retry ? "Close for now" : "Leave it as it is"}
+          <Button variant="ghost" onClick={() => {
+            if (!retry) {
+              if (!confirmDiscardEdits(scope.current)) return;
+              clearDraft();
+              clearFailure();
+              if (draft) router.refresh();
+            }
+            setOpen(false);
+          }} disabled={pending}>
+            {retry ? "Close for now" : draft ? "Discard changes" : "Leave it as it is"}
           </Button>
           <Button
             variant={nextStatus === "cancelled" ? "danger" : "primary"}
@@ -147,6 +173,7 @@ export function BookingControls({
             disabled={changed}
             onClick={() => {
               const input = retry ?? bookingInput();
+              if (scope.current) markEditorDirty(scope.current);
               setSubmitted(input);
               void run(input);
             }}
@@ -163,7 +190,7 @@ export function BookingControls({
               id={id}
               describedBy={describedBy}
               value={nextStatus}
-              onValueChange={(value) => setNextStatus(value as BookingStatus)}
+              onValueChange={(value) => edit("status", value as BookingStatus)}
               options={STATUS_OPTIONS}
             />
           )}
@@ -178,14 +205,15 @@ export function BookingControls({
               type="date"
               value={date}
               aria-describedby={describedBy}
-              onChange={(event) => setDate(event.target.value)}
+              onChange={(event) => edit("date", event.target.value)}
             />
           )}
         </Field>
 
-        <div className="grid grid-cols-2 gap-3"><Field label="From">{({ id }) => <Input id={id} type="time" value={start} disabled={!date} onChange={(e) => setStart(e.target.value)} />}</Field><Field label="To">{({ id }) => <Input id={id} type="time" value={end} disabled={!date} onChange={(e) => setEnd(e.target.value)} />}</Field></div>
-        <Field label="Provider">{({ id }) => <ProviderPicker id={id} value={chosenProvider} onValueChange={setChosenProvider} options={providers} />}</Field>
-        <Field label="Contact note">{({ id }) => <Input id={id} value={contact} onChange={(e) => setContact(e.target.value)} maxLength={4000} />}</Field>
+        <div className="grid grid-cols-2 gap-3"><Field label="From">{({ id }) => <Input id={id} type="time" value={start} disabled={!date} onChange={(e) => edit("start", e.target.value)} />}</Field><Field label="To">{({ id }) => <Input id={id} type="time" value={end} disabled={!date} onChange={(e) => edit("end", e.target.value)} />}</Field></div>
+        <Field label="Provider">{({ id }) => <ProviderPicker id={id} value={chosenProvider} onValueChange={value => edit("providerId", value)} options={options}
+          onProviderAdded={p => setAddedProviders(current => [...current, { value: p.id, label: p.name, hint: p.trade ?? undefined }])} />}</Field>
+        <Field label="Contact note">{({ id }) => <Input id={id} value={contact} onChange={(e) => edit("contact", e.target.value)} maxLength={4000} />}</Field>
 
         <Field label="Window as they described it" help="“Between 8 and 12” is a real answer.">
           {({ id, describedBy }) => (
@@ -193,14 +221,14 @@ export function BookingControls({
               id={id}
               value={note}
               aria-describedby={describedBy}
-              onChange={(event) => setNote(event.target.value)}
+              onChange={(event) => edit("note", event.target.value)}
             />
           )}
         </Field>
 
         <Field label="Their booking reference">
           {({ id }) => (
-            <Input id={id} value={ref} onChange={(event) => setRef(event.target.value)} />
+            <Input id={id} value={ref} onChange={(event) => edit("reference", event.target.value)} />
           )}
         </Field>
 
@@ -217,12 +245,15 @@ export function BookingControls({
           <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
             {messageFor(failure)}
           </p>
-          {changed && <Button size="sm" className="w-fit" onClick={() => {
-            if (updatedAtMs === reviewedUpdatedAtMs) router.refresh();
-            else loadSavedBooking();
-          }}>{updatedAtMs === reviewedUpdatedAtMs ? "Refresh booking details" : "Load latest booking"}</Button>}
+          {conflict?.success && <Button size="sm" className="w-fit" onClick={() => {
+            loadSavedBooking(conflict.data.latest);
+            router.refresh();
+          }}>
+            Load latest booking
+          </Button>}
         </div>
       ) : null}
     </Dialog>
+    </span>
   );
 }

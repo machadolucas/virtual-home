@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { libraryHref, type LibraryCategory } from "./libraryCategory";
 import { Button } from "@/ui";
 
-export function DocumentLibrarySearch({ query, manualsOnly }: { query: string; manualsOnly: boolean }) {
+export function DocumentLibrarySearch({ query, category }: { query: string; category: LibraryCategory }) {
   const router = useRouter();
   const [draft, setDraft] = useState(query);
   const [pending, startTransition] = useTransition();
@@ -35,15 +36,12 @@ export function DocumentLibrarySearch({ query, manualsOnly }: { query: string; m
       onSubmit={event => {
         event.preventDefault();
         const words = draft.trim();
-        const params = new URLSearchParams();
-        if (manualsOnly) params.set("category", "manuals");
-        if (words) params.set("q", words);
         submitted.current = words;
-        startTransition(() => router.push(params.size ? `/documents?${params}` : "/documents", { scroll: false }));
+        startTransition(() => router.push(libraryHref(words, category), { scroll: false }));
       }}>
-      {manualsOnly && <input type="hidden" name="category" value="manuals" />}
+      {category !== "all" && <input type="hidden" name="category" value={category} />}
       <input name="q" aria-label="Search documents" value={draft} onChange={event => setDraft(event.target.value)}
-        maxLength={200} placeholder="Search title, equipment or PDF text"
+        maxLength={200} placeholder={category === "service" ? "Equipment, provider or record number" : "Search title, equipment or PDF text"}
         className="min-h-11 min-w-0 flex-1 rounded-md border border-line bg-surface px-3" />
       <Button type="submit" variant="secondary" aria-busy={pending}>{pending ? "Searching…" : "Search"}</Button>
     </form>

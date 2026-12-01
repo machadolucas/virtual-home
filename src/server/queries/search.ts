@@ -19,7 +19,7 @@ import { and, asc, desc, eq, like, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { findSectionDestination } from "@/ui/shell/sectionDestinations";
 import type { Db } from "@/db/client";
-import { documentFormat, matchingPdfPages } from "./documents";
+import { documentFormat, matchingPdfPages, serviceRecordIndex } from "./documents";
 import { locationRecordHref, mappedHouseLocations } from "./houseLocations";
 import { equipmentDirectoryLocationId } from "./equipmentHouse";
 import { loadMembers } from "@/server/queries/maintenance/context";
@@ -307,8 +307,9 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
                 OR (COALESCE(e.manufacturer,'') || ' ' || COALESCE(e.model_name,'')) LIKE ${pattern} ESCAPE '\\')
           )
         UNION ALL
-        SELECT s.id, COALESCE(NULLIF(s.document_no,''),replace(s.kind,'_',' ')) AS label, NULL AS mime, replace(s.kind,'_',' ') AS recordType, NULL AS matchPage
-        FROM service_document s WHERE s.document_no LIKE ${pattern} ESCAPE '\\' OR s.kind LIKE ${pattern} ESCAPE '\\' OR s.notes LIKE ${pattern} ESCAPE '\\'
+        SELECT s.id, s.name, NULL, nullif(s.info,''), NULL
+        FROM (${serviceRecordIndex}) s
+        WHERE s.name LIKE ${pattern} ESCAPE '\\' OR s.searchText LIKE ${pattern} ESCAPE '\\'
       ) ORDER BY label, id LIMIT ${limit + 1} OFFSET ${offset}
     `);
     return docs.map(row => ({

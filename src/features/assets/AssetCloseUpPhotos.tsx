@@ -18,6 +18,7 @@ import { linkAssetAttachment, unlinkAssetAttachment } from "@/server/actions/ass
 import { AssetUploader } from "./AssetUploader";
 
 export interface CloseUpPhoto {
+  linkId: string;
   id: string;
   caption: string | null;
   originalFilename: string;
@@ -53,7 +54,7 @@ export function AssetCloseUpPhotos({
       {photos.length > 0 && (
         <ul className="flex list-none flex-wrap gap-3">
           {photos.map((photo) => (
-            <li key={photo.id} className="relative">
+            <li key={photo.linkId} className="relative">
               <button
                 type="button"
                 onClick={() => setViewing(photo)}
@@ -128,7 +129,7 @@ export function AssetCloseUpPhotos({
               <Button
                 variant="danger"
                 loading={unlink.pending}
-                onClick={() => unlink.run({ assetId, attachmentId: removing.id })}
+                onClick={() => unlink.run({ assetId, attachmentId: removing.id, linkId: removing.linkId })}
               >
                 Remove it
               </Button>

@@ -6,7 +6,9 @@ import { attachment, attachmentLink, serviceDocument } from "@/db/schema";
 import { requireSessionPage } from "@/server/auth/session";
 import { documentLinkTargets, serviceRecordTargets } from "@/server/documents/service";
 import { readDocumentText } from "@/server/documents/text";
+import { readServiceRecordName } from "@/server/queries/documents";
 import { DocumentRecordPreview } from "@/features/documents/DocumentViewer";
+import { DocumentBack } from "@/features/documents/DocumentBack";
 import { DocumentDetails, DocumentRelationships } from "@/features/documents/DocumentDetails";
 import { ServiceDocumentDetails } from "@/features/documents/ServiceDocumentForm";
 import { ServiceRecordCreator } from "@/features/documents/ServiceRecordCreator";
@@ -17,7 +19,7 @@ export default async function DocumentPage({ params, searchParams }: { params: P
   const service = db.select().from(serviceDocument).where(eq(serviceDocument.id, id)).get();
   const fileId = service?.attachmentId ?? id;
   const file = db.select().from(attachment).where(eq(attachment.id, fileId)).get();
-  if (!file && !service) return <p role="status">This record is unavailable. It may have been removed. Close this view to continue.</p>;
+  if (!file && !service) return <PageScroll><DocumentBack /><p role="status">This record is unavailable. It may have been removed.</p></PageScroll>;
   const query=await searchParams;
   const gallery=(query?.gallery??"").split(",").filter(Boolean).slice(0,100);
   const galleryIndex=gallery.indexOf(id);
@@ -43,7 +45,8 @@ export default async function DocumentPage({ params, searchParams }: { params: P
       : base ? `/${base}/${encodeURIComponent(entityId)}` : null;
     return { id, role, equipmentId: entityKind === "asset" ? entityId : null, name: item?.name ?? entityKind.replaceAll("_", " "), href };
   });
-  return <PageScroll><Link href="/documents" className="text-sm text-accent-text">← Documents</Link><PageHeader title={service?.documentNo || file?.caption || file?.originalFilename || service?.kind || "Document"} />
+  const title = service ? readServiceRecordName(db, service.id) ?? "Service record" : file?.caption || file?.originalFilename || "Document";
+  return <PageScroll><DocumentBack /><PageHeader title={title} />
     {galleryIndex>=0 && gallery.length>1 && <nav aria-label="Document gallery" className="flex gap-3">{galleryIndex>0 && <Link scroll={false} href={`/documents/${gallery[galleryIndex-1]}?gallery=${encodeURIComponent(gallery.join(","))}`}>Previous file</Link>}<span>{galleryIndex+1} / {gallery.length}</span>{galleryIndex<gallery.length-1 && <Link scroll={false} href={`/documents/${gallery[galleryIndex+1]}?gallery=${encodeURIComponent(gallery.join(","))}`}>Next file</Link>}</nav>}
     {file && <div className="space-y-4"><DocumentRecordPreview document={file} /><DocumentDetails file={file} targets={availableTargets} textStatus={readDocumentText(db,file.id).status} />
       {relationships.length > 0 && <section><h2 className="font-medium">Linked records</h2>

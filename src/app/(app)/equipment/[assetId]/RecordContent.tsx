@@ -110,8 +110,8 @@ export default async function EquipmentDetailPage({
   const photos = (
     <AssetCloseUpPhotos
       assetId={asset.id}
-      photos={detail.closeUpPhotos.map(({ id, caption, originalFilename, width, height }) => ({
-        id, caption, originalFilename, width, height,
+      photos={detail.closeUpPhotos.map(({ linkId, id, caption, originalFilename, width, height }) => ({
+        linkId, id, caption, originalFilename, width, height,
       }))}
     />
   );
@@ -440,6 +440,7 @@ export default async function EquipmentDetailPage({
             <AssetDocuments
               assetId={asset.id}
               documents={detail.documents.map((document) => ({
+                linkId: document.linkId,
                 id: document.id,
                 originalFilename: document.originalFilename,
                 caption: document.caption,
@@ -451,23 +452,14 @@ export default async function EquipmentDetailPage({
             <Panel title="Service records">
               <ServiceRecordCreator equipmentId={asset.id} />
               {detail.serviceDocuments.length > 0 && <ul className="mt-3 divide-y divide-line">
-                {detail.serviceDocuments.map((document) => {
-                  const kind = document.kind.replaceAll("_", " ");
-                  return (
-                    <li key={document.id} className="py-2">
-                      <Link
-                        href={`/documents/${document.id}`}
-                        scroll={false}
-                        className="text-sm font-medium text-accent-text underline"
-                      >
-                        {document.documentNo || kind}
-                      </Link>
-                      <p className="text-sm text-ink-3">
-                        {[document.documentNo ? kind : null, document.issuedOn].filter(Boolean).join(" · ")}
-                      </p>
-                    </li>
-                  );
-                })}
+                {detail.serviceDocuments.map((document) => (
+                  <li key={document.id} className="py-2">
+                    <Link href={`/documents/${document.id}`} scroll={false} className="text-sm font-medium text-accent-text underline">
+                      {document.name}
+                    </Link>
+                    {document.info && <p className="line-clamp-2 break-words text-sm text-ink-3">{document.info}</p>}
+                  </li>
+                ))}
               </ul>}
             </Panel>
 

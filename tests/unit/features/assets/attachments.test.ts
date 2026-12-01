@@ -215,6 +215,18 @@ describe("unlinkAssetAttachment", () => {
     expect(file).toBeDefined();
   });
 
+  it("removes the selected filing while keeping the same attachment as a close-up", async () => {
+    const assetId = seedAsset(world);
+    const attachmentId = seedAttachment();
+    const closeUp = unwrap(await linkAssetAttachment({ assetId, attachmentId, role: "close_up" }));
+    const nameplate = unwrap(await linkAssetAttachment({ assetId, attachmentId, role: "nameplate" }));
+    expect(expectRefusal(await unlinkAssetAttachment({ assetId, attachmentId }))).toBe("equipment_file_link_ambiguous");
+    unwrap(await unlinkAssetAttachment({ assetId, attachmentId, linkId: nameplate.linkId }));
+    expect(expectRefusal(await unlinkAssetAttachment({ assetId, attachmentId, linkId: nameplate.linkId }))).toBe("not_found");
+    expect(world.handle.db.select().from(attachmentLink).where(eq(attachmentLink.attachmentId, attachmentId)).all())
+      .toMatchObject([{ id: closeUp.linkId, role: "close_up" }]);
+  });
+
   it("refuses when there is no such link", async () => {
     const assetId = seedAsset(world);
     const attachmentId = seedAttachment();

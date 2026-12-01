@@ -104,7 +104,7 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
       {add ? <Button variant="ghost" size="sm" icon={<ArrowLeft />} onClick={()=>{setAdd(null);editor.setCatalogOpen(false);}}>Back to browse</Button> : null}
       <div data-unsaved hidden={add!=="tree"}>{add==="tree" ? <NewTreeForm runtime={runtime} onCancelled={()=>setAdd(null)} onStarted={()=>setAdd(null)} /> : null}</div>
       <div data-unsaved hidden={add!=="equipment"}>{add==="equipment" ? <><NewEquipmentForm runtime={runtime} onCancelled={()=>setAdd(null)} onStarted={()=>setAdd(null)}/><PlaceableList /></> : null}</div>
-      {add==="infrastructure" ? <RouteCreateControl /> : add==="endpoint" ? <EndpointPanel /> : add==="note" ? <NewAnnotation /> : null}
+      {add==="infrastructure" ? <RouteCreateControl /> : add==="endpoint" ? <EndpointPanel initiallyOpen /> : add==="note" ? <NewAnnotation /> : null}
     </div>
     <div hidden={activeCreation||!!add} className="min-h-0">
       <nav aria-label="House location" className="mb-2 flex flex-wrap items-center gap-1 text-xs"><button className="min-h-8 text-accent-text" onClick={()=>{setScope(null);changeQuery("");}}>Property</button>{crumbs.map(n=><span className="flex items-center gap-1" key={n.id}><ChevronRight className="size-3"/><button className="min-h-8 max-w-36 truncate" onClick={()=>{setScope(n.id);changeQuery("");}}>{n.label}</button></span>)}</nav>

@@ -24,7 +24,7 @@ const INPUT = "min-h-8 rounded-md border border-line px-2 text-xs";
 const BUTTON =
   "min-h-8 rounded-md border border-line bg-surface px-2 text-xs font-medium text-ink hover:bg-surface-3 disabled:opacity-50";
 
-export function EndpointPanel() {
+export function EndpointPanel({ initiallyOpen = false }: { initiallyOpen?: boolean }) {
   const { index, labelPreferences, selection } = useHouseStore(
     useShallow((s) => ({
       index: s.index,
@@ -34,7 +34,7 @@ export function EndpointPanel() {
   );
   const catalog = useEndpoints();
 
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(initiallyOpen);
   const [confirmRemoval, setConfirmRemoval] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [name, setName] = useState("");

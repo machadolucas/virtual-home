@@ -20,8 +20,9 @@ test("a phrase inside a manual opens its matching page from Documents and the ho
   const record = page.getByRole("dialog", { name: "Document", exact: true });
   await expect(record.getByLabel("PDF page 2")).toBeVisible();
   await expect(record.getByText("Page 2 / 3", { exact: true })).toBeVisible();
-  await record.getByRole("button", { name: "Close", exact: true }).click();
+  await record.getByRole("button", { name: "Back to document results", exact: true }).press("Enter");
   await expect(page).toHaveURL(origin);
+  await expect(match).toBeFocused();
   await expect(search).toHaveValue(phrase);
 
   await page.getByRole("combobox", { name: "Search the house", exact: true }).fill(phrase);
@@ -103,6 +104,8 @@ test("PDF documents stay inline with page search, zoom and fullscreen", async ({
   await expect(record.getByText("The reference points to page 12. This file has 2 pages.")).toBeVisible();
   await page.goto(`${manual}?page=2&page=1`);
   await expect(record.getByText("Page 1 / 2", { exact: true })).toBeVisible();
+  await record.getByRole("link", { name: "Document library", exact: true }).press("Enter");
+  await expect(page).toHaveURL(/\/documents$/);
 });
 
 test("the documents library unloads offscreen PDF thumbnails and recreates them on return", async ({ page }) => {
@@ -166,10 +169,9 @@ test("equipment documents link back to a fileless service record", async ({ page
 test("a service record waits for its attached file before saving", async ({ page }) => {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/documents" });
-  const documentNumber = `Upload in progress ${Date.now()}`;
+  const filename = `Upload in progress ${Date.now()}.pdf`;
   await page.getByRole("button", { name: "New service record", exact: true }).click();
   const number = page.getByLabel("Document number", { exact: true });
-  await number.fill(documentNumber);
   await chooseServiceEquipment(page);
   const save = page.getByRole("button", { name: "Save service record", exact: true });
 
@@ -180,9 +182,9 @@ test("a service record waits for its attached file before saving", async ({ page
   }, { times: 1 });
   try {
     await page.getByLabel("Choose service document file", { exact: true }).setInputFiles({
-      name: `${documentNumber}.pdf`,
+      name: filename,
       mimeType: "application/pdf",
-      buffer: syntheticPdf([documentNumber]),
+      buffer: syntheticPdf([filename]),
     });
     await expect(page.getByText("Uploading file. You can save when it finishes.", { exact: true })).toBeVisible();
     await expect(save).toBeDisabled();
@@ -194,8 +196,12 @@ test("a service record waits for its attached file before saving", async ({ page
   await expect(page.getByText("File attached", { exact: true })).toBeVisible();
   await save.click();
   const service = page.getByRole("dialog", { name: "Document", exact: true });
-  await expect(service.getByRole("heading", { name: documentNumber, exact: true })).toBeVisible();
+  await expect(service.getByRole("heading", { name: "Invoice · Yard lamp", exact: true })).toBeVisible();
   await expect(service.getByText("Page 1 / 1", { exact: true })).toBeVisible();
+  const servicePath = new URL(page.url()).pathname;
+  await page.goto(`/documents?category=service&q=${encodeURIComponent(filename)}`);
+  const libraryRow = page.getByRole("link", { name: /^Invoice · Yard lamp/ });
+  await expect(libraryRow).toHaveAttribute("href", servicePath);
 });
 
 test("a household invoice confirms a lost reply once and returns to the saved details after editing", async ({ page }) => {
@@ -321,6 +327,8 @@ test("phone sheets retain unfinished route text and release focus on close",asyn
   await details.getByRole("button",{name:"Add",exact:true}).click();
   await details.getByRole("button",{name:"Pipe, duct or cable",exact:true}).click();
   await details.getByRole("button",{name:"New route",exact:true}).click();
+  await expect(details.getByRole("button", { name: "Add endpoint", exact: true })).toBeVisible();
+  await expect(details.getByRole("form", { name: "New endpoint" })).toHaveCount(0);
   const name=details.getByRole("textbox",{name:"Name",exact:true});
   await name.fill("Unfinished pipe name");
   await details.getByRole("button",{name:"Close",exact:true}).click();
@@ -439,6 +447,9 @@ test("uploading in Manuals reuses the original file and links it to equipment by
   await expect(page.getByRole("button", { name: "Upload manual", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "New service record", exact: true })).toHaveCount(0);
   await categories.getByRole("link", { name: "Manuals", exact: true }).press("Tab");
+  const serviceCategory = categories.getByRole("link", { name: "Service records", exact: true });
+  await expect(serviceCategory).toBeFocused();
+  await serviceCategory.press("Tab");
   await expect(page.getByRole("button", { name: "Upload manual", exact: true })).toBeFocused();
   await expect(manualRow).toHaveCount(0);
 
@@ -477,6 +488,14 @@ test("uploading in Manuals reuses the original file and links it to equipment by
   await equipment.getByRole("tab", { name: "Documents", exact: true }).click();
   const attached = equipment.getByRole("listitem").filter({ hasText: filename });
   await expect(attached.getByText("Manual", { exact: true })).toBeVisible();
-  await attached.getByRole("link", { name: filename, exact: true }).click();
+  const manual = attached.getByRole("link", { name: filename, exact: true });
+  const equipmentTab = page.url();
+  await manual.press("Enter");
   await expect(page).toHaveURL(url => url.pathname === new URL(fileUrl).pathname);
+  await record.getByRole("button", { name: "Back to equipment", exact: true }).press("Enter");
+  await expect(page).toHaveURL(equipmentTab);
+  await expect(equipment.getByRole("tab", { name: "Documents", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(manual).toBeFocused();
+  await page.goForward();
+  await expect(record.getByRole("button", { name: "Back to equipment", exact: true })).toBeVisible();
 });

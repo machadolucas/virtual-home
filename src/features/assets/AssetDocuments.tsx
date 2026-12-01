@@ -20,8 +20,10 @@ import {
 } from "./labels";
 import { EquipmentFileType } from "./EquipmentFileType";
 import { AssetUploader } from "./AssetUploader";
+import { LinkSavedFile } from "./LinkSavedFile";
 
 export interface AssetDocument {
+  linkId: string;
   id: string;
   originalFilename: string;
   caption: string | null;
@@ -43,6 +45,7 @@ export function AssetDocuments({
   const router = useRouter();
   const [role, setRole] = useState<AssetDocumentRole>("document");
   const [uploading, setUploading] = useState(false);
+  const [linkingSaved, setLinkingSaved] = useState(false);
   const [removing, setRemoving] = useState<AssetDocument | null>(null);
 
   const link = useAction(linkAssetAttachment, {
@@ -67,7 +70,7 @@ export function AssetDocuments({
       ) : (
         <ul className="flex list-none flex-col divide-y divide-line">
           {documents.map((doc) => (
-            <li key={doc.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
+            <li key={doc.linkId} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
               <FileText aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
               <DocumentLink document={doc} gallery={[...documents]}
                 className="text-sm font-medium text-accent-text underline decoration-line-strong underline-offset-2 hover:decoration-current"
@@ -93,11 +96,11 @@ export function AssetDocuments({
         </ul>
       )}
 
-      <div className="flex flex-wrap items-end gap-2">
+      <div className={linkingSaved ? "hidden" : "flex flex-wrap items-end gap-2"}>
         <EquipmentFileType value={role} onChange={setRole} disabled={uploading || link.pending} />
         <AssetUploader
           accept="application/pdf,image/*"
-          label={role === "manual" ? "Add manual" : role === "nameplate" ? "Add nameplate" : "Add a file"}
+          label={role === "manual" ? "Add manual" : role === "nameplate" ? "Add nameplate" : "Upload a file"}
           icon={<Upload aria-hidden="true" />}
           inputLabel="Choose a manual, nameplate photo or other document"
           disabled={link.pending}
@@ -105,6 +108,8 @@ export function AssetDocuments({
           onUploaded={(file) => link.run({ assetId, attachmentId: file.id, role })}
         />
       </div>
+
+      <LinkSavedFile assetId={assetId} open={linkingSaved} onOpenChange={setLinkingSaved} />
 
       {removing === null ? null : (
         <Dialog
@@ -123,7 +128,7 @@ export function AssetDocuments({
               <Button
                 variant="danger"
                 loading={unlink.pending}
-                onClick={() => unlink.run({ assetId, attachmentId: removing.id })}
+                onClick={() => unlink.run({ assetId, attachmentId: removing.id, linkId: removing.linkId })}
               >
                 Remove it
               </Button>

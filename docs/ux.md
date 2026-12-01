@@ -400,7 +400,9 @@ one, because every convenient shortcut is a way to write a lie. So, concretely:
 - **A skip requires a reason** and is labelled "skipped" everywhere, never "completed".
 - **A booking is not a completion**, and neither is a provider attending. Both stay under
   "Blocked / waiting" with the task still open; moving the due date to the appointment is a
-  separate checkbox.
+  separate checkbox. Selecting a provider shows their saved phone and email beside the booking fields.
+  Closing a reschedule keeps the draft on the task. Loading a newer booking explicitly replaces
+  the reviewed details if another member has changed the appointment.
 - **A recovered condition reading closes nothing.** §6.5's three choices are the only way out.
 - **A void is a visible correction**, not a deletion: History keeps the row, struck through, with
   the reason.
@@ -905,10 +907,15 @@ Move mode keeps fixture clicks available but never selects or highlights propert
 
 `/documents` lists attachment files and service-document records together. Search includes
 titles, filenames, linked equipment model details, and available PDF text. Library and header
-search results show the first matching PDF page and open the document there. The Manuals view lists
+search results show the first matching PDF page and open the document there. Choose Service records
+to see just the filed paperwork. Both searches can find it by equipment, provider, visit reference,
+completed work or attached filename. Unnumbered records use the type and linked subject as their title. The Manuals view lists
 files explicitly marked as manuals or attached to equipment as manuals. Uploading in Manuals
 classifies the file even when the library already has the same bytes. In Equipment → Documents,
-File type defaults to Document and offers Manual and Nameplate. Linking an existing library file
+upload a file or choose Link an existing file to reuse a saved PDF or image. A saved manual
+defaults to Manual. A close-up photo can also be filed as a nameplate and removed from either
+list independently. The reader’s Back button returns to the preceding view with its query or tab;
+the Close button returns to the start of the record chain. Linking an existing library file
 to equipment offers the same choices. Under Linked records, the file type next to each unit can be changed independently. A service record must
 reference equipment, a booking or completed work. Each record type uses the same searchable related-record
 picker and can retain one of each relationship. A file, number and notes are optional. More details contains

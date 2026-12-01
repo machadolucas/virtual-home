@@ -9,7 +9,7 @@ import { deriveNavigation, isRecordPath, matchingNavigation, type RecordNavigati
 import { Sheet } from "@/ui/Sheet";
 
 type QueryView = { name: string; value: string | null };
-type Entry = { href: string; queryView?: QueryView; hub: string; title: string; compact?: boolean; children: ReactNode; intercepted: boolean; opener: HTMLElement | null; generation?: number; navigation?:RecordNavigation };
+type Entry = { href: string; queryView?: QueryView; hub: string; title: string; compact?: boolean; children: ReactNode; intercepted: boolean; opener: HTMLElement | null; sourceOpener?: HTMLElement | null; generation?: number; navigation?:RecordNavigation };
 // Some records have read-only views that must be able to open while a draft of the same record is parked.
 function recordScope(entry: Pick<Entry, "href" | "queryView">) {
   const view = entry.queryView;
@@ -24,6 +24,8 @@ function matchesView(entry: Pick<Entry, "href" | "queryView">, pathname: string,
 }
 
 const Records = createContext<((entry: Omit<Entry,"opener">) => () => void) | null>(null);
+const PreviousView = createContext<{ source: string; back: () => void } | null>(null);
+export function usePreviousRecordView() { return useContext(PreviousView); }
 /** Retained editor bodies live above route slots; changing a URL never silently discards a draft. */
 export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname(); const router = useRouter();const search=useSearchParams().toString();
@@ -80,6 +82,7 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
   const register = useCallback((entry: Omit<Entry,"opener">) => {
     const scope = recordScope(entry);
     let navigation:RecordNavigation|undefined;
+    const sourceOpener = pendingFrom.current.has(entry.href) ? openers.current.get(entry.href) : null;
     if(matchesView(entry, location.pathname, new URLSearchParams(location.search))) {
       const from=pendingFrom.current.get(entry.href) ?? (transition.current?.to===entry.href ? transition.current.from : lastLocation.current.url);
       // Next can replace the same history entry during a server-action refresh and drop
@@ -103,7 +106,15 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
       const existing = previous.get(scope);
       if (existing && existing.compact === entry.compact && existing.children === entry.children && existing.intercepted === entry.intercepted && (!navigation || existing.navigation===navigation)) return previous;
       const next = new Map(previous);
-      next.set(scope, {...entry, children: existing && recordHasUnsavedEdits(scope) ? existing.children : entry.children, generation: existing?.generation, navigation:navigation ?? existing?.navigation, opener: (navigation && originOpeners.current.get(navigation.origin)) ?? openers.current.get(entry.href) ?? existing?.opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)});
+      next.set(scope, {
+        ...entry,
+        children: existing && recordHasUnsavedEdits(scope) ? existing.children : entry.children,
+        generation: existing?.generation,
+        navigation: navigation ?? existing?.navigation,
+        sourceOpener: sourceOpener ?? (!navigation || existing?.navigation?.source === navigation.source ? existing?.sourceOpener : null),
+        opener: (navigation && originOpeners.current.get(navigation.origin)) ?? openers.current.get(entry.href) ??
+          existing?.opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null),
+      });
       for (const [key] of next) { if(next.size <= 6)break; if(key !== scope && !recordHasUnsavedEdits(key))next.delete(key); }
       return next;
     });
@@ -116,8 +127,20 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
   }} />)}</Records.Provider>;
 }
 function RetainedRecord({entry,active,close}:{entry:Entry;active:boolean;close:()=>void}) {
+  const router = useRouter();
   const returnFocusRef=useRef<HTMLElement|null>(entry.opener);
-  useEffect(()=>{returnFocusRef.current=entry.opener;},[entry.opener]);
+  useEffect(()=>{if(active)returnFocusRef.current=entry.opener;},[active,entry.opener]);
+  const source = entry.navigation?.source;
+  function backToPreviousView() {
+    const current = entry.navigation && matchingNavigation(history.state?.vhRecord, entry.navigation.session, entry.href);
+    if (current && current.depth > 0 && current.source === source && location.pathname === entry.href) {
+      returnFocusRef.current = entry.sourceOpener ?? entry.opener;
+      router.back();
+    } else {
+      router.replace(entry.hub as Route, { scroll: false });
+    }
+  }
+  const previousView = source ? { source, back: backToPreviousView } : null;
   // On return the sheet must install its focus trap before a retained child dialog opens.
   // If both open in the same commit, each modal can hide the other from assistive technology.
   const [sheetReady, setSheetReady] = useState(false);
@@ -132,7 +155,11 @@ function RetainedRecord({entry,active,close}:{entry:Entry;active:boolean;close:(
     returnFocusRef={returnFocusRef} title={entry.title} titleAs={entry.compact ? "h1" : "h2"} side="right"
     description={entry.compact ? "Close keeps your draft in this tab." : "Close to return to your starting view. Unfinished edits are kept until you save or cancel."}
     className={`!inset-y-0 !right-0 !max-h-dvh !w-screen !rounded-none ${width}`}>
-    <div data-record-scope={recordScope(entry)} className="record-content h-full min-h-0"><RecordActivityProvider active={active && sheetReady}>{entry.children}</RecordActivityProvider></div>
+    <div data-record-scope={recordScope(entry)} className="record-content h-full min-h-0">
+      <RecordActivityProvider active={active && sheetReady}>
+        <PreviousView.Provider value={previousView}>{entry.children}</PreviousView.Provider>
+      </RecordActivityProvider>
+    </div>
   </Sheet>;
 }
 /** Shared adapter for a direct URL (hub behind it) and an intercepted contextual navigation. */

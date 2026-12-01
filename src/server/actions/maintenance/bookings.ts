@@ -19,6 +19,8 @@ import {
   serviceBooking,
   serviceProvider,
 } from "@/db/schema/maintenance";
+import type { BookingReview } from "@/features/maintenance/bookingEdit";
+import { localTimeOf } from "@/domain/time";
 import { ConflictError, NotFoundError } from "@/domain/errors";
 import { loadOccurrence, postpone, writeAuditLog, writeOccurrenceEvent } from "@/domain/occurrence";
 import { assertBookingAssociation, bookingWindow } from "@/domain/booking";
@@ -180,8 +182,20 @@ export const updateBooking = action(
         const occ = loadOccurrence(tx, input.occurrenceId);
         assertBookingAssociation(booking.occurrenceId, occ.id, occ.serviceBookingId, booking.id);
         if (occ.status !== "pending" && occ.status !== "due") throw new ConflictError("occurrence_not_open", "This task is already closed");
-        if (input.expectedUpdatedAtMs !== undefined && booking.updatedAtMs !== input.expectedUpdatedAtMs)
-          throw new ConflictError("booking_changed", "This booking changed after it was opened");
+        if (input.expectedUpdatedAtMs !== undefined && booking.updatedAtMs !== input.expectedUpdatedAtMs) {
+          const provider = tx.select({ name: serviceProvider.name }).from(serviceProvider)
+            .where(eq(serviceProvider.id, booking.providerId)).get();
+          if (!provider) throw new NotFoundError("service_provider", booking.providerId);
+          const latest: BookingReview = {
+            updatedAtMs: booking.updatedAtMs, status: booking.status,
+            date: booking.scheduledLocalDate ?? "",
+            start: booking.scheduledStartMs === null ? "" : localTimeOf(booking.scheduledStartMs, settings.timezone),
+            end: booking.scheduledEndMs === null ? "" : localTimeOf(booking.scheduledEndMs, settings.timezone),
+            providerId: booking.providerId, providerName: provider.name,
+            note: booking.windowNote ?? "", reference: booking.reference ?? "", contact: booking.contactNote ?? "",
+          };
+          throw new ConflictError("booking_changed", "This booking changed after it was opened", { latest });
+        }
         if (input.providerId !== undefined && input.providerId !== booking.providerId) {
           const provider = tx.select().from(serviceProvider).where(eq(serviceProvider.id, input.providerId)).get();
           if (!provider) throw new NotFoundError("service_provider", input.providerId);

@@ -59,9 +59,16 @@ const manuals = {
   aliases: ["manual", "user manuals", "equipment manuals", "instruction manuals"],
 } as const;
 
+const serviceRecords = {
+  href: "/documents?category=service",
+  label: "Service records",
+  blurb: "Invoices, quotes and paperwork for equipment and work",
+  aliases: ["service record", "service paperwork"],
+} as const;
+
 export function findSectionDestination(query: string) {
   const term = query.trim().toLowerCase().replace(/\s+/g, " ");
-  return [...Object.values(SECTION_DESTINATIONS), manuals].find(item =>
+  return [...Object.values(SECTION_DESTINATIONS), manuals, serviceRecords].find(item =>
     term === item.label.toLowerCase() || item.aliases.some(alias => term === alias),
   );
 }

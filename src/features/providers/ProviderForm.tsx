@@ -21,11 +21,13 @@ const additionalFields = [
   ["vatId", "Business / VAT number", "text", 80],
 ] as const;
 
+export type SavedProvider = { id: string; name: string; trade: string | null; phone: string | null; email: string | null };
+
 export function ProviderForm({ initial, providerId, onSaved, inlineDialog, finishEditing }: {
   initial?: ProviderInput; providerId?: string;
   finishEditing?: () => void;
   inlineDialog?: { open: boolean; onOpenChange: (open: boolean) => void };
-  onSaved?: (provider: { id: string; name: string; trade: string | null; phone: string | null }) => void;
+  onSaved?: (provider: SavedProvider) => void;
 }) {
   const router = useRouter();
   const [form, setForm] = useState<ProviderInput>(initial ?? { name: "" });
@@ -36,8 +38,8 @@ export function ProviderForm({ initial, providerId, onSaved, inlineDialog, finis
     showErrorToast: false,
     onSuccess: ({ providerId: id }) => {
       if (onSaved) {
-        const { name, trade, phone } = submitted.current;
-        onSaved({ id, name: name.trim(), trade: trade?.trim() || null, phone: phone?.trim() || null });
+        const { name, trade, phone, email } = submitted.current;
+        onSaved({ id, name: name.trim(), trade: trade?.trim() || null, phone: phone?.trim() || null, email: email?.trim() || null });
         setForm({ name: "" });
       } else if (finishEditing) {
         finishEditing();

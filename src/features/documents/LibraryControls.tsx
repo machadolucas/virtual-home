@@ -2,12 +2,15 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { AssetUploader } from "@/features/assets/AssetUploader";
+import type { LibraryCategory } from "./libraryCategory";
 import { ServiceRecordCreator } from "./ServiceRecordCreator";
 type DocumentTarget = { id: string; name: string; detail?: string };
 export type DocumentTargets = Record<"equipment" | "projects" | "providers" | "bookings" | "completions", DocumentTarget[]>;
-export function LibraryControls({ manualsOnly }: { manualsOnly: boolean }) {
+export function LibraryControls({ category }: { category: LibraryCategory }) {
   const router = useRouter();
   const [uploading, setUploading] = useState(false);
+  if (category === "service") return <ServiceRecordCreator />;
+  const manualsOnly = category === "manuals";
   const upload = (
     <AssetUploader
         accept="application/pdf,image/*"
@@ -22,7 +25,7 @@ export function LibraryControls({ manualsOnly }: { manualsOnly: boolean }) {
     />
   );
   return (
-    <div className="flex flex-wrap gap-2">
+    <div className="contents">
       {manualsOnly ? upload : <ServiceRecordCreator disabled={uploading}>{upload}</ServiceRecordCreator>}
     </div>
   );
