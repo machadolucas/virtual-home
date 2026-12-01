@@ -12,13 +12,17 @@ scheduler ticks cannot recreate it. An unknown date creates no task until setup 
 
 ## Professional maintenance
 
-`/providers` is the provider directory. Search by name, trade or contact, add a provider, and open
-its details to edit contact information, preferred status and notes. Details link to its usual
-maintenance plans, bookings, recorded completions and service documents. A name is required; other
-fields can be filled later. Email and HTTP(S) website fields are validated.
+`/providers` and global search match providers by name, trade, contact person, phone or email.
+Call or email a provider from their directory entry. Open their record to edit contact details,
+preferred status and notes, or find their maintenance plans, bookings, recorded completions and
+service documents. Only a name is required when adding a provider. Trade, phone and email are
+available immediately. **More provider details** holds the contact person, website, address,
+business number, notes and preferred status. Editing shows all saved fields. Email and HTTP(S)
+website fields are validated.
 
 The usual-provider field in a maintenance plan, and provider fields in booking dialogs, share an
 inline **Add provider** action. Saving the provider selects it and preserves the maintenance draft.
+If a save reply is interrupted, **Confirm previous save** retries the submitted contact details.
 **Manage providers** opens the directory in a separate tab so it does not discard the draft.
 
 Archiving removes a provider from new choices and clears their usual-provider setting on plans.

@@ -244,7 +244,18 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
 
   push("tasks", "Tasks", db.select({ id: maintenanceOccurrence.id, title: maintenanceOccurrence.title, date: maintenanceOccurrence.dueDate, status: maintenanceOccurrence.status }).from(maintenanceOccurrence).where(contains(maintenanceOccurrence.title, query)).orderBy(asc(maintenanceOccurrence.title), asc(maintenanceOccurrence.id)).limit(limit + 1).offset(offset).all().map((r) => ({ id: r.id, label: r.title, secondary: `${r.date} · ${r.status}`, href: `/tasks/${r.id}` })));
   push("history", "Completed work", db.select({ id: completion.id, occurrenceId: completion.occurrenceId, title: maintenanceOccurrence.title, date: completion.completedLocalDate, voided: completion.voidedAtMs }).from(completion).innerJoin(maintenanceOccurrence, sql`${maintenanceOccurrence.id} = ${completion.occurrenceId}`).where(or(contains(maintenanceOccurrence.title, query), contains(completion.notes, query))).orderBy(asc(completion.completedLocalDate), asc(completion.id)).limit(limit + 1).offset(offset).all().map((r) => ({ id: r.id, label: r.title, secondary: `${r.date}${r.voided !== null ? " · Voided" : ""}`, href: `/history?completion=${encodeURIComponent(r.id)}` })));
-  push("providers", "Providers", db.select().from(serviceProvider).where(or(contains(serviceProvider.name, query), contains(serviceProvider.trade, query), contains(serviceProvider.contactName, query))).orderBy(asc(serviceProvider.name), asc(serviceProvider.id)).limit(limit + 1).offset(offset).all().map((r) => ({ id: r.id, label: r.name, secondary: [r.trade, r.archivedAtMs !== null ? "Archived" : null].filter(Boolean).join(" · ") || null, href: `/providers/${r.id}` })));
+  push("providers", "Providers", db
+    .select({ id: serviceProvider.id, name: serviceProvider.name, trade: serviceProvider.trade, archivedAtMs: serviceProvider.archivedAtMs })
+    .from(serviceProvider)
+    .where(or(
+      contains(serviceProvider.name, query), contains(serviceProvider.trade, query), contains(serviceProvider.contactName, query),
+      contains(serviceProvider.phone, query), contains(serviceProvider.email, query),
+    ))
+    .orderBy(asc(serviceProvider.name), asc(serviceProvider.id)).limit(limit + 1).offset(offset).all()
+    .map((row) => ({
+      id: row.id, label: row.name, href: `/providers/${row.id}`,
+      secondary: [row.trade, row.archivedAtMs !== null ? "Archived" : null].filter(Boolean).join(" · ") || null,
+    })));
   const pattern = `%${query.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
   const docs = db.all<{ id: string; label: string; secondary: string | null }>(sql`
     SELECT id, label, secondary FROM (

@@ -141,6 +141,24 @@ describe("provider management and professional bookings", () => {
     expect(rows).toHaveLength(1); expect(rows[0]).toMatchObject({ id: "old-completion", type: "voided", voidReason: "Wrong record" });
     expect(searchLinkCandidates(h.handle.db, "completion", "reopened").candidates[0]?.label).toContain("Voided");
   });
+  it("finds providers by literal contact details and returns only their record summary", () => {
+    const { providerId } = createProviderRecord(h.handle.db, ctx, {
+      name: "Fixture roofers", trade: "Roofing", contactName: "Fixture contact",
+      phone: "+1 202 555 0146", email: "roof_desk@example.test",
+      address: "Fixture address", notes: "Fixture internal note",
+    });
+    createProviderRecord(h.handle.db, ctx, { name: "Fixture roofer two", email: "roofXdesk@example.test" });
+    const hits = (query: string) => searchRecords(h.handle.db, query, { kind: "providers" })[0]?.hits ?? [];
+    const result = { id: providerId, label: "Fixture roofers", secondary: "Roofing", href: `/providers/${providerId}` };
+    for (const fragment of ["555 0146", "ROOF_DESK", "Fixture contact"]) {
+      expect(hits(fragment)).toEqual([result]);
+    }
+    for (const fragment of ["roof%desk", "Fixture address", "Fixture internal note"]) {
+      expect(hits(fragment)).toEqual([]);
+    }
+    archiveProviderRecord(h.handle.db, ctx, providerId, true);
+    expect(hits("roof_desk")).toEqual([{ ...result, secondary: "Roofing · Archived" }]);
+  });
   it("searches task and provider names, and pages relation choices without raw ids", () => {
     createProviderRecord(h.handle.db, ctx, { name: "House plumber", trade: "Plumbing" });
     for (let n = 0; n < 28; n++) seedTask(`pump-${String(n).padStart(2, "0")}`);
