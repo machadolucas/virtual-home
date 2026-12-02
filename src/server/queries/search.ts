@@ -20,6 +20,7 @@ import { alias } from "drizzle-orm/sqlite-core";
 import { findSectionDestination } from "@/ui/shell/sectionDestinations";
 import type { Db } from "@/db/client";
 import { supplyLotHref } from "@/features/inventory/filter";
+import { documentHitHref } from "@/features/documents/libraryCategory";
 import { documentFormat, matchingPdfPages, serviceRecordIndex } from "./documents";
 import { locationRecordHref, mappedHouseLocations } from "./houseLocations";
 import { equipmentDirectoryLocationId } from "./equipmentHouse";
@@ -365,7 +366,7 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
       ) ORDER BY label, id LIMIT ${limit + 1} OFFSET ${offset}
     `);
     return docs.map(row => ({
-      id: row.id, label: row.label, href: row.matchPage ? `/documents/${row.id}?page=${row.matchPage}` : `/documents/${row.id}`,
+      id: row.id, label: row.label, href: documentHitHref(row.id, row.matchPage, query),
       secondary: row.mime ? [documentFormat(row.mime),
         row.houseType === "general" ? "House document" : row.houseType ? HOUSE_DOCUMENT_LABELS[row.houseType] : null,
         row.matchPage ? `Page ${row.matchPage}` : null].filter(Boolean).join(" · ") : row.recordType,

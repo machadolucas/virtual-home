@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, useTransition, type PointerEvent, type ReactNode } from "react";
 import { RecognitionControl, useDocumentRecognition } from "./DocumentRecognition";
 import { useNameplateReview } from "./NameplateContext";
+import { PdfSearchMarks } from "./PdfSearchMarks";
 import { SelectablePassage } from "./SelectablePassage";
 import { FileScheduleAction } from "./FileScheduleAction";
 import type { ScheduleExcerptSource } from "@/features/maintenance/ScheduleExcerpt";
@@ -30,7 +31,10 @@ export function DocumentRecordPreview({ document, instructionsAccountId, recogni
   const pathname = usePathname();
   const router = useRouter();
   const [turningPage, startPageTurn] = useTransition();
-  const pages = useSearchParams().getAll("page");
+  const params = useSearchParams();
+  const pages = params.getAll("page");
+  const terms = params.getAll("find");
+  const initialFind = terms.length === 1 ? terms[0]?.trim().slice(0, 200) ?? "" : "";
   const requested = pages.length === 1 && /^\d+$/.test(pages[0] ?? "") ? Number(pages[0]) : 1;
   const initialPage = Number.isSafeInteger(requested) && requested > 0 ? requested : 1;
   function goToPage(page: number) {
@@ -40,15 +44,15 @@ export function DocumentRecordPreview({ document, instructionsAccountId, recogni
     // Keep the gallery, origin and guard while replacing this history entry.
     startPageTurn(() => router.replace(`${url.pathname}${url.search}${url.hash}` as Route, { scroll: false }));
   }
-  return <DocumentPreview key={JSON.stringify([instructionsAccountId, recognitionAccountId, document.id])} document={document} initialPage={initialPage} turningPage={turningPage} onPageChange={pathname === `/documents/${encodeURIComponent(document.id)}` ? goToPage : undefined} instructionsAccountId={instructionsAccountId} recognitionAccountId={recognitionAccountId} fileDrafts={fileDrafts} />;
+  return <DocumentPreview key={JSON.stringify([instructionsAccountId, recognitionAccountId, document.id, initialFind])} document={document} initialFind={initialFind} initialPage={initialPage} turningPage={turningPage} onPageChange={pathname === `/documents/${encodeURIComponent(document.id)}` ? goToPage : undefined} instructionsAccountId={instructionsAccountId} recognitionAccountId={recognitionAccountId} fileDrafts={fileDrafts} />;
 }
 
-type PreviewProps = { document: PreviewDocument; compact?: boolean; initialPage?: number; turningPage?: boolean; onPageChange?: (page: number) => void; instructionsAccountId?: string; recognitionAccountId?: string; fileDrafts?: FileInstructionDrafts };
+type PreviewProps = { document: PreviewDocument; compact?: boolean; initialFind?: string; initialPage?: number; turningPage?: boolean; onPageChange?: (page: number) => void; instructionsAccountId?: string; recognitionAccountId?: string; fileDrafts?: FileInstructionDrafts };
 export function DocumentPreview(props: PreviewProps) {
   const active=useRecordActivity();
   return active ? <ActiveDocumentPreview {...props}/> : <div aria-hidden="true" className="h-20 rounded-lg bg-surface-2"/>;
 }
-function ActiveDocumentPreview({ document, compact = false, initialPage = 1, turningPage = false, onPageChange, instructionsAccountId, recognitionAccountId, fileDrafts }: PreviewProps) {
+function ActiveDocumentPreview({ document, compact = false, initialFind = "", initialPage = 1, turningPage = false, onPageChange, instructionsAccountId, recognitionAccountId, fileDrafts }: PreviewProps) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [mime, setMime] = useState(document.mime ?? "");
   const [error, setError] = useState("");
@@ -59,16 +63,19 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, tur
   const [renderedPage, setRenderedPage] = useState<number | null>(null);
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
-  const [tools, setTools] = useState<"find" | "view" | null>(null);
+  const [tools, setTools] = useState<"find" | "view" | null>(initialFind ? "find" : null);
   const toolId = useId();
   const searchInput = useRef<HTMLInputElement>(null);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialFind);
+  const [matchPhrase, setMatchPhrase] = useState(initialFind);
+  const findRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => findRequest.current?.abort(), [pdf, page, query, tools]);
   const [searching, setSearching] = useState(false);
   const [searchStatus, setSearchStatus] = useState("");
   const pan = useRef<{x:number;y:number;left:number;top:number} | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const textLayer = useRef<HTMLDivElement>(null);
-  const [passagePage, setPassagePage] = useState<{ page: number; text: string } | null>(null);
+  const [passagePage, setPassagePage] = useState<{ page: number; text: string; spans: HTMLElement[] } | null>(null);
   const container = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useEffect(() => {
@@ -134,12 +141,12 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, tur
       const renderer = new lib.TextLayer({ textContentSource: content, container: layer, viewport });
       cancel = () => renderer.cancel();
       await renderer.render();
-      if (cancelled || !(instructionsAccountId || recognitionAccountId)) return;
+      if (cancelled) return;
       layer.dataset.renderedPage = String(page);
-      setPassagePage({ page, text: content.items.map(item => "str" in item ? item.str + (item.hasEOL ? "\n" : "") : "").join("") });
+      setPassagePage({ page, spans: renderer.textDivs, text: content.items.map(item => "str" in item ? item.str + (item.hasEOL ? "\n" : "") : "").join("") });
     }).catch(e => { if (!cancelled && e.name !== "RenderingCancelledException") setError("This page could not be rendered."); });
     return () => { cancelled = true; cancel?.(); };
-  }, [pdf, page, zoom, rotation, width, compact, instructionsAccountId, recognitionAccountId]);
+  }, [pdf, page, zoom, rotation, width, compact]);
 
   function selectedPassage() {
     const layer = textLayer.current;
@@ -156,20 +163,27 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, tur
   async function search() {
     const phrase = collapsePdfWhitespace(query).toLocaleLowerCase();
     if (!pdf || !phrase) return;
+    findRequest.current?.abort();
+    const request = new AbortController();
+    findRequest.current = request;
     setSearching(true); setSearchStatus("");
+    const start = collapsePdfWhitespace(matchPhrase).toLocaleLowerCase() === phrase ? 1 : 0;
     try {
-      for (let offset = 1; offset <= pdf.numPages; offset++) {
+      for (let offset = start; offset < start + pdf.numPages; offset++) {
         const n = ((page + offset - 1) % pdf.numPages) + 1;
         const p = await pdf.getPage(n);
         const text = (await p.getTextContent()).items.map(i => "str" in i ? i.str : "").join(" ");
-        if (collapsePdfWhitespace(text).toLocaleLowerCase().includes(phrase)) { setPage(n); setSearchStatus(`Found on page ${n}`); return; }
+        if (request.signal.aborted) return;
+        if (collapsePdfWhitespace(text).toLocaleLowerCase().includes(phrase)) { setMatchPhrase(query); setPage(n); setSearchStatus(`Found on page ${n}`); return; }
       }
+      setMatchPhrase("");
       setSearchStatus(recognitionAccountId
         ? "No match in the PDF text. You can read text from the image on an individual page."
         : "No match in the PDF text.");
     } catch {
+      if (request.signal.aborted) return;
       setSearchStatus("Text search could not read this document. You can still view its pages or download it.");
-    } finally { setSearching(false); }
+    } finally { if (findRequest.current === request) setSearching(false); }
   }
   const sourcePage = pdf && page <= 10_000 ? page : null;
   const pageReady = Boolean(pdf && !turningPage && !error && renderedPage === page && requestedPage <= pdf.numPages);
@@ -216,7 +230,7 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, tur
       {pdf && <form id={`${toolId}-find`} hidden={tools !== "find"} className="flex flex-wrap items-center gap-2"
         onSubmit={e => { e.preventDefault(); void search(); }}>
         <input ref={searchInput} aria-label="Find text in PDF" placeholder="Find in document" className="min-h-9 min-w-0 flex-1 rounded border border-line bg-surface px-2"
-          value={query} onChange={e => setQuery(e.target.value)} />
+          value={query} maxLength={200} onChange={e => { setQuery(e.target.value); setSearchStatus(""); }} />
         <Button size="sm" disabled={turningPage || !query.trim()} loading={searching} type="submit">Find next</Button>
         {searchStatus && <span role="status" className="w-full text-xs">{searchStatus}</span>}
       </form>}
@@ -229,13 +243,14 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, tur
     </div>}
     {pdf && initialPage > pdf.numPages && <p role="status" className="p-3 text-sm text-ink-2">The reference points to page {initialPage}. This file has {pdf.numPages} {pdf.numPages === 1 ? "page" : "pages"}. {onPageChange && <Button size="sm" onClick={() => setPage(pdf.numPages)}>Use page {pdf.numPages}</Button>}</p>}
     {error && <p role="alert" className="p-3 text-sm text-overdue">{error} <a href={url} download className="underline">Download original</a></p>}
-    <div className={compact ? "pointer-events-none max-h-56 overflow-hidden p-2" : "min-h-0 max-h-[70dvh] flex-1 overflow-auto p-2"}
+    <div data-pdf-viewport className={compact ? "pointer-events-none max-h-56 overflow-hidden p-2" : "min-h-0 max-h-[70dvh] flex-1 overflow-auto p-2"}
       onPointerDown={event=>{if(!compact && mime.startsWith("image/") && zoom>1 && event.pointerType==="mouse"){event.preventDefault();event.currentTarget.setPointerCapture(event.pointerId);pan.current={x:event.clientX,y:event.clientY,left:event.currentTarget.scrollLeft,top:event.currentTarget.scrollTop};}}}
       onPointerMove={event=>{if(pan.current){event.currentTarget.scrollLeft=pan.current.left-event.clientX+pan.current.x;event.currentTarget.scrollTop=pan.current.top-event.clientY+pan.current.y;}}}
       onPointerUp={()=>{pan.current=null;}} onPointerCancel={()=>{pan.current=null;}}>
       {mime.startsWith("image/") ? <div>{ /* Private images use the authenticated route. */ }
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img onError={()=>setError("This image could not be displayed. Download the original to open it.")} draggable={false} src={document.hasWebCopy || mime.includes("heic") || mime.includes("heif") ? `${url}?v=web` : url} alt={document.caption ?? document.originalFilename ?? "Document"} style={{ width: `${zoom * 100}%`, maxWidth: "none", transform: `rotate(${rotation}deg)` }} /></div> : mime.includes("pdf") ? <div className="relative w-fit"><canvas ref={canvas} aria-label={`PDF page ${page}`} />{!compact && <div key={page} ref={textLayer} className="textLayer" />}{!pdf && !error && <p role="status">Loading PDF…</p>}</div> : !error && <p className="p-3 text-sm">{mime ? "Preview unavailable for this format." : "Loading document…"}</p>}
+      <img onError={()=>setError("This image could not be displayed. Download the original to open it.")} draggable={false} src={document.hasWebCopy || mime.includes("heic") || mime.includes("heif") ? `${url}?v=web` : url} alt={document.caption ?? document.originalFilename ?? "Document"} style={{ width: `${zoom * 100}%`, maxWidth: "none", transform: `rotate(${rotation}deg)` }} /></div> : mime.includes("pdf") ? <div className="relative w-fit"><canvas ref={canvas} aria-label={`PDF page ${page}`} />{!compact && <div key={page} ref={textLayer} className="textLayer" />}
+      {!compact && tools === "find" && query === matchPhrase && <PdfSearchMarks page={page} phrase={matchPhrase} spans={passagePage?.page === page ? passagePage.spans : undefined} />}{!pdf && !error && <p role="status">Loading PDF…</p>}</div> : !error && <p className="p-3 text-sm">{mime ? "Preview unavailable for this format." : "Loading document…"}</p>}
     </div>
   </div>;
   return compact ? preview : <FullscreenSurface className="[&[data-fullscreen]]:z-[80]">{preview}</FullscreenSurface>;

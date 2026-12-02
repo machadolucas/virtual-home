@@ -49,6 +49,8 @@ that type in pages of 25. Refining the words keeps the selected type. A search s
 and equipment model, or a shelf and supply name, can match across fields in either order.
 The header’s **View all results** stays available while previews load. Section shortcuts can open
 the Manuals list or another household workspace directly. Percent signs and underscores match literally.
+Opening a match in the text of a PDF from search or the document library takes you to the matching
+page and highlights the words in the drawing or manual. Use **Find** to search the rest of the file.
 
 Open a room, floor or building in search to select it in House. When a place has no current
 model match, its link opens the equipment assigned to it and its rooms. In a room’s House

@@ -22,3 +22,10 @@ export function libraryHref(query: string, category: LibraryCategory, page = 1, 
   if (page > 1) params.set("page", String(page));
   return params.size ? `/documents?${params}` : "/documents";
 }
+
+export function documentHitHref(id: string, matchPage: number | null, phrase: string): Route {
+  const path = `/documents/${encodeURIComponent(id)}` as const;
+  if (!matchPage) return path as Route;
+  const query = new URLSearchParams({ page: String(matchPage), find: phrase.trim().slice(0, 200) });
+  return `${path}?${query}` as Route;
+}

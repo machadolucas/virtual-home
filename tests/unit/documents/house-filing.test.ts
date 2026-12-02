@@ -47,7 +47,7 @@ it("files one existing manual independently, searches its type and PDF pages, an
     expect(readDocumentLibrary(db, filter)).toMatchObject({ total: 1, rows: [{ id: "drawing", matchPage: 2 }] });
     expect(readDocumentLibrary(db, { ...filter, drawing: "plumbing" }).total).toBe(0);
     expect(readDocumentLibrary(db, { ...filter, houseOnly: false, manualsOnly: true, drawing: "plumbing" }).total).toBe(1);
-    expect(searchRecords(db, "isolation valve", { kind: "documents" })[0]?.hits[0]?.href).toBe("/documents/drawing?page=2");
+    expect(searchRecords(db, "isolation valve", { kind: "documents" })[0]?.hits[0]?.href).toBe("/documents/drawing?page=2&find=isolation+valve");
     writeTx(db, tx => changeHouseFiling(tx, user, { id: "drawing", expectedType: "electrical", type: null }));
     expect(house().total).toBe(0);
     expect(writeTx(db, tx => fileHouseUpload(tx, user, "drawing", "plumbing"))).toMatchObject({

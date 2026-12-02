@@ -17,11 +17,23 @@ test("combine a drawing type with words on a page and return to the same filtere
   await electrical.press("Enter");
   const reader = page.getByRole("dialog", { name: "Document", exact: true });
   await expect(reader.getByText("Page 2 / 2", { exact: true })).toBeVisible();
+  const find = reader.getByRole("textbox", { name: "Find text in PDF", exact: true });
+  await expect(find).toHaveValue("isolation valve");
+  const marks = reader.locator(".pdf-search-marks > span");
+  // The label wraps across two separately positioned PDF text items.
+  await expect.poll(() => marks.count()).toBeGreaterThanOrEqual(2);
+  const mark = await marks.first().boundingBox();
+  expect(mark?.width).toBeGreaterThan(1);
+  expect(mark?.height).toBeGreaterThan(1);
+  const label = await reader.locator(".textLayer").getByText("Isolation", { exact: true }).boundingBox();
+  expect(label).toBeTruthy();
+  expect(Math.abs(mark!.x - label!.x)).toBeLessThan(3);
+  await reader.getByRole("button", { name: "Find", exact: true }).press("Enter");
+  await expect(marks).toHaveCount(0);
+  await reader.getByRole("button", { name: "Find", exact: true }).press("Enter");
   await reader.getByRole("button", { name: "Previous", exact: true }).press("Enter");
   await expect(reader.getByText("Page 1 / 2", { exact: true })).toBeVisible();
-  await reader.getByRole("button", { name: "Find", exact: true }).press("Enter");
-  const find = reader.getByRole("textbox", { name: "Find text in PDF", exact: true });
-  await find.fill("isolation   valve");
+  await expect(marks).toHaveCount(0);
   await find.press("Enter");
   await expect(reader.getByText("Found on page 2", { exact: true })).toBeVisible();
   await expect(reader.getByText("Page 2 / 2", { exact: true })).toBeVisible();
@@ -54,5 +66,7 @@ test("combine a drawing type with words on a page and return to the same filtere
   await expect(hit).toContainText("Page 2");
   await global.press("Enter");
   await expect(reader.getByRole("heading", { name: "Drawing EL-317.pdf", exact: true })).toBeVisible();
+  await expect(find).toHaveValue("isolation valve indicator wiring");
+  await expect(marks.first()).toBeVisible();
   await expect(reader.getByText("Page 2 / 2", { exact: true })).toBeVisible();
 });

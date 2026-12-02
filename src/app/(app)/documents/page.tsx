@@ -3,7 +3,7 @@ import { ChevronRight, FileText } from "lucide-react";
 import { getDb } from "@/db/client";
 import { DocumentThumbnail } from "@/features/documents/DocumentViewer";
 import { DocumentLibrarySearch } from "@/features/documents/DocumentLibrarySearch";
-import { libraryCategories, libraryHref, readDrawingType, type LibraryCategory } from "@/features/documents/libraryCategory";
+import { documentHitHref, libraryCategories, libraryHref, readDrawingType, type LibraryCategory } from "@/features/documents/libraryCategory";
 import { LibraryControls } from "@/features/documents/LibraryControls";
 import { requireSessionPage } from "@/server/auth/session";
 import { readDocumentLibrary } from "@/server/queries/documents";
@@ -57,7 +57,7 @@ export default async function DocumentsPage({ searchParams }: {
         <ul className="divide-y divide-line rounded-lg border border-line">
           {rows.map((row) => (
             <li key={row.id}>
-              <Link href={row.matchPage ? `/documents/${row.id}?page=${row.matchPage}` : `/documents/${row.id}`} className="group flex items-center gap-3 p-3 hover:bg-surface-2">
+              <Link href={documentHitHref(row.id, row.matchPage ?? null, query)} className="group flex items-center gap-3 p-3 hover:bg-surface-2">
                 {row.file
                   ? <div className="w-24 shrink-0"><DocumentThumbnail document={row.file} page={row.matchPage} /></div>
                   : <FileText aria-hidden="true" className="size-5 shrink-0 text-ink-3" />}

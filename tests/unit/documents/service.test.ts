@@ -234,7 +234,7 @@ describe("document library discovery", () => {
     for (const phrase of ["Fridge defrost", "fridge   defrost\tprocedure", '"50%_load"']) {
       expect(library(phrase).rows).toMatchObject([{ id: "manual", matchPage: 2 }]);
       expect(searchRecords(handle.db, phrase, { kind: "documents" })).toMatchObject([
-        { hits: [{ id: "manual", href: "/documents/manual?page=2", secondary: "PDF · Page 2" }] },
+        { hits: [{ id: "manual", href: `/documents/manual?${new URLSearchParams({ page: "2", find: phrase })}`, secondary: "PDF · Page 2" }] },
       ]);
     }
     for (const absent of ['"page"', "50%Xload", "Cover Fridge", "defrost Fridge", "Fridge procedure"]) {
