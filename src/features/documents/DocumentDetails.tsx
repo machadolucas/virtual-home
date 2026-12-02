@@ -199,14 +199,14 @@ function DocumentMetadataEditor({ file, onDone }: { file: typeof attachment.$inf
   </form>;
 }
 
-function DocumentDetails({ file, textStatus }: { file: typeof attachment.$inferSelect; textStatus: string }) {
+function DocumentDetails({ file, textStatus, accountId }: { file: typeof attachment.$inferSelect; textStatus: string; accountId: string }) {
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const retry = useAction(retryDocumentText, { successTitle: "Text extraction queued", onSuccess: () => router.refresh() });
   return <div className="space-y-3">
     {editing ? <DocumentMetadataEditor file={file} onDone={() => { setEditing(false); router.refresh(); }} />
       : <Button onClick={() => setEditing(true)}>Edit document details</Button>}
-    <HouseFiling key={file.id + ":" + file.houseDocumentType} fileId={file.id} type={file.houseDocumentType} />
+    <HouseFiling key={file.id} fileId={file.id} type={file.houseDocumentType} updatedAtMs={file.updatedAtMs} accountId={accountId} />
     {file.mime === "application/pdf" && <p className="text-sm text-ink-2">Text index: {({pending:"Waiting for background extraction",ready:"Searchable",scan:"Scanned pages need OCR for text search",encrypted:"Password-protected",failed:"Extraction failed",truncated:"Partially indexed (document limit)"} as Record<string,string>)[textStatus] ?? textStatus}. {textStatus === "failed" && <Button size="sm" loading={retry.pending} onClick={() => retry.run({id:file.id})}>Retry extraction</Button>}</p>}
     {retry.error && <p role="alert" className="text-overdue">{retry.error}</p>}
   </div>;
@@ -284,7 +284,7 @@ export function DocumentFileBody({ file, accountId, targets, links, textStatus, 
     {file.mime.startsWith("image/") ? <NameplateReview fileId={file.id} accountId={accountId}
       filings={rows.filter(row => row.entityKind === "asset" && row.role === "nameplate")}>{children}</NameplateReview> : children}
   </div>;
-  const details = <DocumentDetails key="details" file={file} textStatus={textStatus} />;
+  const details = <DocumentDetails key="details" file={file} textStatus={textStatus} accountId={accountId} />;
   return <div className="space-y-4">{early ? [filing, preview, details] : [preview, details, filing]}</div>;
 }
 

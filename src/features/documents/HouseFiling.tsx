@@ -5,47 +5,45 @@ import { useState } from "react";
 import { HOUSE_DOCUMENT_LABELS, HOUSE_DOCUMENT_TYPES, type HouseDocumentType } from "@/domain/houseDocuments";
 import { fileHouseDocument } from "@/server/actions/documents";
 import { useAction } from "@/features/settings/actionClient";
-import { Button, Field, Select } from "@/ui";
+import { Field, Select } from "@/ui";
 
-export function HouseFiling({ fileId, type }: { fileId: string; type: HouseDocumentType | null }) {
+type Filing = { type: HouseDocumentType | null; updatedAtMs: number };
+
+export function HouseFiling({ fileId, accountId, type, updatedAtMs }: Filing & { fileId: string; accountId: string }) {
   const router = useRouter();
-  const [shown, setShown] = useState(type);
-  const save = useAction(async (input: { id: string; expectedType: HouseDocumentType | null; type: HouseDocumentType | null }) => {
-    const result = await fileHouseDocument(input);
+  const [observed, setObserved] = useState<Filing | null>(null);
+  const shown = observed && observed.updatedAtMs > updatedAtMs ? observed.type : type;
+  const save = useAction(async (next: HouseDocumentType | null) => {
+    const result = await fileHouseDocument({ id: fileId, expectedType: shown, type: next, expectedAccountId: accountId });
     if (!result.ok && result.error === "house_filing_changed") {
-      const current = result.details && typeof result.details === "object" && "type" in result.details ? result.details.type : undefined;
-      if (current === null) setShown(null);
-      else {
-        const latest = HOUSE_DOCUMENT_TYPES.find(kind => kind === current);
-        if (latest) setShown(latest);
+      const current = result.details;
+      if (current && typeof current === "object" && "type" in current && "updatedAtMs" in current &&
+          typeof current.updatedAtMs === "number") {
+        const savedType = current.type === null ? null : HOUSE_DOCUMENT_TYPES.find(kind => kind === current.type);
+        if (savedType !== undefined) setObserved({ type: savedType, updatedAtMs: current.updatedAtMs });
       }
     }
     return result;
   }, {
     showErrorToast: false,
-    messages: { house_filing_changed: "The filing changed elsewhere. Review the current type before choosing again." },
-    onSuccess: result => { setShown(result.type); router.refresh(); },
+    messages: {
+      house_filing_changed: "The filing changed elsewhere. Review the current type before choosing again.",
+      filing_account_changed: "Sign back into the account that opened this document to change its filing.",
+    },
+    onSuccess: result => { setObserved(result); router.refresh(); },
   });
-  const change = (next: HouseDocumentType | null) => save.run({ id: fileId, expectedType: shown, type: next });
   return <div className="space-y-2">
-    {shown === null ? (
-      <Button loading={save.pending} onClick={() => change("general")}>File in House documents</Button>
-    ) : (
-      <Field label="House document type" className="max-w-sm">
-        {({ id }) => <Select id={id} value={shown} disabled={save.pending}
-          options={[
-            ...HOUSE_DOCUMENT_TYPES.map(value => ({ value, label: HOUSE_DOCUMENT_LABELS[value] })),
-            { value: "unfile", label: "Remove from House documents", hint: "Keep the file in All documents." },
-          ]}
-          onValueChange={value => {
-            if (value === "unfile") change(null);
-            else {
-              const next = HOUSE_DOCUMENT_TYPES.find(kind => kind === value);
-              if (next) change(next);
-            }
-          }} />}
-      </Field>
-    )}
+    <Field label="House document type" className="max-w-sm">
+      {({ id }) => <Select id={id} value={shown ?? ""} placeholder="File in House documents…" disabled={save.pending}
+        options={[
+          ...HOUSE_DOCUMENT_TYPES.map(value => ({ value, label: HOUSE_DOCUMENT_LABELS[value] })),
+          ...(shown === null ? [] : [{ value: "unfile", label: "Remove from House documents", hint: "Keep the file in All documents." }]),
+        ]}
+        onValueChange={value => {
+          const next = value === "unfile" ? null : HOUSE_DOCUMENT_TYPES.find(kind => kind === value);
+          if (next !== undefined && next !== shown) save.run(next);
+        }} />}
+    </Field>
     {save.error && <p role="alert" className="text-sm text-overdue">{save.error}</p>}
   </div>;
 }

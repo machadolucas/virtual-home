@@ -32,10 +32,11 @@ export const editDocument = action(documentMetadataInput, (input, session) => {
   for (const unit of equipmentWithFiledDocuments(db, [input.id])) revalidatePath(`/equipment/${unit.id}`);
   revalidatePath("/documents", "layout"); revalidatePath(`/documents/${input.id}`); return result;
 });
-export const fileHouseDocument = action(houseFilingInput, (input, session) => {
+export const fileHouseDocument = action(houseFilingInput.extend({ expectedAccountId: z.string().min(1).optional() }), (input, session) => {
+  if (input.expectedAccountId !== undefined && input.expectedAccountId !== session.user.id) throw new HttpError(403, "filing_account_changed");
   const file = writeTx(getDb().db, db => changeHouseFiling(db, session.user.id, input));
   revalidatePath("/documents", "layout");
-  return { type: file.houseDocumentType };
+  return { type: file.houseDocumentType, updatedAtMs: file.updatedAtMs };
 });
 export const attachDocument = action(documentLinkInput, (input, session) => {
   const result = writeTx(getDb().db, db => linkDocument(db, session.user.id, input));
