@@ -71,6 +71,7 @@ test("file an invoice against the right unit when two equipment records have the
     name: invoice, mimeType: "application/pdf", buffer: syntheticPdf([invoice]),
   });
   const file = page.getByRole("dialog", { name: "Document", exact: true });
+  await file.getByRole("button", { name: "View options" }).press("Enter");
   const original = file.getByRole("link", { name: "Download", exact: true });
   await expect(original).toHaveAttribute("download", invoice);
   const download = await original.getAttribute("href");
@@ -87,6 +88,7 @@ test("file an invoice against the right unit when two equipment records have the
   const saved = page.getByRole("dialog", { name: "Document", exact: true });
   await expect(saved.getByRole("link", { name, exact: true })).toHaveAttribute("href", selectedUnit);
   await expect(saved.getByText("Series B", { exact: true })).toBeVisible();
+  await saved.getByRole("button", { name: "View options" }).press("Enter");
   await expect(saved.getByRole("link", { name: "Download", exact: true })).toHaveAttribute("href", download!);
 
   const savedPath = new URL(page.url()).pathname;

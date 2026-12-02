@@ -94,6 +94,7 @@ test("read a PDF page image with a selectable footer and append a checked passag
   await creator.getByRole("button", { name: "Cancel", exact: true }).click();
   expect(requests).toEqual([]);
 
+  await file.locator("summary", { hasText: /^Page text$/ }).press("Enter");
   await file.getByRole("button", { name: "Read text from page image", exact: true }).click();
   const passageField = file.getByRole("textbox", { name: "Recognized text from page 2" });
   await expect(passageField).toHaveValue(recognized);
@@ -218,6 +219,7 @@ test("a late result and an account change cannot put another page’s words into
   const file = page.getByRole("dialog", { name: "Document", exact: true });
   await expect(file.getByRole("heading", { name: filename })).toBeVisible();
   await page.clock.install();
+  await file.locator("summary", { hasText: /^Page text$/ }).press("Enter");
   await file.getByRole("button", { name: "Read text from page image", exact: true }).click();
   const waiting = file.getByRole("status").filter({ hasText: "Reading on the home server" });
   try {
@@ -262,6 +264,7 @@ test("read a service record’s attached scan without opening a procedure", asyn
     expect(route.request().postDataJSON()).toEqual({ page: 1, expectedAccountId: accountId });
     await route.fulfill({ json: { text: "" } });
   });
+  await file.locator("summary", { hasText: /^Page text$/ }).press("Enter");
   await file.getByRole("button", { name: "Read text from page image", exact: true }).click();
   await expect(file.getByText("No text was recognized on this page.", { exact: true })).toBeVisible();
   expect(requestPath).toMatch(/^\/api\/attachments\/[^/]+\/recognized-text$/);

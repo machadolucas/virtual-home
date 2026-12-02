@@ -967,16 +967,16 @@ diagram can be found by searching for “wiring diagram” even if its filename 
 
 On an equipment overview, **Add manual** attaches a file directly to that unit. **Schedule
 maintenance** opens the recurring schedule with that equipment selected. From a manual, **Schedule
-maintenance from this page** starts a schedule that links back to the page you are reading. A photo
+maintenance** starts a schedule that links back to the page you are reading. A photo
 can be the source too. Enter the work, choose its equipment, system or room, then set the interval
 and starting point. Each resulting task opens the source. The reader lists existing schedules
 alongside the pages they use.
 
-For work that needs its own checklist, **Create instructions from this page** carries the open PDF
+For work that needs its own checklist, **Create instructions** carries the open PDF
 page into a draft. The reader also links to current published instructions citing the document.
 
 To reuse the manual's own wording, highlight a short task in the PDF and choose **Schedule selected
-text**. **Choose page text for a schedule** also supports keyboard selection. On a scan or photo,
+text**. Open **Page text** to select wording with the keyboard. On a scan or photo,
 first read the image text and select the words there. The schedule opens with an editable title.
 The member chooses the dates and frequency. Returning with different wording offers to keep or
 replace an unfinished title. The selection stays in this tab, including when a link is copied.
@@ -1013,7 +1013,7 @@ requires a fresh session and explicit confirmation, and never deletes the attach
 PDF.js and its worker are installed locally. `/api/pdf-worker` serves the installed worker bytes
 behind session authentication; no CDN is contacted. Thumbnails release their renderers when they
 leave the viewport's nearby area. The full viewer renders the current page with a selectable text layer, page search,
-zoom, rotation and fit-to-width. Images support zoom and drag-to-pan. The viewer uses the shared
+zoom, rotation and fit-to-width. **Find** opens search. **View** groups zoom, rotation and download. Images support zoom and drag-to-pan. The viewer uses the shared
 fullscreen surface and overlay scope so dialogs stay usable inside native or fallback fullscreen.
 The original file is a secondary download action. Encrypted/invalid PDFs retain a download fallback.
 

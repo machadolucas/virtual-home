@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import type { Route } from "next";
-import { useCallback, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Button, Field, Select } from "@/ui";
 import { EquipmentFileType } from "@/features/assets/EquipmentFileType";
@@ -28,7 +28,12 @@ function DocumentLinkForm({ accountId, fileId, defaultRole, targets, linkedCandi
   onFiled: (row: DocumentRelationship) => void;
 }) {
   const [openedOnArrival] = useState(initialOpen);
+  const filing = useRef<HTMLDetailsElement>(null);
+  const newEquipment = useRef<HTMLFieldSetElement>(null);
+  const [confirmedFilings, setConfirmedFilings] = useState(0);
+  const lastHandled = useRef(0);
   const revealUnlinkedManual = useCallback((element: HTMLDetailsElement | null) => {
+    filing.current = element;
     if (element && initialOpen) element.open = true;
   }, [initialOpen]);
   const [selected, setSelected] = useState("");
@@ -46,6 +51,22 @@ function DocumentLinkForm({ accountId, fileId, defaultRole, targets, linkedCandi
   type Choice = { target: typeof options[number]; role: AssetDocumentRole };
   const [submitted, setSubmitted] = useState<Choice | null>(null);
   const [confirming, setConfirming] = useState(false);
+  function filed(row: DocumentRelationship) {
+    setConfirmedFilings(n => n + 1);
+    onFiled(row);
+  }
+  useLayoutEffect(() => {
+    if (confirmedFilings === lastHandled.current) return;
+    lastHandled.current = confirmedFilings;
+    // The existing-unit picker and new-equipment form can each have an independent draft.
+    const details = filing.current;
+    if (!details?.open || selected || submitted || newEquipment.current?.querySelector("form")) return;
+    const active = details.ownerDocument.activeElement;
+    if (details.getClientRects().length && !details.closest("[inert]") && (details.contains(active) || active === details.ownerDocument.body)) {
+      details.querySelector("summary")?.focus({ preventScroll: true });
+    }
+    details.open = false;
+  }, [confirmedFilings, selected, submitted]);
   const link = useAction(async (choice: Choice) => {
     const { target: item, role: fileRole } = choice;
     const result = item.kind === "asset" && equipmentFile
@@ -60,7 +81,7 @@ function DocumentLinkForm({ accountId, fileId, defaultRole, targets, linkedCandi
   }, {
     successTitle: "Document linked", showErrorToast: false,
     messages: { filing_account_changed: "Sign back into the account that selected this equipment.", file_already_on_equipment: "Already filed on this equipment. Reload the document to see its saved file type." },
-    onSuccess: row => { setSelected(""); setChosenRole(null); setSubmitted(null); setConfirming(false); onFiled(row); },
+    onSuccess: row => { setSelected(""); setChosenRole(null); setSubmitted(null); setConfirming(false); filed(row); },
   });
   const unconfirmed = link.unconfirmed || confirming;
   const displayedTarget = unconfirmed && submitted ? submitted.target : target;
@@ -86,9 +107,9 @@ function DocumentLinkForm({ accountId, fileId, defaultRole, targets, linkedCandi
           {link.error && <p role="alert" className="w-full text-sm text-overdue">{link.error}</p>}
         </form>
       ) : <p className="mt-2 text-sm text-ink-2">No other equipment or projects to link.</p>}
-      {equipmentFile && <fieldset className="mt-3" disabled={link.pending || unconfirmed}>
+      {equipmentFile && <fieldset ref={newEquipment} className="mt-3" disabled={link.pending || unconfirmed}>
         <NewEquipmentFromFile key={`${accountId}:${fileId}`} fileId={fileId} accountId={accountId} defaultRole={defaultRole}
-          onCreated={({ linkId, assetId, name, status, role }) => onFiled({
+          onCreated={({ linkId, assetId, name, status, role }) => filed({
             id: linkId, entityKind: "asset", entityId: assetId, name, statusLabel: ASSET_STATUS_LABEL[status], role, href: `/equipment/${assetId}`,
           })}
           candidates={targets.equipment} linkedCandidates={linkedCandidates} onChooseExisting={(id, selectedRole) => {

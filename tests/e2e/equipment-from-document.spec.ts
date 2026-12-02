@@ -102,6 +102,8 @@ test("start with a manual and create its equipment once, even after losing the s
   const originalLink = originalLinks.getByRole("link", { name, exact: true });
   await expect(originalLink).toBeVisible();
   await expect(originalLinks.getByRole("combobox", { name: `File type for ${name}` })).toHaveText("Manual");
+  await expect(reader.getByRole("button", { name: "Add new equipment", exact: true })).toBeHidden();
+  await reader.getByText("Link to equipment or project", { exact: true }).press("Enter");
   await reader.getByRole("button", { name: "Add new equipment", exact: true }).click();
   await input.fill(name);
   const already = form.getByRole("listitem").filter({ hasText: "Already linked" });

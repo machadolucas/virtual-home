@@ -25,8 +25,10 @@ export function FileScheduleAction({ source, readSelection, passage }: {
 
   // The text box already has a schedule link in the page toolbar when no words are selected.
   if (passage !== undefined && (!selected || tooLong)) return tooLong ? hint : null;
+  const label = selected && !tooLong ? "Schedule selected text" : "Schedule maintenance";
   return <>
-    <Link href={href} scroll={false} className="inline-flex min-h-11 items-center rounded px-2 text-sm font-medium text-accent-text underline md:min-h-8"
+    <Link href={href} scroll={false} aria-label={label === "Schedule maintenance" ? `${label} from this ${source.page === null ? "file" : "page"}` : undefined}
+      className="inline-flex min-h-11 items-center rounded px-1 text-[0.8125rem] font-medium text-accent-text underline md:min-h-8"
       onPointerDown={event => {
         pressed.current = event.button === 0 ? excerptTitle(readSelection?.() ?? passage ?? "") : null;
       }}
@@ -41,7 +43,7 @@ export function FileScheduleAction({ source, readSelection, passage }: {
         pending?.offer(text && text.length <= SCHEDULE_TITLE_LIMIT
           ? { ...source, text, origin: location.pathname + location.search, destination: href } : null);
       }}>
-      {selected && !tooLong ? "Schedule selected text" : source.page === null ? "Schedule maintenance from this file" : "Schedule maintenance from this page"}
+      {label}
     </Link>
     {tooLong && hint}
   </>;

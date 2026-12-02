@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, useTransition, type PointerEvent, type ReactNode } from "react";
 import { RecognitionControl, useDocumentRecognition } from "./DocumentRecognition";
 import { useNameplateReview } from "./NameplateContext";
 import { SelectablePassage } from "./SelectablePassage";
@@ -8,7 +8,8 @@ import { FileScheduleAction } from "./FileScheduleAction";
 import type { ScheduleExcerptSource } from "@/features/maintenance/ScheduleExcerpt";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { FullscreenSurface, FullscreenButton } from "@/ui/FullscreenSurface";
-import { Button } from "@/ui";
+import { Button, IconButton } from "@/ui";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -57,6 +58,9 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, tur
   const [renderedPage, setRenderedPage] = useState<number | null>(null);
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
+  const [tools, setTools] = useState<"find" | "view" | null>(null);
+  const toolId = useId();
+  const searchInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchStatus, setSearchStatus] = useState("");
@@ -167,26 +171,47 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, tur
   const canReadImage = mime.startsWith("image/") || (pageReady && sourcePage !== null);
   const scheduleSource = !compact && instructionsAccountId && !error && canReadImage
     ? { accountId: instructionsAccountId, fileId: document.id, page: sourcePage } : undefined;
+  // A tap on a disclosure may move focus and collapse a native PDF selection.
+  // Leave the range in its own text layer. Actual text fields still receive normal focus.
+  function keepPassage(event: PointerEvent<HTMLElement>) {
+    if (event.button === 0 && selectedPassage()) event.preventDefault();
+  }
   const preview = <div ref={container} className="flex h-full min-w-0 flex-col rounded-lg border border-line bg-surface">
-    {!compact && <div className="flex flex-wrap items-center gap-2 border-b border-line p-2">
-      {pdf && <><Button size="sm" disabled={turningPage || page <= 1} onClick={() => setPage(page - 1)}>Previous</Button><span className="text-xs" role="status">{turningPage ? "Turning page…" : `Page ${page} / ${pdf.numPages}`}</span><Button size="sm" disabled={turningPage || page >= pdf.numPages} onClick={() => setPage(page + 1)}>Next</Button></>}
-      <Button size="sm" onClick={() => setZoom(z => Math.max(.25, z - .25))} aria-label="Zoom out">−</Button><Button size="sm" onClick={() => setZoom(z => Math.min(4, z + .25))} aria-label="Zoom in">+</Button>
-      <Button size="sm" onClick={() => setZoom(1)}>Fit width</Button><Button size="sm" onClick={() => setRotation(r => (r + 90) % 360)}>Rotate</Button><FullscreenButton />
-      {(instructionsAccountId || recognitionAccountId) && mime && (pdf ? pageReady : mime !== "application/pdf" || error) && (
+    {!compact && <div className="space-y-1 border-b border-line p-2">
+      <div role="group" aria-label="Reading controls" className="flex flex-wrap items-center gap-1">
+        {pdf && <>
+          <IconButton size="sm" label="Previous" icon={<ChevronLeft aria-hidden="true" />} disabled={turningPage || page <= 1} onClick={() => setPage(page - 1)} />
+          <span className="whitespace-nowrap text-xs" role="status">{turningPage ? "Turning page…" : `Page ${page} / ${pdf.numPages}`}</span>
+          <IconButton size="sm" label="Next" icon={<ChevronRight aria-hidden="true" />} disabled={turningPage || page >= pdf.numPages} onClick={() => setPage(page + 1)} />
+          <Button size="sm" variant="ghost" className="min-h-11 md:min-h-8" aria-expanded={tools === "find"} aria-controls={`${toolId}-find`} onClick={() => {
+            if (tools === "find") setTools(null);
+            else { setTools("find"); requestAnimationFrame(() => searchInput.current?.focus()); }
+          }}>Find</Button>
+        </>}
+        <Button size="sm" variant="ghost" className="min-h-11 md:min-h-8" aria-label="View options" aria-expanded={tools === "view"} aria-controls={`${toolId}-view`}
+          onPointerDown={keepPassage} onClick={() => setTools(tools === "view" ? null : "view")}>View<span className="hidden sm:inline"> options</span></Button>
+        <FullscreenButton />
+      </div>
+      <div id={`${toolId}-view`} hidden={tools !== "view"} role="group" aria-label="View options" className="flex flex-wrap items-center gap-1">
+        <Button size="sm" onClick={() => setZoom(z => Math.max(.25, z - .25))} aria-label="Zoom out">−</Button>
+        <Button size="sm" onClick={() => setZoom(z => Math.min(4, z + .25))} aria-label="Zoom in">+</Button>
+        <Button size="sm" onClick={() => setZoom(1)}>Fit width</Button>
+        <Button size="sm" onClick={() => setRotation(r => (r + 90) % 360)}>Rotate</Button>
+        <a className="inline-flex min-h-11 items-center px-2 text-sm text-accent-text underline md:min-h-8" href={`${url}?download=1`} download={document.originalFilename}>Download</a>
+      </div>
+      {pdf && <form id={`${toolId}-find`} hidden={tools !== "find"} className="flex flex-wrap items-center gap-2"
+        onSubmit={e => { e.preventDefault(); void search(); }}>
+        <input ref={searchInput} aria-label="Find text in PDF" placeholder="Find in document" className="min-h-9 min-w-0 flex-1 rounded border border-line bg-surface px-2"
+          value={query} onChange={e => setQuery(e.target.value)} />
+        <Button size="sm" disabled={turningPage || !query.trim()} loading={searching} type="submit">Find next</Button>
+        {searchStatus && <span role="status" className="w-full text-xs">{searchStatus}</span>}
+      </form>}
+      {(instructionsAccountId || recognitionAccountId) && mime && (pdf ? pageReady && passagePage?.page === page : mime !== "application/pdf" || error) && (
         <SourceTextActions key={JSON.stringify([document.id, sourcePage, instructionsAccountId, recognitionAccountId])}
           file={document} page={sourcePage} scheduleSource={scheduleSource} nativeText={passagePage?.page === page ? passagePage.text : undefined}
-          selectedPassage={selectedPassage} fileDrafts={fileDrafts} instructionsAccountId={instructionsAccountId}
+          selectedPassage={selectedPassage} keepPassage={keepPassage} fileDrafts={fileDrafts} instructionsAccountId={instructionsAccountId}
           recognitionAccountId={canReadImage ? recognitionAccountId : undefined} />
       )}
-      {scheduleSource && <FileScheduleAction key={JSON.stringify([scheduleSource.accountId, document.id, sourcePage])}
-        source={scheduleSource} readSelection={sourcePage === null ? undefined : selectedPassage} />}
-      {scheduleSource && sourcePage !== null && passagePage?.page === sourcePage && passagePage.text.trim() &&
-        <details key={sourcePage} className="text-sm">
-          <summary className="cursor-pointer py-2 text-accent-text">Choose page text for a schedule</summary>
-          <SelectablePassage label={`Schedule wording on page ${sourcePage}`} text={passagePage.text} scheduleSource={scheduleSource} />
-        </details>}
-      <a className="ml-auto text-sm underline" href={`${url}?download=1`} download={document.originalFilename}>Download</a>
-      {pdf && <form className="flex w-full gap-2" onSubmit={e => { e.preventDefault(); void search(); }}><input aria-label="Find text in PDF" placeholder="Find in document" className="min-w-0 flex-1 rounded border border-line bg-surface px-2" value={query} onChange={e => setQuery(e.target.value)} /><Button size="sm" loading={searching} type="submit">Find next</Button><span role="status" className="text-xs">{searchStatus}</span></form>}
     </div>}
     {pdf && initialPage > pdf.numPages && <p role="status" className="p-3 text-sm text-ink-2">The reference points to page {initialPage}. This file has {pdf.numPages} {pdf.numPages === 1 ? "page" : "pages"}. {onPageChange && <Button size="sm" onClick={() => setPage(pdf.numPages)}>Use page {pdf.numPages}</Button>}</p>}
     {error && <p role="alert" className="p-3 text-sm text-overdue">{error} <a href={url} download className="underline">Download original</a></p>}
@@ -203,20 +228,29 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, tur
 }
 
 /** The recognition response and its instruction picker share the exact same source lifetime. */
-function SourceTextActions({ file, page, scheduleSource, nativeText, selectedPassage, fileDrafts, instructionsAccountId, recognitionAccountId }: {
-  file: PreviewDocument; page: number | null; scheduleSource?: ScheduleExcerptSource; nativeText?: string; selectedPassage: () => string;
+function SourceTextActions({ file, page, scheduleSource, nativeText, selectedPassage, keepPassage, fileDrafts, instructionsAccountId, recognitionAccountId }: {
+  file: PreviewDocument; page: number | null; scheduleSource?: ScheduleExcerptSource; nativeText?: string; selectedPassage: () => string; keepPassage: (event: PointerEvent<HTMLElement>) => void;
   fileDrafts?: FileInstructionDrafts; instructionsAccountId?: string; recognitionAccountId?: string;
 }) {
   const recognition = useDocumentRecognition(file.id, page, recognitionAccountId);
   const nameplate = useNameplateReview();
   const control = recognitionAccountId ? { ...recognition, page, nativeText } : undefined;
-  return <>
+  const nativePassage = page !== null && nativeText?.trim() ? nativeText : null;
+  const recognitionControl = control && <RecognitionControl {...control} scheduleSource={scheduleSource} nameplate={page === null ? nameplate?.pick : undefined} />;
+  return <div role="group" aria-label={page === null ? "Use this file" : "Use this page"} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+    {scheduleSource && <FileScheduleAction source={scheduleSource} readSelection={page === null ? undefined : selectedPassage} />}
     {instructionsAccountId && <NewProcedureButton accountId={instructionsAccountId} fileDrafts={fileDrafts}
       source={{ id: file.id, name: file.caption || file.originalFilename || "Document", page, pageText: nativeText, selectedPassage }}
       recognition={instructionsAccountId === recognitionAccountId ? control : undefined} />}
-    {control && <RecognitionControl {...control} scheduleSource={scheduleSource} nameplate={page === null ? nameplate?.pick : undefined} />}
+    {nativePassage ? <details className="min-w-0 text-sm open:basis-full">
+      <summary onPointerDown={keepPassage} className="w-fit cursor-pointer py-2 text-accent-text underline">Page text</summary>
+      <div className="space-y-2 py-2">
+        <SelectablePassage label={`Text on page ${page}`} text={nativePassage} scheduleSource={scheduleSource} />
+        {recognitionControl}
+      </div>
+    </details> : recognitionControl}
     {page === null && nameplate?.editor}
-  </>;
+  </div>;
 }
 
 export function DocumentLink({ document, children, className, gallery, page }: { document: PreviewDocument; children?: ReactNode; className?: string; gallery?: PreviewDocument[]; page?: number | null }) {

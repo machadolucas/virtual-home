@@ -108,9 +108,11 @@ export function NewProcedureButton({ source, fileDrafts, equipment, accountId, r
     <>
       <Button
         ref={trigger}
-        variant={source || equipment ? "secondary" : "primary"}
+        variant={source ? "ghost" : equipment ? "secondary" : "primary"}
+        aria-label={source ? label : undefined}
+        className={source ? "min-h-11 px-1 text-accent-text underline md:min-h-8" : undefined}
         size="sm"
-        icon={<Plus aria-hidden="true" />}
+        icon={source ? undefined : <Plus aria-hidden="true" />}
         onPointerDown={event => {
           // A toolbar click moves focus and can collapse the native PDF selection.
           pointerSelection.current = event.button === 0 && source?.selectedPassage
@@ -119,7 +121,7 @@ export function NewProcedureButton({ source, fileDrafts, equipment, accountId, r
         onPointerCancel={() => { pointerSelection.current = null; }}
         onClick={event => openForm(event.detail > 0)}
       >
-        {label}
+        {source ? "Create instructions" : label}
       </Button>
       <Dialog
         open={open}

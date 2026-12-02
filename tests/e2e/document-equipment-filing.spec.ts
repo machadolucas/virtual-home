@@ -17,6 +17,7 @@ test("an unlinked library manual opens with filing above its preview, ready for 
   const add = file.getByRole("button", { name: "Add new equipment", exact: true });
   await expect(picker).toBeVisible();
   await expect(add).toBeVisible();
+  await file.getByRole("button", { name: "View options", exact: true }).press("Enter");
   await expect(file.getByRole("link", { name: "Download", exact: true })).toBeVisible();
   expect(await add.evaluate(button => {
     const download = button.closest('[role="dialog"]')?.querySelector("a[download]");
@@ -25,6 +26,13 @@ test("an unlinked library manual opens with filing above its preview, ready for 
   await picker.click();
   await page.getByRole("option", { name: /^Yard lamp Equipment\b/ }).click();
   await expect(file.getByRole("combobox", { name: "File type", exact: true })).toHaveText("Manual");
+  await add.press("Enter");
+  const sibling = file.getByRole("form", { name: "New equipment for this file" }).getByLabel(/^Equipment name/);
+  await sibling.fill("Another intended unit");
+  await file.getByRole("button", { name: "Link file", exact: true }).press("Enter");
+  await expect(file.getByRole("region", { name: "Linked records" }).getByRole("link", { name: "Yard lamp" })).toBeVisible();
+  await expect(sibling).toBeVisible();
+  await expect(sibling).toHaveValue("Another intended unit");
 });
 
 test("reuse an equipment-filed manual on the right same-name unit and keep an unsaved document title", async ({ page }, info) => {

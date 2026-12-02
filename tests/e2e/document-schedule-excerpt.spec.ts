@@ -23,7 +23,7 @@ async function selectPdfLines(layer: Locator, from: string, to: string) {
   }, [from, to]);
 }
 
-test("use reviewed PDF wording for a schedule and keep an existing title when revisiting its page", async ({ page, context }, info) => {
+test("use reviewed PDF wording for a schedule and keep an existing title when revisiting its page", async ({ page, context, isMobile }, info) => {
   test.setTimeout(90_000);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "marja", { next: "/documents?category=manuals" });
@@ -46,7 +46,12 @@ test("use reviewed PDF wording for a schedule and keep an existing title when re
   const layer = file.locator('.textLayer[data-rendered-page="2"]');
   const useSelection = file.getByRole("link", { name: "Schedule selected text", exact: true });
   await selectPdfLines(layer, "Check the seal", "after replacement.");
-  await useSelection.click();
+  await expect(useSelection).toBeVisible();
+  const options = file.getByRole("button", { name: "View options" });
+  if (isMobile) await options.tap(); else await options.click();
+  await expect(file.getByRole("link", { name: "Download", exact: true })).toBeVisible();
+  await expect(useSelection).toBeVisible();
+  if (isMobile) await useSelection.tap(); else await useSelection.click();
   const draft = page.getByRole("dialog", { name: `Schedule from ${filename} · page 2` });
   const title = draft.getByLabel(/^What needs doing/);
   await expect(title).toHaveValue("Check the seal after replacement.");
@@ -140,9 +145,9 @@ test("keyboard-selected PDF wording cannot change an unconfirmed schedule while 
     name: filename, mimeType: "application/pdf", buffer: syntheticPdf([`${phrase}\nOther work.\n${filename}`]),
   });
   const file = page.getByRole("dialog", { name: "Document", exact: true });
-  const chooser = file.locator("summary", { hasText: "Choose page text for a schedule" });
+  const chooser = file.locator("summary", { hasText: /^Page text$/ });
   await chooser.press("Enter");
-  const wording = file.getByRole("textbox", { name: "Schedule wording on page 1" });
+  const wording = file.getByRole("textbox", { name: "Text on page 1" });
   await wording.press("ControlOrMeta+a");
   await wording.press("ArrowLeft");
   for (let i = 0; i < phrase.length; i++) await wording.press("Shift+ArrowRight");
