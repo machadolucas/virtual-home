@@ -17,6 +17,14 @@ test("combine a drawing type with words on a page and return to the same filtere
   await electrical.press("Enter");
   const reader = page.getByRole("dialog", { name: "Document", exact: true });
   await expect(reader.getByText("Page 2 / 2", { exact: true })).toBeVisible();
+  await reader.getByRole("button", { name: "Previous", exact: true }).press("Enter");
+  await expect(reader.getByText("Page 1 / 2", { exact: true })).toBeVisible();
+  await reader.getByRole("button", { name: "Find", exact: true }).press("Enter");
+  const find = reader.getByRole("textbox", { name: "Find text in PDF", exact: true });
+  await find.fill("isolation   valve");
+  await find.press("Enter");
+  await expect(reader.getByText("Found on page 2", { exact: true })).toBeVisible();
+  await expect(reader.getByText("Page 2 / 2", { exact: true })).toBeVisible();
   await reader.getByRole("button", { name: "Back to document results", exact: true }).press("Enter");
   await expect(page).toHaveURL(resultUrl);
   await expect(electrical).toBeFocused();
@@ -38,4 +46,13 @@ test("combine a drawing type with words on a page and return to the same filtere
   const categories = page.getByRole("navigation", { name: "Document categories" });
   await categories.getByRole("link", { name: "Manuals", exact: true }).press("Enter");
   await expect(type).toHaveCount(0);
+
+  const global = page.getByRole("combobox", { name: "Search the house", exact: true });
+  await global.fill("isolation valve indicator wiring");
+  const hit = page.getByRole("option", { name: /Drawing EL-317\.pdf/ });
+  await expect(hit).toHaveAttribute("aria-selected", "true");
+  await expect(hit).toContainText("Page 2");
+  await global.press("Enter");
+  await expect(reader.getByRole("heading", { name: "Drawing EL-317.pdf", exact: true })).toBeVisible();
+  await expect(reader.getByText("Page 2 / 2", { exact: true })).toBeVisible();
 });

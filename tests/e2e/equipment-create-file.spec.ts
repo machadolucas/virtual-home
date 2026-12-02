@@ -75,6 +75,8 @@ test("stage a manual or nameplate locally, keep the room draft and confirm a los
   const row = unit.getByRole("listitem").filter({ hasText: file });
   await expect(row).toHaveCount(1);
   await expect(row).toContainText("Nameplate");
+  await row.scrollIntoViewIfNeeded();
+  await expect(row.locator("img")).toHaveAttribute("src", /\?v=thumb$/);
   await unit.getByRole("button", { name: "Close", exact: true }).press("Enter");
   await expect(page).toHaveURL(url => url.pathname + url.search === directory);
   const matches = page.getByRole("main").getByRole("link", { name: new RegExp(name) });

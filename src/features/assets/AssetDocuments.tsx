@@ -26,6 +26,8 @@ export interface AssetDocument {
   linkId: string;
   id: string;
   originalFilename: string;
+  mime: string;
+  hasWebCopy: boolean;
   caption: string | null;
   byteSize: number;
   role: string | null;

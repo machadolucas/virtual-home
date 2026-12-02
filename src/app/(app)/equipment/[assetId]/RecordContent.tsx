@@ -519,6 +519,8 @@ export default async function EquipmentDetailPage({
                 originalFilename: document.originalFilename,
                 caption: document.caption,
                 byteSize: document.byteSize,
+                mime: document.mime,
+                hasWebCopy: document.hasWebCopy,
                 role: document.role,
               }))}
             />

@@ -3,6 +3,7 @@ import "server-only";
 import { asc, eq, isNotNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset, attachment, attachmentLink } from "@/db/schema";
+import { collapsePdfWhitespace } from "@/domain/pdfText";
 import { EXTRACTOR_VERSION } from "@/server/documents/text";
 import { HOUSE_DOCUMENT_LABELS, HOUSE_DOCUMENT_TERMS, type HouseDocumentType } from "@/domain/houseDocuments";
 import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
@@ -17,9 +18,13 @@ export function documentFormat(mime: string) {
 /** Search extracted page text and retain the first page that actually contains the phrase. */
 export function matchingPdfPages(query: string, drawing?: HouseDocumentType) {
   const like = (value: string) => `%${value.replace(/[\\%_]/g, char => `\\${char}`)}%`;
-  // The cheap whole-cache check runs before SQLite expands the pages. A JSON-encoded
-  // quote or backslash in the cache still corresponds to a literal character on a page.
-  const encoded = JSON.stringify(query).slice(1, -1);
+  const phrase = collapsePdfWhitespace(query);
+  // A single literal word survives JSON encoding and page wrapping. Check the longest first
+  // so unrelated files never need their pages expanded or their text normalized.
+  const anchor = phrase.split(" ").reduce((longest, word) => word.length > longest.length ? word : longest);
+  const encoded = JSON.stringify(anchor).slice(1, -1);
+  const pageText = sql`p.value ->> '$.text'`;
+  const searchableText = phrase.includes(" ") ? sql`pdf_phrase_text(${pageText})` : pageText;
   return sql`
     SELECT dt.attachment_id AS id, MIN(p.value ->> '$.page') AS matchPage
     FROM document_text dt JOIN attachment a ON a.id = dt.attachment_id AND a.sha256 = dt.sha256
@@ -27,7 +32,7 @@ export function matchingPdfPages(query: string, drawing?: HouseDocumentType) {
     WHERE dt.extractor_version = ${EXTRACTOR_VERSION} AND dt.status IN ('ready','truncated')
       ${drawing ? sql`AND a.house_document_type = ${drawing}` : sql.empty()}
       AND dt.pages_json LIKE ${like(encoded)} ESCAPE '\\'
-      AND (p.value ->> '$.text') LIKE ${like(query)} ESCAPE '\\'
+      AND (${searchableText}) LIKE ${like(phrase)} ESCAPE '\\'
     GROUP BY dt.attachment_id
   `;
 }

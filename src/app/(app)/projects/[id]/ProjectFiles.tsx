@@ -141,7 +141,7 @@ export function ProjectFiles({
                     <DocumentLink document={doc} className="block rounded-md border border-line p-2 text-sm text-accent-text hover:underline">
                       {file.mime.startsWith("image/") ? (
                         // eslint-disable-next-line @next/next/no-img-element -- private authenticated route
-                        <img src={`/api/attachments/${file.attachmentId}?v=web`} alt=""
+                        <img src={`/api/attachments/${encodeURIComponent(file.attachmentId)}${file.hasWebCopy ? "?v=thumb" : ""}`} alt="" loading="lazy"
                           className="aspect-[4/3] w-full rounded-sm object-cover" />
                       ) : <DocumentThumbnail document={doc} />}
                       <span className="mt-1 block break-words">{file.caption || file.originalFilename}</span>

@@ -986,7 +986,7 @@ account signs back in and retries. The reader also lets you change a drawing’s
 document keeps its other uses, including links to equipment. A scan filed as an electrical
 diagram can be found by searching for “wiring diagram” even if its filename is uninformative.
 Choose **Drawing type** to narrow House documents, then search for a place or phrase printed on a drawing.
-Opening a matching PDF goes to its first matching page. **Clear search** keeps the drawing type.
+A phrase can wrap across printed lines on the same PDF page. The library, house search and the reader’s **Find** recognize it. Opening a matching PDF goes to its first matching page. **Clear search** keeps the drawing type.
 Select **All drawing types** to include the rest.
 
 On an equipment overview, **Add manual** attaches a file directly to that unit. **Schedule

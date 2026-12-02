@@ -49,6 +49,7 @@ export interface ProjectAttachmentView {
   seq: number;
   kind: string;
   mime: string;
+  hasWebCopy: boolean;
   originalFilename: string;
   caption: string | null;
   byteSize: number;
@@ -130,6 +131,7 @@ export function readProject(db: Db, projectId: string): ProjectDetail | null {
       seq: attachmentLink.seq,
       kind: attachment.kind,
       mime: attachment.mime,
+      hasWebCopy: attachment.hasWebCopy,
       originalFilename: attachment.originalFilename,
       caption: attachment.caption,
       byteSize: attachment.byteSize,

@@ -6,6 +6,7 @@ import { useNameplateReview } from "./NameplateContext";
 import { SelectablePassage } from "./SelectablePassage";
 import { FileScheduleAction } from "./FileScheduleAction";
 import type { ScheduleExcerptSource } from "@/features/maintenance/ScheduleExcerpt";
+import { collapsePdfWhitespace } from "@/domain/pdfText";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { FullscreenSurface, FullscreenButton } from "@/ui/FullscreenSurface";
 import { Button, IconButton } from "@/ui";
@@ -153,14 +154,15 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, tur
     return fragment.textContent ?? "";
   }
   async function search() {
-    if (!pdf || !query.trim()) return;
+    const phrase = collapsePdfWhitespace(query).toLocaleLowerCase();
+    if (!pdf || !phrase) return;
     setSearching(true); setSearchStatus("");
     try {
       for (let offset = 1; offset <= pdf.numPages; offset++) {
         const n = ((page + offset - 1) % pdf.numPages) + 1;
         const p = await pdf.getPage(n);
         const text = (await p.getTextContent()).items.map(i => "str" in i ? i.str : "").join(" ");
-        if (text.toLocaleLowerCase().includes(query.toLocaleLowerCase())) { setPage(n); setSearchStatus(`Found on page ${n}`); return; }
+        if (collapsePdfWhitespace(text).toLocaleLowerCase().includes(phrase)) { setPage(n); setSearchStatus(`Found on page ${n}`); return; }
       }
       setSearchStatus(recognitionAccountId
         ? "No match in the PDF text. You can read text from the image on an individual page."
@@ -178,6 +180,15 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, tur
   // Leave the range in its own text layer. Actual text fields still receive normal focus.
   function keepPassage(event: PointerEvent<HTMLElement>) {
     if (event.button === 0 && selectedPassage()) event.preventDefault();
+  }
+  // A thumbnail sits inside a link. Its fallback must leave that link as the single keyboard target.
+  if (compact && error) return <span className="flex h-full items-center justify-center px-2 text-center text-xs text-ink-3">Preview unavailable</span>;
+  if (compact && mime.startsWith("image/")) {
+    const hasThumbnail = document.hasWebCopy || mime.includes("heic") || mime.includes("heif");
+    // Authenticated image variants are generated when the original is filed.
+    // eslint-disable-next-line @next/next/no-img-element
+    return <img src={hasThumbnail ? `${url}?v=thumb` : url} alt="" draggable={false}
+      className="h-full w-full object-contain" onError={() => setError("Preview unavailable")} />;
   }
   const preview = <div ref={container} className="flex h-full min-w-0 flex-col rounded-lg border border-line bg-surface">
     {!compact && <div className="space-y-1 border-b border-line p-2">
