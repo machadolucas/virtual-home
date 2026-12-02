@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
 import {
   ASSET_CATEGORIES,
   ASSET_STATUSES,
@@ -76,6 +77,15 @@ export const createAssetInput = assetFields.extend({
     )
     .max(30)
     .default([]),
+});
+
+export const createEquipmentFromFileInput = z.strictObject({
+  fileId: z.string().min(1).max(128),
+  name: assetFields.shape.name,
+  status: z.enum(["installed", "planned"]),
+  role: z.enum(ASSET_DOCUMENT_ROLES),
+  expectedAccountId: z.string().min(1).max(128),
+  requestId: z.string().min(8).max(200),
 });
 
 export const updateAssetInput = assetFields.extend({

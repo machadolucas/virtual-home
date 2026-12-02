@@ -462,7 +462,7 @@ test("uploading in Manuals reuses the original file and links it to equipment by
   await expect(manualRow).toContainText("Manual");
 
   await manualRow.click();
-  await record.getByText("Link to equipment or project", { exact: true }).click();
+  await expect(record.getByRole("combobox", { name: "Equipment or project", exact: true })).toBeVisible();
   await record.getByRole("combobox", { name: "Equipment or project", exact: true }).click();
   await page.getByRole("searchbox", { name: "Search options", exact: true }).fill("Yard lamp");
   await page.getByRole("option", { name: /^Yard lamp Equipment\b/ }).click();

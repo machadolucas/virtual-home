@@ -10,13 +10,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 
-const mocks = vi.hoisted(() => ({ userId: { current: null as string | null } }));
+const mocks = vi.hoisted(() => ({ userId: { current: null as string | null }, revalidate: vi.fn() }));
 
 // `server-only` is a build-time guard for the Next bundler; under Vitest its client entry throws.
 vi.mock("server-only", () => ({}));
 
 vi.mock("next/cache", () => ({
-  revalidatePath: () => undefined,
+  revalidatePath: mocks.revalidate,
   revalidateTag: () => undefined,
 }));
 
@@ -35,7 +35,10 @@ vi.mock("@/server/auth/session", () => {
 
 import { writeTx } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
-import { attachment, attachmentLink, auditLog } from "@/db/schema";
+import { asset, attachment, attachmentLink, auditLog, idempotencyKey } from "@/db/schema";
+import { createEquipment, createEquipmentFromFile } from "@/server/actions/assets/equipment";
+import { IDEMPOTENCY_RETENTION_MS, runHousekeeping } from "@/worker/jobs/housekeeping";
+import { seedUser } from "../../../helpers/db";
 import {
   linkAssetAttachment,
   unlinkAssetAttachment,
@@ -52,8 +55,78 @@ import {
 let world: World;
 
 beforeEach(() => {
+  mocks.revalidate.mockReset();
   world = makeWorld();
   mocks.userId.current = world.user.id;
+});
+
+describe("createEquipmentFromFile", () => {
+  it("confirms exactly one equipment record and filing after a committed reply fails", async () => {
+    const { handle } = world;
+    const fileId = seedAttachment({ kind: "pdf", originalFilename: "Gauge manual.pdf" });
+    const previous = seedAsset(world);
+    const kept = unwrap(await linkAssetAttachment({ assetId: previous, attachmentId: fileId, role: "document" }));
+    const input = {
+      fileId, name: "  Gauge  ", status: "planned", role: "manual", expectedAccountId: world.user.id, requestId: "fixture-file-first",
+    };
+    mocks.revalidate.mockImplementationOnce(() => { throw new Error("Fixture interruption after commit"); });
+    expect(await createEquipmentFromFile(input)).toMatchObject({ ok: false, error: "internal" });
+    const first = handle.db.select().from(asset).where(eq(asset.name, "Gauge")).get()!;
+    expect(first).toMatchObject({
+      name: "Gauge", category: "appliance", status: "planned", createdBy: world.user.id,
+      isVirtual: false, locationId: null, installedOn: null, installedOnPrecision: null, notes: null,
+    });
+    runHousekeeping({ handle, clock: { now: () => nowMs() + IDEMPOTENCY_RETENTION_MS + 1 }, checkpoint: false });
+    const firstLink = handle.db.select().from(attachmentLink).where(eq(attachmentLink.entityId, first.id)).get()!;
+    const confirmed = unwrap(await createEquipmentFromFile({ ...input, name: "Gauge" }));
+    expect(confirmed).toEqual({ assetId: first.id, linkId: firstLink.id });
+    expect(unwrap(await createEquipmentFromFile(input))).toEqual(confirmed);
+    for (const change of [{ fileId: "another-file" }, { name: "Other gauge" }, { status: "installed" }, { role: "document" }]) {
+      expect(expectRefusal(await createEquipmentFromFile({ ...input, ...change }))).toBe("equipment_from_file_request_conflict");
+    }
+    const unchanged = handle.db.select().from(attachmentLink).where(eq(attachmentLink.id, kept.linkId)).get();
+    expect(unchanged).toMatchObject({ role: "document", entityId: previous });
+    const filings = handle.db.select().from(attachmentLink).where(eq(attachmentLink.entityId, first.id)).all();
+    expect(filings).toMatchObject([{ attachmentId: fileId, role: "manual" }]);
+    expect(handle.db.select().from(asset).all()).toHaveLength(2);
+    for (const rowId of [first.id, filings[0]!.id]) {
+      expect(handle.db.select().from(auditLog).where(eq(auditLog.entityId, rowId)).all()).toMatchObject([
+        { action: "created", actorUserId: world.user.id },
+      ]);
+    }
+    const [receipt] = handle.db.select().from(idempotencyKey).all();
+    expect(receipt?.userId).toBe(world.user.id);
+    expect(expectRefusal(await createEquipment({ name: "Separate create", category: "other", idempotencyKey: receipt!.key })))
+      .toBe("invalid_request");
+    const another = seedUser(handle, { username: "other-fixture", name: "Another member" });
+    mocks.userId.current = another.id;
+    expect(expectRefusal(await createEquipmentFromFile(input))).toBe("filing_account_changed");
+    expect(handle.db.select().from(asset).all()).toHaveLength(2);
+    const independent = unwrap(await createEquipmentFromFile({ ...input, expectedAccountId: another.id }));
+    expect(independent.assetId).not.toBe(first.id);
+    expect(independent.linkId).not.toBe(firstLink.id);
+    expect(handle.db.select().from(asset).where(eq(asset.id, independent.assetId)).get()?.createdBy).toBe(another.id);
+  });
+
+  it("rolls back creation and filing together, and refuses unavailable or unsupported files", async () => {
+    const { handle } = world;
+    const fileId = seedAttachment();
+    const input = { fileId, name: "Fixture pump", status: "installed", role: "nameplate", expectedAccountId: world.user.id, requestId: "fixture-file-rollback" };
+    expect(expectRefusal(await createEquipmentFromFile({ ...input, fileId: "removed-file" }))).toBe("document_not_found");
+    expect(expectRefusal(await createEquipmentFromFile({ ...input, role: "close_up" }))).toBe("invalid_request");
+    const unsupported = seedAttachment();
+    writeTx(handle.db, tx => tx.update(attachment).set({ mime: "audio/mpeg", kind: "other" }).where(eq(attachment.id, unsupported)).run());
+    expect(expectRefusal(await createEquipmentFromFile({ ...input, fileId: unsupported }))).toBe("unsupported_equipment_file");
+    handle.sqlite.exec("CREATE TRIGGER fixture_receipt_failure BEFORE INSERT ON idempotency_key BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
+    expect(expectRefusal(await createEquipmentFromFile(input))).toBe("internal");
+    expect(handle.db.select().from(asset).all()).toEqual([]);
+    expect(handle.db.select().from(attachmentLink).all()).toEqual([]);
+    expect(handle.db.select().from(auditLog).all()).toEqual([]);
+    expect(handle.db.select().from(idempotencyKey).all()).toEqual([]);
+    handle.sqlite.exec("DROP TRIGGER fixture_receipt_failure");
+    const { assetId, linkId } = unwrap(await createEquipmentFromFile(input));
+    expect(handle.db.select().from(attachmentLink).all()).toMatchObject([{ id: linkId, entityId: assetId, role: "nameplate", attachmentId: fileId }]);
+  });
 });
 
 afterEach(() => {

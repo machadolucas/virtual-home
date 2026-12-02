@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState, useTransition } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useTransition } from "react";
 import { savingEditor } from "@/features/forms/unsaved";
 import { toast } from "@/ui";
 
@@ -129,8 +129,10 @@ export interface UseActionReturn<I, O> {
 
 export function useAction<I, O>(
   fn: (input: I) => Promise<ActionResult<O>>,
-  options: UseActionOptions<O> = {},
+  suppliedOptions: UseActionOptions<O> = {},
 ): UseActionReturn<I, O> {
+  const committedOptions = useRef(suppliedOptions);
+  useLayoutEffect(() => { committedOptions.current = suppliedOptions; }, [suppliedOptions]);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
@@ -150,6 +152,8 @@ export function useAction<I, O>(
 
   const run = useCallback(
     (input: I) => {
+      // The response belongs to the editor that submitted, even if a different editor opens while it is pending.
+      const options = committedOptions.current;
       const editorSaved = savingEditor();
       setError(null);
       setFieldErrors({});
@@ -195,9 +199,6 @@ export function useAction<I, O>(
         }
       });
     },
-    // `options` is recreated on every render by every caller, so depending on it would rebuild
-    // `run` constantly. The fields we read are stable in practice (literals and stable callbacks).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [fn],
   );
 

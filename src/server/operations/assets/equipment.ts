@@ -1,19 +1,24 @@
 import "server-only";
 
-import { revalidatePath } from "@/server/operations/core";
+import { createHash } from "node:crypto";
+import { revalidatePath, type OperationActor } from "@/server/operations/core";
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
-import { asset, assetConsumable, assetHaLink, location, maintenancePlan, systemAsset } from "@/db/schema";
+import { asset, assetConsumable, assetHaLink, attachment, EQUIPMENT_FROM_FILE_RECEIPT_PREFIX, idempotencyKey, location, maintenancePlan, systemAsset } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { replaceAsset as replaceAssetDomain } from "@/domain/assets";
 import { writeAudit } from "@/domain/inventory";
 import { defineOperation as action } from "@/server/operations/core";
 import { userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
+import { HttpError } from "@/server/api/handler";
+import { linkEquipmentAttachment } from "@/server/files/linkEquipmentAttachment";
 import { insertDeviceLink, insertEntityLink } from "@/server/actions/assets/linkWrites";
 import {
   createAssetInput,
+  createEquipmentFromFileInput,
+  type CreateAssetInput,
   replaceAssetInput,
   retireAssetInput,
   setConsumablesInput,
@@ -59,90 +64,125 @@ function checkEquipmentLocation(tx: Db, input: { locationId?: string | null; isV
   }
 }
 
+function insertEquipment(tx: Db, session: OperationActor, input: CreateAssetInput): string {
+  const ctx = userContext(session, tx);
+  const at = nowMs();
+  const id = newId();
+
+  checkEquipmentLocation(tx, input);
+  assertCreatableStatus(input.status);
+
+  tx.insert(asset)
+    .values({
+      id,
+      name: input.name,
+      category: input.category,
+      manufacturer: input.manufacturer ?? null,
+      modelName: input.modelName ?? null,
+      serialNumber: input.serialNumber ?? null,
+      productCode: input.productCode ?? null,
+      locationId: input.locationId ?? null,
+      parentAssetId: input.parentAssetId ?? null,
+      isVirtual: input.isVirtual,
+      status: input.status,
+      installedOn: input.installedOn ?? null,
+      installedOnPrecision: input.installedOnPrecision ?? null,
+      purchasePriceCents: input.purchasePriceCents ?? null,
+      currency: input.currency ?? "EUR",
+      warrantyUntil: input.warrantyUntil ?? null,
+      expectedLifeYears: input.expectedLifeYears ?? null,
+      notes: input.notes ?? null,
+      createdAtMs: at,
+      createdBy: ctx.actorUserId,
+      updatedAtMs: at,
+      updatedBy: ctx.actorUserId,
+    })
+    .run();
+
+  for (const line of input.consumables) {
+    tx.insert(assetConsumable)
+      .values({
+        id: newId(),
+        assetId: id,
+        partId: line.partId,
+        role: line.role,
+        qtyMilli: line.qtyMilli,
+        notes: line.notes ?? null,
+      })
+      .run();
+  }
+
+  for (const systemId of input.systemIds) {
+    tx.insert(systemAsset).values({ systemId, assetId: id, role: null }).onConflictDoNothing().run();
+  }
+
+  if (input.haDeviceId != null) {
+    insertDeviceLink(tx, ctx, {
+      assetId: id,
+      deviceId: input.haDeviceId,
+      role: "primary",
+      atMs: at,
+    });
+  }
+  for (const link of input.haEntityLinks) {
+    insertEntityLink(tx, ctx, {
+      assetId: id,
+      registryId: link.registryId,
+      role: link.role,
+      atMs: at,
+    });
+  }
+
+  writeAudit(tx, ctx, {
+    entityTable: "asset",
+    entityId: id,
+    action: "created",
+    summary: `equipment ${input.name} created`,
+  });
+  return id;
+}
+
 export const createEquipment = action(createAssetInput, (input, session) => {
   const { db } = getDb();
-  const assetId = mapDomainErrors(() =>
-    writeTx(db, (tx) => {
-      const ctx = userContext(session, tx);
-      const at = nowMs();
-      const id = newId();
-
-      checkEquipmentLocation(tx, input);
-      assertCreatableStatus(input.status);
-
-      tx.insert(asset)
-        .values({
-          id,
-          name: input.name,
-          category: input.category,
-          manufacturer: input.manufacturer ?? null,
-          modelName: input.modelName ?? null,
-          serialNumber: input.serialNumber ?? null,
-          productCode: input.productCode ?? null,
-          locationId: input.locationId ?? null,
-          parentAssetId: input.parentAssetId ?? null,
-          isVirtual: input.isVirtual,
-          status: input.status,
-          installedOn: input.installedOn ?? null,
-          installedOnPrecision: input.installedOnPrecision ?? null,
-          purchasePriceCents: input.purchasePriceCents ?? null,
-          currency: input.currency ?? "EUR",
-          warrantyUntil: input.warrantyUntil ?? null,
-          expectedLifeYears: input.expectedLifeYears ?? null,
-          notes: input.notes ?? null,
-          createdAtMs: at,
-          createdBy: ctx.actorUserId,
-          updatedAtMs: at,
-          updatedBy: ctx.actorUserId,
-        })
-        .run();
-
-      for (const line of input.consumables) {
-        tx.insert(assetConsumable)
-          .values({
-            id: newId(),
-            assetId: id,
-            partId: line.partId,
-            role: line.role,
-            qtyMilli: line.qtyMilli,
-            notes: line.notes ?? null,
-          })
-          .run();
-      }
-
-      for (const systemId of input.systemIds) {
-        tx.insert(systemAsset).values({ systemId, assetId: id, role: null }).onConflictDoNothing().run();
-      }
-
-      if (input.haDeviceId != null) {
-        insertDeviceLink(tx, ctx, {
-          assetId: id,
-          deviceId: input.haDeviceId,
-          role: "primary",
-          atMs: at,
-        });
-      }
-      for (const link of input.haEntityLinks) {
-        insertEntityLink(tx, ctx, {
-          assetId: id,
-          registryId: link.registryId,
-          role: link.role,
-          atMs: at,
-        });
-      }
-
-      writeAudit(tx, ctx, {
-        entityTable: "asset",
-        entityId: id,
-        action: "created",
-        summary: `equipment ${input.name} created`,
-      });
-      return id;
-    }),
-  );
+  const assetId = mapDomainErrors(() => writeTx(db, tx => insertEquipment(tx, session, input)));
   revalidateEquipment(assetId);
   revalidatePath("/settings/home-assistant");
   return { assetId };
+});
+
+export const createEquipmentFromFile = action(createEquipmentFromFileInput, (input, session) => {
+  const userId = session.user.id;
+  if (input.expectedAccountId !== userId) throw new HttpError(403, "filing_account_changed");
+  const key = EQUIPMENT_FROM_FILE_RECEIPT_PREFIX + createHash("sha256")
+    .update(JSON.stringify([userId, input.requestId])).digest("hex");
+  const payloadHash = createHash("sha256")
+    .update(JSON.stringify([input.fileId, input.name, input.status, input.role])).digest("hex");
+
+  const result = mapDomainErrors(() => writeTx(getDb().db, tx => {
+    const receipt = tx.select({ response: idempotencyKey.responseJson }).from(idempotencyKey)
+      .where(and(eq(idempotencyKey.key, key), eq(idempotencyKey.userId, userId))).get();
+    if (receipt) {
+      const saved = JSON.parse(receipt.response) as { payloadHash: string; assetId: string; linkId: string };
+      if (saved.payloadHash !== payloadHash) throw new ConflictError("equipment_from_file_request_conflict", "This request was already saved with different details.");
+      return { assetId: saved.assetId, linkId: saved.linkId };
+    }
+
+    const file = tx.select({ mime: attachment.mime }).from(attachment).where(eq(attachment.id, input.fileId)).get();
+    if (!file) throw new HttpError(404, "document_not_found");
+    if (file.mime !== "application/pdf" && !file.mime.startsWith("image/")) throw new HttpError(400, "unsupported_equipment_file");
+    const assetId = insertEquipment(tx, session, createAssetInput.parse({
+      name: input.name, category: "appliance", status: input.status,
+    }));
+    const linkId = linkEquipmentAttachment(tx, session, { assetId, attachmentId: input.fileId, role: input.role });
+    tx.insert(idempotencyKey).values({
+      key, userId, responseJson: JSON.stringify({ payloadHash, assetId, linkId }), createdAtMs: nowMs(),
+    }).run();
+    return { assetId, linkId };
+  }));
+  revalidateEquipment(result.assetId);
+  revalidatePath("/documents");
+  revalidatePath(`/documents/${input.fileId}`);
+  return result;
 });
 
 export const updateEquipment = action(updateAssetInput, (input, session) => {

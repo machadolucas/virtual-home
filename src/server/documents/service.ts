@@ -1,8 +1,10 @@
 import { and, asc, desc, eq } from "drizzle-orm";
+import { alias } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
 import type { Db } from "@/db/client";
 import { attachment, attachmentLink, asset, location, project, projectLink, serviceBooking, serviceDocument, serviceProvider, completion, maintenanceOccurrence, SERVICE_DOCUMENT_KINDS } from "@/db/schema";
-import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
+import { ASSET_DOCUMENT_ROLES, ASSET_STATUS_LABEL } from "@/features/assets/labels";
+import { equipmentDirectoryLocationId } from "@/server/queries/equipmentHouse";
 import { HOUSE_DOCUMENT_TYPES } from "@/domain/houseDocuments";
 import { newId } from "@/db/ids";
 import { HttpError } from "@/server/api/handler";
@@ -141,12 +143,21 @@ export function saveServiceDocument(db: Db, userId: string, raw: z.input<typeof 
   return { id: documentId };
 }
 function equipmentTargets(db: Db) {
-  return db.select({ id: asset.id, name: asset.name, room: location.name, manufacturer: asset.manufacturer, model: asset.modelName })
-      .from(asset).leftJoin(location, eq(location.id, asset.locationId))
-      .orderBy(asc(asset.name), asc(location.name), asc(asset.modelName), asc(asset.id)).all()
-      .map(({ id, name, room, manufacturer, model }) => ({
-        id, name, detail: [room, [manufacturer, model].filter(Boolean).join(" ")].filter(Boolean).join(" · "),
-      }));
+  const parent = alias(location, "document_place_parent");
+  return db.select({
+    id: asset.id, name: asset.name, assignedPlace: asset.locationId, place: location.name,
+    placeKind: location.kind, parentPlace: parent.name, parentKind: parent.kind,
+    manufacturer: asset.manufacturer, model: asset.modelName, status: asset.status, replacedBy: asset.replacedByAssetId,
+  }).from(asset)
+    .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
+    .leftJoin(parent, eq(parent.id, location.parentId))
+    .orderBy(asc(asset.name), asc(location.name), asc(asset.modelName), asc(asset.id)).all()
+    .map(row => {
+      const source = !row.assignedPlace && row.place ? row.placeKind === "floor" ? "Map level only" : "Room from House" : null;
+      const model = [row.manufacturer, row.model].filter(Boolean).join(" ");
+      const detail = [source, row.place, row.parentKind === "floor" ? row.parentPlace : null, model].filter(Boolean).join(" · ");
+      return { id: row.id, name: row.name, detail, statusLabel: row.replacedBy ? "Replaced" : ASSET_STATUS_LABEL[row.status] };
+    });
 }
 
 export function serviceRecordTargets(db: Db) {

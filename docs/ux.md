@@ -965,6 +965,12 @@ maintenance** opens the recurring schedule with that equipment selected. From a 
 instructions from this page** carries the open PDF page into a draft. The reader also links to
 current published instructions citing the document.
 
+Starting with a manual in Documents, choose an existing unit or **Add new equipment** above the preview.
+For a new unit, enter its name and choose **Add equipment and link file**. The expandable settings show
+the service status and file type. A matching name offers a shortcut to the existing unit. Files already
+used as equipment manuals also default to Manual when filed with another unit. The reader shows the
+linked units with their location and status when available.
+
 Highlight a passage on a text-based PDF before opening the form to start with those words.
 The form also offers **Choose text from page** for keyboard selection. Review the steps before
 saving. Closing the form and paging through the open manual keeps unfinished text with its original page.

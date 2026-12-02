@@ -1,5 +1,5 @@
 "use client";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { Route } from "next";
 import Link from "next/link";
@@ -10,6 +10,32 @@ import { Sheet } from "@/ui/Sheet";
 
 type QueryView = { name: string; value: string | null; exclude?: string };
 type Entry = { href: string; queryView?: QueryView; hub: string; title: string; compact?: boolean; children: ReactNode; intercepted: boolean; opener: HTMLElement | null; sourceOpener?: HTMLElement | null; generation?: number; navigation?:RecordNavigation };
+type FocusReturn = { source: string; opener: HTMLElement; focused?: HTMLElement };
+
+function currentViewUrl() { return location.pathname + location.search + location.hash; }
+
+function focusReturnedOpener(root: HTMLElement, intent: FocusReturn) {
+  const visible = (el: HTMLElement) => !el.closest("[hidden],[inert]") && el.getClientRects().length > 0;
+  let target: HTMLElement | undefined;
+  if (root.contains(intent.opener) && visible(intent.opener)) target = intent.opener;
+  else if (intent.opener instanceof HTMLAnchorElement) {
+    // A refresh may have replaced the row. Another retained record (or its hub) can
+    // contain the very same link, so only consider controls in the returning sheet.
+    const href = intent.opener.href;
+    const links = Array.from(root.querySelectorAll("a[href]")).filter((a): a is HTMLAnchorElement =>
+      a instanceof HTMLAnchorElement && a.href === href && visible(a));
+    if (links.length === 1) target = links[0];
+    else {
+      const label = (a: HTMLElement) => a.getAttribute("aria-label") ?? a.textContent?.trim();
+      const matches = links.filter(a => label(a) === label(intent.opener));
+      if (matches.length === 1) target = matches[0];
+    }
+  }
+  if (!target) return false;
+  if (target !== intent.focused || !root.contains(document.activeElement)) target.focus();
+  if (document.activeElement === target) intent.focused = target;
+  return document.activeElement === target;
+}
 // Some records have read-only views that must be able to open while a draft of the same record is parked.
 function recordScope(entry: Pick<Entry, "href" | "queryView">) {
   const view = entry.queryView;
@@ -56,9 +82,11 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
     }
   }, [pathname, search]);
   const previousLocation = useRef({ pathname, search });
+  const focusReturnRef = useRef<FocusReturn | null>(null);
   const openers=useRef(new Map<string,HTMLElement>());
   const originOpeners=useRef(new Map<string,HTMLElement>());
   const rememberOpener = useCallback((path: string, opener: HTMLElement) => {
+    focusReturnRef.current = null;
     if (!isRecordPath(path)) return;
     openers.current.set(path, opener);
     pendingFrom.current.set(path, location.pathname + location.search + location.hash);
@@ -151,17 +179,25 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
     const navigation=matchingNavigation(history.state?.vhRecord,session,entry.href) ?? entry.navigation;
     if(navigation && !navigation.direct && navigation.depth>0) history.go(-navigation.depth);
     else router.replace((navigation?.origin ?? entry.hub) as Route,{scroll:false});
-  }} />)}</Records.Provider></RecordOpener.Provider>;
+  }} focusReturnRef={focusReturnRef} />)}</Records.Provider></RecordOpener.Provider>;
 }
-function RetainedRecord({entry,active,close}:{entry:Entry;active:boolean;close:()=>void}) {
+function RetainedRecord({entry,active,close,focusReturnRef}:{entry:Entry;active:boolean;close:()=>void;focusReturnRef:RefObject<FocusReturn|null>}) {
   const router = useRouter();
   const returnFocusRef=useRef<HTMLElement|null>(entry.opener);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const skipCloseFocus = useRef(false);
+  useEffect(() => { if (active) skipCloseFocus.current = false; }, [active]);
   useEffect(()=>{if(active)returnFocusRef.current=entry.opener;},[active,entry.opener]);
   const source = entry.navigation?.source;
   function backToPreviousView() {
     const current = entry.navigation && matchingNavigation(history.state?.vhRecord, entry.navigation.session, entry.href);
     if (current && current.depth > 0 && current.source === source && location.pathname === entry.href) {
-      returnFocusRef.current = entry.sourceOpener ?? entry.opener;
+      if (source && entry.sourceOpener && isRecordPath(new URL(source, location.origin).pathname)) {
+        focusReturnRef.current = { source, opener: entry.sourceOpener };
+        skipCloseFocus.current = true;
+      } else {
+        returnFocusRef.current = entry.sourceOpener ?? entry.opener;
+      }
       router.back();
     } else {
       router.replace(entry.hub as Route, { scroll: false });
@@ -177,9 +213,34 @@ function RetainedRecord({entry,active,close}:{entry:Entry;active:boolean;close:(
     const frame = requestAnimationFrame(() => setSheetReady(true));
     return () => cancelAnimationFrame(frame);
   }, [active]);
+  // Rapid Back can reopen a retained sheet during its exit animation, without
+  // remounting Radix's FocusScope. Recheck when active, and if fresh children replace
+  // the restored link. A new keyboard/pointer action hands focus back to the user.
+  useEffect(() => {
+    const intent = focusReturnRef.current;
+    const root = bodyRef.current;
+    if (!active || !sheetReady || entry.href !== location.pathname || !intent || intent.source !== currentViewUrl() ||
+        !root?.closest('[role="dialog"][data-state="open"]')) return;
+    focusReturnedOpener(root, intent);
+    const cancel = () => { if (focusReturnRef.current === intent) focusReturnRef.current = null; };
+    document.addEventListener("pointerdown", cancel, true);
+    document.addEventListener("keydown", cancel, true);
+    window.addEventListener("popstate", cancel);
+    return () => {
+      document.removeEventListener("pointerdown", cancel, true);
+      document.removeEventListener("keydown", cancel, true);
+      window.removeEventListener("popstate", cancel);
+    };
+  }, [active, sheetReady, entry.href, entry.children, focusReturnRef]);
   const width = entry.compact ? "sm:!w-[min(48rem,calc(100vw-3rem))]" : "sm:!w-[min(76rem,calc(100vw-3rem))]";
   return <Sheet open={active} onOpenChange={open=>{if(!open)close();}} keepMounted scrollBody={false}
     onOpenAutoFocus={event => {
+      const intent = focusReturnRef.current;
+      if (active && entry.href === location.pathname && intent && intent.source === currentViewUrl() && bodyRef.current &&
+          focusReturnedOpener(bodyRef.current, intent)) {
+        event.preventDefault();
+        return;
+      }
       const target = event.target instanceof HTMLElement
         ? event.target.querySelector<HTMLElement>("[data-record-initial-focus]") : null;
       if (target?.getClientRects().length) {
@@ -187,10 +248,11 @@ function RetainedRecord({entry,active,close}:{entry:Entry;active:boolean;close:(
         target.focus();
       }
     }}
+    onCloseAutoFocus={event => { if (skipCloseFocus.current) event.preventDefault(); }}
     returnFocusRef={returnFocusRef} title={entry.title} titleAs={entry.compact ? "h1" : "h2"} side="right"
     description={entry.compact ? "Close keeps your draft in this tab." : "Close to return to your starting view. Unfinished edits are kept until you save or cancel."}
     className={`!inset-y-0 !right-0 !max-h-dvh !w-screen !rounded-none ${width}`}>
-    <div data-record-scope={recordScope(entry)} className="record-content h-full min-h-0">
+    <div ref={bodyRef} data-record-scope={recordScope(entry)} className="record-content h-full min-h-0">
       <RecordActivityProvider active={active && sheetReady}>
         <PreviousView.Provider value={previousView}>{entry.children}</PreviousView.Provider>
       </RecordActivityProvider>

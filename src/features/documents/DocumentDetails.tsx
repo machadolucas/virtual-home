@@ -1,53 +1,103 @@
 "use client";
 import Link from "next/link";
 import type { Route } from "next";
-import { useState } from "react";
+import { useCallback, useId, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Button, Field, Select } from "@/ui";
 import { EquipmentFileType } from "@/features/assets/EquipmentFileType";
-import { confirmDiscardEdits } from "@/features/forms/unsaved";
+import { confirmDiscardEdits, markEditorDirty } from "@/features/forms/unsaved";
 import { HouseFiling } from "./HouseFiling";
-import { ASSET_DOCUMENT_ROLES, type AssetDocumentRole } from "@/features/assets/labels";
+import { ASSET_DOCUMENT_ROLES, ASSET_STATUS_LABEL, type AssetDocumentRole } from "@/features/assets/labels";
 import { useAction } from "@/features/settings/actionClient";
-import { attachDocument, setEquipmentFileType, editDocument, retryDocumentText, detachDocument } from "@/server/actions/documents";
-import type { EquipmentFileTypeChange } from "@/server/documents/service";
+import { attachDocument, fileEquipmentDocument, setEquipmentFileType, editDocument, retryDocumentText, detachDocument } from "@/server/actions/documents";
+import type { documentLinkTargets, EquipmentFileTypeChange } from "@/server/documents/service";
 import type { attachment } from "@/db/schema/attachments";
-import type { DocumentTargets } from "./LibraryControls";
-type LinkTargets = Pick<DocumentTargets, "equipment" | "projects">;
+import { NewEquipmentFromFile } from "./NewEquipmentFromFile";
 
-function DocumentLinkForm({ fileId, defaultRole, targets }: { fileId: string; defaultRole: AssetDocumentRole; targets: LinkTargets }) {
-  const router = useRouter();
+type LinkTargets = ReturnType<typeof documentLinkTargets>;
+type DocumentRelationship = {
+  id: string; entityKind: string; entityId: string; name: string; detail?: string; statusLabel?: string;
+  href: string | null; role: string | null;
+};
+
+function DocumentLinkForm({ accountId, fileId, defaultRole, targets, linkedCandidates, initialOpen, equipmentFile, onFiled }: {
+  accountId: string; fileId: string; defaultRole: AssetDocumentRole; targets: LinkTargets; initialOpen: boolean;
+  linkedCandidates: LinkTargets["equipment"];
+  equipmentFile: boolean;
+  onFiled: (row: DocumentRelationship) => void;
+}) {
+  const [openedOnArrival] = useState(initialOpen);
+  const revealUnlinkedManual = useCallback((element: HTMLDetailsElement | null) => {
+    if (element && initialOpen) element.open = true;
+  }, [initialOpen]);
   const [selected, setSelected] = useState("");
   const [chosenRole, setChosenRole] = useState<AssetDocumentRole | null>(null);
+  const submitButton = useRef<HTMLButtonElement>(null);
   const role = chosenRole ?? defaultRole;
   const options = [
-    ...targets.equipment.map(item => ({ value: `asset:${item.id}`, label: item.name, hint: ["Equipment", item.detail].filter(Boolean).join(" · "), kind: "asset" as const, id: item.id })),
-    ...targets.projects.map(item => ({ value: `project:${item.id}`, label: item.name, hint: "Project", kind: "project" as const, id: item.id })),
+    ...targets.equipment.map(item => {
+      const context = [item.detail, item.statusLabel].filter(Boolean).join(" · ");
+      return { ...item, value: `asset:${item.id}`, label: item.name, context, hint: `Equipment · ${context}`, kind: "asset" as const };
+    }),
+    ...targets.projects.map(item => ({ ...item, value: `project:${item.id}`, label: item.name, detail: "", statusLabel: "", context: "", hint: "Project", kind: "project" as const })),
   ];
   const target = options.find(option => option.value === selected);
-  const link = useAction(attachDocument, {
-    successTitle: "Document linked",
-    showErrorToast: false,
-    onSuccess: () => { setSelected(""); setChosenRole(null); router.refresh(); },
+  type Choice = { target: typeof options[number]; role: AssetDocumentRole };
+  const [submitted, setSubmitted] = useState<Choice | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const link = useAction(async (choice: Choice) => {
+    const { target: item, role: fileRole } = choice;
+    const result = item.kind === "asset" && equipmentFile
+      ? await fileEquipmentDocument({ assetId: item.id, attachmentId: fileId, role: fileRole, expectedAccountId: accountId })
+      : await attachDocument({ attachmentId: fileId, entityKind: item.kind, entityId: item.id, role: fileRole });
+    if (!result.ok) {
+      if (!["internal", "filing_account_changed", "unauthorized"].includes(result.error)) setConfirming(false);
+      return result;
+    }
+    return { ok: true as const, data: { id: result.data.id, entityKind: item.kind, entityId: item.id, name: item.label,
+      detail: item.detail, statusLabel: item.statusLabel, href: `/${item.kind === "asset" ? "equipment" : "projects"}/${item.id}`, role: fileRole } };
+  }, {
+    successTitle: "Document linked", showErrorToast: false,
+    messages: { filing_account_changed: "Sign back into the account that selected this equipment.", file_already_on_equipment: "Already filed on this equipment. Reload the document to see its saved file type." },
+    onSuccess: row => { setSelected(""); setChosenRole(null); setSubmitted(null); setConfirming(false); onFiled(row); },
   });
-
+  const unconfirmed = link.unconfirmed || confirming;
+  const displayedTarget = unconfirmed && submitted ? submitted.target : target;
+  const shownOptions = displayedTarget && !options.some(item => item.value === displayedTarget.value) ? [...options, displayedTarget] : options;
   return (
-    <details className="rounded border border-line p-3">
+    <details open={openedOnArrival || undefined} ref={revealUnlinkedManual} className="rounded border border-line p-3">
       <summary className="cursor-pointer font-medium">Link to equipment or project</summary>
-      {options.length ? (
+      {options.length || submitted ? (
         <form data-unsaved className="mt-3 flex flex-wrap items-end gap-3" onSubmit={event => {
           event.preventDefault();
-          if (target) link.run({ attachmentId: fileId, entityKind: target.kind, entityId: target.id, role: target.kind === "asset" ? role : "document" });
+          const choice = unconfirmed ? submitted : target ? { target, role: target.kind === "project" ? "document" as const : role } : null;
+          if (!choice || link.pending) return;
+          setConfirming(unconfirmed);
+          setSubmitted(choice);
+          link.run(choice);
         }}>
-          <Field label="Equipment or project" className="min-w-0 grow basis-56">
-            {({ id }) => <Select id={id} value={selected} onValueChange={setSelected} disabled={link.pending}
-              placeholder="Choose a record" options={options} />}
+          <Field label="Equipment or project" className="min-w-0 grow basis-56" help={displayedTarget?.context}>
+            {({ id, describedBy }) => <Select id={id} describedBy={describedBy} value={displayedTarget?.value ?? ""} onValueChange={setSelected} disabled={link.pending || unconfirmed}
+              placeholder="Search by name, room or model" options={shownOptions} />}
           </Field>
-          {target?.kind === "asset" && <EquipmentFileType value={role} onChange={setChosenRole} disabled={link.pending} />}
-          <Button type="submit" disabled={!target} loading={link.pending}>Link file</Button>
-          {link.error && <p role="alert" className="w-full text-overdue">{link.error}</p>}
+          {displayedTarget?.kind === "asset" && <EquipmentFileType value={unconfirmed && submitted ? submitted.role : role} onChange={setChosenRole} disabled={link.pending || unconfirmed} />}
+          <Button ref={submitButton} type="submit" disabled={unconfirmed ? !submitted : !target} loading={link.pending}>{unconfirmed ? "Confirm file link" : "Link file"}</Button>
+          {link.error && <p role="alert" className="w-full text-sm text-overdue">{link.error}</p>}
         </form>
       ) : <p className="mt-2 text-sm text-ink-2">No other equipment or projects to link.</p>}
+      {equipmentFile && <fieldset className="mt-3" disabled={link.pending || unconfirmed}>
+        <NewEquipmentFromFile key={`${accountId}:${fileId}`} fileId={fileId} accountId={accountId} defaultRole={defaultRole}
+          onCreated={({ linkId, assetId, name, status, role }) => onFiled({
+            id: linkId, entityKind: "asset", entityId: assetId, name, statusLabel: ASSET_STATUS_LABEL[status], role, href: `/equipment/${assetId}`,
+          })}
+          candidates={targets.equipment} linkedCandidates={linkedCandidates} onChooseExisting={(id, selectedRole) => {
+            if (link.pending || unconfirmed) return;
+            setSelected(`asset:${id}`);
+            setChosenRole(selectedRole);
+            if (submitButton.current?.form) markEditorDirty(submitButton.current.form);
+            requestAnimationFrame(() => submitButton.current?.focus());
+          }} />
+      </fieldset>}
     </details>
   );
 }
@@ -127,7 +177,7 @@ function DocumentMetadataEditor({ file, onDone }: { file: typeof attachment.$inf
   </form>;
 }
 
-export function DocumentDetails({ file, targets, textStatus }: { file: typeof attachment.$inferSelect; targets: LinkTargets; textStatus: string }) {
+function DocumentDetails({ file, textStatus }: { file: typeof attachment.$inferSelect; textStatus: string }) {
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const retry = useAction(retryDocumentText, { successTitle: "Text extraction queued", onSuccess: () => router.refresh() });
@@ -135,13 +185,10 @@ export function DocumentDetails({ file, targets, textStatus }: { file: typeof at
     {editing ? <DocumentMetadataEditor file={file} onDone={() => { setEditing(false); router.refresh(); }} />
       : <Button onClick={() => setEditing(true)}>Edit document details</Button>}
     <HouseFiling key={file.id + ":" + file.houseDocumentType} fileId={file.id} type={file.houseDocumentType} />
-    <DocumentLinkForm fileId={file.id} defaultRole={file.kind === "manual" ? "manual" : "document"} targets={targets} />
     {file.mime === "application/pdf" && <p className="text-sm text-ink-2">Text index: {({pending:"Waiting for background extraction",ready:"Searchable",scan:"Scanned pages need OCR for text search",encrypted:"Password-protected",failed:"Extraction failed",truncated:"Partially indexed (document limit)"} as Record<string,string>)[textStatus] ?? textStatus}. {textStatus === "failed" && <Button size="sm" loading={retry.pending} onClick={() => retry.run({id:file.id})}>Retry extraction</Button>}</p>}
     {retry.error && <p role="alert" className="text-overdue">{retry.error}</p>}
   </div>;
 }
-
-type DocumentRelationship = { id: string; name: string; href: string | null; role: string | null; equipmentId: string | null };
 
 function LinkedEquipmentFileType({ fileId, equipmentId, linkId, name, role, onSaved }: {
   fileId: string; equipmentId: string; linkId: string; name: string; role: AssetDocumentRole | null;
@@ -173,30 +220,73 @@ function LinkedEquipmentFileType({ fileId, equipmentId, linkId, name, role, onSa
   );
 }
 
-export function DocumentRelationships({ fileId, links }: { fileId: string; links: DocumentRelationship[] }) {
+export function DocumentFileBody({ file, accountId, targets, links, textStatus, serviceRecord, children }: {
+  file: typeof attachment.$inferSelect; accountId: string; targets: LinkTargets; links: DocumentRelationship[];
+  textStatus: string; serviceRecord: boolean; children: ReactNode;
+}) {
   const router = useRouter();
-  // A parked metadata draft retains the record's old server tree until its edits are saved.
-  const [confirmed, setConfirmed] = useState<{ original: DocumentRelationship[]; rows: DocumentRelationship[] } | null>(null);
-  const rows = confirmed?.original === links ? confirmed.rows : links;
-  function showSavedType(sourceId: string, result: { id: string; role: AssetDocumentRole }) {
-    setConfirmed(previous => {
-      const current = previous?.original === links ? previous.rows : links;
-      return { original: links, rows: sourceId === result.id
-        ? current.map(link => link.id === sourceId ? { ...link, role: result.role } : link)
-        : current.filter(link => link.id !== sourceId) };
-    });
+  // A parked title draft retains its server tree. Confirmed actions update the latest rows
+  // in that tree, including additions from earlier actions. A fresh server tree takes over.
+  const [relationships, setRelationships] = useState({ serverRows: links, rows: links });
+  if (relationships.serverRows !== links) setRelationships({ serverRows: links, rows: links });
+  const [createdUnits, setCreatedUnits] = useState<LinkTargets["equipment"]>([]);
+  const equipment = new Map(targets.equipment.map(unit => [unit.id, unit]));
+  for (const unit of createdUnits) if (!equipment.has(unit.id)) equipment.set(unit.id, unit);
+  const rows = relationships.rows;
+  function changeLinks(change: (current: DocumentRelationship[]) => DocumentRelationship[]) {
+    setRelationships(current => ({ ...current, rows: change(current.rows) }));
     router.refresh();
   }
-  const remove = useAction(detachDocument, { successTitle: "Link removed. Document kept.", onSuccess: () => router.refresh() });
+  const manual = file.kind === "manual" || rows.some(row => row.entityKind === "asset" && row.role === "manual");
+  const early = manual && !serviceRecord;
+  const filed = new Set(rows.filter(row => row.entityKind !== "asset" || row.role !== "close_up").map(row => `${row.entityKind}:${row.entityId}`));
+  const available = { equipment: [...equipment.values()].filter(item => !filed.has(`asset:${item.id}`)),
+    projects: targets.projects.filter(item => !filed.has(`project:${item.id}`)) };
+  const linkedCandidates = [...equipment.values()].filter(item => filed.has(`asset:${item.id}`));
+  function showFiled(row: DocumentRelationship) {
+    if (row.entityKind === "asset" && !equipment.has(row.entityId)) {
+      const unit = { id: row.entityId, name: row.name, detail: row.detail ?? "", statusLabel: row.statusLabel ?? "" };
+      setCreatedUnits(previous => previous.some(item => item.id === unit.id) ? previous : [...previous, unit]);
+    }
+    changeLinks(current => current.some(link => link.id === row.id) ? current : [...current, row]);
+  }
+  const filing = <div key="filing" className="space-y-3">
+    {rows.length > 0 && <section aria-label="Linked records"><h2 className="font-medium">Linked records</h2>
+      <DocumentRelationships fileId={file.id} rows={rows} onChange={changeLinks} /></section>}
+    <DocumentLinkForm accountId={accountId} fileId={file.id} defaultRole={manual ? "manual" : "document"}
+      targets={available} linkedCandidates={linkedCandidates} initialOpen={early && linkedCandidates.length === 0}
+      equipmentFile={file.mime === "application/pdf" || file.mime.startsWith("image/")}
+      onFiled={showFiled} />
+  </div>;
+  const preview = <div key="preview" className="space-y-4">{children}</div>;
+  const details = <DocumentDetails key="details" file={file} textStatus={textStatus} />;
+  return <div className="space-y-4">{early ? [filing, preview, details] : [preview, details, filing]}</div>;
+}
+
+function DocumentRelationships({ fileId, rows, onChange }: { fileId: string; rows: DocumentRelationship[];
+  onChange: (change: (current: DocumentRelationship[]) => DocumentRelationship[]) => void }) {
+  const listId = useId();
+  function showSavedType(sourceId: string, result: { id: string; role: AssetDocumentRole }) {
+    onChange(current => {
+      if (sourceId !== result.id && current.some(link => link.id === result.id)) {
+        return current.filter(link => link.id !== sourceId);
+      }
+      return current.map(link => link.id === sourceId ? { ...link, id: result.id, role: result.role } : link);
+    });
+  }
+  const remove = useAction(detachDocument, { successTitle: "Link removed. Document kept.",
+    onSuccess: result => onChange(current => current.filter(link => link.id !== result.id)) });
   return (
     <ul className="divide-y divide-line">
       {rows.map(link => {
         const role = ASSET_DOCUMENT_ROLES.find(value => value === link.role);
-        const editableEquipment = role || link.role === null ? link.equipmentId : null;
+        const editableEquipment = link.entityKind === "asset" && (role || link.role === null) ? link.entityId : null;
+        const detailId = link.detail || link.statusLabel ? `${listId}-${encodeURIComponent(link.id)}` : undefined;
         return (
           <li key={link.id} className="flex flex-wrap items-center gap-2 py-2">
             <span className="min-w-0 flex-1">
-              {link.href ? <Link href={link.href as Route} className="text-accent-text underline">{link.name}</Link> : link.name}
+              {link.href ? <Link href={link.href as Route} aria-describedby={detailId} className="inline-flex min-h-11 items-center text-accent-text underline md:min-h-8">{link.name}</Link> : link.name}
+              {detailId && <span id={detailId} className="block text-xs text-ink-2">{[link.detail, link.statusLabel].filter(Boolean).join(" · ")}</span>}
               {!editableEquipment && link.role && <span className="ml-2 text-xs text-ink-3">{link.role}</span>}
             </span>
             {editableEquipment && <LinkedEquipmentFileType fileId={fileId} equipmentId={editableEquipment}
