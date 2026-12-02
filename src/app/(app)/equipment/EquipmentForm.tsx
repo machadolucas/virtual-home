@@ -161,7 +161,6 @@ export function EquipmentForm({
   }, []);
 
   const create = useAction(createEquipment, {
-    successTitle: "Equipment added",
     onSuccess: (data) => {
       if (directCreate) router.replace(createdEquipmentHubHref(data.assetId, createLocationId), { scroll: false });
       else router.push(`/equipment/${data.assetId}`);

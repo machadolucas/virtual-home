@@ -3,7 +3,8 @@ export function syntheticPdf(texts = ["Synthetic equipment manual", "Maintenance
   const objects = ["<< /Type /Catalog /Pages 2 0 R >>", `<< /Type /Pages /Kids [${texts.map((_,i)=>`${4+i*2} 0 R`).join(" ")}] /Count ${texts.length} >>`, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
   for (let i=0;i<texts.length;i++) {
     objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5+i*2} 0 R >>`);
-    const content = `BT /F1 16 Tf 30 350 Td (${texts[i]!.replace(/[()\\]/g,"\\$&")}) Tj ET`;
+    const lines = texts[i]!.split("\n").map(line => `(${line.replace(/[()\\]/g,"\\$&")}) Tj`);
+    const content = `BT /F1 16 Tf 30 350 Td ${lines.join(" 0 -22 Td ")} ET`;
     objects.push(`<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`);
   }
   let pdf = "%PDF-1.7\n"; const offsets = [0];

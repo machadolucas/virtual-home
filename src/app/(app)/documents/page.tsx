@@ -17,7 +17,7 @@ function firstValue(value: string | string[] | undefined) {
 export default async function DocumentsPage({ searchParams }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  await requireSessionPage("/documents");
+  const session = await requireSessionPage("/documents");
   const params = await searchParams;
   const query = firstValue(params.q)?.trim().slice(0, 200) ?? "";
   const requested = firstValue(params.category);
@@ -44,7 +44,7 @@ export default async function DocumentsPage({ searchParams }: {
               </Link>
             ))}
           </nav>
-          <LibraryControls key={category} category={category} />
+          <LibraryControls key={category} category={category} accountId={session.user.id} />
         </div>
         <DocumentLibrarySearch query={query} category={category} />
       </div>

@@ -17,13 +17,8 @@ import type { AssetDocumentRole } from "./labels";
 import { Button } from "@/ui";
 import { toast } from "@/ui";
 
-export interface UploadedFile {
-  id: string;
-  originalFilename: string;
-  byteSize: number;
-  width: number | null;
-  height: number | null;
-}
+import { uploadAsset, type UploadedFile } from "./uploadAsset";
+export type { UploadedFile } from "./uploadAsset";
 
 export interface AssetUploaderProps {
   /** e.g. `"image/jpeg,image/png,image/webp"` or `"application/pdf,image/*"`. */
@@ -32,7 +27,8 @@ export interface AssetUploaderProps {
   capture?: boolean;
   /** Forwarded to `/api/upload`'s `kind` field. Omit to let the server sniff it. */
   kind?: "photo" | "pdf" | "manual" | "video" | "other";
-  filing?: "house";
+  houseAccountId?: string;
+  onMultipleFiles?: (files: File[]) => Promise<void>;
   equipment?: { assetId: string; role: AssetDocumentRole; accountId: string };
   label: string;
   icon?: ReactNode;
@@ -48,7 +44,8 @@ export function AssetUploader({
   accept,
   capture = false,
   kind,
-  filing,
+  houseAccountId,
+  onMultipleFiles,
   equipment,
   label,
   icon,
@@ -58,6 +55,7 @@ export function AssetUploader({
   onUploaded,
 }: AssetUploaderProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const processingSelection = useRef(false);
   const [uploading, setUploading] = useState(false);
   const [unfiled, setUnfiled] = useState<UploadedFile | null>(null);
   const unconfirmedHint = equipment ? "Reopen this equipment to check its files. Choosing the same file again will keep a single link for this file type."
@@ -67,42 +65,22 @@ export function AssetUploader({
     setUploading(true);
     onUploadStateChange?.(true);
     try {
-      const body = new FormData();
-      body.set("file", file);
-      if (kind !== undefined) body.set("kind", kind);
-      if (filing) body.set("filing", filing);
-      if (equipment) {
-        body.set("equipmentId", equipment.assetId);
-        body.set("equipmentRole", equipment.role);
-      }
-      const response = await fetch("/api/upload", { method: "POST", body,
-        headers: equipment ? { "x-vh-equipment-account": equipment.accountId } : undefined });
-      const payload: unknown = await response.json().catch(() => null);
-      if (!response.ok) {
-        const unconfirmed = response.status >= 500 || response.status === 408;
+      const result = await uploadAsset(file, { kind, houseAccountId, equipment });
+      if (!result.ok) {
         toast({
-          title: unconfirmed ? "Could not confirm the upload" : "The file was not stored",
-          description: unconfirmed ? unconfirmedHint : readUploadMessage(payload) ?? `Upload failed (${response.status}).`,
-          tone: "error",
-          duration: 0,
+          title: result.unconfirmed ? "Could not confirm the upload" : "The file was not stored",
+          description: result.unconfirmed ? unconfirmedHint : result.message,
+          tone: "error", duration: 0,
         });
         return;
       }
-      const parsed = readUploadedFile(payload);
-      if (parsed === null) {
-        toast({ title: "Could not confirm the upload", description: unconfirmedHint, tone: "error", duration: 0 });
-        return;
-      }
-      if (equipment && (payload as { equipmentFiling?: string }).equipmentFiling !== "linked") {
-        setUnfiled(parsed);
+      if (result.equipmentMissing) {
+        setUnfiled(result.file);
         return;
       }
       setUnfiled(null);
-      await onUploaded(parsed);
+      await onUploaded(result.file);
     } catch {
-      // A rejected `fetch` is a dropped connection or a server that went away mid-upload. Without
-      // this the rejection escapes the `void upload(file)` at the call site unhandled, the spinner
-      // just stops, and nothing on screen says the file never arrived.
       toast({
         title: "Could not confirm the upload",
         description: unconfirmedHint,
@@ -112,6 +90,18 @@ export function AssetUploader({
     } finally {
       setUploading(false);
       onUploadStateChange?.(false);
+    }
+  }
+
+  async function selectFiles(files: File[]) {
+    const first = files[0];
+    if (!first || disabled || processingSelection.current) return;
+    processingSelection.current = true;
+    try {
+      if (files.length > 1 && onMultipleFiles) await onMultipleFiles(files);
+      else await upload(first);
+    } finally {
+      processingSelection.current = false;
       if (inputRef.current) inputRef.current.value = "";
     }
   }
@@ -122,14 +112,14 @@ export function AssetUploader({
         ref={inputRef}
         type="file"
         accept={accept}
+        multiple={Boolean(onMultipleFiles)}
         capture={capture ? "environment" : undefined}
         className="sr-only"
         tabIndex={-1}
         aria-label={inputLabel}
         disabled={disabled || uploading}
         onChange={(event) => {
-          const file = event.target.files?.[0];
-          if (file) void upload(file);
+          void selectFiles(Array.from(event.currentTarget.files ?? []));
         }}
       />
       <Button
@@ -149,28 +139,4 @@ export function AssetUploader({
       </p>}
     </>
   );
-}
-
-function readUploadMessage(payload: unknown): string | null {
-  if (typeof payload !== "object" || payload === null) return null;
-  const details = (payload as { details?: unknown }).details;
-  if (typeof details === "object" && details !== null) {
-    const message = (details as { message?: unknown }).message;
-    if (typeof message === "string") return message;
-  }
-  const error = (payload as { error?: unknown }).error;
-  return typeof error === "string" ? error : null;
-}
-
-function readUploadedFile(payload: unknown): UploadedFile | null {
-  if (typeof payload !== "object" || payload === null) return null;
-  const row = payload as Record<string, unknown>;
-  if (typeof row.id !== "string") return null;
-  return {
-    id: row.id,
-    originalFilename: typeof row.originalFilename === "string" ? row.originalFilename : "file",
-    byteSize: typeof row.byteSize === "number" ? row.byteSize : 0,
-    width: typeof row.width === "number" ? row.width : null,
-    height: typeof row.height === "number" ? row.height : null,
-  };
 }

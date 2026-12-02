@@ -10,6 +10,7 @@ import { useSearchParams } from "next/navigation";
 import type { Route } from "next";
 import "pdfjs-dist/web/pdf_viewer.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import type { FileInstructionDrafts } from "@/features/maintenance/NewProcedureButton";
 
 const NewProcedureButton = dynamic(() => import("@/features/maintenance/NewProcedureButton").then(mod => mod.NewProcedureButton));
 
@@ -17,19 +18,20 @@ export type PreviewDocument = { id: string; originalFilename?: string; caption?:
 
 /** Private files stay behind the session-authenticated attachment endpoint. */
 export function DocumentRecordPreview({ document, instructionsAccountId }: { document: PreviewDocument; instructionsAccountId?: string }) {
+  const [fileDrafts] = useState<FileInstructionDrafts>(() => new Map());
   // Read the active link even if this record already has a parked metadata draft.
   const pages = useSearchParams().getAll("page");
   const requested = pages.length === 1 && /^\d+$/.test(pages[0] ?? "") ? Number(pages[0]) : 1;
   const initialPage = Number.isSafeInteger(requested) && requested > 0 ? requested : 1;
-  return <DocumentPreview key={`${document.id}:${initialPage}`} document={document} initialPage={initialPage} instructionsAccountId={instructionsAccountId} />;
+  return <DocumentPreview key={`${instructionsAccountId}:${document.id}:${initialPage}`} document={document} initialPage={initialPage} instructionsAccountId={instructionsAccountId} fileDrafts={fileDrafts} />;
 }
 
-type PreviewProps = { document: PreviewDocument; compact?: boolean; initialPage?: number; instructionsAccountId?: string };
+type PreviewProps = { document: PreviewDocument; compact?: boolean; initialPage?: number; instructionsAccountId?: string; fileDrafts?: FileInstructionDrafts };
 export function DocumentPreview(props: PreviewProps) {
   const active=useRecordActivity();
   return active ? <ActiveDocumentPreview {...props}/> : <div aria-hidden="true" className="h-20 rounded-lg bg-surface-2"/>;
 }
-function ActiveDocumentPreview({ document, compact = false, initialPage = 1, instructionsAccountId }: PreviewProps) {
+function ActiveDocumentPreview({ document, compact = false, initialPage = 1, instructionsAccountId, fileDrafts }: PreviewProps) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [mime, setMime] = useState(document.mime ?? "");
   const [error, setError] = useState("");
@@ -42,6 +44,7 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, ins
   const pan = useRef<{x:number;y:number;left:number;top:number} | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const textLayer = useRef<HTMLDivElement>(null);
+  const [passagePage, setPassagePage] = useState<{ page: number; text: string } | null>(null);
   const container = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useEffect(() => {
@@ -101,11 +104,30 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, ins
       const lib = await import("pdfjs-dist");
       const content = await p.getTextContent();
       if (cancelled || !textLayer.current) return;
-      textLayer.current.style.setProperty("--scale-factor", String(scale));
-      await new lib.TextLayer({ textContentSource: content, container: textLayer.current, viewport }).render();
+      const layer = textLayer.current;
+      layer.style.setProperty("--scale-factor", String(scale));
+      const renderer = new lib.TextLayer({ textContentSource: content, container: layer, viewport });
+      cancel = () => renderer.cancel();
+      await renderer.render();
+      if (cancelled || !instructionsAccountId) return;
+      layer.dataset.renderedPage = String(page);
+      setPassagePage({ page, text: content.items.map(item => "str" in item ? item.str + (item.hasEOL ? "\n" : "") : "").join("") });
     }).catch(e => { if (!cancelled && e.name !== "RenderingCancelledException") setError("This page could not be rendered."); });
     return () => { cancelled = true; cancel?.(); };
-  }, [pdf, page, zoom, rotation, width, compact]);
+  }, [pdf, page, zoom, rotation, width, compact, instructionsAccountId]);
+
+  function selectedPassage() {
+    const layer = textLayer.current;
+    if (!layer || layer.dataset.renderedPage !== String(page)) return "";
+    const selection = layer.ownerDocument.getSelection();
+    if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) return "";
+    const range = selection.getRangeAt(0);
+    if (!layer.contains(range.startContainer) || !layer.contains(range.endContainer)) return "";
+    const fragment = range.cloneContents();
+    // PDF.js emits a br for an actual end of line; absolute span positions aren't line breaks.
+    for (const br of fragment.querySelectorAll("br")) br.replaceWith("\n");
+    return fragment.textContent ?? "";
+  }
   async function search() {
     if (!pdf || !query.trim()) return;
     setSearching(true); setSearchStatus("");
@@ -127,9 +149,11 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, ins
       <Button size="sm" onClick={() => setZoom(z => Math.max(.25, z - .25))} aria-label="Zoom out">−</Button><Button size="sm" onClick={() => setZoom(z => Math.min(4, z + .25))} aria-label="Zoom in">+</Button>
       <Button size="sm" onClick={() => setZoom(1)}>Fit width</Button><Button size="sm" onClick={() => setRotation(r => (r + 90) % 360)}>Rotate</Button><FullscreenButton />
       {instructionsAccountId && mime && (!mime.includes("pdf") || pdf || error) && (
-        <NewProcedureButton accountId={instructionsAccountId} source={{
+        <NewProcedureButton accountId={instructionsAccountId} fileDrafts={fileDrafts} source={{
           id: document.id, name: document.caption || document.originalFilename || "Document",
           page: pdf && !error && page <= 10_000 ? page : null,
+          pageText: passagePage?.page === page ? passagePage.text : undefined,
+          selectedPassage,
         }} />
       )}
       <a className="ml-auto text-sm underline" href={`${url}?download=1`} download={document.originalFilename}>Download</a>
@@ -143,7 +167,7 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, ins
       onPointerUp={()=>{pan.current=null;}} onPointerCancel={()=>{pan.current=null;}}>
       {mime.startsWith("image/") ? <div>{ /* Private images use the authenticated route. */ }
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img onError={()=>setError("This image could not be displayed. Download the original to open it.")} draggable={false} src={document.hasWebCopy || mime.includes("heic") || mime.includes("heif") ? `${url}?v=web` : url} alt={document.caption ?? document.originalFilename ?? "Document"} style={{ width: `${zoom * 100}%`, maxWidth: "none", transform: `rotate(${rotation}deg)` }} /></div> : mime.includes("pdf") ? <div className="relative w-fit"><canvas ref={canvas} aria-label={`PDF page ${page}`} />{!compact && <div ref={textLayer} className="textLayer" />}{!pdf && !error && <p role="status">Loading PDF…</p>}</div> : !error && <p className="p-3 text-sm">{mime ? "Preview unavailable for this format." : "Loading document…"}</p>}
+      <img onError={()=>setError("This image could not be displayed. Download the original to open it.")} draggable={false} src={document.hasWebCopy || mime.includes("heic") || mime.includes("heif") ? `${url}?v=web` : url} alt={document.caption ?? document.originalFilename ?? "Document"} style={{ width: `${zoom * 100}%`, maxWidth: "none", transform: `rotate(${rotation}deg)` }} /></div> : mime.includes("pdf") ? <div className="relative w-fit"><canvas ref={canvas} aria-label={`PDF page ${page}`} />{!compact && <div key={page} ref={textLayer} className="textLayer" />}{!pdf && !error && <p role="status">Loading PDF…</p>}</div> : !error && <p className="p-3 text-sm">{mime ? "Preview unavailable for this format." : "Loading document…"}</p>}
     </div>
   </div>;
   return compact ? preview : <FullscreenSurface className="[&[data-fullscreen]]:z-[80]">{preview}</FullscreenSurface>;

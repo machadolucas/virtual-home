@@ -952,9 +952,11 @@ Move mode keeps fixture clicks available but never selects or highlights propert
 
 ## Documents and protected edits
 
-`/documents?category=house` opens **House documents**. Choose **Upload house document** and
-select a PDF or image. It is filed immediately under General with its filename. In the reader
-the type can be changed to Floor plan, Electrical diagram or Plumbing diagram. Filing an existing
+`/documents?category=house` opens **House documents**. Choose **Upload house documents** to select
+PDFs or images. A single file opens in the reader. A batch stays on the current results page and shows
+a link to each filed document. **Retry remaining files** retries unconfirmed files and continues a batch
+paused by a sign-in change once the original account is back. New files are filed under General with
+their filename. In the reader the type can be changed to Floor plan, Electrical diagram or Plumbing diagram. Filing an existing
 document there keeps its other uses, including links to equipment. A scan filed as an electrical
 diagram can be found by searching for “wiring diagram” even if its filename is uninformative.
 
@@ -962,6 +964,10 @@ On an equipment overview, **Add manual** attaches a file directly to that unit. 
 maintenance** opens the recurring schedule with that equipment selected. From a manual, **Create
 instructions from this page** carries the open PDF page into a draft. The reader also links to
 current published instructions citing the document.
+
+Highlight a passage on a text-based PDF before opening the form to start with those words.
+The form also offers **Choose text from page** for keyboard selection. Review the steps before
+saving. Closing the form and paging through the open manual keeps unfinished text with its original page.
 
 `/documents` lists attachment files and service-document records together. Search includes
 titles, filenames, linked equipment model details, and available PDF text. Library and header

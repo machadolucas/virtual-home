@@ -15,7 +15,7 @@ test("write fileless instructions and retrieve the draft and published steps fro
   const creator = page.getByRole("dialog", { name: "Write instructions", exact: true });
   await expect(creator).toHaveAccessibleDescription(`For ${name}`);
   await creator.getByLabel(/^Title/).fill(title);
-  await creator.getByRole("button", { name: "Save draft", exact: true }).press("Enter");
+  await creator.getByRole("button", { name: "Save draft", exact: true }).click({ timeout: 2_500 });
 
   const procedure = page.getByRole("dialog", { name: "Procedure", exact: true });
   const unitLink = procedure.getByRole("link", { name, exact: true });
