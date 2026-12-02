@@ -59,6 +59,7 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
     : taskCount > 1 ? `${taskCount} tasks, newest due date first` : taskCount === 1 ? "1 task" : undefined;
   const form: EditablePlan | null = editable && plan.rule ? {
     planId: plan.id,
+    savedRule: plan.rule,
     savedTargetName: plan.target?.name,
     initial: {
       target:
@@ -100,7 +101,6 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
     <PlanRecordView
       title={plan.title}
       description={plan.description}
-      ruleText={plan.ruleText}
       form={form}
       needsSetup={plan.needsSetup}
       status={plan.status === "cancelled" ? <Badge tone="unknown">Cancelled</Badge>
@@ -130,7 +130,9 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
             <dd className="vh-tnum mt-0.5">
               {plan.openOccurrence === null ? (
                 <span className="text-ink-3">
-                  {plan.status === "cancelled" ? "This plan was cancelled." : plan.needsSetup
+                  {plan.status === "cancelled" ? "This plan was cancelled." : plan.needsActiveTargetForSetup
+                    ? "Edit the plan and choose an active target before setting a starting point."
+                    : plan.needsSetup
                     ? "None — the plan is waiting for a starting point."
                     : plan.status === "active"
                       ? "None right now."

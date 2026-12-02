@@ -14,11 +14,10 @@ type PanelMode = "edit" | "setup";
 export type EditablePlan = Omit<PlanFormProps, "mode" | "askSetup" | "setupOnly" | "onDiscard" | "onSaved" | "visible"> & { planId: string };
 
 export function PlanRecordView({
-  title, description, ruleText, status, form, needsSetup, children,
+  title, description, status, form, needsSetup, children,
 }: {
   title: string;
   description: string | null;
-  ruleText: string;
   status: ReactNode;
   form: EditablePlan | null;
   needsSetup: boolean;
@@ -131,13 +130,11 @@ export function PlanRecordView({
           <h2 ref={heading} tabIndex={-1} className="text-sm font-semibold text-ink">
             {mounted === "edit" ? "Edit maintenance plan" : "Set up the schedule"}
           </h2>
-          <p className="text-sm text-ink-3">
-            {mounted === "edit"
-              ? setupLink && needsSetup
-                ? "Save your plan edits or choose View plan to return to the starting point."
-                : "Changes take effect on the next task. The open task keeps its existing schedule, materials and instructions."
-              : ruleText}
-          </p>
+          {mounted === "edit" && <p className="text-sm text-ink-3">
+            {setupLink && needsSetup
+              ? "Save your plan edits or choose View plan to return to the starting point."
+              : "Changes take effect on the next task. The open task keeps its existing schedule, materials and instructions."}
+          </p>}
           <PlanForm
             key={mounted}
             {...form}

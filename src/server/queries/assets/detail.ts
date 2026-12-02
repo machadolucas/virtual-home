@@ -35,6 +35,7 @@ import {
 } from "@/db/schema";
 import type { LocalDate } from "@/domain/time";
 import { describeStoredRule } from "@/domain/recurrence";
+import { plansWaitingForStart } from "../maintenance/planSetup";
 import { equipmentServicePaperwork } from "../documents";
 import { loadClosedOneTimeTasks, type ClosedOneTimeTask } from "../maintenance/plans";
 import { recordedWho } from "@/features/maintenance/recordedWork";
@@ -86,6 +87,7 @@ export interface PlanEntry {
   scheduleKind: string;
   ruleText: string;
   hasClosedOneTimeTask: boolean;
+  needsSetup: boolean;
   priority: string;
 }
 
@@ -265,20 +267,26 @@ export function readAssetDetail(
         });
 
   const pastWork = loadClosedOneTimeTasks(tx, assetId);
-  const plans: PlanEntry[] = tx
+  const planRows = tx
     .select({
       id: maintenancePlan.id,
       title: maintenancePlan.title,
       status: maintenancePlan.status,
       scheduleKind: maintenancePlan.scheduleKind,
       recurrenceJson: maintenancePlan.recurrenceJson,
+      scheduleAnchorDate: maintenancePlan.scheduleAnchorDate,
+      scheduleAnchorSource: maintenancePlan.scheduleAnchorSource,
       priority: maintenancePlan.priority,
     })
     .from(maintenancePlan)
     .where(eq(maintenancePlan.assetId, assetId))
-    .orderBy(asc(maintenancePlan.title))
-    .all()
-    .map(({ recurrenceJson, ...plan }) => ({ ...plan, ruleText: describeStoredRule(recurrenceJson), hasClosedOneTimeTask: pastWork.has(plan.id) }));
+    .orderBy(asc(maintenancePlan.title), asc(maintenancePlan.id))
+    .all();
+  const waiting = plansWaitingForStart(tx, row.status === "installed" ? planRows : []);
+  const plans: PlanEntry[] = planRows.map(plan => ({
+    id: plan.id, title: plan.title, status: plan.status, scheduleKind: plan.scheduleKind, priority: plan.priority,
+    ruleText: describeStoredRule(plan.recurrenceJson), hasClosedOneTimeTask: pastWork.has(plan.id), needsSetup: waiting.has(plan.id),
+  }));
 
   const openRows = tx
     .select({

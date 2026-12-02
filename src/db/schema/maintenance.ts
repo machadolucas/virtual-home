@@ -282,6 +282,7 @@ export const maintenanceOccurrence = sqliteTable(
     uniqueIndex("ux_occ_open_per_condition")
       .on(t.conditionRuleKey)
       .where(sql`source = 'condition' AND status IN ('pending', 'due')`),
+    index("ix_occ_plan_status").on(t.planId, t.status),
     index("ix_occ_status_due").on(t.status, t.dueDate),
     index("ix_occ_asset").on(t.assetId, t.status),
     index("ix_occ_assignee").on(t.assigneeUserId, t.status, t.dueDate),

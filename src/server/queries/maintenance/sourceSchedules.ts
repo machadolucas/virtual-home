@@ -3,6 +3,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { maintenancePlan as plan, planFileCitation } from "@/db/schema/maintenance";
 import { describeStoredRule } from "@/domain/recurrence";
+import { plansWaitingForStart } from "./planSetup";
 import { resolveTargets, targetOf } from "./targets";
 
 type ScheduleSource = { fileId: string } | { procedureId: string; sourceAssetId: string | null };
@@ -10,9 +11,9 @@ type ScheduleSource = { fileId: string } | { procedureId: string; sourceAssetId:
 /** A plan follows its procedure across versions; a directly cited file and page stay fixed. */
 export function readSourceSchedules(db: Db, source: ScheduleSource) {
   const fields = {
-    id: plan.id, title: plan.title, status: plan.status, rule: plan.recurrenceJson,
+    id: plan.id, title: plan.title, status: plan.status, scheduleKind: plan.scheduleKind, recurrenceJson: plan.recurrenceJson,
     assetId: plan.assetId, systemId: plan.systemId, locationId: plan.locationId,
-    anchorSource: plan.scheduleAnchorSource, anchorDate: plan.scheduleAnchorDate,
+    scheduleAnchorSource: plan.scheduleAnchorSource, scheduleAnchorDate: plan.scheduleAnchorDate,
   };
   const recurring = and(inArray(plan.status, ["active", "paused"]),
     inArray(plan.scheduleKind, ["interval_from_completion", "fixed_calendar", "seasonal_window"]));
@@ -26,12 +27,13 @@ export function readSourceSchedules(db: Db, source: ScheduleSource) {
       .orderBy(...(source.sourceAssetId ? [desc(eq(plan.assetId, source.sourceAssetId))] : []), asc(plan.title), asc(plan.id)).all();
   if (!rows.length) return [];
   const targets = resolveTargets(db, rows);
+  const waiting = plansWaitingForStart(db, rows.filter(row => targetOf(targets, row)?.active));
   return rows.map(row => {
     const target = targetOf(targets, row);
     return {
       id: row.id, title: row.title, paused: row.status === "paused",
-      needsSetup: row.anchorSource === "none" && row.anchorDate === null,
-      recurrence: describeStoredRule(row.rule), target: target?.name ?? null, context: target?.context ?? null,
+      needsSetup: waiting.has(row.id),
+      recurrence: describeStoredRule(row.recurrenceJson), target: target?.name ?? null, context: target?.context ?? null,
       ...("fileId" in source ? { page: row.page } : {}),
     };
   });

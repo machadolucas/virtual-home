@@ -94,6 +94,9 @@ export default async function EquipmentDetailPage({
     : mappedLocation?.levelOnly ? `Locate equipment in House · Map level · ${mappedLocation.name}`
     : mappedLocation ? `Locate equipment in House · ${detail.locationPath}` : mapDestination?.label;
   const currentPlans = detail.plans.filter(plan => !plan.hasClosedOneTimeTask);
+  const waitingPlans = currentPlans.filter(plan => plan.needsSetup);
+  const otherPlans = currentPlans.filter(plan => !plan.needsSetup);
+  const singleWaitingPlan = waitingPlans.length === 1 ? waitingPlans[0] : undefined;
   const nextTask = detail.openTasks[0];
   const manuals = detail.documents.filter(document => document.role === "manual");
   const singleManual = manuals.length === 1 ? manuals[0] : undefined;
@@ -107,7 +110,7 @@ export default async function EquipmentDetailPage({
   const scheduleMaintenance = asset.status === "installed" && (
     <Link href={{ pathname: "/plans/new", query: { equipment: asset.id } }} scroll={false}
       className={buttonClasses({ variant: "secondary", size: "sm" })}>
-      Schedule maintenance
+      {waitingPlans.length ? "Create another schedule" : "Schedule maintenance"}
     </Link>
   );
   const isActiveUnit = asset.status === "installed" || asset.status === "planned";
@@ -233,7 +236,7 @@ export default async function EquipmentDetailPage({
             </Panel>
           )}
 
-          {(nextTask || manuals.length > 0 || hasHomeAssistant) && (
+          {(nextTask || waitingPlans.length > 0 || manuals.length > 0 || hasHomeAssistant) && (
             <Panel title="Quick access">
               <ul className="space-y-2">
                 {nextTask && (
@@ -249,6 +252,10 @@ export default async function EquipmentDetailPage({
                     {detail.openTasks.length > 1 && <EquipmentTabShortcut tab="maintenance">All open tasks</EquipmentTabShortcut>}
                   </li>
                 )}
+                {!nextTask && singleWaitingPlan && <li><PlanSetupLink plan={singleWaitingPlan} /></li>}
+                {!nextTask && waitingPlans.length > 1 && <li>
+                  <EquipmentTabShortcut tab="maintenance">View {waitingPlans.length} schedules waiting for a starting point</EquipmentTabShortcut>
+                </li>}
                 {singleManual && (
                   <li className="flex flex-wrap items-baseline gap-x-3">
                     <span className="text-xs font-medium text-ink-3">Manual</span>
@@ -349,7 +356,7 @@ export default async function EquipmentDetailPage({
           >
             {addWork && <div className="mb-3 flex flex-wrap gap-2">{scheduleMaintenance}{addWork}</div>}
             {detail.openTasks.length === 0 ? (
-              <p className="text-sm text-ink-2">No open tasks for this equipment.</p>
+              waitingPlans.length === 0 && <p className="text-sm text-ink-2">No open tasks for this equipment.</p>
             ) : (
               <ul aria-label="Open tasks" className="flex flex-col divide-y divide-line">
                 {detail.openTasks.map(task => {
@@ -370,11 +377,22 @@ export default async function EquipmentDetailPage({
                 })}
               </ul>
             )}
-            {currentPlans.length > 0 && (
+            {waitingPlans.length > 0 && (
+              <div className="mt-3 border-t border-line pt-3">
+                <h3 className="text-sm font-medium">Waiting for a starting point</h3>
+                <ul>
+                  {waitingPlans.map(plan => <li key={plan.id} className="flex flex-wrap items-baseline gap-x-3">
+                    <PlanSetupLink plan={plan} />
+                    <span className="text-xs text-ink-2">{plan.ruleText}</span>
+                  </li>)}
+                </ul>
+              </div>
+            )}
+            {otherPlans.length > 0 && (
               <details className="mt-3 border-t border-line pt-2" open={detail.openTasks.length === 0}>
-                <summary className="cursor-pointer py-2 text-sm font-medium text-ink">Maintenance plans ({currentPlans.length})</summary>
+                <summary className="cursor-pointer py-2 text-sm font-medium text-ink">Maintenance plans ({otherPlans.length})</summary>
                 <ul className="flex flex-col gap-2 pb-2">
-                  {currentPlans.map(plan => (
+                  {otherPlans.map(plan => (
                     <li key={plan.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
                       <Link href={`/plans/${plan.id}`} className="text-sm font-medium text-accent-text hover:underline">{plan.title}</Link>
                       <span className="text-xs text-ink-2">{plan.ruleText}</span>
@@ -647,6 +665,15 @@ export default async function EquipmentDetailPage({
       </EquipmentEditContent>
     </PageScroll>
     </EquipmentEditMode>
+  );
+}
+
+function PlanSetupLink({ plan }: { plan: { id: string; title: string } }) {
+  return (
+    <Link href={{ pathname: `/plans/${plan.id}`, query: { view: "setup" } }} scroll={false}
+      className="inline-flex min-h-11 max-w-full items-center py-1 text-sm font-medium text-accent-text underline underline-offset-2 [overflow-wrap:anywhere] md:min-h-8">
+      Set starting point for {plan.title}
+    </Link>
   );
 }
 

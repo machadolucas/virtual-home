@@ -1,15 +1,13 @@
 import type { DatePrecision } from "@/db/schema";
+import type { StoredInstallationDate } from "@/domain/installationDate";
 import { isValidLocalDate } from "@/domain/time";
+
+export type { StoredInstallationDate } from "@/domain/installationDate";
 
 export const INSTALLATION_MONTHS = [
   "January", "February", "March", "April", "May", "June", "July", "August",
   "September", "October", "November", "December",
 ] as const;
-
-export interface StoredInstallationDate {
-  installedOn: string | null;
-  installedOnPrecision: DatePrecision | null;
-}
 
 type InstallationDateMode = DatePrecision | "";
 type MonthDraft = { year: string; month: string };

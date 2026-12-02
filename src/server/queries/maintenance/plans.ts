@@ -18,6 +18,7 @@ import { availableMilli } from "@/domain/inventory";
 import { describeStoredRule, parseRecurrenceRule, type RecurrenceRule } from "@/domain/recurrence";
 import type { LocalDate } from "@/domain/time";
 import type { MaterialLine } from "@/features/maintenance/materials";
+import { needsPlanStartingPoint } from "./planSetup";
 import { resolveTargets, targetOf, type TaskTarget } from "./targets";
 import { publishedVersion, readLinkedEquipmentByVersion, type PublishedVersion } from "./procedureStart";
 
@@ -179,7 +180,7 @@ export function loadPlans(db: Db, includeCancelled = false): ListedPlan[] {
     openOccurrence: openByPlan.get(row.id) ?? null,
     scheduleAnchorDate: row.scheduleAnchorDate,
     scheduleAnchorSource: row.scheduleAnchorSource,
-    needsSetup: row.scheduleAnchorSource === "none" && row.scheduleAnchorDate === null,
+    needsSetup: targetOf(targets, row)?.active === true && needsPlanStartingPoint(row, openByPlan.has(row.id) || closedByPlan.has(row.id)),
     lastCompletedOn: row.lastCompletion?.completedLocalDate ?? null,
     lastCompletion: row.lastCompletion,
     closedOneTimeTask: closedByPlan.get(row.id) ?? null,
@@ -187,6 +188,7 @@ export function loadPlans(db: Db, includeCancelled = false): ListedPlan[] {
 }
 
 export interface PlanDetail extends PlanListRow {
+  needsActiveTargetForSetup: boolean;
   lastCompletion: PlanReceipt | null;
   description: string | null;
   estimatedMinutes: number | null;
@@ -274,6 +276,8 @@ export function loadPlanDetail(db: Db, planId: string): PlanDetail | null {
           .where(eq(completion.id, row.lastCompletionId))
           .get() ?? null);
 
+  const target = targetOf(targets, row);
+  const unstarted = needsPlanStartingPoint(row, !!open || (row.scheduleKind === "one_off" && occurrences.length > 0));
   return {
     id: row.id,
     title: row.title,
@@ -291,7 +295,7 @@ export function loadPlanDetail(db: Db, planId: string): PlanDetail | null {
     procedureId: row.procedureId,
     pinProcedureVersionId: row.pinProcedureVersionId,
     procedureTitle,
-    target: targetOf(targets, row),
+    target,
     assetId: row.assetId,
     systemId: row.systemId,
     locationId: row.locationId,
@@ -302,7 +306,8 @@ export function loadPlanDetail(db: Db, planId: string): PlanDetail | null {
     scheduleAnchorDate: row.scheduleAnchorDate,
     scheduleAnchorSource: row.scheduleAnchorSource,
     scheduleAnchorNote: row.scheduleAnchorNote,
-    needsSetup: row.scheduleAnchorSource === "none" && row.scheduleAnchorDate === null,
+    needsSetup: unstarted && target?.active === true,
+    needsActiveTargetForSetup: unstarted && target?.active !== true,
     cancelledAtMs: row.cancelledAtMs,
     cancelReason: row.cancelReason,
     lastCompletion,

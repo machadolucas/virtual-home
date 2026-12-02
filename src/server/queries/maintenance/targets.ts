@@ -1,7 +1,7 @@
 import "server-only";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { asset, system } from "@/db/schema/assets";
+import { asset, system, type DatePrecision } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
 import { equipmentDirectoryLocationId, equipmentHouseDestinations } from "@/server/queries/equipmentHouse";
 import { mappedHouseLocations } from "@/server/queries/houseLocations";
@@ -192,6 +192,7 @@ export interface TargetOption {
   label: string;
   hint: string;
   installedOn?: string | null;
+  installedOnPrecision?: DatePrecision | null;
 }
 
 /**
@@ -205,6 +206,7 @@ export function listPlanTargets(db: Db, only?: TargetRef): TargetOption[] {
       manufacturer: asset.manufacturer,
       modelName: asset.modelName,
       installedOn: asset.installedOn,
+      installedOnPrecision: asset.installedOnPrecision,
       locationId: equipmentDirectoryLocationId,
       assignedLocationId: asset.locationId,
     })
@@ -238,6 +240,7 @@ export function listPlanTargets(db: Db, only?: TargetRef): TargetOption[] {
       value: `asset:${row.id}`,
       label: row.name,
       installedOn: row.installedOn,
+      installedOnPrecision: row.installedOnPrecision,
       hint: [equipmentPlace(locationById, row), [row.manufacturer, row.modelName].filter(Boolean).join(" ")]
         .filter((part) => part.length > 0)
         .join(" — "),

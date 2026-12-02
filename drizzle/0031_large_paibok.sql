@@ -1,0 +1,1 @@
+CREATE INDEX `ix_occ_plan_status` ON `maintenance_occurrence` (`plan_id`,`status`);

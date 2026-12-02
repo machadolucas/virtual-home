@@ -36,6 +36,7 @@ import {
 } from "@/db/schema/maintenance";
 import { notificationActionEvent, notificationRecipientState, reminderSlot } from "@/db/schema/notifications";
 import { procedure } from "@/db/schema/procedures";
+import { exactInstallationDay } from "./installationDate";
 import { ConflictError, NotFoundError, ValidationError } from "./errors";
 import { clearRecipients, rearmRecipientStates } from "./notify/recipients";
 import {
@@ -1298,18 +1299,14 @@ export function seedPlanSchedule(
       anchorSource = "user_chosen";
       break;
     case "install_date": {
-      if (seed.date !== undefined) {
-        anchorDate = requireDate();
-      } else {
-        if (plan.assetId === null) {
-          throw new ValidationError("no_asset", "install_date seeding needs a plan with an asset");
-        }
-        const row = tx.select().from(asset).where(eq(asset.id, plan.assetId)).all()[0];
-        if (!row) throw new NotFoundError("asset", plan.assetId);
-        if (row.installedOn === null) {
-          throw new ValidationError("no_install_date", "the asset has no installed_on date");
-        }
-        anchorDate = row.installedOn;
+      if (plan.assetId === null) throw new ValidationError("no_asset", "Installation dates belong to equipment.");
+      const row = tx.select({ installedOn: asset.installedOn, installedOnPrecision: asset.installedOnPrecision })
+        .from(asset).where(eq(asset.id, plan.assetId)).get();
+      if (!row) throw new NotFoundError("asset", plan.assetId);
+      anchorDate = exactInstallationDay(row);
+      if (anchorDate === null) throw new ValidationError("no_install_date", "Choose another starting point. The installation day is not recorded.");
+      if (seed.date !== undefined && anchorDate !== requireDate()) {
+        throw new ConflictError("install_date_changed", "The recorded installation day changed.");
       }
       anchorSource = "install_date";
       break;

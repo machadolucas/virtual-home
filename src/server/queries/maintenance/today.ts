@@ -14,6 +14,7 @@ import type { TodayQueue } from "@/features/maintenance/todayFilters";
 import type { GroupableTask } from "@/features/maintenance/grouping";
 import { UPCOMING_HORIZON_DAYS } from "@/features/maintenance/grouping";
 import { resolveTargets, targetOf, type TaskTarget } from "./targets";
+import { plansWaitingForStart } from "./planSetup";
 
 /** One row on `/today` (and reused by the plan page's "open work" panel). */
 export interface TaskRow extends GroupableTask {
@@ -370,6 +371,10 @@ export function loadPlansNeedingSetup(db: Db): PlanNeedingSetup[] {
       id: maintenancePlan.id,
       title: maintenancePlan.title,
       recurrenceJson: maintenancePlan.recurrenceJson,
+      status: maintenancePlan.status,
+      scheduleKind: maintenancePlan.scheduleKind,
+      scheduleAnchorDate: maintenancePlan.scheduleAnchorDate,
+      scheduleAnchorSource: maintenancePlan.scheduleAnchorSource,
       assetId: maintenancePlan.assetId,
       systemId: maintenancePlan.systemId,
       locationId: maintenancePlan.locationId,
@@ -384,9 +389,11 @@ export function loadPlansNeedingSetup(db: Db): PlanNeedingSetup[] {
     )
     .orderBy(asc(maintenancePlan.title))
     .all();
-  if (rows.length === 0) return [];
+  if (!rows.length) return [];
   const targets = resolveTargets(db, rows);
-  return rows.map((row) => ({
+  const waiting = plansWaitingForStart(db, rows.filter(row => targetOf(targets, row)?.active));
+  const plans = rows.filter(row => waiting.has(row.id));
+  return plans.map((row) => ({
     id: row.id,
     title: row.title,
     ruleJson: row.recurrenceJson,

@@ -423,6 +423,11 @@ exports[`migrations > produces the expected schema 1`] = `
     "type": "index",
   },
   {
+    "name": "ix_occ_plan_status",
+    "sql": "CREATE INDEX \`ix_occ_plan_status\` ON \`maintenance_occurrence\` (\`plan_id\`,\`status\`)",
+    "type": "index",
+  },
+  {
     "name": "ix_occ_status_due",
     "sql": "CREATE INDEX \`ix_occ_status_due\` ON \`maintenance_occurrence\` (\`status\`,\`due_date\`)",
     "type": "index",

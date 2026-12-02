@@ -9,6 +9,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { writeTx } from "@/db/client";
 import { newId } from "@/db/ids";
+import { asset } from "@/db/schema/assets";
 import { auditLog } from "@/db/schema/household";
 import {
   completion,
@@ -800,6 +801,26 @@ describe("seeding the first occurrence", () => {
         .where(isNull(maintenancePlan.lastCompletionId))
         .all(),
     ).toHaveLength(cases.length);
+  });
+
+  it("uses only a recorded installation day, including legacy exact dates without precision", () => {
+    const w = open("2026-09-08T10:00:00Z");
+    const day = "2024-06-01";
+    const assetId = makeAsset(w, { installedOn: day });
+    const planId = makePlan(w, { assetId, rule: SIX_MONTHS, status: "paused" });
+    const seed = (date?: string) => tx(w, t => seedPlanSchedule(t, w.ctx, planId, { kind: "install_date", date }));
+    for (const precision of ["month", "year", "unknown"] as const) {
+      tx(w, t => t.update(asset).set({ installedOnPrecision: precision }).where(eq(asset.id, assetId)).run());
+      expect(() => seed()).toThrow("installation day is not recorded");
+      expect(() => seed(day)).toThrow("installation day is not recorded");
+    }
+    tx(w, t => t.update(asset).set({ installedOnPrecision: null }).where(eq(asset.id, assetId)).run());
+    expect(() => seed("2024-06-02")).toThrow("installation day changed");
+    expect(loadPlan(w.handle.db, planId).scheduleAnchorDate).toBeNull();
+    expect(openOccurrenceOfPlan(w.handle.db, planId)).toBeNull();
+    expect(seed(day)?.dueDate).toBe("2024-12-01");
+    expect(loadPlan(w.handle.db, planId).scheduleAnchorDate).toBe(day);
+    expect(completionCount(w)).toBe(0);
   });
 
   // 17

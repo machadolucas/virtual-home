@@ -90,6 +90,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   version_changed: "This procedure changed after you opened it. Reload to get the latest version.",
   no_steps: "Add at least one step before saving.",
   plan_cancelled: "This plan has been cancelled.",
+  no_install_date: "An exact installation day is not recorded for this equipment. Choose another starting point.",
+  install_date_changed: "The recorded installation day changed. Reopen the plan to use the saved date or choose another starting point.",
   internal: "The server could not confirm the change. Your edits are kept; try again.",
 };
 

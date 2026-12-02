@@ -118,6 +118,52 @@ const SIX_MONTHS = {
   unit: "month" as const,
 };
 
+it("keeps the first setup accepted from two members and preserves deliberate re-anchoring", async () => {
+  const db = world.handle.db;
+  const assetId = makeAsset(world);
+  const planId = makePlan(world, { assetId, rule: SIX_MONTHS, status: "paused" });
+  const expectedStart = { target: `asset:${assetId}`, rule: SIX_MONTHS };
+  const first = { planId, expectedStart, seed: { kind: "baseline_exact", date: "2026-02-08" }, idempotencyKey: "first-setup-member-one" };
+  const saved = expectOk(await seedPlan(first));
+  expect(saved.dueDate).toBe("2026-08-08");
+  expect(vi.mocked(revalidatePath)).toHaveBeenCalledWith(`/equipment/${assetId}`);
+  expect(expectOk(await seedPlan(first))).toEqual(saved);
+  signIn(world.marja.id);
+  const later = { planId, seed: { kind: "user_chosen", date: "2026-09-08" } };
+  expect(expectFail(await seedPlan({ ...later, expectedStart, idempotencyKey: "stale-setup-member-two" })).error).toBe("plan_start_changed");
+  const anchor = () => db.select().from(maintenancePlan).where(eq(maintenancePlan.id, planId)).get()!;
+  expect(anchor().scheduleAnchorDate).toBe("2026-02-08");
+  expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([{ id: saved.occurrenceId, dueDate: "2026-08-08" }]);
+  expect(db.select().from(completion).all()).toHaveLength(0);
+  expectOk(await seedPlan(later));
+  expect(anchor().scheduleAnchorDate).toBe("2026-09-08");
+});
+
+it("rejects stale setup after a retarget, cadence change or retirement without recording work", async () => {
+  const db = world.handle.db;
+  const old = makeAsset(world);
+  const next = makeAsset(world);
+  const planId = makePlan(world, { assetId: old, rule: SIX_MONTHS, status: "paused" });
+  const seed = { kind: "start_now" };
+  const submit = (assetId: string, rule = SIX_MONTHS) => seedPlan({ planId, seed, expectedStart: { target: `asset:${assetId}`, rule } });
+  const paused = (assetId: string, rule = SIX_MONTHS) => planFields(assetId, { rule, status: "paused" });
+  const quarterly = { ...SIX_MONTHS, every: 3 };
+  expectOk(await updatePlan({ planId, plan: paused(next) }));
+  expect(expectFail(await submit(old)).error).toBe("plan_start_context_changed");
+  expectOk(await updatePlan({ planId, plan: paused(next, quarterly) }));
+  expect(expectFail(await submit(next)).error).toBe("plan_start_context_changed");
+  writeTx(db, tx => tx.update(asset).set({ status: "retired" }).where(eq(asset.id, next)).run());
+  expect(expectFail(await submit(next, quarterly)).error).toBe("plan_start_target_inactive");
+  expect(expectFail(await seedPlan({ planId, seed })).error).toBe("plan_start_target_inactive");
+  expect(db.select().from(maintenancePlan).where(eq(maintenancePlan.id, planId)).get()).toMatchObject({
+    status: "paused", scheduleAnchorSource: "none", scheduleAnchorDate: null,
+  });
+  expect(db.select().from(maintenanceOccurrence).all()).toHaveLength(0);
+  expect(db.select().from(completion).all()).toHaveLength(0);
+  expectOk(await updatePlan({ planId, plan: paused(old, quarterly), expectedTarget: `asset:${next}` }));
+  expect(expectOk(await submit(old, quarterly)).dueDate).toBe("2026-12-08");
+});
+
 it("keeps every eligible room, system and supply searchable in a large household catalog", () => {
   const { db } = world.handle;
   const timestamps = { createdAtMs: world.clock.now(), updatedAtMs: world.clock.now() };
@@ -255,6 +301,9 @@ describe("recurring schedules from a file", () => {
       { id: p8.planId, target: "Heat pump", context: expect.stringContaining("Upper floor"), page: 8, paused: true, needsSetup: true },
     ]);
     expect(readSourceSchedules(db, { fileId: other.id }).map(p => p.id)).toEqual([otherEdition.planId]);
+    writeTx(db, tx => tx.update(asset).set({ status: "retired" }).where(eq(asset.id, upstairs)).run());
+    expect(list().find(p => p.id === p8.planId)).toMatchObject({ paused: true, needsSetup: false });
+    writeTx(db, tx => tx.update(asset).set({ status: "installed" }).where(eq(asset.id, upstairs)).run());
 
     const invalidation = vi.mocked(revalidatePath);
     invalidation.mockClear();

@@ -1,3 +1,6 @@
+import { eq } from "drizzle-orm";
+import { asset } from "@/db/schema/assets";
+import { maintenancePlan } from "@/db/schema/maintenance";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -6,9 +9,11 @@ import { writeTx } from "@/db/client";
 import { replaceAsset } from "@/domain/assets";
 import { completeOccurrence, voidCompletion } from "@/domain/completion";
 import { cancelPlan, createOccurrenceForPlan, reopen, skip } from "@/domain/occurrence";
-import { loadPlans } from "@/server/queries/maintenance/plans";
+import { plansWaitingForStart } from "@/server/queries/maintenance/planSetup";
+import { loadPlansNeedingSetup } from "@/server/queries/maintenance/today";
+import { loadPlanDetail, loadPlans } from "@/server/queries/maintenance/plans";
 import { readAssetDetail } from "@/server/queries/assets/detail";
-import { makeAsset, makePlan, makeWorld, type TestWorld } from "../../domain/fixtures";
+import { makeAsset, makeOccurrence, makePlan, makeWorld, type TestWorld } from "../../domain/fixtures";
 
 vi.mock("server-only", () => ({}));
 
@@ -128,4 +133,55 @@ it("keeps a recurring plan and its successor visible after work is recorded", ()
   expect(html).toContain(`href="/tasks/${next!.id}"`);
   expect(html).toContain(`href="/history/completions/${completion.id}"`);
   expect(html).not.toContain("Past one-time work");
+});
+
+it("offers the same actionable starting points on equipment, Today and the saved plan", () => {
+  const db = world.handle.db;
+  const assetId = makeAsset(world);
+  const oldUnit = makeAsset(world);
+  const rule = { v: 1, kind: "interval_from_completion", every: 6, unit: "month" } as const;
+  const waiting = makePlan(world, { assetId, rule, status: "paused" });
+  const undatedOnce = makePlan(world, { assetId, rule: once, status: "paused" });
+  const finished = makePlan(world, { assetId, rule: once });
+  makeOccurrence(world, { assetId, planId: finished, status: "skipped", dueDate: today });
+  const moved = makePlan(world, { assetId, rule, status: "active" });
+  makeOccurrence(world, { assetId: oldUnit, planId: moved, dueDate: "2026-09-01", status: "due" });
+  makePlan(world, { assetId, rule, anchorDate: today, status: "paused" });
+  makePlan(world, { assetId, rule, status: "cancelled" });
+  makePlan(world, { assetId, rule: { v: 1, kind: "condition" } });
+  const unreadable = makePlan(world, { assetId, rule });
+  writeTx(db, tx => tx.update(maintenancePlan).set({ recurrenceJson: "{}" }).where(eq(maintenancePlan.id, unreadable)).run());
+
+  const detail = readAssetDetail(db, assetId, { today, nowMs: world.clock.now(), batteryThresholdPct: 20, batteryStaleHours: 24 })!;
+  const expected = new Set([waiting, undatedOnce]);
+  expect(new Set(detail.plans.filter(p => p.needsSetup).map(p => p.id))).toEqual(expected);
+  expect(new Set(loadPlansNeedingSetup(db).map(p => p.id))).toEqual(expected);
+  expect(new Set(loadPlans(db, true).filter(p => p.needsSetup).map(p => p.id))).toEqual(expected);
+  for (const plan of detail.plans) expect(loadPlanDetail(db, plan.id)?.needsSetup).toBe(expected.has(plan.id));
+  expect(detail.openTasks).toHaveLength(0);
+  expect(detail.pastOneTimeWork).toMatchObject([{ planId: finished, status: "skipped" }]);
+  writeTx(db, tx => tx.update(asset).set({ status: "retired" }).where(eq(asset.id, assetId)).run());
+  expect(loadPlansNeedingSetup(db)).toHaveLength(0);
+  expect(loadPlans(db).some(p => p.needsSetup)).toBe(false);
+  expect(loadPlanDetail(db, waiting)).toMatchObject({ needsSetup: false, needsActiveTargetForSetup: true });
+  const retired = readAssetDetail(db, assetId, { today, nowMs: world.clock.now(), batteryThresholdPct: 20, batteryStaleHours: 24 });
+  expect(retired?.plans.some(p => p.needsSetup)).toBe(false);
+});
+
+it("looks up waiting schedules by plan ID when one-time history must also be checked", () => {
+  const { db, sqlite } = world.handle;
+  const intervalId = makePlan(world, { rule: { v: 1, kind: "interval_from_completion", every: 6, unit: "month" } });
+  const onceId = makePlan(world, { rule: once });
+  const rows = db.select().from(maintenancePlan).all();
+  const prepare = vi.spyOn(sqlite, "prepare");
+  try {
+    expect(plansWaitingForStart(db, rows)).toEqual(new Set([intervalId, onceId]));
+    const statement = prepare.mock.calls.map(([text]) => text).find(text =>
+      text.startsWith("select distinct") && text.includes("maintenance_occurrence"));
+    if (!statement) throw new Error("Missing scheduled-work lookup");
+    const steps = sqlite.prepare(`EXPLAIN QUERY PLAN ${statement}`).all(intervalId, onceId, onceId) as { detail: string }[];
+    expect(steps.map(step => step.detail).join(" ")).toMatch(/SEARCH maintenance_occurrence USING COVERING INDEX ix_occ_plan_status \(plan_id=/);
+  } finally {
+    prepare.mockRestore();
+  }
 });

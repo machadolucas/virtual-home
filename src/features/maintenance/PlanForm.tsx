@@ -18,10 +18,14 @@ import { useRecordActivity } from "@/features/records/RecordActivity";
 import { SCHEDULE_TITLE_LIMIT, useScheduleExcerpt } from "./ScheduleExcerpt";
 import { ScheduleFileLink } from "./ScheduleFileLink";
 import { ProviderPicker } from "@/features/providers/ProviderPicker";
+import { installationDateLabel } from "@/features/assets/installationDate";
+import { exactInstallationDay, type StoredInstallationDate } from "@/domain/installationDate";
 import { isValidLocalDate } from "@/domain/time";
-import { startNowAnchor } from "@/domain/recurrence";
+import { startNowAnchor, describeRule, type RecurrenceRule } from "@/domain/recurrence";
 import { useCallback, useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { isRedirectError } from "next/dist/client/components/redirect-error";
+import { getURLFromRedirectError } from "next/dist/client/components/redirect";
 import Link from "next/link";
 import { ChevronDown, Plus, Save, Trash2 } from "lucide-react";
 import {
@@ -42,7 +46,7 @@ import type { Priority } from "@/db/schema/maintenance";
 import type { PartUnit } from "@/db/schema/inventory";
 import {
   cancelPlanAction,
-  createPlan,
+  createPlanAndOpen,
   seedPlan,
   updatePlan,
 } from "@/server/actions/maintenance/plans";
@@ -95,8 +99,9 @@ export interface PlanFormProps {
   unavailableEquipment?: boolean;
   planId?: string;
   savedTargetName?: string;
+  savedRule?: RecurrenceRule;
   initial?: Partial<PlanFormValues>;
-  targets: readonly (PickerOption & { installedOn?: string | null })[];
+  targets: readonly (PickerOption & Partial<StoredInstallationDate>)[];
   procedures: readonly (PickerOption & { published?: PublishedVersion | null })[];
   parts: readonly (PickerOption & { unit: PartUnit })[];
   providers: readonly PickerOption[];
@@ -143,6 +148,7 @@ export function PlanForm({
   unavailableEquipment = false,
   planId,
   savedTargetName,
+  savedRule,
   initial,
   targets,
   procedures,
@@ -178,6 +184,11 @@ export function PlanForm({
   const [unavailableTargets, setUnavailableTargets] = useState<string[]>([]);
   const eligibleTargets = unavailableTargets.length ? targets.filter(option => !unavailableTargets.includes(option.value)) : targets;
   const selectedTarget = eligibleTargets.find(option => option.value === chosenTarget);
+  // A parked setup must submit the exact target and rule it showed when it opened.
+  const [openedSetup] = useState(() => setupOnly && initial?.target && savedRule ? {
+    target: initial.target, rule: savedRule, name: savedTargetName ?? selectedTarget?.label,
+    hint: selectedTarget?.hint,
+  } : null);
   const target = creating && !selectedTarget ? "" : chosenTarget;
   const [savedTarget, setSavedTarget] = useState<PickerOption & { reviewed: boolean }>(() => ({
     value: initial?.target ?? "",
@@ -238,29 +249,45 @@ export function PlanForm({
   const savedFilePlan = useRef<string | null>(null);
   const create = useAction(async (input: unknown) => {
     try {
-      const result = await createPlan(input);
+      const result = await createPlanAndOpen(input, quickOnce);
       if (fileStart) {
-        if (!result.ok && result.error === "internal") setUnconfirmedFileSave({ input });
-        else if (result.ok || (result.error !== "unauthorized" && result.error !== "plan_file_account_changed")) {
+        if (result.error === "internal") setUnconfirmedFileSave({ input });
+        else if (result.error !== "unauthorized" && result.error !== "plan_file_account_changed") {
           setUnconfirmedFileSave(null);
         }
       }
-      if (!result.ok && (result.error === "equipment_unavailable" || fileStart && result.error === "plan_target_unavailable")) {
+      if (result.error === "equipment_unavailable" || fileStart && result.error === "plan_target_unavailable") {
         setUnavailableTargets(previous => previous.includes(target) ? previous : [...previous, target]);
       }
       return result;
     } catch (error) {
+      if (isRedirectError(error) && "handled" in error) {
+        if (fileStart) {
+          const path = new URL(getURLFromRedirectError(error), window.location.origin).pathname;
+          savedFilePlan.current = /^\/plans\/([^/]+)$/.exec(path)?.[1] ?? null;
+          setUnconfirmedFileSave(null);
+        }
+        return { ok: true as const, data: true };
+      }
       if (fileStart) setUnconfirmedFileSave({ input });
       throw error;
     }
   }, { refresh: false, inlineErrors: Boolean(procedureStart || fileStart) });
   const update = useAction(updatePlan, { success: "Plan saved.", inlineErrors: true });
   const review = targetReview(update.failure);
-  const seed = useAction(seedPlan, { success: "Starting point recorded. No completion was logged.", onDone: onSaved });
+  const seed = useAction(seedPlan, { success: "Starting point recorded. No completion was logged.", onDone: onSaved, inlineErrors: setupOnly });
+  const setupError = setupOnly ? seed.failure?.error : null;
+  const startConflict = setupError === "plan_start_changed" ? "This plan is no longer waiting for a starting point. Open the saved plan to see its current schedule."
+    : setupError === "plan_start_context_changed" ? "The target or schedule changed. Review the saved plan before choosing a starting point."
+    : setupError === "plan_start_target_inactive" ? "The saved target is no longer active. Edit the plan and choose an active target before setting a starting point."
+    : null;
   const cancel = useAction(cancelPlanAction, { refresh: false });
 
   const ruleResult = toRecurrenceRule(schedule);
-  const installDate = selectedTarget?.installedOn ?? null;
+  const installation = { installedOn: selectedTarget?.installedOn ?? null, installedOnPrecision: selectedTarget?.installedOnPrecision ?? null };
+  const installDate = exactInstallationDay(installation);
+  const knownInstallation = installation.installedOn && isValidLocalDate(installation.installedOn) && installation.installedOnPrecision !== "unknown"
+    ? installationDateLabel(installation) : null;
   const dateRequired = once || seedNeedsDate(seedKind);
   const previousWork = !once && (seedKind === "baseline_exact" || seedKind === "baseline_approx");
   const dateError = seedDate !== "" && !isValidLocalDate(seedDate) ? "Enter a valid calendar date."
@@ -310,7 +337,7 @@ export function PlanForm({
     if (!seedKind) throw new Error("Choose a schedule starting point");
     return {
       kind: seedKind,
-      date: seedNeedsDate(seedKind) ? seedDate : undefined,
+      date: seedKind === "install_date" ? installDate ?? undefined : seedNeedsDate(seedKind) ? seedDate : undefined,
       note: seedKind === "baseline_approx" ? seedNote.trim() || undefined : undefined,
     };
   }
@@ -355,10 +382,7 @@ export function PlanForm({
             expectedAccountId: fileStart.expectedAccountId, requestId: create.requestKey } } : { idempotencyKey: create.requestKey }),
         };
         const result = await create.run(input);
-        if (result !== null) {
-          if (fileStart) savedFilePlan.current = result.planId;
-          router.push(quickOnce && result.firstOccurrenceId ? `/tasks/${result.firstOccurrenceId}` : `/plans/${result.planId}`);
-        } else if (taskEntry) {
+        if (result === null && taskEntry) {
           setOptionsOpen(true);
         }
       } finally { submitting.current = false; }
@@ -448,17 +472,17 @@ export function PlanForm({
     else if (dateError) disabledHint = dateError;
     else if (once) disabledHint = "Choose a due date.";
     else if (!ruleResult.ok) disabledHint = "Review the schedule.";
-    else if (missingInstallDate) disabledHint = "Choose equipment with an installation date or use another starting point.";
+    else if (missingInstallDate) disabledHint = "Choose another starting point or equipment with a recorded installation day.";
     else if (seedKind !== undefined && dateRequired) disabledHint = "Enter the starting date.";
     else disabledHint = "Choose a starting point for the schedule.";
   }
-  const seedCanSubmit = seedReady && (once || seedKind !== "ask_later");
+  const seedCanSubmit = !startConflict && (!setupOnly || !!openedSetup) && seedReady && (once || seedKind !== "ask_later");
   function submitPlan(event: FormEvent) {
     if (event.target !== event.currentTarget) return;
     event.preventDefault();
     if (setupOnly) {
-      if (planId && seedCanSubmit && !seed.pending) {
-        void seed.run({ planId, seed: seedPayload(), idempotencyKey: seed.requestKey });
+      if (planId && openedSetup && seedCanSubmit && !seed.pending) {
+        void seed.run({ planId, seed: seedPayload(), expectedStart: { target: openedSetup.target, rule: openedSetup.rule }, idempotencyKey: seed.requestKey });
       }
     } else if (!pending) {
       void save();
@@ -610,6 +634,9 @@ export function PlanForm({
 
   return (
     <form ref={formScope} data-unsaved className="flex flex-col gap-5" noValidate onSubmit={submitPlan}>
+      {openedSetup && <p className="text-sm text-ink-2">
+        {openedSetup.name}{openedSetup.hint && ` · ${openedSetup.hint}`} · {describeRule(openedSetup.rule)}
+      </p>}
       {fileStart && <ScheduleFileLink {...fileStart} />}
       <fieldset className="contents" disabled={Boolean(fileStart && (pending || unconfirmedFileSave))}
         inert={fileStart && (pending || unconfirmedFileSave) ? true : undefined}>
@@ -767,15 +794,20 @@ export function PlanForm({
                       name={`${optionsId}-seed`}
                       ariaLabel="Starting point"
                       value={seedKind ?? ""}
-                      onValueChange={(value) => setSeedKind(value as SeedExplanationKind)}
+                      onValueChange={(value) => {
+                        setSeedKind(value as SeedExplanationKind);
+                        if (seed.failure?.error === "no_install_date" || seed.failure?.error === "install_date_changed") seed.clearFailure();
+                        if (create.failure?.error === "no_install_date" || create.failure?.error === "install_date_changed") create.clearFailure();
+                      }}
                       options={seedOptions.map((entry) => ({
                         value: entry.kind,
-                        label: compactStartingPoints && entry.kind === "start_now" ? "Start today"
+                        label: entry.kind === "install_date" && knownInstallation ? `${entry.label} (${knownInstallation})`
+                          : compactStartingPoints && entry.kind === "start_now" ? "Start today"
                           : compactStartingPoints && entry.kind === "baseline_exact" ? "Use the last-done date"
                             : entry.label,
                         disabled: entry.kind === "install_date" && !installDate,
                         hint: entry.kind === "install_date" && !installDate
-                          ? "Choose equipment with a recorded installation date to use this option."
+                          ? "Choose a starting point with a known day, such as Start today."
                           : compactStartingPoints && entry.kind === "start_now" ? "Start the schedule today, without recording completed work."
                             : compactStartingPoints && entry.kind === "baseline_exact" ? "Use a previous date you know."
                               : entry.plain,
@@ -860,6 +892,15 @@ export function PlanForm({
             )}
             {targets.length > 0 && <Button variant="ghost" onClick={() => document.getElementById(`${optionsId}-target`)?.focus()}>Choose another target</Button>}
           </div>
+        </div>
+      ) : startConflict ? (
+        <div role="alert" className="space-y-2 rounded-md border border-line bg-surface-2 px-3 py-3 text-sm text-ink">
+          <p>{startConflict}</p>
+          <Button variant="secondary" onClick={() => {
+            if (formScope.current) clearEditorDirty(formScope.current);
+            onSaved?.();
+            router.refresh();
+          }}>Discard my starting point and view the saved plan</Button>
         </div>
       ) : failure !== null && failure.error !== "task_instructions_changed" ? (
         <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">

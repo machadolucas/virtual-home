@@ -1,5 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { isActiveMember } from "@/domain/memberAccess";
 /**
  * Maintenance plans: create, edit, seed the schedule, cancel — plus the live schedule preview the
@@ -14,7 +15,8 @@ import { z } from "zod";
 import { and, eq, inArray } from "drizzle-orm";
 import { writeTx, type Db } from "@/db/client";
 import { newId } from "@/db/ids";
-import { asset } from "@/db/schema/assets";
+import { asset, system } from "@/db/schema/assets";
+import { location } from "@/db/schema/model";
 import { part } from "@/db/schema/inventory";
 import { PRIORITIES, maintenancePlan, planFileCitation, planMaterial, serviceProvider } from "@/db/schema/maintenance";
 import { idempotencyKey as receiptTable, PLAN_FROM_FILE_RECEIPT_PREFIX } from "@/db/schema/system";
@@ -29,7 +31,7 @@ import {
   writeAuditLog,
   SEED_KINDS,
 } from "@/domain/occurrence";
-import { recurrenceRuleSchema } from "@/domain/recurrence";
+import { parseRecurrenceRule, recurrenceRuleSchema } from "@/domain/recurrence";
 import {
   SCHEDULE_FORM_KINDS,
   previewDueDates,
@@ -39,6 +41,7 @@ import { defineOperation as action, revalidatePath } from "@/server/operations/c
 import { HttpError } from "@/server/api/handler";
 import { resolveScheduleFile } from "@/server/queries/maintenance/planFile";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
+import { plansWaitingForStart } from "@/server/queries/maintenance/planSetup";
 import { readProcedureStart } from "@/server/queries/maintenance/procedureStart";
 import { listPlanTargets, parseTargetValue, resolveTargets, targetKey, targetOf, type TargetRef } from "@/server/queries/maintenance/targets";
 import {
@@ -375,10 +378,7 @@ export const updatePlan = action(
         if (plan.status === "active" && openOccurrenceOfPlan(tx, input.planId) === null) {
           createOccurrenceForPlan(tx, ctx, input.planId);
         }
-        if (existing.assetId !== ref.assetId) {
-          if (existing.assetId) revalidatePath(`/equipment/${existing.assetId}`);
-          if (ref.assetId) revalidatePath(`/equipment/${ref.assetId}`);
-        }
+        if (existing.assetId && existing.assetId !== ref.assetId) revalidatePath(`/equipment/${existing.assetId}`);
         if (existing.procedureId && procedureId !== existing.procedureId) revalidatePath(`/procedures/${existing.procedureId}`);
         refreshPlanSources(tx, input.planId);
       }),
@@ -388,16 +388,42 @@ export const updatePlan = action(
   },
 );
 
+/** Match the saved target's active state in resolveTargets, using only its primary key inside the write. */
+function activeSetupTarget(db: Db, ref: TargetRef): boolean {
+  if (ref.assetId !== null) return db.select({ status: asset.status }).from(asset).where(eq(asset.id, ref.assetId)).get()?.status === "installed";
+  if (ref.systemId !== null) return db.select({ status: system.status }).from(system).where(eq(system.id, ref.systemId)).get()?.status === "active";
+  return ref.locationId !== null && !!db.select({ id: location.id }).from(location).where(eq(location.id, ref.locationId)).get();
+}
+
 /**
  * Answer "when was this last done?" for a plan that was saved with "ask me later", or re-anchor an
  * existing one. Writes an anchor, never a completion.
  */
 export const seedPlan = action(
-  z.object({ planId: id, seed: seedInput, idempotencyKey: idempotencyKey.optional() }),
+  z.object({
+    planId: id,
+    seed: seedInput,
+    expectedStart: z.object({ target: planFields.shape.target, rule: recurrenceRuleSchema }).optional(),
+    idempotencyKey: idempotencyKey.optional(),
+  }),
   (input, session) => {
     const { handle, ctx } = maintenanceContext(session.user.id);
     const result = domainCall("seed_plan", () =>
       writeTx(handle.db, (tx) => {
+        const plan = loadPlan(tx, input.planId);
+        const firstStart = plan.scheduleAnchorSource === "none" && plan.scheduleAnchorDate === null && input.seed.kind !== "ask_later";
+        if ((input.expectedStart || firstStart) && !activeSetupTarget(tx, plan)) {
+          throw new ConflictError("plan_start_target_inactive", "Choose an active target before starting the schedule.");
+        }
+        if (input.expectedStart) {
+          if (!plansWaitingForStart(tx, [plan]).has(plan.id)) {
+            throw new ConflictError("plan_start_changed", "This plan is no longer waiting for a starting point.");
+          }
+          if (targetKey(plan) !== input.expectedStart.target ||
+              !isDeepStrictEqual(parseRecurrenceRule(plan.recurrenceJson), input.expectedStart.rule)) {
+            throw new ConflictError("plan_start_context_changed", "Review the changed target or schedule.");
+          }
+        }
         const occ = seedPlanSchedule(tx, ctx, input.planId, input.seed);
         refreshPlanSources(tx, input.planId);
         return { occurrenceId: occ?.id ?? null, dueDate: occ?.dueDate ?? null };
@@ -445,9 +471,10 @@ export const generateNextOccurrence = action(
 );
 
 function refreshPlanSources(db: Db, planId: string) {
-  const plan = db.select({ procedureId: maintenancePlan.procedureId, fileId: planFileCitation.attachmentId }).from(maintenancePlan)
+  const plan = db.select({ assetId: maintenancePlan.assetId, procedureId: maintenancePlan.procedureId, fileId: planFileCitation.attachmentId }).from(maintenancePlan)
     .leftJoin(planFileCitation, eq(planFileCitation.planId, maintenancePlan.id))
     .where(eq(maintenancePlan.id, planId)).get();
+  if (plan?.assetId) revalidatePath(`/equipment/${plan.assetId}`);
   if (plan?.procedureId) revalidatePath(`/procedures/${plan.procedureId}`);
   if (plan?.fileId) revalidatePath(`/documents/${plan.fileId}`);
 }

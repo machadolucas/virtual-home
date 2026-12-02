@@ -478,9 +478,13 @@ and "every April and October" (never moves) is the single hardest idea in the ap
 preview of the next three dates, computed on the *server* by the same `computeNextDue` the
 scheduler uses, in the household time zone, with its assumption stated.
 
-The setup section ("When was this last done?") offers exact / approximate / pick a date / start now
-/ the install date / ask me later. All six write an anchor. "Ask me later" saves the plan paused
-and generates nothing.
+Choose a starting point or **Ask me later**. Deferring saves a paused plan with no anchor or task.
+An equipment record offers **Set starting point** for one waiting schedule and lists the choices
+under **Maintenance** when several are waiting. Open work takes priority on the overview.
+A recorded installation day can set the starting point. When only a month or year is known, the
+form shows that precision and lets the member choose a different starting point. Setup records
+no completion. If another member starts the plan or changes its target or cadence while setup
+is open, the form offers to show the saved plan before trying again.
 
 Editing a plan never rewrites open work: an occurrence is a snapshot, so changes take effect on the
 next one, and the page says that out loud.
