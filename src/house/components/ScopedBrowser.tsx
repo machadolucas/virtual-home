@@ -24,6 +24,7 @@ import { EndpointResults } from "./routeEditor/EndpointResults";
 import { useEndpoints } from "./routeEditor/useEndpoints";
 import { loadHouseRoutes } from "../store/infraCatalog";
 import { NewAnnotation } from "./NewAnnotation";
+import { HouseDocumentsLink, useHouseDocumentsOrigin } from "./HouseDocumentsLink";
 
 const categories = [{id:"places",label:"Rooms",icon:House},{id:"equipment",label:"Equipment",icon:Box},{id:"furniture",label:"Furniture",icon:Armchair},{id:"infrastructure",label:"Infrastructure",icon:Route},{id:"trees",label:"Trees",icon:Trees}] as const;
 type AddKind = "equipment" | "furniture" | "infrastructure" | "endpoint" | "tree" | "note";
@@ -44,8 +45,12 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
   const furniture = useFurnishings();
   const editor = useFurnitureEditor();
   const catalog = useEndpoints();
-  const [scope,setScope] = useState<string|null>(()=>searchParams.get("scope")==="trees"?"outside":null);
-  const [category,setCategory] = useState<BrowseCategory>(()=>searchParams.get("scope")==="trees"?"trees":"places");
+  const returnCategory = useHouseDocumentsOrigin();
+  const outsideEntry = searchParams.get("scope") === "trees" && !returnCategory;
+  const [chosenScope, setScope] = useState<string | null>();
+  const scope = chosenScope === undefined ? (outsideEntry ? "outside" : null) : chosenScope;
+  const [chosenCategory, setCategory] = useState<BrowseCategory>();
+  const category = chosenCategory ?? returnCategory ?? (outsideEntry ? "trees" : "places");
   const [query,setQuery] = useState("");
   const [searchCategory,setSearchCategory] = useState<BrowseCategory | null>(null);
   const localSearchRef = useRef<HTMLInputElement>(null);
@@ -108,6 +113,7 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
     </div>
     <div hidden={activeCreation||!!add} className="min-h-0">
       <nav aria-label="House location" className="mb-2 flex flex-wrap items-center gap-1 text-xs"><button className="min-h-8 text-accent-text" onClick={()=>{setScope(null);changeQuery("");}}>Property</button>{crumbs.map(n=><span className="flex items-center gap-1" key={n.id}><ChevronRight className="size-3"/><button className="min-h-8 max-w-36 truncate" onClick={()=>{setScope(n.id);changeQuery("");}}>{n.label}</button></span>)}</nav>
+      {!scope && !searching && <HouseDocumentsLink category={category} />}
       <div className="flex items-center gap-1">
         <Input ref={inputRef} className="min-w-0 flex-1" type="search" value={query} onChange={e=>changeQuery(e.target.value)}
           placeholder="Search the property…" aria-label="Search the property" />

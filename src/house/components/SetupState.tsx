@@ -1,5 +1,6 @@
 "use client";
 import type { Diagnostic } from "@/house/model/crossref";
+import { HouseDocumentsLink } from "./HouseDocumentsLink";
 import type { PackageIssue } from "@/house/store/slices/model";
 
 export interface SetupStateProps {
@@ -50,6 +51,7 @@ export function SetupState(props: SetupStateProps) {
             {props.fingerprint ? ` · package ${props.fingerprint}` : ""} · {props.phase}
           </p>
         ) : null}
+        <HouseDocumentsLink />
       </header>
 
       {props.fatal ? (

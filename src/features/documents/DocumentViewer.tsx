@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { RecognitionControl, useDocumentRecognition } from "./DocumentRecognition";
 import { useNameplateReview } from "./NameplateContext";
-import { fileScheduleHref } from "@/features/maintenance/fileScheduleSource";
+import { SelectablePassage } from "./SelectablePassage";
+import { FileScheduleAction } from "./FileScheduleAction";
+import type { ScheduleExcerptSource } from "@/features/maintenance/ScheduleExcerpt";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { FullscreenSurface, FullscreenButton } from "@/ui/FullscreenSurface";
 import { Button } from "@/ui";
@@ -25,6 +27,7 @@ export function DocumentRecordPreview({ document, instructionsAccountId, recogni
   // Read the active link even if this record already has a parked metadata draft.
   const pathname = usePathname();
   const router = useRouter();
+  const [turningPage, startPageTurn] = useTransition();
   const pages = useSearchParams().getAll("page");
   const requested = pages.length === 1 && /^\d+$/.test(pages[0] ?? "") ? Number(pages[0]) : 1;
   const initialPage = Number.isSafeInteger(requested) && requested > 0 ? requested : 1;
@@ -33,17 +36,17 @@ export function DocumentRecordPreview({ document, instructionsAccountId, recogni
     if (url.pathname !== `/documents/${encodeURIComponent(document.id)}`) return;
     url.searchParams.set("page", String(page));
     // Keep the gallery, origin and guard while replacing this history entry.
-    router.replace(`${url.pathname}${url.search}${url.hash}` as Route, { scroll: false });
+    startPageTurn(() => router.replace(`${url.pathname}${url.search}${url.hash}` as Route, { scroll: false }));
   }
-  return <DocumentPreview key={JSON.stringify([instructionsAccountId, recognitionAccountId, document.id])} document={document} initialPage={initialPage} onPageChange={pathname === `/documents/${encodeURIComponent(document.id)}` ? goToPage : undefined} instructionsAccountId={instructionsAccountId} recognitionAccountId={recognitionAccountId} fileDrafts={fileDrafts} />;
+  return <DocumentPreview key={JSON.stringify([instructionsAccountId, recognitionAccountId, document.id])} document={document} initialPage={initialPage} turningPage={turningPage} onPageChange={pathname === `/documents/${encodeURIComponent(document.id)}` ? goToPage : undefined} instructionsAccountId={instructionsAccountId} recognitionAccountId={recognitionAccountId} fileDrafts={fileDrafts} />;
 }
 
-type PreviewProps = { document: PreviewDocument; compact?: boolean; initialPage?: number; onPageChange?: (page: number) => void; instructionsAccountId?: string; recognitionAccountId?: string; fileDrafts?: FileInstructionDrafts };
+type PreviewProps = { document: PreviewDocument; compact?: boolean; initialPage?: number; turningPage?: boolean; onPageChange?: (page: number) => void; instructionsAccountId?: string; recognitionAccountId?: string; fileDrafts?: FileInstructionDrafts };
 export function DocumentPreview(props: PreviewProps) {
   const active=useRecordActivity();
   return active ? <ActiveDocumentPreview {...props}/> : <div aria-hidden="true" className="h-20 rounded-lg bg-surface-2"/>;
 }
-function ActiveDocumentPreview({ document, compact = false, initialPage = 1, onPageChange, instructionsAccountId, recognitionAccountId, fileDrafts }: PreviewProps) {
+function ActiveDocumentPreview({ document, compact = false, initialPage = 1, turningPage = false, onPageChange, instructionsAccountId, recognitionAccountId, fileDrafts }: PreviewProps) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [mime, setMime] = useState(document.mime ?? "");
   const [error, setError] = useState("");
@@ -160,24 +163,28 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, onP
     } finally { setSearching(false); }
   }
   const sourcePage = pdf && page <= 10_000 ? page : null;
-  const canReadImage = mime.startsWith("image/") || sourcePage !== null;
+  const pageReady = Boolean(pdf && !turningPage && !error && renderedPage === page && requestedPage <= pdf.numPages);
+  const canReadImage = mime.startsWith("image/") || (pageReady && sourcePage !== null);
+  const scheduleSource = !compact && instructionsAccountId && !error && canReadImage
+    ? { accountId: instructionsAccountId, fileId: document.id, page: sourcePage } : undefined;
   const preview = <div ref={container} className="flex h-full min-w-0 flex-col rounded-lg border border-line bg-surface">
     {!compact && <div className="flex flex-wrap items-center gap-2 border-b border-line p-2">
-      {pdf && <><Button size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</Button><span className="text-xs">Page {page} / {pdf.numPages}</span><Button size="sm" disabled={page >= pdf.numPages} onClick={() => setPage(page + 1)}>Next</Button></>}
+      {pdf && <><Button size="sm" disabled={turningPage || page <= 1} onClick={() => setPage(page - 1)}>Previous</Button><span className="text-xs" role="status">{turningPage ? "Turning page…" : `Page ${page} / ${pdf.numPages}`}</span><Button size="sm" disabled={turningPage || page >= pdf.numPages} onClick={() => setPage(page + 1)}>Next</Button></>}
       <Button size="sm" onClick={() => setZoom(z => Math.max(.25, z - .25))} aria-label="Zoom out">−</Button><Button size="sm" onClick={() => setZoom(z => Math.min(4, z + .25))} aria-label="Zoom in">+</Button>
       <Button size="sm" onClick={() => setZoom(1)}>Fit width</Button><Button size="sm" onClick={() => setRotation(r => (r + 90) % 360)}>Rotate</Button><FullscreenButton />
-      {(instructionsAccountId || recognitionAccountId) && mime && (!mime.includes("pdf") || pdf || error) && (
+      {(instructionsAccountId || recognitionAccountId) && mime && (pdf ? pageReady : mime !== "application/pdf" || error) && (
         <SourceTextActions key={JSON.stringify([document.id, sourcePage, instructionsAccountId, recognitionAccountId])}
-          file={document} page={sourcePage} nativeText={passagePage?.page === page ? passagePage.text : undefined}
+          file={document} page={sourcePage} scheduleSource={scheduleSource} nativeText={passagePage?.page === page ? passagePage.text : undefined}
           selectedPassage={selectedPassage} fileDrafts={fileDrafts} instructionsAccountId={instructionsAccountId}
           recognitionAccountId={canReadImage ? recognitionAccountId : undefined} />
       )}
-      {instructionsAccountId && !error && (mime.startsWith("image/") ||
-        (pdf && sourcePage !== null && renderedPage === sourcePage && requestedPage <= pdf.numPages)) && (
-        <Link href={fileScheduleHref(document.id, sourcePage)} scroll={false} className="inline-flex min-h-11 items-center rounded px-2 text-sm font-medium text-accent-text underline md:min-h-8">
-          {sourcePage === null ? "Schedule maintenance from this file" : "Schedule maintenance from this page"}
-        </Link>
-      )}
+      {scheduleSource && <FileScheduleAction key={JSON.stringify([scheduleSource.accountId, document.id, sourcePage])}
+        source={scheduleSource} readSelection={sourcePage === null ? undefined : selectedPassage} />}
+      {scheduleSource && sourcePage !== null && passagePage?.page === sourcePage && passagePage.text.trim() &&
+        <details key={sourcePage} className="text-sm">
+          <summary className="cursor-pointer py-2 text-accent-text">Choose page text for a schedule</summary>
+          <SelectablePassage label={`Schedule wording on page ${sourcePage}`} text={passagePage.text} scheduleSource={scheduleSource} />
+        </details>}
       <a className="ml-auto text-sm underline" href={`${url}?download=1`} download={document.originalFilename}>Download</a>
       {pdf && <form className="flex w-full gap-2" onSubmit={e => { e.preventDefault(); void search(); }}><input aria-label="Find text in PDF" placeholder="Find in document" className="min-w-0 flex-1 rounded border border-line bg-surface px-2" value={query} onChange={e => setQuery(e.target.value)} /><Button size="sm" loading={searching} type="submit">Find next</Button><span role="status" className="text-xs">{searchStatus}</span></form>}
     </div>}
@@ -196,8 +203,8 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, onP
 }
 
 /** The recognition response and its instruction picker share the exact same source lifetime. */
-function SourceTextActions({ file, page, nativeText, selectedPassage, fileDrafts, instructionsAccountId, recognitionAccountId }: {
-  file: PreviewDocument; page: number | null; nativeText?: string; selectedPassage: () => string;
+function SourceTextActions({ file, page, scheduleSource, nativeText, selectedPassage, fileDrafts, instructionsAccountId, recognitionAccountId }: {
+  file: PreviewDocument; page: number | null; scheduleSource?: ScheduleExcerptSource; nativeText?: string; selectedPassage: () => string;
   fileDrafts?: FileInstructionDrafts; instructionsAccountId?: string; recognitionAccountId?: string;
 }) {
   const recognition = useDocumentRecognition(file.id, page, recognitionAccountId);
@@ -207,7 +214,7 @@ function SourceTextActions({ file, page, nativeText, selectedPassage, fileDrafts
     {instructionsAccountId && <NewProcedureButton accountId={instructionsAccountId} fileDrafts={fileDrafts}
       source={{ id: file.id, name: file.caption || file.originalFilename || "Document", page, pageText: nativeText, selectedPassage }}
       recognition={instructionsAccountId === recognitionAccountId ? control : undefined} />}
-    {control && <RecognitionControl {...control} nameplate={page === null ? nameplate?.pick : undefined} />}
+    {control && <RecognitionControl {...control} scheduleSource={scheduleSource} nameplate={page === null ? nameplate?.pick : undefined} />}
     {page === null && nameplate?.editor}
   </>;
 }

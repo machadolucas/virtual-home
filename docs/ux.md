@@ -955,7 +955,9 @@ Move mode keeps fixture clicks available but never selects or highlights propert
 
 ## Documents and protected edits
 
-`/documents?category=house` opens **House documents**. Choose **Upload house documents** to select
+`/documents?category=house` opens **House documents**. From the 3D House, open Browse at **Property**
+and choose **House drawings and documents** to reach the same library. Browser Back returns to the
+House selection. Choose **Upload house documents** to select
 PDFs or images. A single file opens in the reader. A batch stays on the current results page and shows
 a link to each filed document. **Retry remaining files** retries unconfirmed files and continues a batch
 paused by a sign-in change once the original account is back. New files are filed under General with
@@ -972,6 +974,12 @@ alongside the pages they use.
 
 For work that needs its own checklist, **Create instructions from this page** carries the open PDF
 page into a draft. The reader also links to current published instructions citing the document.
+
+To reuse the manual's own wording, highlight a short task in the PDF and choose **Schedule selected
+text**. **Choose page text for a schedule** also supports keyboard selection. On a scan or photo,
+first read the image text and select the words there. The schedule opens with an editable title.
+The member chooses the dates and frequency. Returning with different wording offers to keep or
+replace an unfinished title. The selection stays in this tab, including when a link is copied.
 
 Starting with a manual in Documents, choose an existing unit or **Add new equipment** above the preview.
 For a new unit, enter its name and choose **Add equipment and link file**. The expandable settings show

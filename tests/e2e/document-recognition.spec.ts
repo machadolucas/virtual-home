@@ -95,7 +95,9 @@ test("read a PDF page image with a selectable footer and append a checked passag
   expect(requests).toEqual([]);
 
   await file.getByRole("button", { name: "Read text from page image", exact: true }).click();
-  await expect(file.getByRole("textbox", { name: "Recognized text from page 2" })).toHaveValue(recognized);
+  const passageField = file.getByRole("textbox", { name: "Recognized text from page 2" });
+  await expect(passageField).toHaveValue(recognized);
+  await expect(passageField).toHaveAttribute("rows", "5");
   expect(requests).toEqual([{ path: `/api/attachments/${fileId}/recognized-text`, input: { page: 2, expectedAccountId: accountId } }]);
   await file.getByRole("button", { name: formName }).click();
   await expect(creator).toHaveAccessibleDescription(`${filename} · page 2`);
@@ -150,6 +152,10 @@ test("read a nameplate from Equipment, retry after a busy response and copy the 
   await read.click();
   const text = file.getByRole("textbox", { name: "Recognized text from photo" });
   await expect(text).toHaveValue("S/N O17I");
+  await expect(text).toHaveAttribute("rows", "2");
+  expect(await text.evaluate(el => el.getBoundingClientRect().height < 80 && el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+  const touch = await page.evaluate(() => matchMedia("(pointer: coarse)").matches);
+  await expect(text).toHaveAccessibleDescription(touch ? /Touch and hold/ : /Shift and the arrow keys/);
   await text.focus();
   // End scrolls the viewport on macOS. Collapse a full selection at the last character.
   await text.press("ControlOrMeta+a");
@@ -211,13 +217,19 @@ test("a late result and an account change cannot put another page’s words into
   });
   const file = page.getByRole("dialog", { name: "Document", exact: true });
   await expect(file.getByRole("heading", { name: filename })).toBeVisible();
+  await page.clock.install();
   await file.getByRole("button", { name: "Read text from page image", exact: true }).click();
+  const waiting = file.getByRole("status").filter({ hasText: "Reading on the home server" });
   try {
     await began.promise;
+    await expect(waiting).toHaveCount(0);
+    await page.clock.fastForward(4100);
+    await expect(waiting).toBeVisible();
     await file.getByRole("button", { name: "Next", exact: true }).click();
     await expect(file.getByText("Page 2 / 2", { exact: true })).toBeVisible();
   } finally { release.resolve(); }
   await done.promise;
+  await expect(waiting).toHaveCount(0);
   await expect(file.getByRole("textbox", { name: /Recognized text/ })).toHaveCount(0);
   await file.getByRole("button", { name: "Create instructions from this page" }).click();
   const draft = page.getByRole("dialog", { name: "Create instructions from this page" });

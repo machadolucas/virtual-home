@@ -14,11 +14,13 @@
 import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
 import type { ProcedureStart, PublishedVersion } from "@/server/queries/maintenance/procedureStart";
 import { changedTaskInstructions, ProcedureStartDetails } from "./ProcedureStartDetails";
+import { useRecordActivity } from "@/features/records/RecordActivity";
+import { SCHEDULE_TITLE_LIMIT, useScheduleExcerpt } from "./ScheduleExcerpt";
 import { ScheduleFileLink } from "./ScheduleFileLink";
 import { ProviderPicker } from "@/features/providers/ProviderPicker";
 import { isValidLocalDate } from "@/domain/time";
 import { startNowAnchor } from "@/domain/recurrence";
-import { useCallback, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ChevronDown, Plus, Save, Trash2 } from "lucide-react";
@@ -186,6 +188,10 @@ export function PlanForm({
     ? [...targets, { ...savedTarget, disabled: true }]
     : eligibleTargets;
   const [title, setTitle] = useState(initial?.title ?? "");
+  const titleTouched = useRef(false);
+  const [suggestedTitle, setSuggestedTitle] = useState<string | null>(null);
+  const excerpt = useScheduleExcerpt();
+  const active = useRecordActivity();
   const [description, setDescription] = useState(initial?.description ?? "");
   const [procedureId, setProcedureId] = useState(initial?.procedureId ?? NO_PROCEDURE);
   const [instructionVersion, setInstructionVersion] = useState(procedureStart?.opened ?? null);
@@ -368,6 +374,31 @@ export function PlanForm({
 
   const failure = create.failure ?? update.failure ?? seed.failure ?? cancel.failure;
   const pending = create.pending || update.pending;
+  function applyExcerptTitle(words: string) {
+    setTitle(words);
+    titleTouched.current = true;
+    setSuggestedTitle(null);
+    if (formScope.current) markEditorDirty(formScope.current);
+  }
+  const receiveTitle = useEffectEvent((words: string) => {
+    if (submitting.current || pending || unconfirmedFileSave || savedFilePlan.current || create.failure?.error === "plan_file_request_conflict") return;
+    if (title === words) { setSuggestedTitle(null); return; }
+    if (title || titleTouched.current) setSuggestedTitle(words);
+    else applyExcerptTitle(words);
+  });
+  const excerptAccount = fileStart?.expectedAccountId;
+  const excerptFile = fileStart?.fileId;
+  const excerptPage = fileStart?.page;
+  useEffect(() => {
+    if (!active || !excerpt || !excerptFile || !excerptAccount || excerptPage === undefined) return;
+    // A parked form mounts before its sheet becomes active. Only the exact visible destination may claim the handoff.
+    const frame = requestAnimationFrame(() => {
+      const words = excerpt.take({ accountId: excerptAccount, fileId: excerptFile, page: excerptPage },
+        location.pathname + location.search);
+      if (words) receiveTitle(words);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active, excerpt, excerptAccount, excerptFile, excerptPage]);
   const conflictDetails = fileStart && create.failure?.error === "plan_file_request_conflict" ? create.failure.details : null;
   const alreadySaved = conflictDetails && typeof conflictDetails === "object" && "planId" in conflictDetails &&
     typeof conflictDetails.planId === "string" ? conflictDetails.planId : null;
@@ -595,10 +626,20 @@ export function PlanForm({
                 value={title}
                 placeholder={creating ? "Replace the ventilation filters" : undefined}
                 aria-describedby={describedBy}
-                onChange={(event) => setTitle(event.target.value)}
+                maxLength={fileStart ? SCHEDULE_TITLE_LIMIT : undefined}
+                onChange={(event) => { titleTouched.current = true; setTitle(event.target.value); }}
               />
             )}
           </Field>
+          {suggestedTitle && <div role="group" aria-label="Selected text for the schedule title" className="space-y-2 rounded-md border border-line p-3">
+            <p className="text-sm">Selected text from the file</p>
+            <p className="break-words font-medium">{suggestedTitle}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" onClick={() => applyExcerptTitle(suggestedTitle)}>Replace title with selected text</Button>
+              <Button size="sm" variant="ghost" onClick={() => setSuggestedTitle(null)}>Keep my title</Button>
+            </div>
+          </div>}
+
 
           <Field
             label={fileStart ? "Equipment, system or room" : "What it is attached to"}

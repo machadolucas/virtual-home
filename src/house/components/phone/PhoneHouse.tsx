@@ -12,6 +12,7 @@ import { LocateSheet } from "./LocateSheet";
 import { useFurnitureEditor } from "../furnishings/FurnitureEditorContext";
 import { useFurnishings } from "../furnishings/FurnishingsProvider";
 import { ScopedBrowser } from "../ScopedBrowser";
+import { houseDocumentsOrigin } from "../HouseDocumentsLink";
 import { SelectionDetails } from "../SelectionDetails";
 import { ToolPalette } from "../ToolPalette";
 import { CameraNavigation } from "../CameraNavigation";
@@ -24,8 +25,8 @@ import { RoutePath3D } from "../routeEditor/RoutePath3D";
 type Panel="browse"|"details"|"view"|null;
 export function PhoneHouse({workspaceRef}:{workspaceRef:RefObject<HTMLDivElement|null>}){
  const active=useRecordActivity();
- const runtime=useHouseRuntime();const [panel,setPanel]=useState<Panel>(null);
- const panelRef=useRef<Panel>(null);useEffect(()=>{panelRef.current=panel;},[panel]);
+ const runtime=useHouseRuntime();const [panel,setPanel]=useState<Panel>(()=>houseDocumentsOrigin() ? "browse" : null);
+ const panelRef=useRef<Panel>(panel);useEffect(()=>{panelRef.current=panel;},[panel]);
  const browseButton=useRef<HTMLButtonElement>(null),detailsButton=useRef<HTMLButtonElement>(null),viewButton=useRef<HTMLButtonElement>(null);
  const inspectorDetails = useRef<HTMLElement>(null);
  const focusInspectorOnClose = useRef(false);

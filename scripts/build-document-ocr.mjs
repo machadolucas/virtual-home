@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, renameSync, rmSync } from "node:fs";
+import { buildNativeExecutable } from "./lib/buildNativeExecutable.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -11,9 +11,7 @@ if (spawnSync("/usr/bin/xcode-select", ["--print-path"], { stdio: "ignore" }).st
   console.info("Local document text recognition requires Apple Command Line Tools.");
   process.exit(0);
 }
-mkdirSync(dir, { recursive: true });
-const staging = binary + "." + process.pid;
-try {
+buildNativeExecutable(binary, staging => {
   const compile = spawnSync("/usr/bin/xcrun", [
     "clang", "-fobjc-arc", "-Wall", "-O2",
     "-framework", "Foundation", "-framework", "CoreGraphics", "-framework", "ImageIO", "-framework", "Vision",
@@ -21,7 +19,4 @@ try {
   ], { stdio: "inherit" });
   if (compile.error) throw compile.error;
   if (compile.status !== 0) throw new Error("Could not build the local document recognition helper.");
-  renameSync(staging, binary);
-} finally {
-  rmSync(staging, { force: true });
-}
+});

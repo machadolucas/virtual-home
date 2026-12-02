@@ -2,10 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/ui";
+import type { ScheduleExcerptSource } from "@/features/maintenance/ScheduleExcerpt";
 import { SelectablePassage } from "./SelectablePassage";
 import type { NameplatePick } from "./NameplateContext";
 
-type Recognition = { status: "idle" | "reading" } | { status: "ready"; text: string } |
+type Recognition = { status: "idle" } | { status: "reading"; slow?: boolean } | { status: "ready"; text: string } |
   { status: "error"; message: string };
 
 function failureMessage(status: number, error: unknown) {
@@ -52,6 +53,9 @@ export function useDocumentRecognition(fileId: string, page: number | null, acco
     const controller = new AbortController();
     request.current = controller;
     setState({ status: "reading" });
+    const slowRead = window.setTimeout(() => {
+      if (request.current === controller && !controller.signal.aborted) setState({ status: "reading", slow: true });
+    }, 4000);
     try {
       const response = await fetch(`/api/attachments/${encodeURIComponent(fileId)}/recognized-text`, {
         method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
@@ -68,26 +72,30 @@ export function useDocumentRecognition(fileId: string, page: number | null, acco
     } catch {
       if (!controller.signal.aborted) setState({ status: "error", message: "Reading was interrupted. Check your connection and try again." });
     } finally {
+      window.clearTimeout(slowRead);
       if (request.current === controller) request.current = null;
     }
   }
   return { state, read };
 }
 
-export function RecognitionControl({ state, read, page, nativeText, onAdd, nameplate }: {
+export function RecognitionControl({ state, read, page, nativeText, onAdd, nameplate, scheduleSource }: {
   state: Recognition; read: () => void; page: number | null; nativeText?: string; onAdd?: (text: string) => void;
-  nameplate?: NameplatePick;
+  nameplate?: NameplatePick; scheduleSource?: ScheduleExcerptSource;
 }) {
   const label = page === null ? "Read text from photo" : nativeText?.trim() ? "Read text from page image" : "Read text from this page";
-  return <div className={state.status === "ready" || state.status === "error" ? "w-full space-y-2" : undefined}>
+  return <div className={state.status === "idle" || state.status === "reading" && !state.slow ? undefined : "w-full space-y-2"}>
     {state.status !== "ready" && <Button size="sm" loading={state.status === "reading"} onClick={read}>
       {state.status === "reading" ? "Reading text…" : label}
     </Button>}
+    {state.status === "reading" && state.slow && <p role="status" className="text-sm text-ink-2">
+      Reading on the home server. The first read can take longer. Keep this page open.
+    </p>}
     {state.status === "error" && <p role="alert" className="text-sm text-overdue">{state.message}</p>}
     {state.status === "ready" && (state.text ? <>
       <p role="status" className="text-sm text-ink-2">Check the recognized text against the original.</p>
       <SelectablePassage label={page === null ? "Recognized text from photo" : `Recognized text from page ${page}`}
-        text={state.text} onAdd={onAdd} nameplate={nameplate} canJoinLines />
+        text={state.text} onAdd={onAdd} nameplate={nameplate} scheduleSource={scheduleSource} canJoinLines />
     </> : <p role="status" className="text-sm text-ink-2">No text was recognized {page === null ? "in this photo" : "on this page"}.</p>)}
   </div>;
 }

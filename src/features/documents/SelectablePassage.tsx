@@ -2,14 +2,17 @@
 
 import { useRef, useState } from "react";
 import { Button, Field, Textarea } from "@/ui";
+import type { ScheduleExcerptSource } from "@/features/maintenance/ScheduleExcerpt";
+import { FileScheduleAction } from "./FileScheduleAction";
 import type { NameplatePick } from "./NameplateContext";
 
-export function SelectablePassage({ label, text, onAdd, canJoinLines = false, nameplate }: {
-  label: string; text: string; onAdd?: (passage: string) => void; canJoinLines?: boolean; nameplate?: NameplatePick;
+export function SelectablePassage({ label, text, onAdd, canJoinLines = false, nameplate, scheduleSource }: {
+  label: string; text: string; onAdd?: (passage: string) => void; canJoinLines?: boolean; nameplate?: NameplatePick; scheduleSource?: ScheduleExcerptSource;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const [picked, setPicked] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
+  const shortPassage = text.length <= 48 && text.split(/\r\n|\r|\n/).length <= 2;
   const hasSelection = Boolean(picked.trim());
   const multiline = canJoinLines && /[\r\n]/.test(picked.trim());
   const identifier = picked.trim();
@@ -42,8 +45,12 @@ export function SelectablePassage({ label, text, onAdd, canJoinLines = false, na
     }
   }
   return <div>
-    <Field label={label} help="Select the passage you want. You can use Shift and the arrow keys to select text.">
-      {({ id, describedBy }) => <Textarea ref={input} id={id} aria-describedby={describedBy} rows={5}
+    <Field label={label} help={<>
+      <span className="pointer-coarse:hidden">Drag to select text, or use Shift and the arrow keys.</span>
+      <span className="hidden pointer-coarse:inline">Touch and hold a word, then drag the handles to select text.</span>
+    </>}>
+      {({ id, describedBy }) => <Textarea ref={input} id={id} aria-describedby={describedBy}
+        rows={shortPassage ? 2 : 5} className={shortPassage ? "!min-h-0" : undefined}
         readOnly value={text} onSelect={event => {
           const field = event.currentTarget;
           setPicked(field.value.slice(field.selectionStart, field.selectionEnd));
@@ -61,6 +68,7 @@ export function SelectablePassage({ label, text, onAdd, canJoinLines = false, na
         <Button size="sm" disabled={!canUse} onClick={() => nameplate.stage("serialNumber", identifier)}>Use as serial number</Button>
         {hasSelection && !nameplate.locked && !canUse && <span className="text-sm">Select a single identifier of up to 500 characters.</span>}
       </>}
+      {scheduleSource && <FileScheduleAction source={scheduleSource} passage={picked} />}
       <span role="status" className="text-sm">{copyStatus}</span>
     </div>}
   </div>;

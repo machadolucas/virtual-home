@@ -125,6 +125,7 @@ test("a missing cited PDF page requires choosing a page that exists", async ({ p
   await expect(reader.getByText(/The reference points to page 7/)).toBeVisible();
   const link = reader.getByRole("link", { name: "Schedule maintenance from this page" });
   await expect(link).toHaveCount(0);
+  await expect(reader.getByRole("button", { name: "Create instructions from this page" })).toHaveCount(0);
   await reader.getByRole("button", { name: "Use page 2" }).press("Enter");
   await expect(link).toBeVisible();
   await link.press("Enter");

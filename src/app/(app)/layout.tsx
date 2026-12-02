@@ -1,3 +1,4 @@
+import { ScheduleExcerptProvider } from "@/features/maintenance/ScheduleExcerpt";
 import { RecordSurfaceProvider } from "@/features/records/RecordSurface";
 import { getDb } from "@/db/client";
 import { nowMs } from "@/db/ids";
@@ -32,19 +33,21 @@ export default async function AppLayout({ children, record }: { children: React.
 
   return (
     <SessionBoundary key={session.session.id} sessionId={session.session.id}>
-      <RecordSurfaceProvider>
-        <AppShell
-          user={{
-            name,
-            username: readString(session.user, "username"),
-            displayColor: readString(session.user, "displayColor"),
-          }}
-          connection={connection}
-        >
-          {children}
-          {record}
-        </AppShell>
-      </RecordSurfaceProvider>
+      <ScheduleExcerptProvider>
+        <RecordSurfaceProvider>
+          <AppShell
+            user={{
+              name,
+              username: readString(session.user, "username"),
+              displayColor: readString(session.user, "displayColor"),
+            }}
+            connection={connection}
+          >
+            {children}
+            {record}
+          </AppShell>
+        </RecordSurfaceProvider>
+      </ScheduleExcerptProvider>
     </SessionBoundary>
   );
 }
