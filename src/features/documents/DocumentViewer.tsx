@@ -3,12 +3,13 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { RecognitionControl, useDocumentRecognition } from "./DocumentRecognition";
 import { useNameplateReview } from "./NameplateContext";
+import { fileScheduleHref } from "@/features/maintenance/fileScheduleSource";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { FullscreenSurface, FullscreenButton } from "@/ui/FullscreenSurface";
 import { Button } from "@/ui";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { Route } from "next";
 import "pdfjs-dist/web/pdf_viewer.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
@@ -22,22 +23,35 @@ export type PreviewDocument = { id: string; originalFilename?: string; caption?:
 export function DocumentRecordPreview({ document, instructionsAccountId, recognitionAccountId }: { document: PreviewDocument; instructionsAccountId?: string; recognitionAccountId?: string }) {
   const [fileDrafts] = useState<FileInstructionDrafts>(() => new Map());
   // Read the active link even if this record already has a parked metadata draft.
+  const pathname = usePathname();
+  const router = useRouter();
   const pages = useSearchParams().getAll("page");
   const requested = pages.length === 1 && /^\d+$/.test(pages[0] ?? "") ? Number(pages[0]) : 1;
   const initialPage = Number.isSafeInteger(requested) && requested > 0 ? requested : 1;
-  return <DocumentPreview key={JSON.stringify([instructionsAccountId, recognitionAccountId, document.id, initialPage])} document={document} initialPage={initialPage} instructionsAccountId={instructionsAccountId} recognitionAccountId={recognitionAccountId} fileDrafts={fileDrafts} />;
+  function goToPage(page: number) {
+    const url = new URL(window.location.href);
+    if (url.pathname !== `/documents/${encodeURIComponent(document.id)}`) return;
+    url.searchParams.set("page", String(page));
+    // Keep the gallery, origin and guard while replacing this history entry.
+    router.replace(`${url.pathname}${url.search}${url.hash}` as Route, { scroll: false });
+  }
+  return <DocumentPreview key={JSON.stringify([instructionsAccountId, recognitionAccountId, document.id])} document={document} initialPage={initialPage} onPageChange={pathname === `/documents/${encodeURIComponent(document.id)}` ? goToPage : undefined} instructionsAccountId={instructionsAccountId} recognitionAccountId={recognitionAccountId} fileDrafts={fileDrafts} />;
 }
 
-type PreviewProps = { document: PreviewDocument; compact?: boolean; initialPage?: number; instructionsAccountId?: string; recognitionAccountId?: string; fileDrafts?: FileInstructionDrafts };
+type PreviewProps = { document: PreviewDocument; compact?: boolean; initialPage?: number; onPageChange?: (page: number) => void; instructionsAccountId?: string; recognitionAccountId?: string; fileDrafts?: FileInstructionDrafts };
 export function DocumentPreview(props: PreviewProps) {
   const active=useRecordActivity();
   return active ? <ActiveDocumentPreview {...props}/> : <div aria-hidden="true" className="h-20 rounded-lg bg-surface-2"/>;
 }
-function ActiveDocumentPreview({ document, compact = false, initialPage = 1, instructionsAccountId, recognitionAccountId, fileDrafts }: PreviewProps) {
+function ActiveDocumentPreview({ document, compact = false, initialPage = 1, onPageChange, instructionsAccountId, recognitionAccountId, fileDrafts }: PreviewProps) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [mime, setMime] = useState(document.mime ?? "");
   const [error, setError] = useState("");
-  const [page, setPage] = useState(1);
+  const [localPage, setLocalPage] = useState(initialPage);
+  const requestedPage = onPageChange || compact ? initialPage : localPage;
+  const page = pdf ? Math.min(requestedPage, pdf.numPages) : requestedPage;
+  const setPage = onPageChange ?? setLocalPage;
+  const [renderedPage, setRenderedPage] = useState<number | null>(null);
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [query, setQuery] = useState("");
@@ -75,13 +89,10 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, ins
       const task = lib.getDocument({ url });
       destroy = () => { void task.destroy(); };
       const doc = await task.promise;
-      if (!cancelled) {
-        setPage(Math.min(initialPage, doc.numPages));
-        setPdf(doc);
-      }
+      if (!cancelled) setPdf(doc);
     }).catch(e => { if (!cancelled) setError(e.name === "PasswordException" ? "This PDF is password-protected. Download it to open with its password." : "This PDF could not be displayed. You can still download the original."); });
     return () => { cancelled = true; destroy?.(); };
-  }, [mime, url, initialPage]);
+  }, [mime, url]);
   useEffect(() => {
     if (!pdf) return;
     let cancelled = false;
@@ -101,7 +112,7 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, ins
       const task = p.render({ canvas: target, viewport, transform: ratio === 1 ? undefined : [ratio,0,0,ratio,0,0] });
       cancel = () => task.cancel();
       await task.promise;
-      if (!cancelled) setError("");
+      if (!cancelled) { setError(""); setRenderedPage(page); }
       if (cancelled || compact || !textLayer.current) return;
       textLayer.current.replaceChildren();
       const lib = await import("pdfjs-dist");
@@ -161,10 +172,16 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, ins
           selectedPassage={selectedPassage} fileDrafts={fileDrafts} instructionsAccountId={instructionsAccountId}
           recognitionAccountId={canReadImage ? recognitionAccountId : undefined} />
       )}
+      {instructionsAccountId && !error && (mime.startsWith("image/") ||
+        (pdf && sourcePage !== null && renderedPage === sourcePage && requestedPage <= pdf.numPages)) && (
+        <Link href={fileScheduleHref(document.id, sourcePage)} scroll={false} className="inline-flex min-h-11 items-center rounded px-2 text-sm font-medium text-accent-text underline md:min-h-8">
+          {sourcePage === null ? "Schedule maintenance from this file" : "Schedule maintenance from this page"}
+        </Link>
+      )}
       <a className="ml-auto text-sm underline" href={`${url}?download=1`} download={document.originalFilename}>Download</a>
       {pdf && <form className="flex w-full gap-2" onSubmit={e => { e.preventDefault(); void search(); }}><input aria-label="Find text in PDF" placeholder="Find in document" className="min-w-0 flex-1 rounded border border-line bg-surface px-2" value={query} onChange={e => setQuery(e.target.value)} /><Button size="sm" loading={searching} type="submit">Find next</Button><span role="status" className="text-xs">{searchStatus}</span></form>}
     </div>}
-    {pdf && initialPage > pdf.numPages && <p role="status" className="p-3 text-sm text-ink-2">The reference points to page {initialPage}. This file has {pdf.numPages} {pdf.numPages === 1 ? "page" : "pages"}.</p>}
+    {pdf && initialPage > pdf.numPages && <p role="status" className="p-3 text-sm text-ink-2">The reference points to page {initialPage}. This file has {pdf.numPages} {pdf.numPages === 1 ? "page" : "pages"}. {onPageChange && <Button size="sm" onClick={() => setPage(pdf.numPages)}>Use page {pdf.numPages}</Button>}</p>}
     {error && <p role="alert" className="p-3 text-sm text-overdue">{error} <a href={url} download className="underline">Download original</a></p>}
     <div className={compact ? "pointer-events-none max-h-56 overflow-hidden p-2" : "min-h-0 max-h-[70dvh] flex-1 overflow-auto p-2"}
       onPointerDown={event=>{if(!compact && mime.startsWith("image/") && zoom>1 && event.pointerType==="mouse"){event.preventDefault();event.currentTarget.setPointerCapture(event.pointerId);pan.current={x:event.clientX,y:event.clientY,left:event.currentTarget.scrollLeft,top:event.currentTarget.scrollTop};}}}

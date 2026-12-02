@@ -58,16 +58,17 @@ export interface SchedulePickerProps {
   anchorDate: string | null;
   showPreview?: boolean;
   compactChoices?: boolean;
+  recurringOnly?: boolean;
 }
 
 export function SchedulePicker({
-  value, onChange, anchorDate, showPreview = true, compactChoices = false,
+  value, onChange, anchorDate, showPreview = true, compactChoices = false, recurringOnly = false,
 }: SchedulePickerProps) {
   const radioName = useId();
   const [calendarChoicesOpen, setCalendarChoicesOpen] = useState(false);
   const choices = SCHEDULE_EXPLANATIONS.filter((entry) =>
-    !compactChoices || calendarChoicesOpen || entry.kind === value.kind ||
-    entry.kind === "interval_from_completion" || entry.kind === "one_off",
+    (!recurringOnly || entry.kind !== "one_off") && (!compactChoices || calendarChoicesOpen ||
+      entry.kind === value.kind || entry.kind === "interval_from_completion" || entry.kind === "one_off"),
   );
   const ruleResult = useMemo(() => toRecurrenceRule(value), [value]);
   const [preview, setPreview] = useState<{
@@ -168,7 +169,8 @@ export function SchedulePicker({
                 min={1}
                 step={1}
                 inputMode="numeric"
-                value={String(value.every)}
+                value={recurringOnly && value.every === 0 ? "" : String(value.every)}
+                placeholder={recurringOnly ? "Enter a number" : undefined}
                 aria-describedby={describedBy}
                 onChange={(event) => patch({ every: Number(event.target.value) })}
               />
@@ -219,7 +221,7 @@ export function SchedulePicker({
                 />
               ))}
             </div>
-            {value.months.length === 0 ? (
+            {!recurringOnly && value.months.length === 0 ? (
               <p className="mt-1 text-xs text-overdue">Pick at least one month.</p>
             ) : null}
           </fieldset>
@@ -228,7 +230,9 @@ export function SchedulePicker({
               <Select
                 id={id}
                 describedBy={describedBy}
-                value={String(value.dayOfMonth)}
+                value={String(value.dayOfMonth ?? "")}
+                placeholder="Choose day"
+                required
                 onValueChange={(next) =>
                   patch({ dayOfMonth: next === "last" ? "last" : Number(next) })
                 }
@@ -252,7 +256,9 @@ export function SchedulePicker({
               <Select
                 id={id}
                 describedBy={describedBy}
-                value={String(value.yearlyMonth)}
+                value={String(value.yearlyMonth ?? "")}
+                placeholder="Choose month"
+                required
                 onValueChange={(next) => patch({ yearlyMonth: Number(next) })}
                 options={MONTHS.map((label, index) => ({
                   value: String(index + 1),
@@ -270,7 +276,9 @@ export function SchedulePicker({
               <Select
                 id={id}
                 describedBy={describedBy}
-                value={String(value.yearlyDay)}
+                value={String(value.yearlyDay ?? "")}
+                placeholder="Choose day"
+                required
                 onValueChange={(next) => patch({ yearlyDay: next === "last" ? "last" : Number(next) })}
                 options={[
                   ...Array.from({ length: 31 }, (_, i) => ({
@@ -292,7 +300,9 @@ export function SchedulePicker({
               {({ id }) => (
                 <Select
                   id={id}
-                  value={String(value.windowStart.month)}
+                  value={String(value.windowStart.month ?? "")}
+                  placeholder="Choose opening month"
+                  required
                   onValueChange={(next) =>
                     patch({ windowStart: { ...value.windowStart, month: Number(next) } })
                   }
@@ -300,11 +310,13 @@ export function SchedulePicker({
                 />
               )}
             </Field>
-            <Field label="Day" required>
+            <Field label="Opening day" required>
               {({ id }) => (
                 <Select
                   id={id}
-                  value={String(value.windowStart.day)}
+                  value={String(value.windowStart.day ?? "")}
+                  placeholder="Choose opening day"
+                  required
                   onValueChange={(next) =>
                     patch({
                       windowStart: {
@@ -327,7 +339,9 @@ export function SchedulePicker({
               {({ id }) => (
                 <Select
                   id={id}
-                  value={String(value.windowEnd.month)}
+                  value={String(value.windowEnd.month ?? "")}
+                  placeholder="Choose closing month"
+                  required
                   onValueChange={(next) =>
                     patch({ windowEnd: { ...value.windowEnd, month: Number(next) } })
                   }
@@ -335,11 +349,13 @@ export function SchedulePicker({
                 />
               )}
             </Field>
-            <Field label="Day" required>
+            <Field label="Closing day" required>
               {({ id }) => (
                 <Select
                   id={id}
-                  value={String(value.windowEnd.day)}
+                  value={String(value.windowEnd.day ?? "")}
+                  placeholder="Choose closing day"
+                  required
                   onValueChange={(next) =>
                     patch({
                       windowEnd: {
@@ -368,7 +384,9 @@ export function SchedulePicker({
               <Select
                 id={id}
                 describedBy={describedBy}
-                value={value.dueOn}
+                value={value.dueOn ?? ""}
+                placeholder="Choose when it is due"
+                required
                 onValueChange={(next) => patch({ dueOn: next as ScheduleFormState["dueOn"] })}
                 options={[
                   { value: "window_start", label: "As soon as the window opens" },
@@ -387,8 +405,10 @@ export function SchedulePicker({
                   min={0}
                   step={1}
                   inputMode="numeric"
-                  value={String(value.afterStartDays)}
-                  onChange={(event) => patch({ afterStartDays: Number(event.target.value) })}
+                  value={value.afterStartDays ?? ""}
+                  placeholder="Enter days"
+                  required
+                  onChange={(event) => patch({ afterStartDays: event.target.value === "" ? null : Number(event.target.value) })}
                 />
               )}
             </Field>
@@ -396,7 +416,8 @@ export function SchedulePicker({
         </div>
       ) : null}
 
-      {(!ruleResult.ok || previewVisible) && <section className="rounded-md border border-line bg-surface-2 px-3 py-3">
+      {recurringOnly && !ruleResult.ok ? <p role="status" className="text-sm text-ink-2">{ruleResult.error}</p>
+        : (!ruleResult.ok || previewVisible) && <section className="rounded-md border border-line bg-surface-2 px-3 py-3">
         <h4 className="flex items-center gap-2 text-sm font-semibold text-ink">
           <CalendarRange aria-hidden="true" className="size-4 text-ink-3" />
           Next three dates

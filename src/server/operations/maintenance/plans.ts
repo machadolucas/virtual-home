@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { isActiveMember } from "@/domain/memberAccess";
 /**
  * Maintenance plans: create, edit, seed the schedule, cancel — plus the live schedule preview the
@@ -10,12 +11,13 @@ import { isActiveMember } from "@/domain/memberAccess";
  * task and no history at all. `seedPlanSchedule` enforces that; nothing here works around it.
  */
 import { z } from "zod";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { writeTx, type Db } from "@/db/client";
 import { newId } from "@/db/ids";
 import { asset } from "@/db/schema/assets";
 import { part } from "@/db/schema/inventory";
-import { PRIORITIES, maintenancePlan, planMaterial, serviceProvider } from "@/db/schema/maintenance";
+import { PRIORITIES, maintenancePlan, planFileCitation, planMaterial, serviceProvider } from "@/db/schema/maintenance";
+import { idempotencyKey as receiptTable, PLAN_FROM_FILE_RECEIPT_PREFIX } from "@/db/schema/system";
 import { procedure } from "@/db/schema/procedures";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import {
@@ -34,6 +36,8 @@ import {
   scheduleKindOf,
 } from "@/features/maintenance/schedule";
 import { defineOperation as action, revalidatePath } from "@/server/operations/core";
+import { HttpError } from "@/server/api/handler";
+import { resolveScheduleFile } from "@/server/queries/maintenance/planFile";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
 import { readProcedureStart } from "@/server/queries/maintenance/procedureStart";
 import { listPlanTargets, parseTargetValue, resolveTargets, targetKey, targetOf, type TargetRef } from "@/server/queries/maintenance/targets";
@@ -137,6 +141,19 @@ function assertActiveProvider(tx:Db,providerId:string|null|undefined):void {
   if(provider.archivedAtMs!==null)throw new ValidationError("provider_archived","Choose an active provider.");
 }
 
+const planSourceFile = z.strictObject({
+  id,
+  page: z.number().int().min(1).max(10_000).nullable(),
+  expectedAccountId: id,
+  requestId: idempotencyKey,
+});
+
+type CreatedPlan = { planId: string; firstOccurrenceId: string | null; firstDueDate: string | null };
+
+function digest(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
 /**
  * Create a plan and seed its schedule in one transaction, so a plan never exists in a state where
  * nobody has been asked "when was this last done?".
@@ -147,19 +164,49 @@ export const createPlan = action(
     seed: seedInput,
     expectedEquipmentStatus: z.literal("installed").optional(),
     expectedProcedureVersionId: id.optional(),
+    sourceFile: planSourceFile.optional(),
     idempotencyKey: idempotencyKey.optional(),
+  }).refine(input => !(input.sourceFile && input.idempotencyKey), {
+    message: "A schedule from a file uses its own confirmation key.",
   }),
   (input, session) => {
-    const { handle, ctx } = maintenanceContext(session.user.id);
-    const { plan, seed } = input;
-    if (plan.assignmentMode === "user" && (plan.assigneeUserId ?? null) === null) {
-      throw invalid("assignee_required", "pick who this plan is assigned to");
-    }
+    const { plan, seed, sourceFile } = input;
+    const userId = session.user.id;
+    if (sourceFile && sourceFile.expectedAccountId !== userId) throw new HttpError(403, "plan_file_account_changed");
+    const { handle, ctx } = maintenanceContext(userId);
+    // Include all parsed plan fields, material lines, starting date and contextual guards.
+    const receipt = sourceFile ? {
+      key: PLAN_FROM_FILE_RECEIPT_PREFIX + digest([userId, sourceFile.requestId]),
+      payloadHash: digest([sourceFile.id, sourceFile.page, plan, seed, input.expectedEquipmentStatus, input.expectedProcedureVersionId]),
+    } : null;
 
     const result = domainCall("create_plan", () =>
       writeTx(handle.db, (tx) => {
+        if (receipt) {
+          const saved = tx.select({ response: receiptTable.responseJson }).from(receiptTable)
+            .where(and(eq(receiptTable.key, receipt.key), eq(receiptTable.userId, userId))).get();
+          if (saved) {
+            const previous = JSON.parse(saved.response) as { payloadHash: string; result: CreatedPlan };
+            if (previous.payloadHash !== receipt.payloadHash) {
+              throw new ConflictError("plan_file_request_conflict", "This schedule was already saved with different details.", { planId: previous.result.planId });
+            }
+            return previous.result;
+          }
+        }
+        if (plan.assignmentMode === "user" && (plan.assigneeUserId ?? null) === null) {
+          throw new ValidationError("assignee_required", "pick who this plan is assigned to");
+        }
         const ref = parseTarget(plan.target);
-        if (input.expectedEquipmentStatus && ref.assetId !== null) {
+        if (sourceFile) {
+          if (plan.scheduleFormKind === "one_off" || plan.scheduleFormKind !== plan.rule.kind) {
+            throw new ValidationError("plan_file_requires_recurrence", "Choose a recurring schedule for this file.");
+          }
+          const source = resolveScheduleFile(tx, sourceFile.id, sourceFile.page);
+          if ("error" in source) throw new ValidationError(source.error, "Reopen the file to review the source.");
+          if (!listPlanTargets(tx, ref).length) {
+            throw new ValidationError(ref.assetId ? "equipment_unavailable" : "plan_target_unavailable", "Choose another target for this work.");
+          }
+        } else if (input.expectedEquipmentStatus && ref.assetId !== null) {
           const unit = tx.select({ status: asset.status }).from(asset).where(eq(asset.id, ref.assetId)).get();
           if (unit?.status !== input.expectedEquipmentStatus) throw new ValidationError("equipment_unavailable", "Choose another target for this work.");
         }
@@ -214,16 +261,21 @@ export const createPlan = action(
         });
 
         const first = seedPlanSchedule(tx, ctx, planId, seed);
-        return {
-          planId,
-          firstOccurrenceId: first?.id ?? null,
-          firstDueDate: first?.dueDate ?? null,
-        };
+        const created: CreatedPlan = { planId, firstOccurrenceId: first?.id ?? null, firstDueDate: first?.dueDate ?? null };
+        if (sourceFile && receipt) {
+          tx.insert(planFileCitation).values({ planId, attachmentId: sourceFile.id, page: sourceFile.page }).run();
+          tx.insert(receiptTable).values({
+            key: receipt.key, userId, createdAtMs: now,
+            responseJson: JSON.stringify({ payloadHash: receipt.payloadHash, result: created }),
+          }).run();
+        }
+        return created;
       }),
     );
     const { assetId } = parseTarget(plan.target);
     if (assetId !== null) revalidatePath(`/equipment/${assetId}`);
     if (plan.procedureId) revalidatePath(`/procedures/${plan.procedureId}`);
+    if (sourceFile) revalidatePath(`/documents/${sourceFile.id}`);
     revalidateMaintenance(undefined, result.planId);
     return result;
   },
@@ -327,8 +379,8 @@ export const updatePlan = action(
           if (existing.assetId) revalidatePath(`/equipment/${existing.assetId}`);
           if (ref.assetId) revalidatePath(`/equipment/${ref.assetId}`);
         }
-        if (existing.procedureId) revalidatePath(`/procedures/${existing.procedureId}`);
-        if (procedureId && procedureId !== existing.procedureId) revalidatePath(`/procedures/${procedureId}`);
+        if (existing.procedureId && procedureId !== existing.procedureId) revalidatePath(`/procedures/${existing.procedureId}`);
+        refreshPlanSources(tx, input.planId);
       }),
     );
     revalidateMaintenance(undefined, input.planId);
@@ -347,7 +399,7 @@ export const seedPlan = action(
     const result = domainCall("seed_plan", () =>
       writeTx(handle.db, (tx) => {
         const occ = seedPlanSchedule(tx, ctx, input.planId, input.seed);
-        refreshPlanInstructions(tx, input.planId);
+        refreshPlanSources(tx, input.planId);
         return { occurrenceId: occ?.id ?? null, dueDate: occ?.dueDate ?? null };
       }),
     );
@@ -364,7 +416,7 @@ export const cancelPlanAction = action(
     domainCall("cancel_plan", () =>
       writeTx(handle.db, (tx) => {
         cancelPlan(tx, ctx, input.planId, input.reason);
-        refreshPlanInstructions(tx, input.planId);
+        refreshPlanSources(tx, input.planId);
       }),
     );
     revalidateMaintenance(undefined, input.planId);
@@ -383,7 +435,7 @@ export const generateNextOccurrence = action(
     const result = domainCall("generate", () =>
       writeTx(handle.db, (tx) => {
         const occ = createOccurrenceForPlan(tx, ctx, input.planId);
-        if (occ) refreshPlanInstructions(tx, input.planId);
+        if (occ) refreshPlanSources(tx, input.planId);
         return { occurrenceId: occ?.id ?? null, dueDate: occ?.dueDate ?? null };
       }),
     );
@@ -392,10 +444,12 @@ export const generateNextOccurrence = action(
   },
 );
 
-function refreshPlanInstructions(db: Db, planId: string) {
-  const plan = db.select({ procedureId: maintenancePlan.procedureId }).from(maintenancePlan)
+function refreshPlanSources(db: Db, planId: string) {
+  const plan = db.select({ procedureId: maintenancePlan.procedureId, fileId: planFileCitation.attachmentId }).from(maintenancePlan)
+    .leftJoin(planFileCitation, eq(planFileCitation.planId, maintenancePlan.id))
     .where(eq(maintenancePlan.id, planId)).get();
   if (plan?.procedureId) revalidatePath(`/procedures/${plan.procedureId}`);
+  if (plan?.fileId) revalidatePath(`/documents/${plan.fileId}`);
 }
 
 /**

@@ -964,9 +964,14 @@ document there keeps its other uses, including links to equipment. A scan filed 
 diagram can be found by searching for “wiring diagram” even if its filename is uninformative.
 
 On an equipment overview, **Add manual** attaches a file directly to that unit. **Schedule
-maintenance** opens the recurring schedule with that equipment selected. From a manual, **Create
-instructions from this page** carries the open PDF page into a draft. The reader also links to
-current published instructions citing the document.
+maintenance** opens the recurring schedule with that equipment selected. From a manual, **Schedule
+maintenance from this page** starts a schedule that links back to the page you are reading. A photo
+can be the source too. Enter the work, choose its equipment, system or room, then set the interval
+and starting point. Each resulting task opens the source. The reader lists existing schedules
+alongside the pages they use.
+
+For work that needs its own checklist, **Create instructions from this page** carries the open PDF
+page into a draft. The reader also links to current published instructions citing the document.
 
 Starting with a manual in Documents, choose an existing unit or **Add new equipment** above the preview.
 For a new unit, enter its name and choose **Add equipment and link file**. The expandable settings show

@@ -145,6 +145,7 @@ floor ids remain listable and must be reassigned before they render again.
 | table | purpose |
 |---|---|
 | `maintenance_plan` | A recurring or one-off obligation against exactly one target (asset **or** system **or** location), with its recurrence rule and schedule anchor. |
+| `plan_file_citation` | The attachment and optional PDF page a recurring schedule was created from. Tasks reach the same source through their plan. |
 | `plan_material` | Plan-level expected materials. |
 | `maintenance_occurrence` | The unit of work and of notification; snapshots the plan's fields at generation time. |
 | `occurrence_progress_item` | Resumable guided-procedure progress; retained after completion. |

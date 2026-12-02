@@ -7,6 +7,8 @@ import { PageScroll } from "@/ui/shell";
 import { PlanForm } from "@/features/maintenance/PlanForm";
 import { loadMembers, maintenanceContext } from "@/server/queries/maintenance/context";
 import { loadProcedureOptions, loadProviders, listMaterialOptions } from "@/server/queries/maintenance/plans";
+import { readScheduleFileStart } from "@/server/queries/maintenance/planFile";
+import { citedFileHref, parseFilePage } from "@/features/maintenance/fileScheduleSource";
 import { readProcedureStart } from "@/server/queries/maintenance/procedureStart";
 import { listPlanTargets } from "@/server/queries/maintenance/targets";
 
@@ -26,17 +28,30 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
   const search = await (taskSearchParams ?? planSearchParams);
   const equipment = search?.equipment ?? null;
   const instructions = search?.instructions ?? null;
+  const filePage = search?.filePage ?? null;
+  if (filePage !== null && (Array.isArray(filePage) || filePage.length > 72 || equipment !== null || instructions !== null)) {
+    redirect(`${href}?filePage=`);
+  }
+  const citation = filePage && !taskEntry ? parseFilePage(filePage) : null;
+  const file = citation ? readScheduleFileStart(db, citation.fileId, citation.page) : null;
   if (instructions !== null && (equipment !== null || Array.isArray(instructions) || instructions.length > 64)) {
     redirect(`${href}?instructions=`);
   }
   if (Array.isArray(equipment) || (equipment !== null && equipment.length > 64)) redirect(`${href}?equipment=`);
   const source = instructions ? readProcedureStart(db, instructions) : null;
   const unavailableInstructions = instructions !== null && !source;
-  const targets = unavailableInstructions ? [] : listPlanTargets(db);
+  const unavailableFile = filePage !== null && !file;
+  const targets = unavailableInstructions || unavailableFile ? [] : listPlanTargets(db);
   const sourceUnitId = source?.sourceEquipment?.id ?? equipment;
   const selected = sourceUnitId ? targets.find(option => option.value === `asset:${sourceUnitId}`) : undefined;
 
-  const form = unavailableInstructions ? (
+  const form = unavailableFile ? (
+    <PageScroll>
+      <p role="status">This link does not identify an available source for a maintenance schedule.</p>
+      {citation ? <Link className="text-accent-text underline" href={citedFileHref(citation.fileId, citation.page)}>Open the source file</Link>
+        : <Link className="text-accent-text underline" href="/documents">Browse documents</Link>}
+    </PageScroll>
+  ) : unavailableInstructions ? (
     <PageScroll>
       <p role="status">This link does not identify a published procedure.</p>
       <Link className="text-accent-text underline" href="/procedures">Find instructions</Link>
@@ -48,6 +63,7 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
         taskEntry={taskEntry}
         targets={targets}
         procedureStart={source ?? undefined}
+        fileStart={file ? { ...file, expectedAccountId: session.user.id } : undefined}
         initial={{ title: source?.title, procedureId: source?.procedureId, target: selected?.value }}
         unavailableEquipment={sourceUnitId !== null && !selected}
         procedures={loadProcedureOptions(db, { includeLinkedEquipment: Boolean(source) })}
@@ -66,11 +82,12 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
   );
   const title = taskEntry
     ? source ? `Add work from ${source.title}` : selected ? `Add work for ${selected.label}` : "Add work"
-    : source ? `Schedule maintenance from ${source.title}` : selected ? `Schedule maintenance for ${selected.label}` : "New maintenance plan";
+    : file ? `Schedule from ${file.name}${file.page === null ? "" : ` · page ${file.page}`}` : source ? `Schedule maintenance from ${source.title}` : selected ? `Schedule maintenance for ${selected.label}` : "New maintenance plan";
   return (
-    <RecordSurface href={href} hub={source ? `/procedures/${source.procedureId}` : taskEntry ? "/today" : "/plans"} title={title}
-      queryView={instructions !== null ? { name: "instructions", value: instructions, exclude: "equipment" }
-        : { name: "equipment", value: equipment, exclude: "instructions" }} compact intercepted={intercepted}>
+    <RecordSurface href={href} hub={file ? citedFileHref(file.fileId, file.page) : source ? `/procedures/${source.procedureId}` : taskEntry ? "/today" : "/plans"} title={title}
+      queryView={filePage !== null ? { name: "filePage", value: filePage, exclude: ["equipment", "instructions"] }
+        : instructions !== null ? { name: "instructions", value: instructions, exclude: ["equipment", "filePage"] }
+        : { name: "equipment", value: equipment, exclude: ["instructions", "filePage"] }} compact intercepted={intercepted}>
       {form}
     </RecordSurface>
   );

@@ -12,6 +12,7 @@ import type { RecurrenceRule } from "@/domain/recurrence";
 import { instantOf } from "@/domain/time";
 import {
   DEFAULT_SCHEDULE_FORM,
+  FILE_SCHEDULE_FORM,
   formKindOf,
   formStateFromRule,
   previewDueDates,
@@ -39,6 +40,27 @@ describe("scheduleKindOf", () => {
 });
 
 describe("toRecurrenceRule", () => {
+  it("uses only the calendar choices entered for a file citation", () => {
+    const monthly = { ...FILE_SCHEDULE_FORM, kind: "fixed_monthly" as const, months: [5] };
+    expect(toRecurrenceRule(monthly)).toEqual({ ok: false, error: "Choose the day of the month." });
+    expect(toRecurrenceRule({ ...monthly, dayOfMonth: "last" })).toEqual({
+      ok: true, rule: { v: 1, kind: "fixed_monthly", months: [5], dayOfMonth: "last" },
+    });
+    const yearly = { ...FILE_SCHEDULE_FORM, kind: "fixed_yearly" as const, yearlyMonth: 5 };
+    expect(toRecurrenceRule(yearly).ok).toBe(false);
+    expect(toRecurrenceRule({ ...yearly, yearlyDay: 15 }).ok).toBe(true);
+
+    const season = { ...FILE_SCHEDULE_FORM, kind: "seasonal_window" as const, windowStart: { month: 5, day: 1 } };
+    expect(toRecurrenceRule(season)).toEqual({ ok: false, error: "Choose the month and day the seasonal window closes." });
+    const window = { ...season, windowEnd: { month: 6, day: 15 } };
+    expect(toRecurrenceRule(window).ok).toBe(false);
+    const offset = { ...window, dueOn: "after_start_days" as const };
+    expect(toRecurrenceRule(offset).ok).toBe(false);
+    expect(toRecurrenceRule({ ...offset, afterStartDays: 0 })).toMatchObject({
+      ok: true, rule: { dueOn: { afterStartDays: 0 } },
+    });
+  });
+
   it("builds a completion-anchored interval", () => {
     const result = toRecurrenceRule(form({ kind: "interval_from_completion", every: 6, unit: "month" }));
     expect(result).toEqual({

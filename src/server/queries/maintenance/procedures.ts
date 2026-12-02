@@ -1,12 +1,11 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset, system } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
 import { maintenanceOccurrence, maintenancePlan } from "@/db/schema/maintenance";
 import { procedure, procedureReference, procedureVersion } from "@/db/schema/procedures";
-import { describeStoredRule } from "@/domain/recurrence";
-import { resolveTargets, targetOf } from "./targets";
+import { readSourceSchedules } from "./sourceSchedules";
 import { loadFrozenProcedure, loadProcedureMaterials, type FrozenProcedure } from "./task";
 import type { MaterialLine } from "@/features/maintenance/materials";
 
@@ -115,30 +114,7 @@ export interface ProcedureDetail {
     id: string; title: string; dueDate: string; version: number;
     equipment: string | null; system: string | null; place: string | null;
   }[];
-  schedules: ReturnType<typeof procedureSchedules>;
-}
-
-/** A plan follows the procedure across versions; an occurrence freezes the version actually used. */
-function procedureSchedules(db: Db, procedureId: string, sourceAssetId: string | null) {
-  const plan = maintenancePlan;
-  const sourceFirst = sourceAssetId ? [desc(eq(plan.assetId, sourceAssetId))] : [];
-  const rows = db.select({
-    id: plan.id, title: plan.title, status: plan.status, rule: plan.recurrenceJson,
-    assetId: plan.assetId, systemId: plan.systemId, locationId: plan.locationId,
-    anchorSource: plan.scheduleAnchorSource, anchorDate: plan.scheduleAnchorDate,
-  }).from(plan).where(and(eq(plan.procedureId, procedureId), inArray(plan.status, ["active", "paused"]),
-    inArray(plan.scheduleKind, ["interval_from_completion", "fixed_calendar", "seasonal_window"])))
-    .orderBy(...sourceFirst, asc(plan.title), asc(plan.id)).all();
-  if (!rows.length) return [];
-  const targets = resolveTargets(db, rows);
-  return rows.map(row => {
-    const target = targetOf(targets, row);
-    return {
-      id: row.id, title: row.title, paused: row.status === "paused",
-      needsSetup: row.anchorSource === "none" && row.anchorDate === null,
-      recurrence: describeStoredRule(row.rule), target: target?.name ?? null, context: target?.context ?? null,
-    };
-  });
+  schedules: ReturnType<typeof readSourceSchedules>;
 }
 
 export function loadProcedureDetail(
@@ -207,6 +183,6 @@ export function loadProcedureDetail(
     editor,
     openTasks,
     schedules: versionId === undefined && row.archivedAtMs === null && shown?.status === "published"
-      ? procedureSchedules(db, procedureId, row.sourceAssetId) : [],
+      ? readSourceSchedules(db, { procedureId, sourceAssetId: row.sourceAssetId }) : [],
   };
 }

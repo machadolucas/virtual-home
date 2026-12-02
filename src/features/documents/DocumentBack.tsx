@@ -13,6 +13,7 @@ function sourceLabel(source: string) {
     if (searchParams.get("category") === "service") return "Back to service records";
     return "Back to Documents";
   }
+  if (path === "/plans/new" && searchParams.has("filePage")) return "Back to schedule draft";
   if (path.startsWith("/documents/")) return "Back to previous document";
   if (path.startsWith("/equipment/")) return "Back to equipment";
   return "Back to previous view";

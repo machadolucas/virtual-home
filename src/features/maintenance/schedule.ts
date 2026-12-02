@@ -155,17 +155,17 @@ export interface ScheduleFormState {
   /** `fixed_monthly`: 1..12, at least one. */
   months: number[];
   /** `fixed_monthly`: 1..31 or `'last'`. */
-  dayOfMonth: number | "last";
+  dayOfMonth: MonthDay["day"] | null;
   /** `fixed_yearly`. */
-  yearlyMonth: number;
-  yearlyDay: number | "last";
+  yearlyMonth: number | null;
+  yearlyDay: MonthDay["day"] | null;
   /** `fixed_interval`. */
   anchorDate: LocalDate | "";
   /** `seasonal_window`. */
-  windowStart: MonthDay;
-  windowEnd: MonthDay;
-  dueOn: "window_start" | "window_end" | "after_start_days";
-  afterStartDays: number;
+  windowStart: { month: number | null; day: MonthDay["day"] | null };
+  windowEnd: { month: number | null; day: MonthDay["day"] | null };
+  dueOn: "window_start" | "window_end" | "after_start_days" | null;
+  afterStartDays: number | null;
 }
 
 export const DEFAULT_SCHEDULE_FORM: ScheduleFormState = {
@@ -183,6 +183,20 @@ export const DEFAULT_SCHEDULE_FORM: ScheduleFormState = {
   afterStartDays: 14,
 };
 
+/** Reading a file supplies a citation. Its calendar and interval are entered by the member. */
+export const FILE_SCHEDULE_FORM: ScheduleFormState = {
+  ...DEFAULT_SCHEDULE_FORM,
+  every: 0,
+  months: [],
+  dayOfMonth: null,
+  yearlyMonth: null,
+  yearlyDay: null,
+  windowStart: { month: null, day: null },
+  windowEnd: { month: null, day: null },
+  dueOn: null,
+  afterStartDays: null,
+};
+
 export type RuleResult =
   | { ok: true; rule: RecurrenceRule }
   | { ok: false; error: string };
@@ -195,7 +209,7 @@ export type RuleResult =
  */
 export function toRecurrenceRule(form: ScheduleFormState): RuleResult {
   const candidate = draftRule(form);
-  if (candidate === null) return { ok: false, error: missingFieldMessage(form) };
+  if (typeof candidate === "string") return { ok: false, error: candidate };
   const parsed = recurrenceRuleSchema.safeParse(candidate);
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues[0]?.message ?? "That schedule is not valid." };
@@ -203,15 +217,21 @@ export function toRecurrenceRule(form: ScheduleFormState): RuleResult {
   return { ok: true, rule: parsed.data };
 }
 
-function draftRule(form: ScheduleFormState): RecurrenceRule | null {
+function hasMonthDay(date: ScheduleFormState["windowStart"]): date is MonthDay {
+  return date.month !== null && date.day !== null;
+}
+
+function draftRule(form: ScheduleFormState): RecurrenceRule | string {
+  const missingInterval = "The interval must be a whole number of at least 1.";
   switch (form.kind) {
     case "one_off":
       return { v: 1, kind: "one_off" };
     case "interval_from_completion":
-      if (!Number.isInteger(form.every) || form.every < 1) return null;
+      if (!Number.isInteger(form.every) || form.every < 1) return missingInterval;
       return { v: 1, kind: "interval_from_completion", every: form.every, unit: form.unit };
     case "fixed_monthly":
-      if (form.months.length === 0) return null;
+      if (form.months.length === 0) return "Pick at least one month.";
+      if (form.dayOfMonth === null) return "Choose the day of the month.";
       return {
         v: 1,
         kind: "fixed_monthly",
@@ -219,10 +239,11 @@ function draftRule(form: ScheduleFormState): RecurrenceRule | null {
         dayOfMonth: form.dayOfMonth,
       };
     case "fixed_yearly":
+      if (form.yearlyMonth === null || form.yearlyDay === null) return "Choose the month and day for the yearly schedule.";
       return { v: 1, kind: "fixed_yearly", month: form.yearlyMonth, day: form.yearlyDay };
     case "fixed_interval":
-      if (form.anchorDate === "") return null;
-      if (!Number.isInteger(form.every) || form.every < 1) return null;
+      if (form.anchorDate === "") return "Pick the date the interval is measured from.";
+      if (!Number.isInteger(form.every) || form.every < 1) return missingInterval;
       return {
         v: 1,
         kind: "fixed_interval",
@@ -230,31 +251,27 @@ function draftRule(form: ScheduleFormState): RecurrenceRule | null {
         every: form.every,
         unit: form.unit,
       };
-    case "seasonal_window":
+    case "seasonal_window": {
+      if (!hasMonthDay(form.windowStart)) return "Choose the month and day the seasonal window opens.";
+      if (!hasMonthDay(form.windowEnd)) return "Choose the month and day the seasonal window closes.";
+      if (form.dueOn === null) return "Choose when the work is due within the seasonal window.";
+      let dueOn: Extract<RecurrenceRule, { kind: "seasonal_window" }>["dueOn"];
+      if (form.dueOn === "after_start_days") {
+        const days = form.afterStartDays;
+        if (days === null || !Number.isInteger(days) || days < 0) return "Enter a whole number of days after the window opens, including zero.";
+        dueOn = { afterStartDays: days };
+      } else {
+        dueOn = form.dueOn;
+      }
       return {
         v: 1,
         kind: "seasonal_window",
         windowStart: form.windowStart,
         windowEnd: form.windowEnd,
-        dueOn:
-          form.dueOn === "after_start_days"
-            ? { afterStartDays: form.afterStartDays }
-            : form.dueOn,
+        dueOn,
         timesPerYear: 1,
       };
-  }
-}
-
-function missingFieldMessage(form: ScheduleFormState): string {
-  switch (form.kind) {
-    case "fixed_monthly":
-      return "Pick at least one month.";
-    case "fixed_interval":
-      return form.anchorDate === ""
-        ? "Pick the date the interval is measured from."
-        : "The interval must be a whole number of at least 1.";
-    default:
-      return "The interval must be a whole number of at least 1.";
+    }
   }
 }
 

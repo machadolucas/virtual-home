@@ -10,6 +10,7 @@ import type { ProcedureEditorProps } from "@/features/maintenance/ProcedureEdito
 import { loadMembers, maintenanceContext } from "@/server/queries/maintenance/context";
 import { listMaterialOptions } from "@/server/queries/maintenance/plans";
 import { loadProcedureDetail, type ProcedureDetail } from "@/server/queries/maintenance/procedures";
+import { SourceScheduleLinks } from "@/features/maintenance/SourceScheduleLinks";
 import { ProcedureSurface } from "./ProcedureRecordView";
 
 export const metadata: Metadata = { title: "Procedure" };
@@ -191,13 +192,7 @@ export default async function ProcedurePage(props: {
                 {schedules.length === 0 ? scheduleAction : (
                   <section aria-label="Schedules using these instructions" className="mt-1 basis-full">
                     <h3 className="font-semibold text-ink">Schedules using these instructions</h3>
-                    <ul>{schedules.slice(0, 2).map(plan => <li key={plan.id}><ProcedureScheduleLink plan={plan} /></li>)}</ul>
-                    {schedules.length > 2 && <details>
-                      <summary className="cursor-pointer py-2 text-accent-text">
-                        {schedules.length - 2} more {schedules.length === 3 ? "schedule" : "schedules"}
-                      </summary>
-                      <ul>{schedules.slice(2).map(plan => <li key={plan.id}><ProcedureScheduleLink plan={plan} /></li>)}</ul>
-                    </details>}
+                    <SourceScheduleLinks schedules={schedules} />
                     {scheduleAction}
                   </section>
                 )}
@@ -294,19 +289,6 @@ export default async function ProcedurePage(props: {
         </Panel>
       )}
     </ProcedureSurface>
-  );
-}
-
-function ProcedureScheduleLink({ plan }: { plan: ProcedureDetail["schedules"][number] }) {
-  return (
-    <Link href={{ pathname: `/plans/${plan.id}`, query: plan.needsSetup ? { view: "setup" } : undefined }} prefetch={false}
-      className="flex min-h-11 flex-col justify-center py-1 text-accent-text hover:underline">
-      <span className="font-medium">{plan.title}</span>
-      <span className="text-xs text-ink-2">
-        {[plan.target, plan.context, plan.recurrence, plan.paused ? "Paused" : "Active",
-          plan.needsSetup ? "Set starting point" : null].filter(Boolean).join(" · ")}
-      </span>
-    </Link>
   );
 }
 

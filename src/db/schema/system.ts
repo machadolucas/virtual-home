@@ -58,6 +58,7 @@ export const SHOPPING_REQUEST_RECEIPT_PREFIX = "supplies.shopping-request:";
 export const SERVICE_RECORD_RECEIPT_PREFIX = "documents.service-record:";
 /** Filing a document on newly created equipment can be confirmed after a lost reply. */
 export const EQUIPMENT_FROM_FILE_RECEIPT_PREFIX = "equipment.from-file:";
+export const PLAN_FROM_FILE_RECEIPT_PREFIX = "plan.from-file:";
 export const ENDPOINT_CREATE_RECEIPT_PREFIX = "house.endpoint-create:";
 
 /** Supplier creation receipts retain the original result even after the supplier is deleted. */

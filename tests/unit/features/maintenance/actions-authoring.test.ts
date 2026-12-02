@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({
-  revalidatePath: () => undefined,
+  revalidatePath: vi.fn(),
   revalidateTag: () => undefined,
 }));
 vi.mock("@/server/auth/session", () => ({
@@ -29,9 +29,17 @@ vi.mock("@/server/auth/session", () => ({
   UnauthorizedError: class UnauthorizedError extends Error {},
 }));
 
+import { revalidatePath } from "next/cache";
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
-import { attachment } from "@/db/schema/attachments";
+import { attachment, attachmentLink } from "@/db/schema/attachments";
+import { documentText } from "@/db/schema/documentText";
+import { auditLog } from "@/db/schema/household";
+import { idempotencyKey } from "@/db/schema/system";
+import { runHousekeeping } from "@/worker/jobs/housekeeping";
+import { EXTRACTOR_VERSION } from "@/server/documents/text";
+import { readSourceSchedules } from "@/server/queries/maintenance/sourceSchedules";
+import { readPlanFileCitation, readScheduleFileStart } from "@/server/queries/maintenance/planFile";
 import { procedureReferenceEditorValue, procedureReferenceInput } from "@/features/maintenance/procedureReferenceInput";
 import { asset, system } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
@@ -46,6 +54,7 @@ import {
   completion,
   maintenanceOccurrence,
   maintenancePlan,
+  planFileCitation,
   planMaterial,
   serviceBooking,
 } from "@/db/schema/maintenance";
@@ -156,6 +165,217 @@ function planFields(assetId: string, overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+describe("recurring schedules from a file", () => {
+  function file(id = "manual", mime = "application/pdf") {
+    const row = {
+      id, kind: mime === "application/pdf" ? "pdf" as const : "other" as const,
+      mime, byteSize: 64, originalFilename: `${id}.fixture`, storagePath: `test/${id}`, sha256: `sha-${id}`,
+      caption: "  Care guide  ", createdAtMs: clock.now(), updatedAtMs: clock.now(),
+    };
+    writeTx(world.handle.db, tx => tx.insert(attachment).values(row).run());
+    return row;
+  }
+
+  function input(assetId: string, fileId: string, page: number | null) {
+    return {
+      plan: planFields(assetId), seed: { kind: "start_now" as const },
+      sourceFile: { id: fileId, page, expectedAccountId: world.lucas.id, requestId: "fixture-file-plan" },
+    };
+  }
+
+  it("uses only the exact file's distinct installed equipment filings, without making the suggested unit the author or target", async () => {
+    const { db } = world.handle;
+    const manual = file();
+    const other = file("other-manual");
+    const related = makeAsset(world);
+    const retired = makeAsset(world);
+    const alternative = makeAsset(world);
+    writeTx(db, tx => {
+      tx.update(asset).set({ status: "retired" }).where(eq(asset.id, retired)).run();
+      tx.insert(attachmentLink).values([
+        { id: "related", attachmentId: manual.id, entityKind: "asset", entityId: related, role: "manual" },
+        { id: "legacy", attachmentId: manual.id, entityKind: "asset", entityId: related, role: null },
+        { id: "retired", attachmentId: manual.id, entityKind: "asset", entityId: retired, role: "document" },
+        { id: "photo", attachmentId: manual.id, entityKind: "asset", entityId: alternative, role: "close_up" },
+        { id: "other", attachmentId: other.id, entityKind: "asset", entityId: alternative, role: "manual" },
+        { id: "project", attachmentId: manual.id, entityKind: "project", entityId: alternative, role: "document" },
+      ]).run();
+    });
+    const citation = { fileId: manual.id, name: "Care guide", page: 7 };
+    expect(readScheduleFileStart(db, manual.id, 7)).toEqual({ ...citation, linkedEquipmentIds: [related] });
+    // The scan was just uploaded and has no index. The displayed page is valid input immediately.
+    const created = expectOk(await createPlan(input(alternative, manual.id, 7)));
+    const task = db.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.id, created.firstOccurrenceId!)).get()!;
+    expect(task).toMatchObject({ planId: created.planId, assetId: alternative, procedureVersionId: null });
+    expect(readPlanFileCitation(db, task.planId)).toEqual(citation);
+    expect(created.firstDueDate).toBe("2027-03-08");
+    expect(db.select().from(procedure).all()).toHaveLength(0);
+    expect(db.select().from(completion).all()).toHaveLength(0);
+    expectOk(await updatePlan({ planId: created.planId, plan: planFields(alternative, { title: "New title" }) }));
+    writeTx(db, tx => tx.update(attachment).set({ caption: " " }).where(eq(attachment.id, manual.id)).run());
+    expect(readPlanFileCitation(db, created.planId)).toEqual({ ...citation, name: manual.originalFilename });
+    expect(() => writeTx(db, tx => tx.delete(attachment).where(eq(attachment.id, manual.id)).run())).toThrow();
+  });
+
+  it("finds schedules by the cited file across pages and the whole file, preserving the actual target and current setup state", async () => {
+    const { db } = world.handle;
+    const manual = file();
+    const other = file("other-edition");
+    const downstairs = makeAsset(world, { name: "Heat pump" });
+    const upstairs = makeAsset(world, { name: "Heat pump" });
+    const systemId = "ventilation";
+    const timestamps = { createdAtMs: clock.now(), updatedAtMs: clock.now() };
+    writeTx(db, tx => {
+      tx.insert(location).values([
+        { id: "site", name: "Site", slug: "site", kind: "property", ...timestamps },
+        { id: "house", name: "House", slug: "house", kind: "building", parentId: "site", ...timestamps },
+        { id: "lower-level", name: "Lower floor", slug: "lower", kind: "floor", parentId: "house", ...timestamps },
+        { id: "upper-level", name: "Upper floor", slug: "upper", kind: "floor", parentId: "house", ...timestamps },
+      ]).run();
+      tx.update(asset).set({ locationId: "lower-level" }).where(eq(asset.id, downstairs)).run();
+      tx.update(asset).set({ locationId: "upper-level" }).where(eq(asset.id, upstairs)).run();
+      tx.insert(system).values({ id: systemId, name: "Ventilation", kind: "ventilation", ...timestamps }).run();
+    });
+    async function schedule(unit: string, fileId: string, page: number | null, key: string, later = false) {
+      const req = input(unit, fileId, page);
+      return expectOk(await createPlan({ ...req, seed: { kind: later ? "ask_later" : "start_now" },
+        sourceFile: { ...req.sourceFile, requestId: key } }));
+    }
+    const list = () => readSourceSchedules(db, { fileId: manual.id });
+    expect(list()).toEqual([]);
+    const p8 = await schedule(upstairs, manual.id, 8, "upper-page8", true);
+    const p2 = await schedule(downstairs, manual.id, 2, "lower-page2");
+    const whole = await schedule(downstairs, manual.id, null, "whole-manual");
+    const otherEdition = await schedule(upstairs, other.id, 2, "other-manual");
+
+    expect(list()).toMatchObject([
+      { id: whole.planId, target: "Heat pump", context: expect.stringContaining("Lower floor"), page: null, paused: false, needsSetup: false },
+      { id: p2.planId, title: "Replace the ventilation filters", target: "Heat pump", context: expect.stringContaining("Lower floor"), page: 2 },
+      { id: p8.planId, target: "Heat pump", context: expect.stringContaining("Upper floor"), page: 8, paused: true, needsSetup: true },
+    ]);
+    expect(readSourceSchedules(db, { fileId: other.id }).map(p => p.id)).toEqual([otherEdition.planId]);
+
+    const invalidation = vi.mocked(revalidatePath);
+    invalidation.mockClear();
+    expectOk(await seedPlan({ planId: p8.planId, seed: { kind: "start_now" } }));
+    expect(invalidation).toHaveBeenCalledWith(`/documents/${manual.id}`);
+    expect(list().find(p => p.id === p8.planId)).toMatchObject({ paused: false, needsSetup: false, page: 8 });
+    invalidation.mockClear();
+    expectOk(await updatePlan({ planId: p2.planId,
+      plan: planFields(downstairs, { title: "Check intake", target: `system:${systemId}`, status: "paused" }) }));
+    expect(invalidation).toHaveBeenCalledWith(`/documents/${manual.id}`);
+    expect(list().find(p => p.id === p2.planId)).toMatchObject({
+      page: 2, title: "Check intake", target: "Ventilation", paused: true, needsSetup: false,
+    });
+    invalidation.mockClear();
+    expectOk(await cancelPlanAction({ planId: whole.planId, reason: "Schedule ended" }));
+    expect(invalidation).toHaveBeenCalledWith(`/documents/${manual.id}`);
+    expect(list().map(p => p.id)).toEqual([p2.planId, p8.planId]);
+  });
+
+  it("accepts a whole photo, never assigns it a page, and rejects unavailable files, targets and nonrecurring schedules", async () => {
+    const { db } = world.handle;
+    const photo = file("photo", "image/jpeg");
+    const old = file("old", "text/plain");
+    const unit = makeAsset(world);
+    const req = input(unit, photo.id, null);
+    expect(readScheduleFileStart(db, photo.id, 1)).toBeNull();
+    expect(readScheduleFileStart(db, old.id, null)).toBeNull();
+    for (const [fileId, page, error] of [
+      [photo.id, 1, "plan_file_page_unavailable"], [old.id, null, "plan_file_unavailable"],
+      ["deleted", null, "plan_file_unavailable"], [photo.id, 0, "invalid_request"],
+      [photo.id, 1.5, "invalid_request"], [photo.id, 10_001, "invalid_request"],
+    ] as const) {
+      expect(expectFail(await createPlan(input(unit, fileId, page))).error).toBe(error);
+    }
+    const once = planFields(unit, { scheduleFormKind: "one_off", rule: { v: 1, kind: "one_off" } });
+    expect(expectFail(await createPlan({ ...req, plan: once })).error).toBe("plan_file_requires_recurrence");
+    expect(expectFail(await createPlan({ ...req, plan: { ...req.plan, rule: { v: 1, kind: "condition" } } })).error).toBe("plan_file_requires_recurrence");
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(0);
+    expect(db.select().from(idempotencyKey).all()).toHaveLength(0);
+    const saved = expectOk(await createPlan({ ...req, seed: { kind: "ask_later" } }));
+    expect(saved.firstOccurrenceId).toBeNull();
+    expect(readPlanFileCitation(db, saved.planId)).toEqual({ fileId: photo.id, name: "Care guide", page: null });
+    const plain = expectOk(await createPlan({ plan: req.plan, seed: req.seed }));
+    expect(readPlanFileCitation(db, plain.planId)).toBeNull();
+    writeTx(db, tx => tx.update(asset).set({ status: "retired" }).where(eq(asset.id, unit)).run());
+    expect(expectFail(await createPlan({ ...req, sourceFile: { ...req.sourceFile, requestId: "new-draft" } })).error).toBe("equipment_unavailable");
+  });
+
+  it("bounds known PDF pages without using incomplete or stale local text indexes to reject a displayed page", async () => {
+    const { db } = world.handle;
+    const pdf = file();
+    const req = input(makeAsset(world), pdf.id, 3);
+    const row = { attachmentId: pdf.id, sha256: pdf.sha256, extractorVersion: EXTRACTOR_VERSION,
+      status: "scan" as const, pagesJson: JSON.stringify([{ page: 1, text: "" }, { page: 2, text: "" }]), updatedAtMs: clock.now() };
+    writeTx(db, tx => tx.insert(documentText).values(row).run());
+    expect(readScheduleFileStart(db, pdf.id, 2)?.page).toBe(2);
+    expect(readScheduleFileStart(db, pdf.id, 3)).toBeNull();
+    expect(expectFail(await createPlan(req)).error).toBe("plan_file_page_unavailable");
+    writeTx(db, tx => tx.update(documentText).set({ sha256: "stale" }).where(eq(documentText.attachmentId, pdf.id)).run());
+    expect(readScheduleFileStart(db, pdf.id, 3)?.page).toBe(3);
+    writeTx(db, tx => tx.update(documentText).set({ sha256: pdf.sha256, status: "truncated" }).where(eq(documentText.attachmentId, pdf.id)).run());
+    const created = expectOk(await createPlan(req));
+    writeTx(db, tx => tx.update(documentText).set({ status: "scan" }).where(eq(documentText.attachmentId, pdf.id)).run());
+    // The committed citation and retry still identify the page that was selected; never substitute page 1.
+    expect(readPlanFileCitation(db, created.planId)?.page).toBe(3);
+    expect(expectOk(await createPlan(req))).toEqual(created);
+  });
+
+  it("confirms a lost response once, binds the payload and account, and rejects generic receipt replay", async () => {
+    const { db } = world.handle;
+    const req = input(makeAsset(world), file().id, 1);
+    vi.mocked(revalidatePath).mockImplementationOnce(() => { throw new Error("Synthetic reply failure after commit"); });
+    expect(expectFail(await createPlan(req)).error).toBe("internal");
+    const plan = db.select().from(maintenancePlan).get()!;
+    const first = db.select().from(maintenanceOccurrence).get()!;
+    expect(first.planId).toBe(plan.id);
+    // A changed target/seed/filing must not turn the same draft into a second plan.
+    for (const changed of [
+      { ...req, plan: { ...req.plan, title: "Changed after the lost reply" } },
+      { ...req, seed: { kind: "ask_later" } },
+      { ...req, sourceFile: { ...req.sourceFile, page: 2 } },
+    ]) {
+      expect(expectFail(await createPlan(changed))).toMatchObject({ error: "plan_file_request_conflict", details: { planId: plan.id } });
+    }
+    const receipt = db.select().from(idempotencyKey).get()!;
+    expect(expectFail(await createPlan({ plan: req.plan, seed: req.seed, idempotencyKey: receipt.key })).error).toBe("invalid_request");
+    signIn(world.marja.id);
+    expect(expectFail(await createPlan(req)).error).toBe("plan_file_account_changed");
+    signIn(world.lucas.id);
+    const ordinary = expectOk(await createPlan({ plan: req.plan, seed: req.seed, idempotencyKey: "ordinary-key" }));
+    expect(expectFail(await createPlan({ ...req, idempotencyKey: "ordinary-key" })).error).toBe("invalid_request");
+    expect(readPlanFileCitation(db, ordinary.planId)).toBeNull();
+    clock.set(Date.parse("2026-09-12T09:00:00+03:00"));
+    expect(runHousekeeping({ handle: world.handle, clock, checkpoint: false }).idempotencyDeleted).toBe(1);
+    const confirmed = expectOk(await createPlan(req));
+    expect(confirmed).toEqual({ planId: plan.id, firstOccurrenceId: first.id, firstDueDate: first.originalDueDate });
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(2);
+    expect(db.select().from(maintenanceOccurrence).all()).toHaveLength(2);
+    expect(db.select().from(planFileCitation).all()).toHaveLength(1);
+    expect(db.select().from(completion).all()).toHaveLength(0);
+  });
+
+  it("rolls back the plan, materials, first occurrence, citation and audit if receipt persistence fails", async () => {
+    const { db, sqlite } = world.handle;
+    const req = input(makeAsset(world), file().id, 1);
+    const withMaterials = { ...req, plan: { ...req.plan, materials: [{ partId: makePart(world), qtyMilli: 1000, isRequired: true }] } };
+    const priorAudit = db.select().from(auditLog).all();
+    sqlite.exec("CREATE TEMP TRIGGER fail_plan_receipt BEFORE INSERT ON idempotency_key BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END");
+    expect(expectFail(await createPlan(withMaterials)).error).toBe("internal");
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(0);
+    expect(db.select().from(planMaterial).all()).toHaveLength(0);
+    expect(db.select().from(maintenanceOccurrence).all()).toHaveLength(0);
+    expect(db.select().from(planFileCitation).all()).toHaveLength(0);
+    expect(db.select().from(idempotencyKey).all()).toHaveLength(0);
+    expect(db.select().from(auditLog).all()).toEqual(priorAudit);
+    sqlite.exec("DROP TRIGGER fail_plan_receipt");
+    expect(expectOk(await createPlan(withMaterials)).firstOccurrenceId).toBeTruthy();
+    expect(db.select().from(planMaterial).all()).toHaveLength(1);
+    expect(db.select().from(planFileCitation).all()).toHaveLength(1);
+  });
+});
 
 describe("createPlan", () => {
   it("creates a one-off task on its explicit due date", async () => {

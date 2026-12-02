@@ -8,7 +8,7 @@ import { RecordActivityProvider } from "./RecordActivity";
 import { deriveNavigation, isRecordPath, matchingNavigation, type RecordNavigation } from "./navigation";
 import { Sheet } from "@/ui/Sheet";
 
-type QueryView = { name: string; value: string | null; exclude?: string };
+type QueryView = { name: string; value: string | null; exclude?: string | readonly string[] };
 type Entry = { href: string; queryView?: QueryView; hub: string; title: string; compact?: boolean; children: ReactNode; intercepted: boolean; opener: HTMLElement | null; sourceOpener?: HTMLElement | null; generation?: number; navigation?:RecordNavigation };
 type FocusReturn = { source: string; opener: HTMLElement; focused?: HTMLElement };
 
@@ -46,7 +46,8 @@ function matchesView(entry: Pick<Entry, "href" | "queryView">, pathname: string,
   const view = entry.queryView;
   if (!view) return true;
   const values = search.getAll(view.name);
-  if (view.exclude && (search.has(view.exclude) || values.length > 1)) return false;
+  const exclusions = typeof view.exclude === "string" ? [view.exclude] : view.exclude;
+  if (exclusions && (exclusions.some(name => search.has(name)) || values.length > 1)) return false;
   return (values.length === 1 ? values[0] : null) === view.value;
 }
 

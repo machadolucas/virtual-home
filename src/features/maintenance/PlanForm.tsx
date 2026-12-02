@@ -14,11 +14,13 @@
 import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
 import type { ProcedureStart, PublishedVersion } from "@/server/queries/maintenance/procedureStart";
 import { changedTaskInstructions, ProcedureStartDetails } from "./ProcedureStartDetails";
+import { ScheduleFileLink } from "./ScheduleFileLink";
 import { ProviderPicker } from "@/features/providers/ProviderPicker";
 import { isValidLocalDate } from "@/domain/time";
 import { startNowAnchor } from "@/domain/recurrence";
 import { useCallback, useId, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { ChevronDown, Plus, Save, Trash2 } from "lucide-react";
 import {
   Badge,
@@ -47,6 +49,7 @@ import { SchedulePicker } from "./SchedulePicker";
 import { formatQty, parseQty } from "./materials";
 import {
   DEFAULT_SCHEDULE_FORM,
+  FILE_SCHEDULE_FORM,
   SEED_EXPLANATIONS,
   explanationFor,
   toRecurrenceRule,
@@ -86,6 +89,7 @@ export interface PlanFormProps {
   mode: "create" | "edit";
   taskEntry?: boolean;
   procedureStart?: ProcedureStart;
+  fileStart?: { fileId: string; page: number | null; name: string; linkedEquipmentIds: string[]; expectedAccountId: string };
   unavailableEquipment?: boolean;
   planId?: string;
   savedTargetName?: string;
@@ -133,6 +137,7 @@ export function PlanForm({
   mode,
   taskEntry = false,
   procedureStart,
+  fileStart,
   unavailableEquipment = false,
   planId,
   savedTargetName,
@@ -186,7 +191,8 @@ export function PlanForm({
   const [instructionVersion, setInstructionVersion] = useState(procedureStart?.opened ?? null);
   const [latestKnownVersion, setLatestKnownVersion] = useState(procedureStart?.current ?? null);
   const [schedule, setSchedule] = useState<ScheduleFormState>(
-    initial?.schedule ?? (taskEntry ? { ...DEFAULT_SCHEDULE_FORM, kind: "one_off" } : DEFAULT_SCHEDULE_FORM),
+    initial?.schedule ?? (taskEntry ? { ...DEFAULT_SCHEDULE_FORM, kind: "one_off" }
+      : fileStart ? FILE_SCHEDULE_FORM : DEFAULT_SCHEDULE_FORM),
   );
   const [assignmentMode, setAssignmentMode] = useState<"user" | "shared">(
     initial?.assignmentMode ?? "shared",
@@ -221,13 +227,27 @@ export function PlanForm({
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
 
+  const [unconfirmedFileSave, setUnconfirmedFileSave] = useState<{ input: unknown } | null>(null);
+  const submitting = useRef(false);
+  const savedFilePlan = useRef<string | null>(null);
   const create = useAction(async (input: unknown) => {
-    const result = await createPlan(input);
-    if (!result.ok && result.error === "equipment_unavailable") {
-      setUnavailableTargets(previous => previous.includes(target) ? previous : [...previous, target]);
+    try {
+      const result = await createPlan(input);
+      if (fileStart) {
+        if (!result.ok && result.error === "internal") setUnconfirmedFileSave({ input });
+        else if (result.ok || (result.error !== "unauthorized" && result.error !== "plan_file_account_changed")) {
+          setUnconfirmedFileSave(null);
+        }
+      }
+      if (!result.ok && (result.error === "equipment_unavailable" || fileStart && result.error === "plan_target_unavailable")) {
+        setUnavailableTargets(previous => previous.includes(target) ? previous : [...previous, target]);
+      }
+      return result;
+    } catch (error) {
+      if (fileStart) setUnconfirmedFileSave({ input });
+      throw error;
     }
-    return result;
-  }, { refresh: false, inlineErrors: Boolean(procedureStart) });
+  }, { refresh: false, inlineErrors: Boolean(procedureStart || fileStart) });
   const update = useAction(updatePlan, { success: "Plan saved.", inlineErrors: true });
   const review = targetReview(update.failure);
   const seed = useAction(seedPlan, { success: "Starting point recorded. No completion was logged.", onDone: onSaved });
@@ -253,11 +273,12 @@ export function PlanForm({
   const latestVersion = reportedVersion === undefined ? latestKnownVersion : reportedVersion;
   const reviewInstructions = Boolean(procedureStart && procedureId !== NO_PROCEDURE &&
     (!instructionVersion || latestVersion?.id !== instructionVersion.id));
-  const citedEquipment = creating && procedureStart && !reviewInstructions ? instructionVersion?.linkedEquipmentIds : undefined;
+  const citedEquipment = fileStart?.linkedEquipmentIds ??
+    (creating && procedureStart && !reviewInstructions ? instructionVersion?.linkedEquipmentIds : undefined);
   const linkedValues = new Set(citedEquipment?.map(id => `asset:${id}`));
   const linkedTargets = citedEquipment ? eligibleTargets.filter(option => linkedValues.has(option.value)) : [];
   const singleSuggestion = !target && linkedTargets.length === 1 ? linkedTargets[0] : undefined;
-  const fileHint = "Shares a file with these instructions";
+  const fileHint = fileStart ? "Linked to this file" : "Shares a file with these instructions";
   const orderedTargetOptions = linkedTargets.length ? [
     ...linkedTargets.map(option => ({ ...option, hint: [fileHint, option.hint].filter(Boolean).join(" · ") })),
     ...targetOptions.filter(option => !linkedValues.has(option.value)),
@@ -313,20 +334,28 @@ export function PlanForm({
   }
 
   async function save(): Promise<void> {
-    if (!canSave) return;
+    if (!canSave && !unconfirmedFileSave) return;
     if (creating) {
-      const result = await create.run({
-        plan: planPayload(),
-        seed: seedPayload(),
-        expectedEquipmentStatus: target.startsWith("asset:") ? "installed" : undefined,
-        expectedProcedureVersionId: procedureStart && procedureId !== NO_PROCEDURE ? instructionVersion?.id : undefined,
-        idempotencyKey: create.requestKey,
-      });
-      if (result !== null) {
-        router.push(quickOnce && result.firstOccurrenceId ? `/tasks/${result.firstOccurrenceId}` : `/plans/${result.planId}`);
-      } else if (taskEntry) {
-        setOptionsOpen(true);
-      }
+      if (submitting.current) return;
+      if (savedFilePlan.current) { router.push(`/plans/${savedFilePlan.current}`); return; }
+      submitting.current = true;
+      try {
+        const input = unconfirmedFileSave?.input ?? {
+          plan: planPayload(),
+          seed: seedPayload(),
+          expectedEquipmentStatus: target.startsWith("asset:") ? "installed" : undefined,
+          expectedProcedureVersionId: procedureStart && procedureId !== NO_PROCEDURE ? instructionVersion?.id : undefined,
+          ...(fileStart ? { sourceFile: { id: fileStart.fileId, page: fileStart.page,
+            expectedAccountId: fileStart.expectedAccountId, requestId: create.requestKey } } : { idempotencyKey: create.requestKey }),
+        };
+        const result = await create.run(input);
+        if (result !== null) {
+          if (fileStart) savedFilePlan.current = result.planId;
+          router.push(quickOnce && result.firstOccurrenceId ? `/tasks/${result.firstOccurrenceId}` : `/plans/${result.planId}`);
+        } else if (taskEntry) {
+          setOptionsOpen(true);
+        }
+      } finally { submitting.current = false; }
       return;
     }
     if (planId === undefined) return;
@@ -339,9 +368,12 @@ export function PlanForm({
 
   const failure = create.failure ?? update.failure ?? seed.failure ?? cancel.failure;
   const pending = create.pending || update.pending;
+  const conflictDetails = fileStart && create.failure?.error === "plan_file_request_conflict" ? create.failure.details : null;
+  const alreadySaved = conflictDetails && typeof conflictDetails === "object" && "planId" in conflictDetails &&
+    typeof conflictDetails.planId === "string" ? conflictDetails.planId : null;
 
   function chooseTarget(value: string) {
-    if (create.failure?.error === "equipment_unavailable") create.clearFailure();
+    if (create.failure?.error === "equipment_unavailable" || create.failure?.error === "plan_target_unavailable") create.clearFailure();
     if (review) {
       setSavedTarget({ value: review.value, label: review.label, hint: review.hint, reviewed: true });
       update.clearFailure();
@@ -547,6 +579,9 @@ export function PlanForm({
 
   return (
     <form ref={formScope} data-unsaved className="flex flex-col gap-5" noValidate onSubmit={submitPlan}>
+      {fileStart && <ScheduleFileLink {...fileStart} />}
+      <fieldset className="contents" disabled={Boolean(fileStart && (pending || unconfirmedFileSave))}
+        inert={fileStart && (pending || unconfirmedFileSave) ? true : undefined}>
       {!setupOnly && <Panel title={taskEntry ? undefined : "What and where"}>
         <div className="flex flex-col gap-4">
           <Field
@@ -566,7 +601,7 @@ export function PlanForm({
           </Field>
 
           <Field
-            label="What it is attached to"
+            label={fileStart ? "Equipment, system or room" : "What it is attached to"}
             id={`${optionsId}-target`}
             required
             help={!target && (unavailableEquipment || chosenTarget)
@@ -574,7 +609,8 @@ export function PlanForm({
                 ? `${procedureStart.sourceEquipment.name} is unavailable for new work. Choose another target.`
                 : "This equipment is unavailable for new work. Choose another target."
               : !target && linkedTargets.length > 1
-                ? `${linkedTargets.length} units share a file with these instructions. They appear first in the list.`
+                ? fileStart ? `${linkedTargets.length} units are linked to this file. They appear first in the list.`
+                  : `${linkedTargets.length} units share a file with these instructions. They appear first in the list.`
                 : selectedTarget?.hint || (creating ? undefined : "Choose the equipment, system or room this plan is for.")}
           >
             {({ id, describedBy }) =>
@@ -662,6 +698,7 @@ export function PlanForm({
             anchorDate={previewAnchor}
             showPreview={!askSetup || previewAnchor !== null}
             compactChoices={compactPlan}
+            recurringOnly={Boolean(fileStart)}
           />}
           {compactPlan && !once && seedKind === undefined && ruleResult.ok && (
             <p className="mt-3 text-sm text-ink-2">Choose a starting point below to preview the dates.</p>
@@ -768,6 +805,7 @@ export function PlanForm({
         </details>
       )}
 
+      </fieldset>
       {review ? (
         <div role="alert" ref={revealTargetConflict} tabIndex={-1} className="space-y-2 rounded-md border border-line bg-surface-2 px-3 py-3 text-sm text-ink">
           <p>{update.failure?.error === "plan_target_changed"
@@ -784,7 +822,13 @@ export function PlanForm({
         </div>
       ) : failure !== null && failure.error !== "task_instructions_changed" ? (
         <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
-          {messageFor(failure)}
+          {alreadySaved ? <>This draft already created a schedule with different details. <Link className="text-accent-text underline" scroll={false} href={`/plans/${encodeURIComponent(alreadySaved)}`}>Open the saved schedule</Link></>
+            : fileStart && failure.error === "plan_target_unavailable" ? "This target is unavailable for new work. Choose another."
+            : fileStart && failure.error === "plan_file_unavailable" ? "The source file is no longer available. Your draft is kept."
+            : fileStart && failure.error === "plan_file_page_unavailable" ? "This page is unavailable. Open the source file to review its pages."
+            : fileStart && failure.error === "plan_file_account_changed" ? "Sign back into the account that opened this schedule before saving it."
+            : unconfirmedFileSave ? "The save was not confirmed. Confirm the original schedule to check whether it was created."
+            : messageFor(failure)}
         </p>
       ) : null}
 
@@ -793,16 +837,16 @@ export function PlanForm({
           variant="primary"
           size="lg"
           loading={pending}
-          disabled={!canSave}
+          disabled={Boolean(alreadySaved) || (!unconfirmedFileSave && !canSave)}
           aria-describedby={disabledHint ? `${optionsId}-hint` : undefined}
           icon={<Save aria-hidden="true" />}
           type="submit"
         >
-          {quickOnce ? "Create task" : mode === "create" ? "Create the plan" : "Save changes"}
+          {unconfirmedFileSave ? "Confirm original schedule" : quickOnce ? "Create task" : fileStart ? "Create schedule" : mode === "create" ? "Create the plan" : "Save changes"}
         </Button>
         {creating ? (
           <SheetClose asChild>
-            <Button data-discard-editor variant="ghost" size="lg">Cancel</Button>
+            <Button data-discard-editor variant="ghost" size="lg" disabled={Boolean(fileStart && (pending || unconfirmedFileSave))}>Cancel</Button>
           </SheetClose>
         ) : (
           <Button variant="ghost" size="lg" disabled={pending} onClick={onDiscard}>Discard changes</Button>

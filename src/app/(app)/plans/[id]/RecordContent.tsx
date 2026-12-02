@@ -1,6 +1,8 @@
 import type { Route } from "next";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { ScheduleFileLink } from "@/features/maintenance/ScheduleFileLink";
+import { readPlanFileCitation } from "@/server/queries/maintenance/planFile";
 import { requireSessionPage } from "@/server/auth/session";
 import { closureNote, recordedOutcome, recordedWhen } from "@/features/maintenance/recordedWork";
 import { Badge, Panel, buttonClasses } from "@/ui";
@@ -43,6 +45,7 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
   const plan = loadPlanDetail(db, id);
   if (plan === null) return <p role="status">This record is unavailable. It may have been removed. Close this view to continue.</p>;
 
+  const sourceFile = readPlanFileCitation(db, plan.id);
   const members = loadMembers(db);
   const formKind = plan.rule === null ? null : formKindOf(plan.rule);
   const editable = plan.status !== "cancelled" && formKind !== null && plan.rule !== null;
@@ -103,6 +106,7 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
       status={plan.status === "cancelled" ? <Badge tone="unknown">Cancelled</Badge>
         : plan.status === "paused" ? <Badge tone="unknown">Paused</Badge> : null}
     >
+      {sourceFile && <ScheduleFileLink {...sourceFile} />}
       <Panel title="Where the next date comes from">
         <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
           <div>

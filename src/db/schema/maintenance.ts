@@ -131,6 +131,20 @@ export const maintenancePlan = sqliteTable(
   ],
 );
 
+/** Immutable file selected when the schedule was created. Its tasks follow the stable plan ID. */
+export const planFileCitation = sqliteTable(
+  "plan_file_citation",
+  {
+    planId: text("plan_id").primaryKey().references(() => maintenancePlan.id, { onDelete: "cascade" }),
+    attachmentId: text("attachment_id").notNull().references(() => attachment.id, { onDelete: "restrict" }),
+    page: integer("page"),
+  },
+  (t) => [
+    check("ck_plan_file_page", sql`page IS NULL OR (typeof(page) = 'integer' AND page BETWEEN 1 AND 10000)`),
+    index("ix_plan_file_attachment").on(t.attachmentId),
+  ],
+);
+
 /**
  * Plan-level expected materials. Resolution order for a completion is
  * `plan_material` ∪ `procedure_material` (plan wins on a conflicting `part_id`) ∪

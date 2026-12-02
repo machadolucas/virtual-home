@@ -3,14 +3,21 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { and, eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
-import { getDb, writeTx } from "@/db/client";
+import { getDb, readTx, writeTx } from "@/db/client";
 import { attachment, attachmentLink, idempotencyKey, serviceDocument, SERVICE_RECORD_RECEIPT_PREFIX } from "@/db/schema";
 import { HttpError } from "@/server/api/handler";
+import { readSourceSchedules } from "@/server/queries/maintenance/sourceSchedules";
 import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
 import { documentText } from "@/db/schema/documentText";
 import { action, freshAction } from "@/server/api/action";
 import { changeHouseFiling, houseFilingInput } from "@/server/documents/service";
 import { equipmentFileTypeInput, changeEquipmentFileType, documentMetadataInput, documentLinkInput, serviceDocumentInput, updateDocumentMetadata, linkDocument, saveServiceDocument,detachDocumentRecord,removeServiceDocumentRecord } from "@/server/documents/service";
+export const readFileSchedules = action(z.strictObject({ fileId: z.string().min(1).max(64), expectedAccountId: z.string().min(1).max(64) }),
+  (input, session) => {
+    if (input.expectedAccountId !== session.user.id) throw new HttpError(403, "filing_account_changed");
+    return readTx(getDb().db, db => readSourceSchedules(db, { fileId: input.fileId }));
+  });
+
 export const editDocument = action(documentMetadataInput, (input, session) => {
   const result = writeTx(getDb().db, db => updateDocumentMetadata(db, session.user.id, input));
   revalidatePath("/documents", "layout"); revalidatePath(`/documents/${input.id}`); return result;

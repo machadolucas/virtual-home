@@ -4,6 +4,8 @@ import { AddToProject } from "@/features/projects/AddToProject";
 import { ProcedureEquipmentNotes, ProcedureReferenceList } from "@/features/maintenance/ProcedureSupportingDetails";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { ScheduleFileLink } from "@/features/maintenance/ScheduleFileLink";
+import { readPlanFileCitation } from "@/server/queries/maintenance/planFile";
 import { HardHat, MapPin } from "lucide-react";
 import { Avatar, Badge, Panel, StatusBadge, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
@@ -66,6 +68,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
   const task = loadTaskDetail(db, id);
   if (task === null) return <p role="status">This record is unavailable. It may have been removed. Close this view to continue.</p>;
 
+  const sourceFile = task.planId ? readPlanFileCitation(db, task.planId) : null;
   const members = loadMembers(db);
   const historicalMembers = loadMembers(db, { includeInactive: true });
   const providers = loadProviders(db);
@@ -327,6 +330,8 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
             </div>
           ) : null}
         </dl>
+
+        {sourceFile && <div className="mt-3"><ScheduleFileLink {...sourceFile} /></div>}
 
         {task.blockedReason !== null ? (
           <p className="mt-4 rounded-md border border-blocked/45 bg-blocked-soft px-3 py-2 text-sm text-blocked">
