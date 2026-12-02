@@ -10,7 +10,7 @@ export async function publishGaugeProcedure(page: Page, title: string) {
   await login(page, "lucas", { next: "/procedures" });
   await page.getByRole("button", { name: "New procedure", exact: true }).click();
   await page.getByRole("dialog").getByLabel(/^Title/).fill(title);
-  await page.getByRole("button", { name: "Create procedure", exact: true }).click();
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
   await page.getByRole("button", { name: "Add a step", exact: true }).click();
   await page.getByRole("textbox", { name: "Step 1 title", exact: true }).fill("Check the gauge");
   await page.getByRole("button", { name: "Add a check", exact: true }).first().click();

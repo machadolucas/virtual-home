@@ -168,7 +168,9 @@ export function PlanForm({
   const [seedOptionsOpen, setSeedOptionsOpen] = useState(false);
   const showOptions = !taskEntry || optionsOpen;
   const [chosenTarget, setTarget] = useState(initial?.target ?? "");
-  const selectedTarget = targets.find(option => option.value === chosenTarget);
+  const [unavailableTargets, setUnavailableTargets] = useState<string[]>([]);
+  const eligibleTargets = unavailableTargets.length ? targets.filter(option => !unavailableTargets.includes(option.value)) : targets;
+  const selectedTarget = eligibleTargets.find(option => option.value === chosenTarget);
   const target = creating && !selectedTarget ? "" : chosenTarget;
   const [savedTarget, setSavedTarget] = useState<PickerOption & { reviewed: boolean }>(() => ({
     value: initial?.target ?? "",
@@ -177,7 +179,7 @@ export function PlanForm({
   }));
   const targetOptions = !creating && chosenTarget === savedTarget.value && !selectedTarget
     ? [...targets, { ...savedTarget, disabled: true }]
-    : targets;
+    : eligibleTargets;
   const [title, setTitle] = useState(initial?.title ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
   const [procedureId, setProcedureId] = useState(initial?.procedureId ?? NO_PROCEDURE);
@@ -219,7 +221,13 @@ export function PlanForm({
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
 
-  const create = useAction(createPlan, { refresh: false, inlineErrors: Boolean(procedureStart) });
+  const create = useAction(async (input: unknown) => {
+    const result = await createPlan(input);
+    if (!result.ok && result.error === "equipment_unavailable") {
+      setUnavailableTargets(previous => previous.includes(target) ? previous : [...previous, target]);
+    }
+    return result;
+  }, { refresh: false, inlineErrors: Boolean(procedureStart) });
   const update = useAction(updatePlan, { success: "Plan saved.", inlineErrors: true });
   const review = targetReview(update.failure);
   const seed = useAction(seedPlan, { success: "Starting point recorded. No completion was logged.", onDone: onSaved });
@@ -324,6 +332,7 @@ export function PlanForm({
   const pending = create.pending || update.pending;
 
   function chooseTarget(value: string) {
+    if (create.failure?.error === "equipment_unavailable") create.clearFailure();
     if (review) {
       setSavedTarget({ value: review.value, label: review.label, hint: review.hint, reviewed: true });
       update.clearFailure();
@@ -360,9 +369,9 @@ export function PlanForm({
     : members.find(member => member.id === assigneeUserId)?.name;
   let disabledHint: string | undefined;
   if (creating && !canSave) {
-    if (targets.length === 0) disabledHint = "Add equipment or a room before creating work.";
+    if (eligibleTargets.length === 0) disabledHint = "Add equipment or a room before creating work.";
     else if (!target) disabledHint = "Choose equipment, a system or a room.";
-    else if (reviewInstructions) disabledHint = "Review the task instructions before creating work.";
+    else if (reviewInstructions) disabledHint = taskEntry ? "Review the task instructions before creating work." : "Review the instructions before creating the plan.";
     else if (!title.trim()) disabledHint = "Enter what needs doing.";
     else if (dateError) disabledHint = dateError;
     else if (once) disabledHint = "Choose a due date.";
@@ -552,7 +561,9 @@ export function PlanForm({
             id={`${optionsId}-target`}
             required
             help={!target && (unavailableEquipment || chosenTarget)
-              ? "This equipment is unavailable for new work. Choose another target."
+              ? procedureStart?.sourceEquipment && (!chosenTarget || chosenTarget === `asset:${procedureStart.sourceEquipment.id}`)
+                ? `${procedureStart.sourceEquipment.name} is unavailable for new work. Choose another target.`
+                : "This equipment is unavailable for new work. Choose another target."
               : selectedTarget?.hint || (creating ? undefined : "Choose the equipment, system or room this plan is for.")}
           >
             {({ id, describedBy }) =>
@@ -567,8 +578,8 @@ export function PlanForm({
                   describedBy={describedBy}
                   value={target}
                   required
-                  disabled={targets.length === 0}
-                  placeholder={targets.length === 0 ? "No equipment, systems or rooms yet" : "Choose equipment, a system or a room"}
+                  disabled={eligibleTargets.length === 0}
+                  placeholder={eligibleTargets.length === 0 ? "No equipment, systems or rooms yet" : "Choose equipment, a system or a room"}
                   onValueChange={chooseTarget}
                   options={review?.unavailable ? targetOptions.map(option =>
                     option.value === review.unavailable ? { ...option, disabled: true } : option) : targetOptions}
@@ -579,6 +590,8 @@ export function PlanForm({
 
           {procedureStart && (instructionVersion ? (
             <ProcedureStartDetails procedureId={procedureId}
+              taskEntry={taskEntry}
+              sourceEquipment={procedureId === procedureStart.procedureId ? procedureStart.sourceEquipment?.name : undefined}
               title={procedures.find(option => option.value === procedureId)?.label ?? procedureStart.title}
               expected={instructionVersion} latest={latestVersion}
               onChooseLatest={version => {

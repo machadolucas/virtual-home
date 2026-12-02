@@ -21,6 +21,7 @@ import type { PartUnit } from "@/db/schema/inventory";
 import { saveProcedure } from "@/server/actions/maintenance/procedures";
 import { messageFor, useAction } from "./useAction";
 import { parseQty } from "./materials";
+import { readWrittenSteps } from "./writtenSteps";
 import { procedureReferenceInput, type EditorReference } from "./procedureReferenceInput";
 import { ReferenceFilePicker } from "./ReferenceFilePicker";
 
@@ -105,9 +106,7 @@ export function ProcedureEditor({
   const listInput = useRef<HTMLTextAreaElement>(null);
   const [listOpen, setListOpen] = useState(false);
   const [stepList, setStepList] = useState("");
-  const lines = stepList.split(/\r\n|\r|\n/).map(line => line.trim()).filter(Boolean);
-  const listProblem = values.steps.length + lines.length > 60 ? "A procedure can have up to 60 steps."
-    : lines.some(line => line.length > 200) ? "Keep each step title to 200 characters or fewer. You can add longer instructions to the step afterward." : null;
+  const { steps: pastedSteps, error: listProblem } = readWrittenSteps(stepList, values.steps.length);
   // Keep the version these values were opened with, even if server props refresh while editing.
   const [expectedVersionId] = useState(initialVersionId);
 
@@ -268,16 +267,16 @@ export function ProcedureEditor({
         <div className="mb-3">
           {listOpen ? (
             <div className="space-y-2 rounded-md border border-line bg-surface-2 p-3">
-              <Field label="Paste your steps" help="One line per step. They will be added in order after the existing steps." error={listProblem ?? undefined}>
+              <Field label="Paste your steps" help="One line per step. Long lines are kept in full in the step details." error={listProblem ?? undefined}>
                 {({ id, describedBy, invalid }) => <Textarea ref={listInput} id={id} rows={4} value={stepList}
                   aria-describedby={describedBy} aria-invalid={invalid || undefined}
                   onChange={event => { markActiveEditorDirty(); setStepList(event.target.value); }} />}
               </Field>
               <div className="flex flex-wrap gap-2">
-                <Button size="sm" disabled={!lines.length || Boolean(listProblem)} onClick={() => {
-                  patch({ steps: [...values.steps, ...lines.map(title => ({ ...EMPTY_STEP, title }))] });
+                <Button size="sm" disabled={!pastedSteps.length || Boolean(listProblem)} onClick={() => {
+                  patch({ steps: [...values.steps, ...pastedSteps.map(step => ({ ...EMPTY_STEP, title: step.title, bodyMd: step.bodyMd ?? "" }))] });
                   closeStepList();
-                }}>Add {lines.length || ""} {lines.length === 1 ? "step" : "steps"}</Button>
+                }}>Add {pastedSteps.length || ""} {pastedSteps.length === 1 ? "step" : "steps"}</Button>
                 <Button size="sm" variant="ghost" onClick={closeStepList}>
                   {stepList.trim() ? "Discard pasted text" : "Cancel"}
                 </Button>

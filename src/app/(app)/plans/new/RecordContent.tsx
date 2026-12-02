@@ -19,21 +19,22 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
   intercepted?: boolean;
 }) {
   const taskEntry = taskSearchParams !== undefined;
-  const session = await requireSessionPage(taskEntry ? "/tasks/new" : "/plans/new");
+  const href = taskEntry ? "/tasks/new" : "/plans/new";
+  const session = await requireSessionPage(href);
   const { db, today } = maintenanceContext(session.user.id);
 
   const search = await (taskSearchParams ?? planSearchParams);
   const equipment = search?.equipment ?? null;
-  const instructions = taskEntry ? search?.instructions ?? null : null;
+  const instructions = search?.instructions ?? null;
   if (instructions !== null && (equipment !== null || Array.isArray(instructions) || instructions.length > 64)) {
-    redirect("/tasks/new?instructions=");
+    redirect(`${href}?instructions=`);
   }
+  if (Array.isArray(equipment) || (equipment !== null && equipment.length > 64)) redirect(`${href}?equipment=`);
   const source = instructions ? readProcedureStart(db, instructions) : null;
-  // Ambiguous links get their own empty-target view, separate from the ordinary Today draft.
-  if (Array.isArray(equipment) || (equipment !== null && equipment.length > 64)) redirect(taskEntry ? "/tasks/new?equipment=" : "/plans/new?equipment=");
   const unavailableInstructions = instructions !== null && !source;
   const targets = unavailableInstructions ? [] : listPlanTargets(db);
-  const selected = equipment ? targets.find(option => option.value === `asset:${equipment}`) : undefined;
+  const sourceUnitId = source?.sourceEquipment?.id ?? equipment;
+  const selected = sourceUnitId ? targets.find(option => option.value === `asset:${sourceUnitId}`) : undefined;
 
   const form = unavailableInstructions ? (
     <PageScroll>
@@ -47,8 +48,8 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
         taskEntry={taskEntry}
         targets={targets}
         procedureStart={source ?? undefined}
-        initial={source ? { title: source.title, procedureId: source.procedureId } : selected && { target: selected.value }}
-        unavailableEquipment={equipment !== null && !selected}
+        initial={{ title: source?.title, procedureId: source?.procedureId, target: selected?.value }}
+        unavailableEquipment={sourceUnitId !== null && !selected}
         procedures={loadProcedureOptions(db)}
         parts={listMaterialOptions(db)}
         providers={loadProviders(db).map((provider) => ({
@@ -63,15 +64,11 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
       />
     </PageScroll>
   );
-  if (!taskEntry) return (
-    <RecordSurface href="/plans/new" hub="/plans" title={selected ? `Schedule maintenance for ${selected.label}` : "New maintenance plan"}
-      queryView={{ name: "equipment", value: equipment }} compact intercepted={intercepted}>
-      {form}
-    </RecordSurface>
-  );
+  const title = taskEntry
+    ? source ? `Add work from ${source.title}` : selected ? `Add work for ${selected.label}` : "Add work"
+    : source ? `Schedule maintenance from ${source.title}` : selected ? `Schedule maintenance for ${selected.label}` : "New maintenance plan";
   return (
-    <RecordSurface href="/tasks/new" hub={source ? `/procedures/${source.procedureId}` : "/today"}
-      title={source ? `Add work from ${source.title}` : selected ? `Add work for ${selected.label}` : "Add work"}
+    <RecordSurface href={href} hub={source ? `/procedures/${source.procedureId}` : taskEntry ? "/today" : "/plans"} title={title}
       queryView={instructions !== null ? { name: "instructions", value: instructions, exclude: "equipment" }
         : { name: "equipment", value: equipment, exclude: "instructions" }} compact intercepted={intercepted}>
       {form}

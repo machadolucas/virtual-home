@@ -1,10 +1,10 @@
 import "server-only";
 
 import { revalidatePath } from "@/server/operations/core";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
-import { asset, assetConsumable, assetHaLink, location, systemAsset } from "@/db/schema";
+import { asset, assetConsumable, assetHaLink, location, maintenancePlan, systemAsset } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { replaceAsset as replaceAssetDomain } from "@/domain/assets";
 import { writeAudit } from "@/domain/inventory";
@@ -359,6 +359,11 @@ export const replaceEquipment = action(replaceAssetInput, (input, session) => {
   );
   revalidateEquipment(input.oldAssetId);
   revalidateEquipment(result.newAsset.id);
+  if (result.repointedPlanIds.length) {
+    const sources = db.selectDistinct({ procedureId: maintenancePlan.procedureId }).from(maintenancePlan)
+      .where(inArray(maintenancePlan.id, result.repointedPlanIds)).all();
+    for (const { procedureId } of sources) if (procedureId) revalidatePath(`/procedures/${procedureId}`);
+  }
   revalidatePath("/settings/system");
   return {
     newAssetId: result.newAsset.id,

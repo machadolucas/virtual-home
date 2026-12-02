@@ -117,6 +117,10 @@ Procedure draft saves intentionally replace the complete draft content, and publ
 immutable. Document metadata/record edits use their service's `expectedUpdatedAtMs`; partial authored
 report edits use `documents.patch_service_record`.
 
+Use `procedures.create` with `sourceAssetId` to file a draft on the unit it was written for.
+Read its drafts and current instructions through the `instructions` relationship of an equipment
+record. The existing procedure draft and publication operations control subsequent edits.
+
 Authored installation instructions can live in equipment notes, linked procedure drafts, or
 `documents.service_record` with `kind: "report"`, textual `notes`, and the relevant equipment ID.
 A report/booking/project never creates a maintenance completion. Quantities remain integer

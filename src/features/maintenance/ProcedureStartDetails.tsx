@@ -14,18 +14,21 @@ export function changedTaskInstructions(failure: ActionFailure | null, expected:
   return null;
 }
 
-export function ProcedureStartDetails({ procedureId, title, expected, latest, onChooseLatest, remove }: {
+export function ProcedureStartDetails({ procedureId, title, sourceEquipment, taskEntry, expected, latest, onChooseLatest, remove }: {
   procedureId: string; title: string; expected: PublishedVersion; latest: PublishedVersion | null;
+  sourceEquipment?: string; taskEntry: boolean;
   onChooseLatest: (version: PublishedVersion) => void; remove: () => void;
 }) {
   const changed = latest?.id !== expected.id;
   return (
-    <section aria-label="Task instructions" className="space-y-2 text-sm">
+    <section aria-label={taskEntry ? "Task instructions" : "Schedule instructions"} className="space-y-2 text-sm">
       <p><span className="font-semibold">Instructions</span> · {title} · v{expected.version}</p>
+      {sourceEquipment && <p className="text-ink-2">Written for {sourceEquipment}</p>}
+      {!taskEntry && <p className="text-ink-2">Each new task uses the version published when the task is created.</p>}
       {changed && (
         <div className="rounded-md border border-line bg-surface-2 p-3">
-          <p role="status">{latest ? `Version ${latest.version} was published after these instructions. Review it before creating the task.`
-            : "These instructions are no longer available for new work. Choose another procedure under Repeat or add details, or remove the instructions."}</p>
+          <p role="status">{latest ? `Version ${latest.version} was published after these instructions. Review it before creating the ${taskEntry ? "task" : "plan"}.`
+            : `These instructions are no longer available for new work. Choose another procedure under ${taskEntry ? "Repeat or add details" : "More plan details"}, or remove the instructions.`}</p>
           <div className="mt-2 flex flex-wrap items-center gap-3">
             {latest ? <>
               <Link href={`/procedures/${procedureId}?version=${encodeURIComponent(latest.id)}`} scroll={false} className="text-accent-text underline">

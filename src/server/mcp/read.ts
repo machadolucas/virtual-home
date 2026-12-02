@@ -13,7 +13,7 @@ const datasets = {
   systems: { table: "system", label: "name", summary: ["kind", "status"], href: "/equipment/systems#" },
   supplies: { table: "part", label: "name", summary: ["spec", "unit", "tracking_mode", "archived_at_ms"], href: "/supplies/" },
   storage: { table: "storage_place", label: "name", summary: ["location_id"], href: "/supplies" },
-  procedures: { table: "procedure", label: "title", summary: ["summary", "current_version_id", "archived_at_ms"], href: "/procedures/" },
+  procedures: { table: "procedure", label: "title", summary: ["summary", "current_version_id", "source_asset_id", "archived_at_ms"], href: "/procedures/" },
   plans: { table: "maintenance_plan", label: "title", summary: ["status", "schedule_kind", "asset_id", "location_id"], href: "/plans/" },
   tasks: { table: "maintenance_occurrence", label: "title", summary: ["status", "due_date", "asset_id", "priority"], href: "/tasks/" },
   projects: { table: "project", label: "name", summary: ["kind", "status", "summary"], href: "/projects/" },
@@ -120,6 +120,7 @@ export function getRecord(handle: DbHandle, raw: unknown) {
 const relationships:Record<string,string>={
   "locations.equipment":"SELECT id,name,category,status,updated_at_ms FROM asset WHERE location_id=?",
   "locations.children":"SELECT id,name,kind,updated_at_ms FROM location WHERE parent_id=?",
+  "equipment.instructions":"SELECT id,title,current_version_id,updated_at_ms FROM procedure WHERE source_asset_id=? AND archived_at_ms IS NULL",
   "equipment.plans":"SELECT id,title,status,schedule_kind,updated_at_ms FROM maintenance_plan WHERE asset_id=?",
   "equipment.tasks":"SELECT id,title,status,due_date,updated_at_ms FROM maintenance_occurrence WHERE asset_id=?",
   "equipment.history":"SELECT id,completed_local_date,outcome,notes,updated_at_ms FROM completion WHERE asset_id=?",
@@ -141,7 +142,7 @@ const relationships:Record<string,string>={
 };
 const documentKinds:Partial<Record<EntityKind,string>>={equipment:"asset",supplies:"part",projects:"project",tasks:"occurrence",history:"completion",locations:"location",annotations:"annotation",routes:"infra_route"};
 export const relatedInput=z.object({kind:entityKind,id:z.string().min(1).max(128),
-  relation:z.enum(["equipment","children","plans","tasks","history","consumables","placements","systems","stock_movements","suppliers","versions","links","bookings","documents","points"]),
+  relation:z.enum(["equipment","instructions","children","plans","tasks","history","consumables","placements","systems","stock_movements","suppliers","versions","links","bookings","documents","points"]),
   limit:z.number().int().min(1).max(100).default(20),cursor:z.string().max(600).optional()}).strict();
 export function listRelated(handle:DbHandle,raw:unknown){
   const input=relatedInput.parse(raw),key=`${input.kind}.${input.relation}`;

@@ -14,6 +14,7 @@ import { PageHeader, PageScroll } from "@/ui/shell/Page";
 interface ProcedureViewProps {
   title: string;
   summary: string | null;
+  sourceEquipment: { id: string; name: string } | null;
   readActions: ReactNode;
   initialEditing: boolean;
   publishedVersion: number | null;
@@ -38,12 +39,13 @@ export function ProcedureSurface({
 }
 
 function ProcedureRecordView({
-  title, summary, readActions, initialEditing, publishedVersion, editor, children,
+  title, summary, sourceEquipment, readActions, initialEditing, publishedVersion, editor, children,
 }: ProcedureViewProps & { children: ReactNode }) {
   const router = useRouter();
   const active = useRecordActivity();
   const previous = usePreviousRecordView();
-  const fromTaskDraft = previous?.source.split(/[?#]/, 1)[0] === "/tasks/new";
+  const sourcePath = previous?.source.split(/[?#]/, 1)[0];
+  const draftBackLabel = sourcePath === "/tasks/new" ? "Back to task draft" : sourcePath === "/plans/new" ? "Back to schedule draft" : null;
   const [editing, setEditing] = useState(initialEditing);
   const [savedVersion, setSavedVersion] = useState<number | null>(null);
   const waitingForInstructions = savedVersion !== null && (publishedVersion ?? 0) < savedVersion;
@@ -76,10 +78,10 @@ function ProcedureRecordView({
   return (
     <PageScroll>
       <PageHeader
-        eyebrow={fromTaskDraft && previous ? (
+        eyebrow={draftBackLabel && previous ? (
           <button type="button" onClick={previous.back}
             className="inline-flex min-h-11 items-center gap-1 text-sm font-medium normal-case tracking-normal text-accent-text hover:underline md:min-h-8">
-            <ArrowLeft aria-hidden="true" className="size-4" />Back to task draft
+            <ArrowLeft aria-hidden="true" className="size-4" />{draftBackLabel}
           </button>
         ) : <Link href="/procedures" className="hover:underline">Procedures</Link>}
         title={title}
@@ -102,7 +104,12 @@ function ProcedureRecordView({
             ) : null}
           </>
         )}
-      />
+      >
+        {sourceEquipment && <p className="text-sm text-ink-2">
+          Written for <Link href={`/equipment/${sourceEquipment.id}?tab=overview`} scroll={false} prefetch={false}
+            className="font-medium text-accent-text underline underline-offset-2">{sourceEquipment.name}</Link>
+        </p>}
+      </PageHeader>
       {editing && editor ? (
         <div ref={editorRegion} className="contents">
           <ProcedureEditor

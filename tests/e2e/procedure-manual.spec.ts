@@ -37,7 +37,7 @@ test("cite the displayed page of an equipment file, find another saved file and 
   const creator = page.getByRole("dialog", { name: fromPage, exact: true });
   await expect(creator).toHaveAccessibleDescription(`${source} · page 2`);
   await creator.getByLabel(/^Title/).fill(title);
-  await creator.getByRole("button", { name: "Create procedure", exact: true }).press("Enter");
+  await creator.getByRole("button", { name: "Save draft", exact: true }).press("Enter");
   await expect(procedure.getByText(`Saved file · ${source}`, { exact: true })).toBeVisible();
   await expect(procedure.getByLabel("First page", { exact: true })).toHaveValue("2");
   await procedure.getByRole("button", { name: "Add a step", exact: true }).press("Enter");
@@ -85,7 +85,7 @@ test("returning to Procedures after creating a draft leaves the creation dialog 
     expect((await route.fetch()).ok()).toBe(true);
     await route.abort();
   });
-  await creator.getByRole("button", { name: "Create procedure", exact: true }).press("Enter");
+  await creator.getByRole("button", { name: "Save draft", exact: true }).press("Enter");
   await expect(creator.getByRole("alert")).toContainText("Confirm the previous creation");
   await expect(creator.getByLabel(/^Title/)).toBeDisabled();
   await expect(creator.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
@@ -104,4 +104,34 @@ test("returning to Procedures after creating a draft leaves the creation dialog 
   await creator.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
   await page.reload();
   await expect(page.getByRole("main").getByRole("link", { name: title, exact: true })).toHaveCount(1);
+});
+
+test("save written instructions from a PDF page in one go and keep the full text of long steps", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja", { next: "/documents?category=manuals" });
+  const title = `Read a fixture dial ${info.project.name} ${Date.now()}`;
+  const filename = `${title}.pdf`;
+  await page.getByLabel("Choose manual", { exact: true }).setInputFiles({
+    name: filename, mimeType: "application/pdf", buffer: syntheticPdf(["Fixture handbook", title]),
+  });
+  const file = page.getByRole("dialog", { name: "Document", exact: true });
+  await file.getByRole("button", { name: "Next", exact: true }).click();
+  const filePath = new URL(page.url()).pathname;
+  const from = "Create instructions from this page";
+  await file.getByRole("button", { name: from }).click();
+  const editor = page.getByRole("dialog", { name: from, exact: true });
+  await editor.getByLabel(/^Title/).fill(title);
+  const text = "Read the fixture dial. " + "Write down the reading and its unit. ".repeat(7).trim();
+  await editor.getByRole("textbox", { name: "Steps", exact: true }).fill(`1. Check the label\n2. ${text}`);
+  await expect(editor.getByRole("button", { name: "Save instructions", exact: true })).toBeEnabled();
+  await editor.getByLabel(/^Title/).press("Enter");
+  const reader = page.getByRole("dialog", { name: "Procedure", exact: true });
+  await expect(reader.getByText("v1 · current version", { exact: true })).toBeVisible();
+  await expect(reader.getByText(/1\s*Check the label$/)).toBeVisible();
+  await expect(reader.getByText(text, { exact: true })).toBeVisible();
+  const citation = reader.getByRole("link", { name: `Open file for ${filename}`, exact: true });
+  await expect(citation).toHaveAttribute("href", `${filePath}?page=2`);
+  await citation.press("Enter");
+  await expect(file.getByText("Page 2 / 2", { exact: true })).toBeVisible();
+  await expect(file.getByRole("region", { name: "Instructions using this file" }).getByRole("link", { name: title })).toBeVisible();
 });

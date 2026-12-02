@@ -37,6 +37,8 @@ import { asset, system } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
 import { part } from "@/db/schema/inventory";
 import { listPlanTargets } from "@/server/queries/maintenance/targets";
+import { readAssetDetail } from "@/server/queries/assets/detail";
+import { assetDeletionBlockers } from "@/server/queries/assets/trash";
 import { replaceAsset } from "@/domain/assets";
 import { listMaterialOptions } from "@/server/queries/maintenance/plans";
 import { currentInstructionsUsingFile, loadProcedureDetail } from "@/server/queries/maintenance/procedures";
@@ -50,6 +52,8 @@ import {
 import {
   procedure,
   procedureChecklistItem,
+  procedureEquipmentNote,
+  procedureReference,
   procedureStep,
   procedureVersion,
 } from "@/db/schema/procedures";
@@ -578,6 +582,78 @@ describe("procedure authoring", () => {
       { id: firstOccurrenceId, procedureVersionId: second.versionId, assetId },
     ]);
     expect(db.select().from(completion).all()).toHaveLength(0);
+  });
+
+  it("files instructions on their original equipment across publication, replacement and archive", async () => {
+    const { db } = world.handle;
+    const original = makeAsset(world, { name: "Original unit" });
+    const options = { today: "2026-09-08", nowMs: clock.now(), batteryThresholdPct: 20, batteryStaleHours: 24 };
+    const instructions = (id: string) => readAssetDetail(db, id, options)?.instructions;
+    const title = "Clean the strainer";
+    const created = expectOk(await createProcedure({ title, sourceAssetId: original }));
+    expectOk(await createProcedure({ title: "General instructions" }));
+    expect(instructions(original)).toEqual([{ id: created.procedureId, title, publishedVersion: null }]);
+    expect(loadProcedureDetail(db, created.procedureId)?.sourceEquipment).toEqual({ id: original, name: "Original unit" });
+    expect(assetDeletionBlockers(db, [original]).get(original)).toBe("Has instructions written for this equipment");
+    const written = { ...content, title, equipmentNotes: [], references: [] };
+    expectOk(await saveProcedure({ procedureId: created.procedureId, expectedVersionId: created.versionId, content: written }));
+    const { newAsset } = writeTx(db, tx => replaceAsset(tx, world.ctx, {
+      oldAssetId: original, newAsset: { name: "Replacement unit" }, replacedOn: "2026-09-08", reason: "failure",
+    }));
+    expect(instructions(original)).toEqual([{ id: created.procedureId, title, publishedVersion: 1 }]);
+    expect(instructions(newAsset.id)).toEqual([]);
+    expect(expectFail(await createProcedure({ title: "Obsolete", sourceAssetId: original })).error)
+      .toBe("procedure_equipment_unavailable");
+    expect(expectFail(await createProcedure({ title: "Unknown", sourceAssetId: "missing" })).error)
+      .toBe("procedure_equipment_unavailable");
+    expect(db.select().from(procedure).all()).toHaveLength(2);
+    expect(db.select().from(procedureEquipmentNote).all()).toEqual([]);
+    expect(db.select().from(procedureReference).all()).toEqual([]);
+    expect(db.select().from(maintenancePlan).all()).toEqual([]);
+    expect(db.select().from(maintenanceOccurrence).all()).toEqual([]);
+    expect(db.select().from(completion).all()).toEqual([]);
+    writeTx(db, tx => tx.update(procedure).set({ archivedAtMs: clock.now() }).where(eq(procedure.id, created.procedureId)).run());
+    expect(instructions(original)).toEqual([]);
+    expect(loadProcedureDetail(db, created.procedureId)?.sourceEquipment?.id).toBe(original);
+  });
+
+  it("finds linked recurring schedules without an occurrence and preserves the actual target and setup state", async () => {
+    const { db } = world.handle;
+    const firstUnit = makeAsset(world, { name: "Original unit" });
+    const secondUnit = makeAsset(world, { name: "Other unit" });
+    const { procedureId, versionId } = expectOk(await createProcedure({ title: "Shared valve care", sourceAssetId: firstUnit }));
+    expectOk(await saveProcedure({ procedureId, expectedVersionId: versionId, content }));
+    const original = expectOk(await createPlan({
+      plan: planFields(firstUnit, { procedureId, title: "Z valve check" }), seed: { kind: "ask_later" },
+    }));
+    const elsewhere = makePlan(world, { title: "A valve check", assetId: secondUnit, procedureId, rule: SIX_MONTHS,
+      anchorDate: "2026-09-01", status: "paused" });
+    for (const kind of ["one_off", "condition"] as const) {
+      makePlan(world, { assetId: firstUnit, procedureId, rule: { v: 1, kind } });
+    }
+    const detail = () => loadProcedureDetail(db, procedureId)!;
+    expect(detail().openTasks).toEqual([]);
+    expect(detail().schedules).toEqual([
+      { id: original.planId, title: "Z valve check", target: "Original unit", context: null, recurrence: "Every 6 months after completion", paused: true, needsSetup: true },
+      { id: elsewhere, title: "A valve check", target: "Other unit", context: null, recurrence: "Every 6 months after completion", paused: true, needsSetup: false },
+    ]);
+    expect(loadProcedureDetail(db, procedureId, versionId)?.schedules).toEqual([]);
+    expectOk(await seedPlan({ planId: original.planId, seed: { kind: "start_now" } }));
+    expect(detail().schedules[0]).toMatchObject({ id: original.planId, paused: false, needsSetup: false });
+    expect(detail().openTasks).toHaveLength(1);
+    expectOk(await updatePlan({ planId: original.planId, plan: planFields(secondUnit, { procedureId }) }));
+    expect(detail().schedules.find(plan => plan.id === original.planId)?.target).toBe("Other unit");
+    expectOk(await cancelPlanAction({ planId: original.planId, reason: "Schedule ended" }));
+    expect(detail().schedules.map(plan => plan.id)).toEqual([elsewhere]);
+    const otherInstructions = expectOk(await createProcedure({ title: "Different instructions" }));
+    expectOk(await saveProcedure({ procedureId: otherInstructions.procedureId, expectedVersionId: otherInstructions.versionId, content }));
+    expectOk(await updatePlan({
+      planId: elsewhere, plan: planFields(secondUnit, { procedureId: otherInstructions.procedureId, status: "paused" }),
+    }));
+    expect(detail().schedules).toEqual([]);
+    expect(loadProcedureDetail(db, otherInstructions.procedureId)?.schedules.map(plan => plan.id)).toEqual([elsewhere]);
+    writeTx(db, tx => tx.update(procedure).set({ archivedAtMs: clock.now() }).where(eq(procedure.id, otherInstructions.procedureId)).run());
+    expect(loadProcedureDetail(db, otherInstructions.procedureId)?.schedules).toEqual([]);
   });
 
   it("creates a draft, saves it, publishes it, and forks a fresh draft on the next edit", async () => {

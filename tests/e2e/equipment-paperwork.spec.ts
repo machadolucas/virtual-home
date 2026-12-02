@@ -45,12 +45,12 @@ test("paste steps in order, keep the draft, and publish the written instructions
   await page.getByRole("button", { name: "New procedure", exact: true }).press("Enter");
   const create = page.getByRole("dialog", { name: "New procedure", exact: true });
   await create.getByLabel(/^Title/).fill(`Fixture steps ${info.project.name} ${Date.now()}`);
-  await create.getByRole("button", { name: "Create procedure", exact: true }).press("Enter");
+  await create.getByRole("button", { name: "Save draft", exact: true }).press("Enter");
   const editor = page.getByRole("dialog", { name: "Procedure", exact: true });
   await editor.getByRole("button", { name: "Paste a list of steps" }).press("Enter");
   const list = editor.getByRole("textbox", { name: "Paste your steps" });
-  await list.fill("a".repeat(201));
-  await expect(editor.getByRole("button", { name: "Add 1 step", exact: true })).toBeDisabled();
+  await list.fill("a".repeat(4001));
+  await expect(editor.getByText("One step is longer than 4,000 characters. Split it across two lines.")).toBeVisible();
   await list.fill("Check the fixture label\n\nRead the gauge");
   await editor.getByRole("button", { name: "Add 2 steps", exact: true }).press("Enter");
   await expect(editor.getByRole("textbox", { name: "Step 1 title", exact: true })).toHaveValue("Check the fixture label");

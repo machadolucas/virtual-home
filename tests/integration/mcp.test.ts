@@ -116,11 +116,22 @@ describe("MCP authoring and bounded reads",()=>{
     for(const kind of entityKinds) expect(searchRecords(handle,{kind}).items).toEqual([]);
   });
   it("provides bounded relationship pages for every supported family",()=>{
-    const pairs=["locations.equipment","locations.children","equipment.plans","equipment.tasks","equipment.history","equipment.consumables","equipment.placements","equipment.systems","equipment.documents","supplies.stock_movements","supplies.suppliers","supplies.equipment","procedures.versions","projects.links","providers.bookings","providers.documents","plans.tasks","tasks.history","routes.points","documents.links","systems.equipment"];
+    const pairs=["locations.equipment","locations.children","equipment.plans","equipment.instructions","equipment.tasks","equipment.history","equipment.consumables","equipment.placements","equipment.systems","equipment.documents","supplies.stock_movements","supplies.suppliers","supplies.equipment","procedures.versions","projects.links","providers.bookings","providers.documents","plans.tasks","tasks.history","routes.points","documents.links","systems.equipment"];
     for(const pair of pairs){const [kind,relation]=pair.split(".");expect(listRelated(handle,{kind,relation,id:"missing"}).items).toEqual([]);}
     const created=write("procedures.create",{title:"Fixture procedure"});
     const id=String((created.result as {procedureId:string}).procedureId);
     expect(getRecord(handle,{kind:"procedures",id,include:["procedure"]}).record.versions).toBeInstanceOf(Array);
+  });
+  it("finds fileless instructions on the originating equipment and keeps MCP creation draft-only", () => {
+    const sourceAssetId = equipment("Synthetic appliance");
+    const result = write("procedures.create", { title: "Read a fixture dial", sourceAssetId });
+    const procedureId = (result.result as { procedureId: string }).procedureId;
+    expect(listRelated(handle, { kind: "equipment", relation: "instructions", id: sourceAssetId }).items)
+      .toMatchObject([{ id: procedureId, title: "Read a fixture dial" }]);
+    expect(getRecord(handle, { kind: "procedures", id: procedureId }).record).toMatchObject({
+      sourceAssetId, currentVersionId: null,
+    });
+    expect(() => write("procedures.create", { title: "Unpublished", writtenSteps: [{ title: "One step" }] })).toThrow();
   });
   it("creates, discovers and patches equipment without clearing omitted fields",()=>{
     const id=equipment("Fixture appliance",{manufacturer:"Fixture maker",isVirtual:true,notes:"Existing instructions"});

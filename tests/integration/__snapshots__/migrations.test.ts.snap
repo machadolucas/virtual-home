@@ -498,6 +498,11 @@ exports[`migrations > produces the expected schema 1`] = `
     "type": "index",
   },
   {
+    "name": "ix_procedure_source_asset",
+    "sql": "CREATE INDEX \`ix_procedure_source_asset\` ON \`procedure\` (\`source_asset_id\`)",
+    "type": "index",
+  },
+  {
     "name": "ix_procedure_tool_version",
     "sql": "CREATE INDEX \`ix_procedure_tool_version\` ON \`procedure_tool\` (\`version_id\`)",
     "type": "index",
@@ -2629,7 +2634,7 @@ exports[`migrations > produces the expected schema 1`] = `
 	\`created_at_ms\` integer NOT NULL,
 	\`created_by\` text,
 	\`updated_at_ms\` integer NOT NULL,
-	\`updated_by\` text,
+	\`updated_by\` text, \`source_asset_id\` text REFERENCES asset(id) ON DELETE RESTRICT,
 	FOREIGN KEY (\`current_version_id\`) REFERENCES \`procedure_version\`(\`id\`) ON UPDATE no action ON DELETE set null,
 	FOREIGN KEY (\`created_by\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE restrict,
 	FOREIGN KEY (\`updated_by\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE restrict,

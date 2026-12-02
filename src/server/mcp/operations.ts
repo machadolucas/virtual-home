@@ -89,7 +89,10 @@ export const operations: Record<string, McpOperation> = {
       return runOperation(plans.updatePlan,{planId:row.id,plan:{...row,target,rule,scheduleFormKind:formKind,materials,...input.patch,...(input.patch.rule!==undefined&&input.patch.scheduleFormKind===undefined?{scheduleFormKind:formKindOf(patchRule)}:{})}},actor);
   }},
   "plans.cancel":registered(plans.cancelPlanAction,"Cancel a maintenance plan and its open work according to domain rules.",true),
-  "procedures.create":registered(procedures.createProcedure,"Create a procedure and editable draft."),
+  "procedures.create":registered({
+    ...procedures.createProcedure,
+    input: procedures.createProcedure.input.omit({ writtenSteps: true }).strict(),
+  }, "Create an editable procedure draft, optionally filed on its source equipment."),
   "procedures.start_draft":registered(procedures.startProcedureDraft,"Start a new editable version from a published procedure."),
   "procedures.save_draft":registered(procedures.saveProcedureDraft,"Save complete procedure draft: steps, tools, references, materials, equipment notes. Requires expectedRevision."),
   "procedures.publish":registered(procedures.publishProcedureDraft,"Publish a validated immutable procedure version. Requires expectedRevision."),

@@ -1,0 +1,188 @@
+import { expect, test, type Page } from "@playwright/test";
+import { login, nextClientIp } from "./fixtures";
+
+test.use({ serviceWorkers: "block" });
+const reader = (page: Page) => page.getByRole("dialog", { name: "Procedure", exact: true });
+
+async function publishInstructions(page: Page, title: string, unitName?: string) {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: unitName ? "/equipment/new" : "/procedures" });
+  let unitPath: string | null = null;
+  if (unitName) {
+    const create = page.getByRole("dialog", { name: "New equipment", exact: true });
+    await create.getByRole("textbox", { name: /^Name/ }).fill(unitName);
+    await create.getByRole("button", { name: "Add the equipment", exact: true }).click();
+    const equipment = page.getByRole("dialog", { name: "Equipment", exact: true });
+    await expect(equipment.getByRole("heading", { name: unitName, exact: true })).toBeVisible();
+    unitPath = new URL(page.url()).pathname;
+  }
+  const label = unitName ? "Write instructions" : "New procedure";
+  await page.getByRole("button", { name: label, exact: true }).click();
+  const author = page.getByRole("dialog", { name: label, exact: true });
+  await author.getByLabel(/^Title/).fill(title);
+  await author.getByRole("textbox", { name: "Steps", exact: true }).fill("Inspect the seal");
+  await author.getByRole("button", { name: "Save instructions", exact: true }).click();
+  const start = reader(page).getByRole("link", { name: "Schedule maintenance", exact: true });
+  await expect(start).toHaveAttribute("href", /^\/plans\/new\?instructions=[^&]+$/);
+  const href = await start.getAttribute("href");
+  if (!href) throw new Error("Missing schedule destination");
+  return { href, unitPath, readerPath: new URL(page.url()).pathname, start };
+}
+
+test("schedule from equipment instructions, change the target and review a new version with the draft intact", async ({ page, context }, info) => {
+  test.setTimeout(120_000);
+  const suffix = `${info.project.name} ${Date.now()}`;
+  const unitName = `Fixture pump ${suffix}`;
+  const title = `Inspect pump seal ${suffix}`;
+  const { readerPath, start } = await publishInstructions(page, title, unitName);
+  await reader(page).getByRole("link", { name: "Start a task with these instructions" }).click();
+  const oneTime = page.getByRole("dialog", { name: `Add work from ${title}`, exact: true });
+  await expect(oneTime.getByRole("combobox", { name: /^What it is attached to/ })).toHaveText(unitName);
+  await page.goBack();
+  await start.click();
+  const draft = page.getByRole("dialog", { name: `Schedule maintenance from ${title}`, exact: true });
+  const titleField = draft.getByLabel(/^What needs doing/);
+  const target = draft.getByRole("combobox", { name: /^What it is attached to/ });
+  const save = draft.getByRole("button", { name: "Create the plan", exact: true });
+  await expect(titleField).toHaveValue(title);
+  await expect(target).toHaveText(unitName);
+  await expect(draft.getByRole("region", { name: "Schedule instructions" })).toContainText(`Written for ${unitName}`);
+  await expect(draft.getByRole("radio", { name: /^Repeat after each completion/ })).toBeChecked();
+  await expect(save).toBeDisabled();
+  await titleField.fill(`Check the spare · ${title}`);
+  await target.click();
+  await page.getByRole("option", { name: /^Yard lamp\b/ }).click();
+  const startToday = draft.getByRole("radio", { name: /^Start today/ });
+  await startToday.check();
+  const peer = await context.newPage();
+  await peer.goto(readerPath);
+  await reader(peer).getByRole("button", { name: "Edit procedure", exact: true }).click();
+  await reader(peer).getByRole("textbox", { name: "Step 1 title", exact: true }).fill("Inspect the replacement seal");
+  await reader(peer).getByRole("button", { name: "Save procedure", exact: true }).click();
+  await expect(reader(peer).getByText("v2 · current version", { exact: true })).toBeVisible();
+  await reader(peer).locator("summary").filter({ hasText: "Version history" }).click();
+  await reader(peer).getByRole("link", { name: "v1", exact: true }).click();
+  await expect(reader(peer).getByText("v1 · earlier version", { exact: true })).toBeVisible();
+  await expect(reader(peer).getByRole("link", { name: "Schedule maintenance", exact: true })).toHaveCount(0);
+  await peer.close();
+
+  await save.click();
+  await expect(save).toBeDisabled();
+  await draft.getByRole("link", { name: "Review version 2", exact: true }).click();
+  await expect(reader(page).getByText(/1\s*Inspect the replacement seal$/)).toBeVisible();
+  await reader(page).getByRole("button", { name: "Back to schedule draft", exact: true }).click();
+  await expect(titleField).toHaveValue(`Check the spare · ${title}`);
+  await expect(target).toHaveText("Yard lamp");
+  await expect(startToday).toBeChecked();
+  await draft.getByRole("button", { name: "Use version 2", exact: true }).click();
+  await save.click();
+  const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
+  await expect(plan.getByRole("heading", { name: `Check the spare · ${title}`, exact: true })).toBeVisible();
+  await expect(plan.getByRole("link", { name: title, exact: true })).toHaveAttribute("href", readerPath);
+  await expect(plan.getByText("None. A starting point from setup is not a completion.", { exact: true })).toBeVisible();
+  await plan.locator('a[href^="/tasks/"]:visible').first().click();
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  await expect(task.getByText(`${title} · version 2`, { exact: true })).toBeVisible();
+  await expect(task.getByText("Yard lamp", { exact: true })).toBeVisible();
+});
+
+test("retiring the authored unit during scheduling requires a new target and leaves the instructions available", async ({ page, context }, info) => {
+  const suffix = `${info.project.name} ${Date.now()}`;
+  const unitName = `Retiring filter ${suffix}`;
+  const title = `Filter check ${suffix}`;
+  const { unitPath, href } = await publishInstructions(page, title, unitName);
+  if (!unitPath) throw new Error("Missing equipment destination");
+  await page.goto(href);
+  const draft = page.getByRole("dialog", { name: `Schedule maintenance from ${title}`, exact: true });
+  const target = draft.getByRole("combobox", { name: /^What it is attached to/ });
+  const save = draft.getByRole("button", { name: "Create the plan", exact: true });
+  await expect(target).toHaveText(unitName);
+  await draft.getByLabel(/^What needs doing/).fill("Monitor the replacement");
+  await draft.getByRole("radio", { name: /^Start today/ }).check();
+  const peer = await context.newPage();
+  await peer.goto(unitPath);
+  const equipment = peer.getByRole("dialog", { name: "Equipment", exact: true });
+  await equipment.getByText("Replace or take out of service", { exact: true }).click();
+  await equipment.getByRole("button", { name: "Take out of service" }).click();
+  const retire = peer.getByRole("dialog", { name: `Take ${unitName} out of service` });
+  await retire.getByRole("radio", { name: /^Retired in place/ }).check();
+  await retire.getByRole("button", { name: "Record it" }).click();
+  await expect(retire).toBeHidden();
+  await save.click();
+  await expect(target).toContainText("Choose equipment");
+  await expect(target).toHaveAccessibleDescription(`${unitName} is unavailable for new work. Choose another target.`);
+  await expect(save).toBeDisabled();
+  await expect(draft.getByLabel(/^What needs doing/)).toHaveValue("Monitor the replacement");
+  await peer.goto(href);
+  const freshTarget = peer.getByRole("combobox", { name: /^What it is attached to/ });
+  await expect(freshTarget).toContainText("Choose equipment");
+  await expect(freshTarget).toHaveAccessibleDescription(`${unitName} is unavailable for new work. Choose another target.`);
+  await peer.close();
+  await target.click();
+  await expect(page.getByRole("option", { name: unitName, exact: true })).toHaveCount(0);
+  await page.getByRole("option", { name: /^Yard lamp\b/ }).click();
+  await save.click();
+  await expect(page.getByRole("dialog", { name: "Maintenance plan", exact: true }).getByRole("heading", { name: "Monitor the replacement", exact: true })).toBeVisible();
+});
+
+test("generic instructions leave the target open and keep their schedule separate from an ordinary plan draft", async ({ page }, info) => {
+  const title = `General inspection ${info.project.name} ${Date.now()}`;
+  const { start, href } = await publishInstructions(page, title);
+  await start.click();
+  const draft = page.getByRole("dialog", { name: `Schedule maintenance from ${title}`, exact: true });
+  const name = draft.getByLabel(/^What needs doing/);
+  await expect(draft.getByRole("combobox", { name: /^What it is attached to/ })).toContainText("Choose equipment");
+  await expect(draft.getByRole("button", { name: "Create the plan", exact: true })).toBeDisabled();
+  await name.fill(`Parked: ${title}`);
+  await draft.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(draft).toBeHidden();
+  const more = page.getByRole("button", { name: "More sections", exact: true });
+  if (await more.isVisible()) await more.click();
+  await page.getByRole("link", { name: "Maintenance plans", exact: true }).click();
+  await page.getByRole("main").getByRole("link", { name: "New plan", exact: true }).click();
+  const ordinary = page.getByRole("dialog", { name: "New maintenance plan", exact: true });
+  await expect(ordinary.getByLabel(/^What needs doing/)).toBeEmpty();
+  await ordinary.getByLabel(/^What needs doing/).fill("Unrelated household work");
+  await ordinary.getByRole("button", { name: "Close", exact: true }).click();
+  const drafts = page.locator("details.vh-record-drafts");
+  await drafts.locator("summary").click();
+  await drafts.getByRole("link", { name: `Schedule maintenance from ${title}`, exact: true }).click();
+  await expect(name).toHaveValue(`Parked: ${title}`);
+  for (const suffix of ["&equipment=ambiguous", "&instructions=other"]) {
+    await page.goto(href + suffix);
+    await expect(page).toHaveURL(/\/plans\/new\?instructions=$/);
+    await expect(page.getByText("This link does not identify a published procedure.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Create the plan", exact: true })).toHaveCount(0);
+  }
+});
+
+test("return to an existing schedule from its instructions and set its missing starting point", async ({ page }, info) => {
+  const title = `Shared schedule lookup ${info.project.name} ${Date.now()}`;
+  const { start } = await publishInstructions(page, title);
+  await start.press("Enter");
+  const creator = page.getByRole("dialog", { name: `Schedule maintenance from ${title}`, exact: true });
+  await creator.getByRole("combobox", { name: /^What it is attached to/ }).click();
+  await page.getByRole("option", { name: /^Yard lamp\b/ }).click();
+  await creator.getByRole("radio", { name: /^Ask me later/ }).check();
+  await creator.getByRole("button", { name: "Create the plan", exact: true }).press("Enter");
+  const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
+  const instructions = plan.getByRole("link", { name: title, exact: true });
+  await expect(instructions).toBeVisible();
+  const planPath = new URL(page.url()).pathname;
+  await instructions.press("Enter");
+  const schedules = reader(page).getByRole("region", { name: "Schedules using these instructions" });
+  const existing = schedules.getByRole("link", { name: /Yard lamp/ });
+  await expect(existing).toContainText("Paused · Set starting point");
+  await expect(existing).toHaveAttribute("href", `${planPath}?view=setup`);
+  await expect(schedules.getByRole("link", { name: "Create another schedule" })).toBeVisible();
+  await expect(reader(page).getByRole("region", { name: "Record checks and readings" })).toHaveCount(0);
+  await existing.press("Enter");
+  await expect(plan.getByRole("heading", { name: "Set up the schedule" })).toBeVisible();
+  await plan.getByRole("radio", { name: /^Start today/ }).check();
+  await plan.getByRole("button", { name: "Set the starting point", exact: true }).press("Enter");
+  await instructions.press("Enter");
+  await expect(existing).toHaveAttribute("href", planPath);
+  await expect(existing).not.toContainText("Paused");
+  await expect(schedules.getByRole("listitem")).toHaveCount(1);
+  await expect(reader(page).getByRole("region", { name: "Record checks and readings" }).getByRole("link")).toHaveCount(1);
+});

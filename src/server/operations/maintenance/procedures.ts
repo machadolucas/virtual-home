@@ -13,6 +13,7 @@ import { z } from "zod";
 import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import { writeTx, type Db } from "@/db/client";
 import { newId } from "@/db/ids";
+import { asset } from "@/db/schema/assets";
 import { attachment } from "@/db/schema/attachments";
 import { part } from "@/db/schema/inventory";
 import {
@@ -292,13 +293,15 @@ function writeDraftChildren(
   }
 }
 
-/** A new draft may cite the file the member was reading. Its steps are always authored explicitly. */
+/** Title-only creation opens a draft. Explicitly supplied steps create a usable first version atomically. */
 export const createProcedure = action(
   z.object({
     title: z.string().trim().min(1).max(200),
     summary: z.string().trim().max(1000).nullish(),
     defaultEffortMinutes: z.number().int().min(1).max(100_000).nullish(),
+    writtenSteps: z.array(step.pick({ title: true, bodyMd: true })).min(1).max(60).optional(),
     sourceFile: z.object({ id, page: z.number().int().min(1).max(10_000).nullable() }).optional(),
+    sourceAssetId: id.optional(),
     expectedAccountId: id.optional(),
     idempotencyKey: idempotencyKey.optional(),
   }),
@@ -309,6 +312,12 @@ export const createProcedure = action(
         if (input.expectedAccountId && input.expectedAccountId !== session.user.id) {
           throw new ConflictError("procedure_account_changed", "Sign back into the account that started these instructions.");
         }
+        if (input.sourceAssetId) {
+          const unit = tx.select({ status: asset.status }).from(asset).where(eq(asset.id, input.sourceAssetId)).get();
+          if (!unit || (unit.status !== "installed" && unit.status !== "planned")) {
+            throw new ConflictError("procedure_equipment_unavailable", "This equipment is no longer available for new instructions.");
+          }
+        }
         const now = ctx.clock.now();
         const procedureId = newId();
         const versionId = newId();
@@ -317,6 +326,7 @@ export const createProcedure = action(
             id: procedureId,
             title: input.title,
             slug: slugFor(tx, input.title),
+            sourceAssetId: input.sourceAssetId ?? null,
             summary: input.summary ?? null,
             defaultEffortMinutes: input.defaultEffortMinutes ?? null,
             createdAtMs: now,
@@ -330,13 +340,21 @@ export const createProcedure = action(
             id: versionId,
             procedureId,
             version: 1,
-            status: "draft",
+            status: input.writtenSteps ? "published" : "draft",
+            publishedAtMs: input.writtenSteps ? now : null,
+            publishedBy: input.writtenSteps ? ctx.actorUserId : null,
             createdAtMs: now,
             updatedAtMs: now,
             createdBy: ctx.actorUserId,
             updatedBy: ctx.actorUserId,
           })
           .run();
+        if (input.writtenSteps) {
+          tx.insert(procedureStep).values(input.writtenSteps.map((step, seq) => ({
+            id: newId(), versionId, seq, title: step.title, bodyMd: step.bodyMd ?? null,
+          }))).run();
+          tx.update(procedure).set({ currentVersionId: versionId }).where(eq(procedure.id, procedureId)).run();
+        }
         if (input.sourceFile) {
           const file = tx.select({ caption: attachment.caption, filename: attachment.originalFilename, mime: attachment.mime })
             .from(attachment).where(eq(attachment.id, input.sourceFile.id)).get();
@@ -353,11 +371,19 @@ export const createProcedure = action(
           entityTable: "procedure",
           entityId: procedureId,
           action: "created",
-          summary: `Created procedure "${input.title}" (draft v1)`,
+          summary: `Created procedure "${input.title}" (${input.writtenSteps ? "published" : "draft"} v1)`,
         });
+        if (input.writtenSteps) {
+          writeAuditLog(tx, ctx, {
+            entityTable: "procedure_version", entityId: versionId, action: "published",
+            summary: `Published "${input.title}" v1`,
+          });
+        }
         return { procedureId, versionId };
       }),
     );
+    if (input.writtenSteps && input.sourceFile) revalidatePath(`/documents/${input.sourceFile.id}`);
+    if (input.sourceAssetId) revalidatePath(`/equipment/${input.sourceAssetId}`);
     revalidatePath("/procedures");
     revalidateMaintenance();
     return result;
@@ -428,6 +454,7 @@ export const saveProcedureDraft = action(
           action: "updated",
           summary: `Saved draft v${draft.version} of "${input.content.title}"`,
         });
+        if (row.sourceAssetId) revalidatePath(`/equipment/${row.sourceAssetId}`);
         return draft.id;
       }),
     );
@@ -542,6 +569,7 @@ export const saveProcedure = action(
           action: "published",
           summary: `Saved "${input.content.title}" v${version.version}`,
         });
+        if (row.sourceAssetId) revalidatePath(`/equipment/${row.sourceAssetId}`);
         refreshReferencedFiles(tx, row.currentVersionId, version.id);
         return { versionId: version.id, version: version.version };
       }),
@@ -620,6 +648,7 @@ export const publishProcedureDraft = action(
           action: "published",
           summary: `Published "${row.title}" v${draft.version}${input.changeNote ? ` — ${input.changeNote}` : ""}`,
         });
+        if (row.sourceAssetId) revalidatePath(`/equipment/${row.sourceAssetId}`);
         refreshReferencedFiles(tx, row.currentVersionId, draft.id);
         return { versionId: draft.id, version: draft.version };
       }),

@@ -17,7 +17,7 @@ test("published procedures open for reading and tasks keep the version they star
 
   await page.getByRole("button", { name: "New procedure", exact: true }).click();
   await page.getByRole("dialog", { name: "New procedure", exact: true }).getByLabel(/^Title/).fill(title);
-  await page.getByRole("button", { name: "Create procedure", exact: true }).click();
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
   await expect(page).toHaveURL(/\/procedures\/[0-9a-f-]+$/);
   const path = new URL(page.url()).pathname;
 

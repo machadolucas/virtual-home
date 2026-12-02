@@ -34,10 +34,18 @@ export default async function ProcedurePage(props: {
   const members = loadMembers(db, { includeInactive: true });
   const shown = detail.shown;
   const [firstTask, ...otherTasks] = detail.openTasks;
-  const startHref = search.version === undefined && detail.archivedAtMs === null &&
+  const startVersion = search.version === undefined && detail.archivedAtMs === null &&
     shown?.status === "published" && shown.versionId === detail.currentVersionId
-    ? `/tasks/new?instructions=${encodeURIComponent(shown.versionId)}` as const : null;
+    ? encodeURIComponent(shown.versionId) : null;
   const history = detail.versions.filter((version) => version.status !== "draft");
+  const schedules = detail.schedules;
+  const scheduleAction = startVersion && (
+    <Link href={`/plans/new?instructions=${startVersion}`}
+      className={schedules.length ? "inline-flex min-h-11 items-center text-accent-text underline md:min-h-8" :
+        `${buttonClasses({ variant: "secondary", size: "sm" })} min-h-11 md:min-h-8`}>
+      {schedules.length ? "Create another schedule" : "Schedule maintenance"}
+    </Link>
+  );
 
   const editVersion = detail.editor?.version;
   const editor: Omit<ProcedureEditorProps, "onPublished"> | null = editVersion && detail.editor ? {
@@ -91,6 +99,7 @@ export default async function ProcedurePage(props: {
     <ProcedureSurface {...surface} view={{
       title: detail.title,
       summary: detail.summary,
+      sourceEquipment: detail.sourceEquipment,
       editor,
       initialEditing: shown === null && editor !== null,
       publishedVersion: shown?.version ?? null,
@@ -173,11 +182,26 @@ export default async function ProcedurePage(props: {
                 </details>}
               </section>
             )}
-            {startHref && (
-              <Link href={startHref} className={firstTask ? "self-start py-2 text-accent-text underline" :
-                `${buttonClasses({ variant: "secondary", size: "sm" })} self-start`}>
-                {firstTask ? "Start another task" : "Start a task with these instructions"}
-              </Link>
+            {startVersion && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Link href={`/tasks/new?instructions=${startVersion}`} className={firstTask ? "inline-flex min-h-11 items-center px-2 text-accent-text underline md:min-h-8" :
+                  `${buttonClasses({ variant: "secondary", size: "sm" })} min-h-11 md:min-h-8`}>
+                  {firstTask ? "Start another task" : "Start a task with these instructions"}
+                </Link>
+                {schedules.length === 0 ? scheduleAction : (
+                  <section aria-label="Schedules using these instructions" className="mt-1 basis-full">
+                    <h3 className="font-semibold text-ink">Schedules using these instructions</h3>
+                    <ul>{schedules.slice(0, 2).map(plan => <li key={plan.id}><ProcedureScheduleLink plan={plan} /></li>)}</ul>
+                    {schedules.length > 2 && <details>
+                      <summary className="cursor-pointer py-2 text-accent-text">
+                        {schedules.length - 2} more {schedules.length === 3 ? "schedule" : "schedules"}
+                      </summary>
+                      <ul>{schedules.slice(2).map(plan => <li key={plan.id}><ProcedureScheduleLink plan={plan} /></li>)}</ul>
+                    </details>}
+                    {scheduleAction}
+                  </section>
+                )}
+              </div>
             )}
             {shown.safetyNotes !== null ? (
               <section>
@@ -270,6 +294,19 @@ export default async function ProcedurePage(props: {
         </Panel>
       )}
     </ProcedureSurface>
+  );
+}
+
+function ProcedureScheduleLink({ plan }: { plan: ProcedureDetail["schedules"][number] }) {
+  return (
+    <Link href={{ pathname: `/plans/${plan.id}`, query: plan.needsSetup ? { view: "setup" } : undefined }} prefetch={false}
+      className="flex min-h-11 flex-col justify-center py-1 text-accent-text hover:underline">
+      <span className="font-medium">{plan.title}</span>
+      <span className="text-xs text-ink-2">
+        {[plan.target, plan.context, plan.recurrence, plan.paused ? "Paused" : "Active",
+          plan.needsSetup ? "Set starting point" : null].filter(Boolean).join(" · ")}
+      </span>
+    </Link>
   );
 }
 

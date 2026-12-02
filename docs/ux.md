@@ -503,6 +503,21 @@ From the current instructions, **Start a task with these instructions** fills in
 version. Choose what the work is for and save. If work is already open, its links appear first,
 followed by **Start another task**. A version published during editing can be reviewed before saving.
 
+On Equipment Overview, **Write instructions** lets a member enter a title and one step per
+line, then **Save instructions** immediately. Numbered or bulleted steps keep their order and
+long lines retain their complete text. A title alone starts a draft for the detailed editor.
+Both drafts and published instructions appear on the original unit. Replacing the unit preserves
+that association. A manual or a general procedure can also start a set of instructions.
+
+**Schedule maintenance** on the current instructions carries the title and version into a
+recurring plan. If the instructions were written on an installed unit, that equipment is already
+selected and can be changed. General instructions leave the choice open. If the original unit is
+out of service, the form identifies it and asks where the work should happen. Creating instructions
+on their own leaves schedules and work history untouched.
+Existing recurring schedules appear with their targets and status. A schedule waiting for a
+starting point opens directly in setup, even before its first task exists. **Create another
+schedule** remains available for another unit or maintenance interval.
+
 ### 10.6 `/history`
 
 One table, with the row type labelled: completions, voided completions, skipped, cancelled,

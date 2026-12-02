@@ -30,6 +30,8 @@ export const procedure = sqliteTable(
     title: text("title").notNull(),
     slug: text("slug").notNull(),
     summary: text("summary"),
+    /** The physical unit from which these instructions were first written, when applicable. */
+    sourceAssetId: text("source_asset_id").references(() => asset.id, { onDelete: "restrict" }),
     defaultEffortMinutes: integer("default_effort_minutes"),
     /** The published version currently in force; NULL until first publish. */
     currentVersionId: text("current_version_id").references(
@@ -45,6 +47,7 @@ export const procedure = sqliteTable(
       sql`default_effort_minutes IS NULL OR default_effort_minutes > 0`,
     ),
     uniqueIndex("ux_procedure_slug").on(t.slug),
+    index("ix_procedure_source_asset").on(t.sourceAssetId),
   ],
 );
 

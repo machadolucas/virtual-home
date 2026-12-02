@@ -57,6 +57,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   completion_request_mismatch: "This confirmation belongs to another task or account. Reopen this task before recording work.",
   completion_account_changed: "The signed-in account changed. Sign back into the account that started this record, then retry.",
   equipment_unavailable: "This equipment is unavailable for new work. Choose another target.",
+  procedure_equipment_unavailable: "This equipment is no longer available for new instructions.",
   booking_mismatch: "This booking no longer belongs to this task. Reload before trying again.",
   booking_changed: "This booking changed while you were editing. Loading the latest booking replaces your draft fields.",
   provider_archived: "This provider is archived. Restore them in Providers or choose another.",

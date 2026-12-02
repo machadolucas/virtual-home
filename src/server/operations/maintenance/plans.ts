@@ -327,6 +327,8 @@ export const updatePlan = action(
           if (existing.assetId) revalidatePath(`/equipment/${existing.assetId}`);
           if (ref.assetId) revalidatePath(`/equipment/${ref.assetId}`);
         }
+        if (existing.procedureId) revalidatePath(`/procedures/${existing.procedureId}`);
+        if (procedureId && procedureId !== existing.procedureId) revalidatePath(`/procedures/${procedureId}`);
       }),
     );
     revalidateMaintenance(undefined, input.planId);
@@ -345,6 +347,7 @@ export const seedPlan = action(
     const result = domainCall("seed_plan", () =>
       writeTx(handle.db, (tx) => {
         const occ = seedPlanSchedule(tx, ctx, input.planId, input.seed);
+        refreshPlanInstructions(tx, input.planId);
         return { occurrenceId: occ?.id ?? null, dueDate: occ?.dueDate ?? null };
       }),
     );
@@ -359,7 +362,10 @@ export const cancelPlanAction = action(
   (input, session) => {
     const { handle, ctx } = maintenanceContext(session.user.id);
     domainCall("cancel_plan", () =>
-      writeTx(handle.db, (tx) => cancelPlan(tx, ctx, input.planId, input.reason)),
+      writeTx(handle.db, (tx) => {
+        cancelPlan(tx, ctx, input.planId, input.reason);
+        refreshPlanInstructions(tx, input.planId);
+      }),
     );
     revalidateMaintenance(undefined, input.planId);
     return { planId: input.planId };
@@ -377,6 +383,7 @@ export const generateNextOccurrence = action(
     const result = domainCall("generate", () =>
       writeTx(handle.db, (tx) => {
         const occ = createOccurrenceForPlan(tx, ctx, input.planId);
+        if (occ) refreshPlanInstructions(tx, input.planId);
         return { occurrenceId: occ?.id ?? null, dueDate: occ?.dueDate ?? null };
       }),
     );
@@ -384,6 +391,12 @@ export const generateNextOccurrence = action(
     return result;
   },
 );
+
+function refreshPlanInstructions(db: Db, planId: string) {
+  const plan = db.select({ procedureId: maintenancePlan.procedureId }).from(maintenancePlan)
+    .where(eq(maintenancePlan.id, planId)).get();
+  if (plan?.procedureId) revalidatePath(`/procedures/${plan.procedureId}`);
+}
 
 /**
  * The wizard's live preview: the next three due dates for a rule that has not been saved.

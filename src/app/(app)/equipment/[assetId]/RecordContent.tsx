@@ -33,6 +33,7 @@ import { formatQuantity } from "@/features/inventory/units";
 import { EquipmentHaControls } from "@/features/assets/EquipmentHaControls";
 import { AssetCloseUpPhotos } from "@/features/assets/AssetCloseUpPhotos";
 import { EquipmentManualUpload } from "@/features/assets/EquipmentManualUpload";
+import { NewProcedureButton } from "@/features/maintenance/NewProcedureButton";
 import { AssetDocuments } from "@/features/assets/AssetDocuments";
 import { ServiceRecordCreator } from "@/features/documents/ServiceRecordCreator";
 import type { EquipmentFormInitial } from "../EquipmentForm";
@@ -109,7 +110,7 @@ export default async function EquipmentDetailPage({
       Schedule maintenance
     </Link>
   );
-  const canRetire = asset.status === "installed" || asset.status === "planned";
+  const isActiveUnit = asset.status === "installed" || asset.status === "planned";
   const canReplace = asset.replacedByAssetId === null;
   const hasKnownDetails = asset.installedOn !== null || asset.installedOnPrecision === "unknown" ||
     asset.removedOn !== null || asset.warrantyUntil !== null || asset.expectedLifeYears !== null ||
@@ -263,10 +264,27 @@ export default async function EquipmentDetailPage({
               </ul>
             </Panel>
           )}
-          {(addWork || manuals.length === 0) && (
+          {(isActiveUnit || manuals.length === 0 || detail.instructions.length > 0) && (
             <Panel title="Equipment paperwork and tasks">
+              {detail.instructions.length > 0 && (
+                <div className="mb-3">
+                  <h3 className="text-sm font-medium">Instructions for this equipment</h3>
+                  <ul aria-label="Instructions for this equipment">
+                    {detail.instructions.map(instruction => (
+                      <li key={instruction.id} className="flex flex-wrap items-baseline gap-x-2">
+                        <Link href={`/procedures/${instruction.id}`} scroll={false} prefetch={false}
+                          className="inline-flex min-h-11 items-center text-sm font-medium text-accent-text underline underline-offset-2 [overflow-wrap:anywhere] md:min-h-8">
+                          {instruction.title}
+                        </Link>
+                        <span className="text-xs text-ink-3">{instruction.publishedVersion === null ? "Draft" : `Published · v${instruction.publishedVersion}`}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 {manuals.length === 0 && <EquipmentManualUpload assetId={asset.id} accountId={session.user.id} />}
+                {isActiveUnit && <NewProcedureButton accountId={session.user.id} equipment={{ id: asset.id, name: asset.name }} />}
                 {scheduleMaintenance}
                 {addWork}
               </div>
@@ -300,10 +318,10 @@ export default async function EquipmentDetailPage({
             </Panel>
           )}
 
-          {(canReplace || canRetire) && (
+          {(canReplace || isActiveUnit) && (
             <details className="rounded-md border border-line bg-surface">
               <summary className="min-h-11 cursor-pointer rounded-md px-3 py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
-                {canRetire ? "Replace or take out of service" : "Replacement options"}
+                {isActiveUnit ? "Replace or take out of service" : "Replacement options"}
               </summary>
               <div className="flex flex-wrap items-center gap-3 px-3 pb-3">
                 {canReplace && (
@@ -320,7 +338,7 @@ export default async function EquipmentDetailPage({
                     alreadyReplaced={false}
                   />
                 )}
-                {canRetire && <RetireButton assetId={asset.id} assetName={asset.name} today={today} />}
+                {isActiveUnit && <RetireButton assetId={asset.id} assetName={asset.name} today={today} />}
               </div>
             </details>
           )}

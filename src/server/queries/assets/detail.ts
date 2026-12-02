@@ -20,6 +20,8 @@ import {
   maintenanceOccurrence,
   maintenancePlan,
   part,
+  procedure,
+  procedureVersion,
   stockTransaction,
   serviceProvider,
   system,
@@ -151,6 +153,7 @@ export interface AssetDetail {
   haLinks: HaLinkEntry[];
   relinkSuggestions: RelinkSuggestion[];
   plans: PlanEntry[];
+  instructions: { id: string; title: string; publishedVersion: number | null }[];
   pastOneTimeWork: ClosedOneTimeTask[];
   openTasks: TaskEntry[];
   history: AssetHistory;
@@ -412,6 +415,11 @@ export function readAssetDetail(
     haLinks,
     relinkSuggestions: relinkSuggestionsFor(tx, assetId, row.name, haLinks),
     plans,
+    instructions: tx.select({ id: procedure.id, title: procedure.title, publishedVersion: procedureVersion.version })
+      .from(procedure)
+      .leftJoin(procedureVersion, eq(procedureVersion.id, procedure.currentVersionId))
+      .where(and(eq(procedure.sourceAssetId, assetId), isNull(procedure.archivedAtMs)))
+      .orderBy(asc(procedure.title), asc(procedure.id)).all(),
     pastOneTimeWork: [...pastWork.values()].filter(task => task.assetId === assetId),
     openTasks,
     history,

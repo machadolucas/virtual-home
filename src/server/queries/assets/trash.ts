@@ -18,6 +18,7 @@ import {
   maintenancePlan,
   modelReconciliationItem,
   partCompatibility,
+  procedure,
   procedureEquipmentNote,
   projectLink,
   serviceDocument,
@@ -70,6 +71,7 @@ export function assetDeletionBlockers(tx: Db, assetIds: readonly string[]): Map<
   addRows(blocked, "Is referenced by a condition rule", tx.select({ assetId: conditionRule.assetId }).from(conditionRule).where(inArray(conditionRule.assetId, assetIds)).all());
   addRows(blocked, "Has condition history", tx.select({ assetId: conditionEpisode.assetId }).from(conditionEpisode).where(inArray(conditionEpisode.assetId, assetIds)).all());
   addRows(blocked, "Has a service document", tx.select({ assetId: serviceDocument.assetId }).from(serviceDocument).where(inArray(serviceDocument.assetId, assetIds)).all());
+  addRows(blocked, "Has instructions written for this equipment", tx.select({ assetId: procedure.sourceAssetId }).from(procedure).where(inArray(procedure.sourceAssetId, assetIds)).all());
   addRows(blocked, "Is referenced by a procedure note", tx.select({ assetId: procedureEquipmentNote.assetId }).from(procedureEquipmentNote).where(inArray(procedureEquipmentNote.assetId, assetIds)).all());
   addRows(blocked, "Is referenced by a compatible supply", tx.select({ assetId: partCompatibility.assetId }).from(partCompatibility).where(inArray(partCompatibility.assetId, assetIds)).all());
   addRows(blocked, "Is an infrastructure route endpoint", tx.select({ assetId: infraRoutePoint.assetId }).from(infraRoutePoint).where(inArray(infraRoutePoint.assetId, assetIds)).all());

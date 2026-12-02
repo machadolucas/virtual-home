@@ -131,7 +131,7 @@ floor ids remain listable and must be reassigned before they render again.
 
 | table | purpose |
 |---|---|
-| `procedure` | A named, slugged procedure with a pointer to its current published version. |
+| `procedure` | A named, slugged procedure with a pointer to its current published version. Instructions first written from Equipment also keep that original unit in `source_asset_id`, including after replacement. |
 | `procedure_version` | Immutable once published; each save publishes a new version without changing historical versions. |
 | `procedure_step` | Ordered steps. |
 | `procedure_checklist_item` | Step-level or version-level checklist entries, optionally capturing a value. |
