@@ -19,6 +19,7 @@ import { describeStoredRule, parseRecurrenceRule, type RecurrenceRule } from "@/
 import type { LocalDate } from "@/domain/time";
 import type { MaterialLine } from "@/features/maintenance/materials";
 import { resolveTargets, targetOf, type TaskTarget } from "./targets";
+import { publishedVersion, readLinkedEquipmentByVersion, type PublishedVersion } from "./procedureStart";
 
 export interface PlanListRow {
   id: string;
@@ -352,11 +353,12 @@ export interface ProcedureOption {
   value: string;
   label: string;
   hint: string;
-  published: { id: string; version: number } | null;
+  published: PublishedVersion | null;
 }
 
 /** Published procedures, for the plan wizard's "instructions" step. */
-export function loadProcedureOptions(db: Db): ProcedureOption[] {
+export function loadProcedureOptions(db: Db, options?: { includeLinkedEquipment: boolean }): ProcedureOption[] {
+  const linked = options?.includeLinkedEquipment ? readLinkedEquipmentByVersion(db, "current") : undefined;
   return db
     .select({
       id: procedure.id,
@@ -375,7 +377,7 @@ export function loadProcedureOptions(db: Db): ProcedureOption[] {
       value: row.id,
       label: row.title,
       published: row.currentVersionId !== null && row.version !== null
-        ? { id: row.currentVersionId, version: row.version } : null,
+        ? publishedVersion(row.currentVersionId, row.version, linked) : null,
       hint:
         row.version === null
           ? "No published version yet — tasks will have no instructions"

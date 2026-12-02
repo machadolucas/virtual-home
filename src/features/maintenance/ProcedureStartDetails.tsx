@@ -10,7 +10,11 @@ export function changedTaskInstructions(failure: ActionFailure | null, expected:
   if (!details || typeof details !== "object" || !("expected" in details) || details.expected !== expected?.id || !("current" in details)) return undefined;
   const current = details.current;
   if (current && typeof current === "object" && "id" in current && typeof current.id === "string" &&
-    "version" in current && typeof current.version === "number") return { id: current.id, version: current.version };
+    "version" in current && typeof current.version === "number") {
+    const ids = "linkedEquipmentIds" in current ? current.linkedEquipmentIds : undefined;
+    return { id: current.id, version: current.version,
+      ...(Array.isArray(ids) && ids.every((id): id is string => typeof id === "string") ? { linkedEquipmentIds: ids } : {}) };
+  }
   return null;
 }
 

@@ -253,6 +253,15 @@ export function PlanForm({
   const latestVersion = reportedVersion === undefined ? latestKnownVersion : reportedVersion;
   const reviewInstructions = Boolean(procedureStart && procedureId !== NO_PROCEDURE &&
     (!instructionVersion || latestVersion?.id !== instructionVersion.id));
+  const citedEquipment = creating && procedureStart && !reviewInstructions ? instructionVersion?.linkedEquipmentIds : undefined;
+  const linkedValues = new Set(citedEquipment?.map(id => `asset:${id}`));
+  const linkedTargets = citedEquipment ? eligibleTargets.filter(option => linkedValues.has(option.value)) : [];
+  const singleSuggestion = !target && linkedTargets.length === 1 ? linkedTargets[0] : undefined;
+  const fileHint = "Shares a file with these instructions";
+  const orderedTargetOptions = linkedTargets.length ? [
+    ...linkedTargets.map(option => ({ ...option, hint: [fileHint, option.hint].filter(Boolean).join(" · ") })),
+    ...targetOptions.filter(option => !linkedValues.has(option.value)),
+  ] : targetOptions;
   function chooseInstructions(value: string) {
     setProcedureId(value);
     if (!procedureStart) return;
@@ -564,7 +573,9 @@ export function PlanForm({
               ? procedureStart?.sourceEquipment && (!chosenTarget || chosenTarget === `asset:${procedureStart.sourceEquipment.id}`)
                 ? `${procedureStart.sourceEquipment.name} is unavailable for new work. Choose another target.`
                 : "This equipment is unavailable for new work. Choose another target."
-              : selectedTarget?.hint || (creating ? undefined : "Choose the equipment, system or room this plan is for.")}
+              : !target && linkedTargets.length > 1
+                ? `${linkedTargets.length} units share a file with these instructions. They appear first in the list.`
+                : selectedTarget?.hint || (creating ? undefined : "Choose the equipment, system or room this plan is for.")}
           >
             {({ id, describedBy }) =>
               targetOptions.length === 0 && !taskEntry ? (
@@ -581,13 +592,29 @@ export function PlanForm({
                   disabled={eligibleTargets.length === 0}
                   placeholder={eligibleTargets.length === 0 ? "No equipment, systems or rooms yet" : "Choose equipment, a system or a room"}
                   onValueChange={chooseTarget}
-                  options={review?.unavailable ? targetOptions.map(option =>
-                    option.value === review.unavailable ? { ...option, disabled: true } : option) : targetOptions}
+                  options={review?.unavailable ? orderedTargetOptions.map(option =>
+                    option.value === review.unavailable ? { ...option, disabled: true } : option) : orderedTargetOptions}
                 />
               )
             }
           </Field>
 
+          {singleSuggestion && (
+            <div className="-mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <Button size="sm" className="!h-auto min-h-11 max-w-full py-1 text-left md:min-h-8"
+                aria-describedby={`${optionsId}-file-equipment`}
+                onClick={() => {
+                  if (formScope.current) markEditorDirty(formScope.current);
+                  chooseTarget(singleSuggestion.value);
+                  document.getElementById(`${optionsId}-target`)?.focus();
+                }}>
+                <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">Use {singleSuggestion.label}</span>
+              </Button>
+              <span id={`${optionsId}-file-equipment`} className="min-w-0 text-xs text-ink-3 [overflow-wrap:anywhere]">
+                {[fileHint, singleSuggestion.hint].filter(Boolean).join(" · ")}
+              </span>
+            </div>
+          )}
           {procedureStart && (instructionVersion ? (
             <ProcedureStartDetails procedureId={procedureId}
               taskEntry={taskEntry}

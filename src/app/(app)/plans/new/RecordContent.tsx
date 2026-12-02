@@ -50,7 +50,7 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
         procedureStart={source ?? undefined}
         initial={{ title: source?.title, procedureId: source?.procedureId, target: selected?.value }}
         unavailableEquipment={sourceUnitId !== null && !selected}
-        procedures={loadProcedureOptions(db)}
+        procedures={loadProcedureOptions(db, { includeLinkedEquipment: Boolean(source) })}
         parts={listMaterialOptions(db)}
         providers={loadProviders(db).map((provider) => ({
           value: provider.id,

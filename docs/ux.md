@@ -511,7 +511,10 @@ that association. A manual or a general procedure can also start a set of instru
 
 **Schedule maintenance** on the current instructions carries the title and version into a
 recurring plan. If the instructions were written on an installed unit, that equipment is already
-selected and can be changed. General instructions leave the choice open. If the original unit is
+selected and can be changed. For instructions made from a saved manual or other cited document,
+both a one-time task and a recurring schedule offer installed equipment linked to that file. Choose the suggested unit or choose
+another unit, system or room. When several units share a file, their room and model help identify
+the right one. General instructions leave the choice open. If the original unit is
 out of service, the form identifies it and asks where the work should happen. Creating instructions
 on their own leaves schedules and work history untouched.
 Existing recurring schedules appear with their targets and status. A schedule waiting for a

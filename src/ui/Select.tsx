@@ -359,7 +359,7 @@ export function Select({
                         <Check aria-hidden="true" className="absolute left-2 top-2.5 size-4 md:top-2" />
                       ) : null}
                       <span className="flex min-w-0 flex-col">
-                        <span>{option.label}</span>
+                        <span className="[overflow-wrap:anywhere]">{option.label}</span>
                         {option.hint ? (
                           <span className="text-xs text-ink-3 [overflow-wrap:anywhere]">{option.hint}</span>
                         ) : null}

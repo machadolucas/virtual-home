@@ -166,7 +166,7 @@ export const createPlan = action(
         if (plan.assignmentMode === "user" && (!plan.assigneeUserId || !isActiveMember(tx, plan.assigneeUserId))) throw new ValidationError("inactive_assignee", "Choose an active member.");
         assertActiveProvider(tx,plan.defaultProviderId);
         if (input.expectedProcedureVersionId) {
-          const source = readProcedureStart(tx, input.expectedProcedureVersionId);
+          const source = readProcedureStart(tx, input.expectedProcedureVersionId, "save");
           if (!source || source.procedureId !== plan.procedureId || source.current?.id !== input.expectedProcedureVersionId) {
             throw new ConflictError("task_instructions_changed", "Review the instructions for this task.", {
               expected: input.expectedProcedureVersionId,
