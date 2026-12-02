@@ -24,6 +24,8 @@ function matchesView(entry: Pick<Entry, "href" | "queryView">, pathname: string,
 }
 
 const Records = createContext<((entry: Omit<Entry,"opener">) => () => void) | null>(null);
+const RecordOpener = createContext<((path: string, opener: HTMLElement) => void) | null>(null);
+export function useRecordOpener() { return useContext(RecordOpener); }
 const PreviousView = createContext<{ source: string; back: () => void } | null>(null);
 export function usePreviousRecordView() { return useContext(PreviousView); }
 /** Retained editor bodies live above route slots; changing a URL never silently discards a draft. */
@@ -55,7 +57,27 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
   const previousLocation = useRef({ pathname, search });
   const openers=useRef(new Map<string,HTMLElement>());
   const originOpeners=useRef(new Map<string,HTMLElement>());
-  useEffect(()=>{const capture=(event:MouseEvent)=>{if(event.button!==0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)return;const link=event.target instanceof Element?event.target.closest<HTMLAnchorElement>("a[href]"):null;if(!link)return;const url=new URL(link.href,location.href);if(url.origin===location.origin){openers.current.set(url.pathname,link);pendingFrom.current.set(url.pathname,`${location.pathname}${location.search}${location.hash}`);if(openers.current.size>50)openers.current.delete(openers.current.keys().next().value!);}};document.addEventListener("click",capture,true);return()=>document.removeEventListener("click",capture,true);},[]);
+  const rememberOpener = useCallback((path: string, opener: HTMLElement) => {
+    if (!isRecordPath(path)) return;
+    openers.current.set(path, opener);
+    pendingFrom.current.set(path, location.pathname + location.search + location.hash);
+    if (openers.current.size > 50) {
+      const oldest = openers.current.keys().next().value!;
+      openers.current.delete(oldest);
+      pendingFrom.current.delete(oldest);
+    }
+  }, []);
+  useEffect(() => {
+    const capture = (event: MouseEvent) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
+      if (!link) return;
+      const url = new URL(link.href, location.href);
+      if (url.origin === location.origin) rememberOpener(url.pathname, link);
+    };
+    document.addEventListener("click", capture, true);
+    return () => document.removeEventListener("click", capture, true);
+  }, [rememberOpener]);
   const mounts=useRef(new Map<symbol,{scope:string;intercepted:boolean}>());
   const [entries, setEntries] = useState<Map<string,Entry>>(new Map());
   const [dirtyPaths,setDirtyPaths]=useState<string[]>([]);
@@ -120,11 +142,11 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
     });
     return ()=>{mounts.current.delete(token);setEntries(previous=>{const cached=previous.get(scope);if(!cached)return previous;const intercepted=[...mounts.current.values()].some(mount=>mount.scope===scope && mount.intercepted);if(cached.intercepted===intercepted)return previous;const next=new Map(previous);next.set(scope,{...cached,intercepted});return next;});};
   }, [session]);
-  return <Records.Provider value={register}><RecordActivityProvider active={![...entries.values()].some(entry=>matchesView(entry,pathname,searchParams))}>{children}</RecordActivityProvider>{dirtyPaths.length>0 && <details className="vh-record-drafts fixed z-20 overflow-y-auto overscroll-contain rounded-lg border border-line bg-surface p-3 text-sm shadow-overlay"><summary className="cursor-pointer">{dirtyPaths.length} unsaved {dirtyPaths.length===1?"draft":"drafts"}</summary><ul>{dirtyPaths.map(href=><li key={href}><Link href={href as Route} scroll={false} className="block py-2 text-accent-text">{entries.get(href)?.title}</Link></li>)}</ul></details>}{[...entries.values()].map(entry => <RetainedRecord key={`${recordScope(entry)}:${entry.generation??0}`} entry={entry} active={matchesView(entry,pathname,searchParams)} close={() => {
+  return <RecordOpener.Provider value={rememberOpener}><Records.Provider value={register}><RecordActivityProvider active={![...entries.values()].some(entry=>matchesView(entry,pathname,searchParams))}>{children}</RecordActivityProvider>{dirtyPaths.length>0 && <details className="vh-record-drafts fixed z-20 overflow-y-auto overscroll-contain rounded-lg border border-line bg-surface p-3 text-sm shadow-overlay"><summary className="cursor-pointer">{dirtyPaths.length} unsaved {dirtyPaths.length===1?"draft":"drafts"}</summary><ul>{dirtyPaths.map(href=><li key={href}><Link href={href as Route} scroll={false} className="block py-2 text-accent-text">{entries.get(href)?.title}</Link></li>)}</ul></details>}{[...entries.values()].map(entry => <RetainedRecord key={`${recordScope(entry)}:${entry.generation??0}`} entry={entry} active={matchesView(entry,pathname,searchParams)} close={() => {
     const navigation=matchingNavigation(history.state?.vhRecord,session,entry.href) ?? entry.navigation;
     if(navigation && !navigation.direct && navigation.depth>0) history.go(-navigation.depth);
     else router.replace((navigation?.origin ?? entry.hub) as Route,{scroll:false});
-  }} />)}</Records.Provider>;
+  }} />)}</Records.Provider></RecordOpener.Provider>;
 }
 function RetainedRecord({entry,active,close}:{entry:Entry;active:boolean;close:()=>void}) {
   const router = useRouter();
@@ -152,6 +174,14 @@ function RetainedRecord({entry,active,close}:{entry:Entry;active:boolean;close:(
   }, [active]);
   const width = entry.compact ? "sm:!w-[min(48rem,calc(100vw-3rem))]" : "sm:!w-[min(76rem,calc(100vw-3rem))]";
   return <Sheet open={active} onOpenChange={open=>{if(!open)close();}} keepMounted scrollBody={false}
+    onOpenAutoFocus={event => {
+      const target = event.target instanceof HTMLElement
+        ? event.target.querySelector<HTMLElement>("[data-record-initial-focus]") : null;
+      if (target?.getClientRects().length) {
+        event.preventDefault();
+        target.focus();
+      }
+    }}
     returnFocusRef={returnFocusRef} title={entry.title} titleAs={entry.compact ? "h1" : "h2"} side="right"
     description={entry.compact ? "Close keeps your draft in this tab." : "Close to return to your starting view. Unfinished edits are kept until you save or cancel."}
     className={`!inset-y-0 !right-0 !max-h-dvh !w-screen !rounded-none ${width}`}>

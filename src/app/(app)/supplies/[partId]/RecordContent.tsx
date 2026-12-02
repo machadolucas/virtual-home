@@ -37,6 +37,7 @@ import {
 import { emptyLot, emptySupplier } from "./drafts";
 import { ShoppingRequestButton, ShoppingRequestHost } from "../shopping/ShoppingRequestEditor";
 import { StockActions } from "./StockActions";
+import { SupplyLots } from "./SupplyLots";
 import { SupplyEditButton, SupplyEditContent, SupplyEditMode } from "./SupplyEditMode";
 
 export async function generateMetadata({
@@ -67,7 +68,8 @@ export default async function PartDetailPage({
   const { partId } = await params;
   const session = await requireSessionPage(`/supplies/${partId}`);
   const query = await searchParams;
-  const initialEditing = firstValue(query["edit"]) === "1";
+  const requestedLot = query.lot;
+  const initialEditing = requestedLot === undefined && firstValue(query["edit"]) === "1";
 
   const { db, household, today } = pageContext();
   const detail = readPartDetail(db, partId, {
@@ -78,6 +80,7 @@ export default async function PartDetailPage({
   const mapDestinations = equipmentHouseDestinations(db, detail.compatibility.flatMap(row => row.assetId ? [row.assetId] : []));
 
   const { part, stock, suggestion } = detail;
+  const locatedLot = detail.lots.find(lot => lot.id === requestedLot);
   const { totalMilli: shelfMilli, lots: lotBalances } = shelfBalancesOn(db, part.id, today);
   const display = stockDisplay(
     shelfMilli,
@@ -149,6 +152,9 @@ export default async function PartDetailPage({
           </div>
         </PageHeader>
 
+        {requestedLot !== undefined && !locatedLot && (
+          <p role="status" className="text-sm text-ink-2">The linked lot is unavailable for this supply.</p>
+        )}
         <SupplyEditContent
           form={{
             initial: toFormInitial(detail),
@@ -381,11 +387,11 @@ export default async function PartDetailPage({
             </Panel>
           )}
 
-          {part.tracksLots ? (
+          {part.tracksLots || detail.lots.length > 0 ? (
             <Panel
               title="Lots"
-              subtitle="One row per container or batch, so an expiry belongs to the thing that expires."
-              actions={
+              subtitle={part.tracksLots ? "One row per container or batch, so an expiry belongs to the thing that expires." : "Previously recorded lots. Lot tracking is turned off."}
+              actions={part.tracksLots && (
                 <LotDialog
                   partId={part.id}
                   unit={part.unit}
@@ -394,7 +400,7 @@ export default async function PartDetailPage({
                   initial={emptyLot()}
                   triggerLabel="Add a lot"
                 />
-              }
+              )}
             >
               {detail.lots.length === 0 ? (
                 <p className="text-sm text-ink-3">
@@ -402,10 +408,15 @@ export default async function PartDetailPage({
                   matters.
                 </p>
               ) : (
-                <ul className="flex list-none flex-col divide-y divide-line">
+                <SupplyLots selectedId={locatedLot?.id}>
                   {detail.lots.map((lot) => (
-                    <li key={lot.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
-                      <span className="text-sm font-medium text-ink">{lot.label}</span>
+                    <li key={lot.id} data-lot-id={lot.id} aria-label={`Lot ${lot.label}`} tabIndex={-1}
+                      data-record-initial-focus={locatedLot?.id === lot.id ? "" : undefined}
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 data-[record-initial-focus]:bg-accent-soft focus-visible:outline-2 focus-visible:outline-ring">
+                      <span className="min-w-0 text-sm font-medium text-ink [overflow-wrap:anywhere]">
+                        {locatedLot?.id === lot.id && <span className="block text-xs font-normal text-ink-2">{part.name}</span>}
+                        {lot.label}
+                      </span>
                       {lot.isOpen ? <Badge tone="accent" size="sm">Open</Badge> : null}
                       {lot.expiresOn === null ? null : lot.expiresOn <= today ? (
                         <Badge tone="overdue" size="sm">Expired {lot.expiresOn}</Badge>
@@ -425,7 +436,7 @@ export default async function PartDetailPage({
                       {lot.openedOn === null ? null : (
                         <span className="vh-tnum text-xs text-ink-3">opened {lot.openedOn}</span>
                       )}
-                      <span className="ml-auto">
+                      {part.tracksLots && <span className="ml-auto">
                         <LotDialog
                           partId={part.id}
                           unit={part.unit}
@@ -447,12 +458,12 @@ export default async function PartDetailPage({
                             notes: lot.notes ?? "",
                           }}
                         />
-                      </span>
+                      </span>}
                     </li>
                   ))}
-                </ul>
+                </SupplyLots>
               )}
-              {part.trackingMode === "estimated" && openEstimateLot === null ? (
+              {part.tracksLots && part.trackingMode === "estimated" && openEstimateLot === null ? (
                 <p className="mt-3 text-sm text-due">
                   The estimate dial needs one open lot with its full size recorded. Add or open a
                   lot and set its size.

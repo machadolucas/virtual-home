@@ -12,6 +12,7 @@ import {
   isExpiringSoon,
   matchesQuery,
   normaliseQuery,
+  supplyQueryMatch,
   type FilterableSupply,
 } from "@/features/inventory/filter";
 
@@ -27,6 +28,7 @@ function supply(overrides: Partial<FilterableSupply> = {}): FilterableSupply {
     productCode: "MAC-F7-200",
     storagePlaceName: "Garage shelf B · Autotalli",
     compatibleAssetNames: ["Ilmanvaihtokone"],
+    lots: [],
     isKit: false,
     suggest: false,
     onHandMilli: 2000,
@@ -71,6 +73,15 @@ describe("matchesQuery", () => {
   it("requires every term, so two words narrow rather than widen", () => {
     expect(matchesQuery(supply(), "hepa garage")).toBe(true);
     expect(matchesQuery(supply(), "hepa basement")).toBe(false);
+  });
+
+  it("locates a single recorded lot by code or by a supply name plus a code", () => {
+    const lot = { id: "batch", label: "RÄ-42" };
+    const item = supply({ lots: [{ id: "extra", label: "RÄ-42-B" }, lot, { id: "different", label: "Blue" }] });
+    expect(supplyQueryMatch(item, "ra-42")?.lot).toEqual(lot);
+    expect(supplyQueryMatch(item, "ra-42 filter")?.lot).toEqual(lot);
+    expect(supplyQueryMatch(item, "ra-42 blue")).toBeNull();
+    expect(supplyQueryMatch(item, "filter")).toEqual({ lot: null });
   });
 
   it("does not match something absent", () => {

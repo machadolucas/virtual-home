@@ -1,0 +1,117 @@
+import { expect, test } from "@playwright/test";
+import { login, nextClientIp } from "./fixtures";
+
+test.use({ serviceWorkers: "block" });
+
+test("a batch code opens the recorded lot from the header, full search and Supplies", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/supplies/new" });
+  const name = `Filter cartridge ${info.project.name} ${Date.now()}`;
+  const create = page.getByRole("dialog", { name: "New supply", exact: true });
+  await create.getByRole("textbox", { name: /^Name/ }).fill(name);
+  await create.locator("summary").filter({ hasText: "Additional details" }).press("Enter");
+  await create.getByRole("checkbox", { name: /^Track individual lots/ }).check();
+  await create.getByRole("button", { name: "Add the item", exact: true }).press("Enter");
+  const supply = page.getByRole("dialog", { name: "Supply", exact: true });
+  await expect(supply.getByRole("heading", { name, exact: true })).toBeVisible();
+  const partPath = new URL(page.url()).pathname;
+  const code = `BR-${Date.now()}`;
+  for (const label of [code + "-extra", code]) {
+    await supply.getByRole("button", { name: "Add a lot", exact: true }).press("Enter");
+    const add = page.getByRole("dialog", { name: "Add a lot", exact: true });
+    await add.getByRole("textbox", { name: /^Label/ }).fill(label);
+    await add.getByRole("button", { name: "Add the lot", exact: true }).press("Enter");
+    await expect(add).toBeHidden();
+  }
+  await page.goto("/today");
+  const header = page.getByRole("combobox", { name: "Search the house", exact: true });
+  const entry = page.getByRole("group", { name: "Supplies", exact: true }).getByRole("option");
+  await header.fill(code);
+  await expect(entry).toHaveCount(1);
+  await expect(entry).toContainText(`Lot ${code}`);
+  await header.press("Enter");
+  const lot = supply.getByRole("listitem", { name: `Lot ${code}`, exact: true });
+  await expect(lot).toBeFocused();
+  await expect(lot.getByText(name, { exact: true })).toBeVisible();
+  const lotPath = new URL(page.url());
+  expect(lotPath.pathname).toBe(partPath);
+  expect(lotPath.searchParams.get("lot")).toBeTruthy();
+  await supply.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(page).toHaveURL("/today");
+  await expect(header).toBeFocused();
+  await expect(header).toHaveValue(code);
+  await expect(entry).toHaveAttribute("aria-selected", "true");
+  await header.press("ArrowUp");
+  await header.press("Enter");
+  const main = page.getByRole("main");
+  const match = main.getByRole("link").filter({ hasText: name });
+  await expect(match).toHaveAttribute("href", lotPath.pathname + lotPath.search);
+  await match.press("Enter");
+  await expect(lot).toBeFocused();
+  await supply.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(page).toHaveURL(url => url.pathname === "/search" && url.searchParams.get("q") === code);
+
+  await page.goto("/supplies");
+  const directory = main.getByRole("searchbox", { name: "Search supplies" });
+  await directory.fill(`cartridge ${code}`);
+  await expect(match).toHaveAttribute("href", lotPath.pathname + lotPath.search);
+  await match.press("Enter");
+  await expect(lot).toBeFocused();
+  await supply.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(directory).toHaveValue(`cartridge ${code}`);
+  await directory.fill(code + "-missing");
+  await expect(main.getByRole("heading", { name: /No item matches/ })).toBeVisible();
+  await page.goto(lotPath.pathname + lotPath.search);
+  await expect(lot).toBeFocused();
+  await page.goto(partPath + "?lot=missing");
+  await expect(supply.getByText("The linked lot is unavailable for this supply.")).toBeVisible();
+});
+
+test("equipment and task clues put an open task ahead of completed work with the same title", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja", { next: "/tasks/new" });
+  const clue = `seal-${info.project.name}-${Date.now()}`;
+  const title = `Check ${clue}`;
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  async function createTask() {
+    const form = page.getByRole("dialog", { name: "Add work", exact: true });
+    await form.getByLabel(/^What needs doing/).fill(title);
+    await form.getByRole("combobox", { name: /^What it is attached to/ }).click();
+    await page.getByRole("option", { name: /Yard lamp/ }).click();
+    await form.getByRole("button", { name: "Create task", exact: true }).press("Enter");
+    await expect(task.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    return new URL(page.url()).pathname;
+  }
+  const closedPath = await createTask();
+  await task.getByRole("button", { name: "Complete…", exact: true }).press("Enter");
+  const complete = page.getByRole("dialog", { name: "Record work", exact: true });
+  await complete.getByRole("button", { name: "Record completion", exact: true }).press("Enter");
+  await expect(task.getByRole("heading", { name: "Recorded work", exact: true })).toBeVisible();
+  await page.goto("/tasks/new");
+  const openPath = await createTask();
+  await page.goto("/today");
+  const query = `yard ${clue}`;
+  const header = page.getByRole("combobox", { name: "Search the house", exact: true });
+  await header.fill(query);
+  const hits = page.getByRole("group", { name: "Tasks", exact: true }).getByRole("option");
+  await expect(hits).toHaveCount(2);
+  await expect(hits.first()).toContainText("Yard lamp");
+  await expect(hits.first()).toHaveAttribute("aria-selected", "true");
+  await header.press("ArrowDown");
+  await header.press("Enter");
+  await expect(page).toHaveURL(closedPath);
+  await task.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(page).toHaveURL("/today");
+  await expect(header).toBeFocused();
+  await expect(header).toHaveValue(query);
+  await expect(hits.nth(1)).toHaveAttribute("aria-selected", "true");
+  await header.press("ArrowUp");
+  await header.press("Enter");
+  await expect(page).toHaveURL(openPath);
+  await expect(task.getByRole("button", { name: "Complete…", exact: true })).toBeVisible();
+  await page.goto(`/search?${new URLSearchParams({ q: query, kind: "tasks" })}`);
+  const rows = page.getByRole("main").getByRole("listitem");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first().getByRole("link")).toHaveAttribute("href", openPath);
+  await expect(rows.last().getByRole("link")).toHaveAttribute("href", closedPath);
+});

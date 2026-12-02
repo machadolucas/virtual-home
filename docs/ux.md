@@ -43,6 +43,11 @@ focused or hovered. The header and full search page also offer **Go to section**
 Searching for “manuals” opens the filtered document library from that group. “Instructions” and
 “maintenance schedules” lead to Procedures and Maintenance plans.
 
+Search accepts recorded batch codes and opens the matching lot on the supply. Work can be found
+by its task or plan title together with the equipment or place it concerns. Open occurrences
+come first when a recurring task has several copies. Closing a record opened from the header returns focus to the search field. The preview fetches
+current matches and reselects the inspected record when it still matches.
+
 ## 2. Layout rules
 
 The shell (`src/ui/shell/AppShell.tsx`) is a fixed-height frame:

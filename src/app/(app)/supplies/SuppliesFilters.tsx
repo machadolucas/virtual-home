@@ -100,7 +100,7 @@ export function SuppliesFilters({
           type="search"
           value={draftQuery}
           onChange={(event) => onType(event.target.value)}
-          placeholder="Name, code, shelf, equipment…"
+          placeholder="Name, batch or product code…"
           icon={<Search aria-hidden="true" />}
           trailing={
             draftQuery === "" ? undefined : (

@@ -14,6 +14,7 @@ export type SheetSide = "right" | "bottom";
 export interface SheetProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  onOpenAutoFocus?: (event: Event) => void;
   onCloseAutoFocus?: (event: Event) => void;
   trigger?: ReactNode;
   title: ReactNode;
@@ -42,6 +43,7 @@ export interface SheetProps {
 export function Sheet({
   open,
   onOpenChange,
+  onOpenAutoFocus,
   onCloseAutoFocus,
   trigger,
   title,
@@ -107,7 +109,10 @@ export function Sheet({
             const original=event.detail.originalEvent;
             if(bodyEvents.current.has(original) || (original.target instanceof Node && bodyHostRef.current?.contains(original.target)))event.preventDefault();
           }}
-          onOpenAutoFocus={() => { previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
+          onOpenAutoFocus={event => {
+            previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            onOpenAutoFocus?.(event);
+          }}
           onCloseAutoFocus={event => {
             onCloseAutoFocus?.(event);
             if (event.defaultPrevented) return;

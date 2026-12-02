@@ -15,18 +15,21 @@ import "server-only";
  *    would need a second count query per table to be true, and "there are more" is the only part
  *    the reader can act on.
  */
-import { and, asc, desc, eq, like, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, like, not, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { findSectionDestination } from "@/ui/shell/sectionDestinations";
 import type { Db } from "@/db/client";
+import { supplyLotHref } from "@/features/inventory/filter";
 import { documentFormat, matchingPdfPages, serviceRecordIndex } from "./documents";
 import { locationRecordHref, mappedHouseLocations } from "./houseLocations";
 import { equipmentDirectoryLocationId } from "./equipmentHouse";
 import { loadMembers } from "@/server/queries/maintenance/context";
 import { householdTimezone } from "@/server/queries/settings/household";
 import { recordedOutcome, recordedWhen, recordedWho } from "@/features/maintenance/recordedWork";
+import { formatDate } from "@/features/maintenance/dueDate";
+import { system } from "@/db/schema/assets";
 import { ASSET_STATUS_LABEL } from "@/features/assets/labels";
-import { asset, location, maintenancePlan, maintenanceOccurrence, completion, part, procedure, project, serviceProvider, storagePlace } from "@/db/schema";
+import { asset, location, maintenancePlan, maintenanceOccurrence, completion, part, partLot, procedure, project, serviceProvider, storagePlace } from "@/db/schema";
 
 /** Per-group cap. Eight is what the header surface can show without becoming a page of its own. */
 const PER_GROUP = 8;
@@ -145,21 +148,35 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
       })),
   );
 
-  collect("supplies", () =>
-    db
+  collect("supplies", () => {
+    const fields = [part.name, part.manufacturer, part.productCode, part.ean, part.spec, storagePlace.name, location.name];
+    // Optional fields contain SQL NULL. Coalesce before negating the ordinary match.
+    const ordinary = sql`coalesce(${matchesFields(...fields)}, 0)`;
+    const exact = sql`${partLot.label} = ${query} COLLATE NOCASE`;
+    // A single lot must account for every term the supply itself does not match.
+    // Select its ID before pagination so several matching lots still occupy one result.
+    const selectedLot = db.select({ id: partLot.id }).from(partLot)
+      .where(and(eq(partLot.partId, part.id), or(exact, and(not(ordinary), matchesFields(...fields, partLot.label)))))
+      .orderBy(sql`case when ${exact} then 0 else 1 end`, sql`length(${partLot.label})`, asc(partLot.label), asc(partLot.id))
+      .limit(1);
+    const lot = alias(partLot, "matched_lot");
+    return db
       .select({
         id: part.id,
         name: part.name,
         manufacturer: part.manufacturer,
         productCode: part.productCode,
         spec: part.spec,
+        lotId: lot.id,
+        lotLabel: lot.label,
         shelf: storagePlace.name,
         room: location.name,
       })
       .from(part)
       .leftJoin(storagePlace, eq(storagePlace.id, part.defaultStoragePlaceId))
       .leftJoin(location, eq(location.id, storagePlace.locationId))
-      .where(matchesFields(part.name, part.manufacturer, part.productCode, part.ean, part.spec, storagePlace.name, location.name))
+      .leftJoin(lot, eq(lot.id, selectedLot))
+      .where(or(ordinary, isNotNull(lot.id)))
       .orderBy(asc(part.name), asc(part.id))
       .limit(limit + 1)
       .offset(offset)
@@ -167,10 +184,14 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
       .map((row) => ({
         id: row.id,
         label: row.name,
-        secondary: [[row.manufacturer, row.productCode, row.spec].filter(Boolean).join(" "), row.shelf, row.room].filter(Boolean).join(" · ") || null,
-        href: `/supplies/${row.id}`,
-      })),
-  );
+        secondary: [
+          row.lotLabel && `Lot ${row.lotLabel}`,
+          [row.manufacturer, row.productCode, row.spec].filter(Boolean).join(" "),
+          ...(row.lotId ? [] : [row.shelf, row.room]),
+        ].filter(Boolean).join(" · ") || null,
+        href: supplyLotHref(row.id, row.lotId),
+      }));
+  });
 
   collect("rooms", () => {
     const parent = alias(location, "parent_place");
@@ -226,35 +247,61 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
       .map((row) => ({ id: row.id, label: row.title, secondary: null, href: `/procedures/${row.id}` })),
   );
 
-  collect("plans", () =>
-    db
-      .select({ id: maintenancePlan.id, title: maintenancePlan.title })
-      .from(maintenancePlan)
-      .where(contains(maintenancePlan.title, query))
-      .orderBy(asc(maintenancePlan.title), asc(maintenancePlan.id))
-      .limit(limit + 1)
-      .offset(offset)
-      .all()
-      .map((row) => ({ id: row.id, label: row.title, secondary: null, href: `/plans/${row.id}` })),
-  );
+  // Each occurrence keeps its own target, even if its plan later moves to replacement equipment.
+  const workTarget = { equipment: asset.name, system: system.name, place: location.name };
+  function workTargetPlace(table: typeof maintenancePlan | typeof maintenanceOccurrence) {
+    return eq(location.id, sql`coalesce(${table.locationId}, ${equipmentDirectoryLocationId})`);
+  }
+  function workMatch(title: typeof maintenancePlan.title | typeof maintenanceOccurrence.title) {
+    return matchesFields(title, workTarget.equipment, workTarget.system, workTarget.place);
+  }
 
-  collect("tasks", () =>
-    db.select({
-      id: maintenanceOccurrence.id,
-      title: maintenanceOccurrence.title,
-      date: maintenanceOccurrence.dueDate,
-      status: maintenanceOccurrence.status,
-    }).from(maintenanceOccurrence)
-      .where(contains(maintenanceOccurrence.title, query))
-      .orderBy(asc(maintenanceOccurrence.title), asc(maintenanceOccurrence.id))
+  collect("tasks", () => {
+    const t = maintenanceOccurrence;
+    const open = isNull(t.closedAtMs);
+    return db.select({
+      id: t.id, title: t.title, date: t.dueDate, status: t.status,
+      outcome: completion.outcome, voidedAtMs: completion.voidedAtMs, ...workTarget,
+    }).from(t)
+      .leftJoin(asset, eq(asset.id, t.assetId))
+      .leftJoin(system, eq(system.id, t.systemId))
+      .leftJoin(location, workTargetPlace(t))
+      .leftJoin(completion, eq(completion.id, t.completionId))
+      .where(workMatch(t.title))
+      .orderBy(
+        desc(open), sql`case when ${open} then ${t.dueDate} end asc`,
+        desc(t.closedAtMs), desc(t.dueDate), asc(t.title), asc(t.id),
+      )
+      .limit(limit + 1).offset(offset).all()
+      .map(row => {
+        const closed = row.status !== "pending" && row.status !== "due";
+        const status = row.status === "completed" && row.outcome
+          ? recordedOutcome(row.outcome, row.voidedAtMs)
+          : { pending: "Open", due: "Open", completed: "Closed", skipped: "Skipped", cancelled: "Cancelled" }[row.status];
+        return {
+          id: row.id, label: row.title, href: `/tasks/${row.id}`,
+          secondary: [status, `${closed ? "Was due" : "Due"} ${formatDate(row.date)}`, row.equipment, row.system, row.place]
+            .filter(Boolean).join(" · "),
+        };
+      });
+  });
+
+  collect("plans", () =>
+    db.select({ id: maintenancePlan.id, title: maintenancePlan.title, status: maintenancePlan.status, ...workTarget })
+      .from(maintenancePlan)
+      .leftJoin(asset, eq(asset.id, maintenancePlan.assetId))
+      .leftJoin(system, eq(system.id, maintenancePlan.systemId))
+      .leftJoin(location, workTargetPlace(maintenancePlan))
+      .where(workMatch(maintenancePlan.title))
+      .orderBy(asc(maintenancePlan.title), asc(maintenancePlan.id))
       .limit(limit + 1).offset(offset).all()
       .map(row => ({
-        id: row.id,
-        label: row.title,
-        secondary: `${row.date} · ${row.status}`,
-        href: `/tasks/${row.id}`,
+        id: row.id, label: row.title, href: `/plans/${row.id}`,
+        secondary: [row.status === "paused" ? "Paused" : row.status === "cancelled" ? "Cancelled" : null,
+          row.equipment, row.system, row.place].filter(Boolean).join(" · ") || null,
       })),
   );
+
   collect("history", () => {
     const completedWork = db.select({
       id: completion.id, title: maintenanceOccurrence.title,

@@ -5,6 +5,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { useRouter } from "next/navigation";
 import { useIsPhone } from "@/house/hooks/useReducedMotion";
 import { Search, X } from "lucide-react";
+import { useRecordOpener } from "@/features/records/RecordSurface";
+import { isRecordPath } from "@/features/records/navigation";
 import { confirmEditorNavigation } from "@/features/forms/unsaved";
 import { cn } from "../cn";
 import { IconButton } from "../IconButton";
@@ -70,12 +72,14 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
    * Kept separate from `query` so tabbing away does not silently erase what was typed.
    */
   const [dismissed, setDismissed] = useState(false);
+  const inspectedHref = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
   const hintId = useId();
   const listId = useId();
   const router = useRouter();
+  const rememberOpener = useRecordOpener();
 
   const trimmed = query.trim();
   const open = trimmed.length > 0 && !dismissed;
@@ -119,7 +123,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
   }, [activeOptionId, previews]);
 
   useEffect(() => {
-    if (trimmed.length < MIN_QUERY) return;
+    if (trimmed.length < MIN_QUERY || dismissed) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       void (async () => {
@@ -131,10 +135,12 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
           if (!res.ok) throw new Error(`search failed: ${res.status}`);
           const body = (await res.json()) as { groups?: SearchGroup[] };
           if (controller.signal.aborted) return;
-          setGroups(body.groups ?? []);
+          const matches = body.groups ?? [];
+          const position = matches.flatMap(group => group.hits).findIndex(hit => hit.href === inspectedHref.current);
+          setGroups(matches);
           setResultQuery(trimmed);
           setFailedQuery(null);
-          setActive(0);
+          setActive(Math.max(0, position));
         } catch (err) {
           if (controller.signal.aborted) return;
           if (err instanceof DOMException && err.name === "AbortError") return;
@@ -147,15 +153,22 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [trimmed]);
+  }, [trimmed, dismissed]);
 
   const close = useCallback(() => {
+    inspectedHref.current = null;
     setQuery("");
     setGroups([]);
     setResultQuery("");
     setFailedQuery(null);
     setActive(0);
     setDismissed(false);
+  }, []);
+
+  const dismissPreview = useCallback(() => {
+    setDismissed(true);
+    setResultQuery("");
+    setFailedQuery(null);
   }, []);
 
   // A click that lands anywhere else closes the panel. `pointerdown` rather than `click` so the
@@ -166,20 +179,29 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
     const onPointerDown = (event: PointerEvent): void => {
       const root = rootRef.current;
       if (root !== null && event.target instanceof Node && root.contains(event.target)) return;
-      setDismissed(true);
+      dismissPreview();
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
-  }, [open]);
+  }, [open, dismissPreview]);
 
   const go = useCallback(
     (href: string) => {
-      if (!confirmEditorNavigation(new URL(href, window.location.href))) return;
-      close();
+      const destination = new URL(href, window.location.href);
+      if (!confirmEditorNavigation(destination)) return;
+      if (isRecordPath(destination.pathname)) {
+        // The member may want to inspect a second match. Refocusing fetches fresh records and
+        // selects the one just visited if it still matches.
+        if (inputRef.current) rememberOpener?.(destination.pathname, inputRef.current);
+        inspectedHref.current = href;
+        dismissPreview();
+      } else {
+        close();
+      }
       inputRef.current?.blur();
       router.push(href as Route);
     },
-    [close, router],
+    [close, dismissPreview, rememberOpener, router],
   );
 
   const onKeyDown = useCallback(
@@ -217,7 +239,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
       ref={rootRef}
       className={cn("relative min-w-0 flex-1 md:max-w-md", className)}
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setDismissed(true);
+        if (!event.currentTarget.contains(event.relatedTarget)) dismissPreview();
       }}
     >
       <span
@@ -241,6 +263,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
         value={query}
         maxLength={200}
         onChange={(event) => {
+          inspectedHref.current = null;
           setQuery(event.target.value);
           setActive(0);
           setDismissed(false);
@@ -252,10 +275,10 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
         aria-describedby={hintId}
         autoComplete="off"
         enterKeyHint="search"
-        className={cn(fieldSurface, "h-9 pl-8 text-sm md:pr-9", open ? "pr-11" : "pr-2")}
+        className={cn(fieldSurface, "h-9 pl-8 text-sm md:pr-9", query ? "pr-11" : "pr-2")}
       />
       <span className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-1">
-        {open ? (
+        {query ? (
           <IconButton
             label="Clear search"
             size="sm"
@@ -323,6 +346,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
                       {group.hits.map((hit, position) => {
                         const index = group.start + position;
                         const isActive = index === activeIndex;
+                        const showContext = Boolean(hit.secondary) && ["supplies", "plans", "tasks", "history"].includes(group.kind);
                         return (
                           <li key={`${group.kind}:${hit.id}`} role="presentation">
                             <button
@@ -337,13 +361,13 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
                                 // 44 px on a phone, where this is a finger target; the compact 32 px
                                 // row is for pointer-sized screens only.
                                 "flex min-h-11 w-full items-baseline gap-2 rounded px-1.5 text-left md:min-h-8",
-                                group.kind === "history" && "flex-col items-start justify-center gap-0 py-1.5",
+                                showContext && "flex-col items-start justify-center gap-0 py-1.5",
                                 isActive ? "bg-surface-3 text-ink" : "text-ink hover:bg-surface-3",
                               )}
                             >
-                              <span className={group.kind === "history" ? "w-full whitespace-normal [overflow-wrap:anywhere]" : "min-w-0 flex-1 truncate"}>{hit.label}</span>
+                              <span className={showContext ? "w-full whitespace-normal [overflow-wrap:anywhere]" : "min-w-0 flex-1 truncate"}>{hit.label}</span>
                               {hit.secondary ? (
-                                <span className={cn("text-xs text-ink-3", group.kind === "history" ? "w-full whitespace-normal [overflow-wrap:anywhere]" : "max-w-[45%] truncate")}>{hit.secondary}</span>
+                                <span className={cn("text-xs text-ink-3", showContext ? "w-full whitespace-normal [overflow-wrap:anywhere]" : "max-w-[45%] truncate")}>{hit.secondary}</span>
                               ) : null}
                             </button>
                           </li>

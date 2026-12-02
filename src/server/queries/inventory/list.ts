@@ -15,7 +15,7 @@ import {
 } from "@/db/schema";
 import { reorderSuggestions, type ReorderSuggestion } from "@/domain/reorder";
 import { addDaysLocal, type LocalDate } from "@/domain/time";
-import { EXPIRY_HORIZON_DAYS, type FilterableSupply } from "@/features/inventory/filter";
+import { EXPIRY_HORIZON_DAYS, type FilterableSupply, type SupplyLotClue } from "@/features/inventory/filter";
 
 /**
  * One row of `/supplies`.
@@ -135,21 +135,26 @@ export function listSupplies(
     componentCounts.set(row.kitPartId, row.n);
   }
 
-  const lotSummary = new Map<
-    string,
-    { earliestExpiry: string | null; openCount: number; openEstimatePct: number | null }
-  >();
+  type LotSummary = {
+    earliestExpiry: string | null;
+    openCount: number;
+    openEstimatePct: number | null;
+    labels: SupplyLotClue[];
+  };
+  const lotSummary = new Map<string, LotSummary>();
   for (const row of tx
     .select()
     .from(partLot)
     .where(inArray(partLot.partId, partIds))
     .orderBy(asc(partLot.partId), asc(partLot.expiresOn))
     .all()) {
-    const current = lotSummary.get(row.partId) ?? {
+    const current: LotSummary = lotSummary.get(row.partId) ?? {
       earliestExpiry: null,
       openCount: 0,
       openEstimatePct: null,
+      labels: [],
     };
+    current.labels.push({ id: row.id, label: row.label });
     if (row.expiresOn !== null) {
       current.earliestExpiry =
         current.earliestExpiry === null || row.expiresOn < current.earliestExpiry
@@ -178,6 +183,7 @@ export function listSupplies(
           ? null
           : (places.get(row.defaultStoragePlaceId) ?? null),
       compatibleAssetNames: compatible.get(row.id) ?? [],
+      lots: lots?.labels ?? [],
       isKit: row.isKit,
       unit: row.unit,
       trackingMode: row.trackingMode,

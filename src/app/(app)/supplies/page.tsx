@@ -6,7 +6,7 @@ import { Badge, EmptyState, Panel, StatusDot, buttonClasses, cn } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { pageContext } from "@/server/queries/settings/household";
 import { listSupplies, type SupplyListRow } from "@/server/queries/inventory/list";
-import { applySupplyFilter, filterCounts, matchesQuery, EXPIRY_HORIZON_DAYS } from "@/features/inventory/filter";
+import { applySupplyFilter, filterCounts, matchesQuery, supplyLotHref, EXPIRY_HORIZON_DAYS, type SupplyLotClue } from "@/features/inventory/filter";
 import {
   KIT_RULE_TEXT,
   isSupplyFilter,
@@ -87,7 +87,7 @@ export default async function SuppliesPage({
             }
             description={
               matchesElsewhere ? "Matching items are available in Everything."
-                : query !== "" ? "Try an item name, product code, shelf or equipment name." : filter === "low"
+                : query !== "" ? "Try an item name, batch code, product code, shelf or equipment name." : filter === "low"
                 ? "The current stock covers the household’s planned needs."
                 : filter === "expiring"
                   ? `No lot expires within ${EXPIRY_HORIZON_DAYS} days.`
@@ -128,12 +128,15 @@ function firstValue(value: string | string[] | undefined): string | undefined {
  * A list of links rather than a `DataTable`: the whole row navigates, and the on-hand cell carries
  * a status glyph plus a reason sentence that no single-value cell renderer would fit.
  */
-function SuppliesList({ rows, today }: { rows: readonly SupplyListRow[]; today: string }) {
+function SuppliesList({ rows, today }: {
+  rows: readonly (SupplyListRow & { matchedLot: SupplyLotClue | null })[]; today: string;
+}) {
   return (
     <ul className="flex list-none flex-col">
       {rows.map((row) => {
         const stock = stockDisplay(row.onHandMilli, row.unit, row.isKit, row.reorderThresholdMilli);
-        const details = describe(row);
+        const lot = row.matchedLot;
+        const details = lot ? `Lot ${lot.label}` : describe(row);
         const dot =
           stock.tone === "negative"
             ? { kind: "overdue" as const, label: "Ledger and shelf disagree" }
@@ -145,7 +148,7 @@ function SuppliesList({ rows, today }: { rows: readonly SupplyListRow[]; today: 
         return (
           <li key={row.partId} className="border-b border-line last:border-b-0">
             <Link
-              href={`/supplies/${row.partId}`}
+              href={supplyLotHref(row.partId, lot?.id ?? null)}
               className={cn(
                 "flex min-h-16 flex-col gap-1.5 px-4 py-3 transition-colors duration-100",
                 "hover:bg-surface-2 sm:flex-row sm:items-center sm:gap-4",
@@ -166,7 +169,7 @@ function SuppliesList({ rows, today }: { rows: readonly SupplyListRow[]; today: 
                       Parts list only
                     </Badge>
                   )}
-                  {row.earliestExpiry === null ? null : row.earliestExpiry <= today ? (
+                  {lot || row.earliestExpiry === null ? null : row.earliestExpiry <= today ? (
                     <Badge tone="overdue" size="sm">
                       Expired {row.earliestExpiry}
                     </Badge>
@@ -183,7 +186,7 @@ function SuppliesList({ rows, today }: { rows: readonly SupplyListRow[]; today: 
               </span>
 
               <span className="flex shrink-0 items-center gap-4 sm:w-64 sm:justify-end">
-                {row.trackingMode === "estimated" && row.openLotEstimatePct !== null ? (
+                {!lot && row.trackingMode === "estimated" && row.openLotEstimatePct !== null ? (
                   <span className="vh-tnum text-xs text-ink-3">
                     {row.openLotEstimatePct} % in the open one
                   </span>
@@ -196,7 +199,7 @@ function SuppliesList({ rows, today }: { rows: readonly SupplyListRow[]; today: 
                 {(row.stocked || row.onHandMilli !== 0) && (
                   <span className="flex items-center gap-1.5">
                     {(stock.tone !== "empty" || row.suggest) && <StatusDot kind={dot.kind} label={dot.label} />}
-                    <span className="vh-tnum text-sm font-semibold text-ink">{stock.label}</span>
+                    <span className="vh-tnum text-sm font-semibold text-ink">{lot ? "Total stock " : ""}{stock.label}</span>
                   </span>
                 )}
               </span>

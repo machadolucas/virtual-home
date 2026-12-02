@@ -6,7 +6,7 @@
  * "what should I buy?", "what is about to go off?", "which boxes are still sealed?", "show me
  * everything".
  */
-import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
+import { matchesSearchTerms, normaliseSearchText, searchTerms } from "@/features/search/terms";
 import type { SupplyFilter } from "./labels";
 
 export { normaliseSearchText as normaliseQuery } from "@/features/search/terms";
@@ -20,6 +20,7 @@ export interface FilterableSupply {
   productCode: string | null;
   storagePlaceName: string | null;
   compatibleAssetNames: readonly string[];
+  lots: readonly SupplyLotClue[];
   isKit: boolean;
   suggest: boolean;
   onHandMilli: number;
@@ -33,15 +34,31 @@ export interface FilterableSupply {
  */
 export const EXPIRY_HORIZON_DAYS = 60;
 
+export interface SupplyLotClue { id: string; label: string }
+
+export function supplyLotHref(partId: string, lotId: string | null) {
+  return lotId ? `/supplies/${partId}?lot=${encodeURIComponent(lotId)}` as const : `/supplies/${partId}` as const;
+}
+
+/** A matching lot explains the result. A normal supply match keeps its normal destination. */
+export function supplyQueryMatch(row: FilterableSupply, query: string): { lot: SupplyLotClue | null } | null {
+  const terms = searchTerms(query);
+  if (!terms.length) return { lot: null };
+  const wanted = normaliseSearchText(query);
+  const exact = row.lots.find(lot => normaliseSearchText(lot.label) === wanted);
+  if (exact) return { lot: exact };
+  const description = normaliseSearchText([
+    row.name, row.spec, row.manufacturer, row.productCode, row.storagePlaceName, ...row.compatibleAssetNames,
+  ].join(" "));
+  const missing = terms.filter(term => !description.includes(term));
+  if (!missing.length) return { lot: null };
+  const candidates = row.lots.filter(lot => matchesSearchTerms(missing, [lot.label]));
+  candidates.sort((a, b) => a.label.length - b.label.length || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
+  return candidates[0] ? { lot: candidates[0] } : null;
+}
+
 export function matchesQuery(row: FilterableSupply, query: string): boolean {
-  return matchesSearchTerms(searchTerms(query), [
-    row.name,
-    row.spec,
-    row.manufacturer,
-    row.productCode,
-    row.storagePlaceName,
-    ...row.compatibleAssetNames,
-  ]);
+  return supplyQueryMatch(row, query) !== null;
 }
 
 /**
@@ -69,10 +86,9 @@ export interface ApplyFilterOptions {
 export function applySupplyFilter<T extends FilterableSupply>(
   rows: readonly T[],
   options: ApplyFilterOptions,
-): T[] {
+): (T & { matchedLot: SupplyLotClue | null })[] {
   const { filter, query, today, expiryHorizonEnd } = options;
   return rows.filter((row) => {
-    if (!matchesQuery(row, query)) return false;
     switch (filter) {
       case "low":
         return row.suggest;
@@ -83,6 +99,9 @@ export function applySupplyFilter<T extends FilterableSupply>(
       case "all":
         return true;
     }
+  }).flatMap(row => {
+    const match = supplyQueryMatch(row, query);
+    return match ? [{ ...row, matchedLot: match.lot }] : [];
   });
 }
 

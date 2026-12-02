@@ -23,7 +23,7 @@ vi.mock("@/server/auth/session", () => ({
 
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
-import { asset, location, part, storagePlace } from "@/db/schema";
+import { asset, location, part, partLot, storagePlace } from "@/db/schema";
 import { searchRecords } from "@/server/queries/search";
 import { GET } from "@/app/api/search/route";
 import { bodyOf, jsonRequest, seedAsset, setupHarness, teardownHarness, type Harness } from "./harness";
@@ -122,6 +122,29 @@ describe("global search", () => {
     seedAsset(h.handle, "Kitchen extractor fan");
     const body = await bodyOf<SearchBody>(await search("k"));
     expect(body.groups).toEqual([]);
+  });
+
+  it("finds recorded batches one supply at a time, including lots saved before tracking was switched off", () => {
+    const stamps = { createdAtMs: 1, updatedAtMs: 1 };
+    writeTx(h.handle.db, tx => {
+      for (const [id, name, tracksLots] of [["a", "Alpha cartridge", true], ["b", "Beta cartridge", false]] as const) {
+        tx.insert(part).values({ id, name, tracksLots, trackingMode: "discrete", unit: "pcs", ...stamps }).run();
+      }
+      tx.insert(partLot).values([
+        { id: "long", partId: "a", label: "BX-20-extra", ...stamps },
+        { id: "exact", partId: "a", label: "BX-20", ...stamps },
+        { id: "other", partId: "a", label: "Red", ...stamps },
+        { id: "old", partId: "b", label: "BX-20", ...stamps },
+      ]).run();
+    });
+    const results = (q: string, offset = 0) => searchRecords(h.handle.db, q, { kind: "supplies", limit: 1, offset });
+    for (const q of ["bx-20", "cartridge bx-20"]) {
+      expect(results(q)).toMatchObject([{ hasMore: true, hits: [{ id: "a", href: "/supplies/a?lot=exact", secondary: "Lot BX-20" }] }]);
+      expect(results(q, 1)).toMatchObject([{ hasMore: false, hits: [{ id: "b", href: "/supplies/b?lot=old" }] }]);
+    }
+    expect(results("cartridge")[0]?.hits[0]?.href).toBe("/supplies/a");
+    expect(results("bx-20 red")).toEqual([]);
+    expect(results("bx-2%")).toEqual([]);
   });
 
   it("omits a group with no matches rather than showing it empty", async () => {
