@@ -126,7 +126,10 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, tur
       const content = await p.getTextContent();
       if (cancelled || !textLayer.current) return;
       const layer = textLayer.current;
-      layer.style.setProperty("--scale-factor", String(scale));
+      // The standalone layer needs the viewport variables normally supplied by PDF.js's page wrapper.
+      layer.style.setProperty("--total-scale-factor", String(viewport.scale * viewport.userUnit));
+      layer.style.setProperty("--scale-round-x", "1px");
+      layer.style.setProperty("--scale-round-y", "1px");
       const renderer = new lib.TextLayer({ textContentSource: content, container: layer, viewport });
       cancel = () => renderer.cancel();
       await renderer.render();
