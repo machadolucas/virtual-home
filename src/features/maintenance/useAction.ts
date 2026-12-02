@@ -52,6 +52,7 @@ export interface UseActionState<I, O> {
 
 /** Human wording for the error codes these screens can actually produce. */
 export const ERROR_MESSAGES: Record<string, string> = {
+  completion_request_mismatch: "This confirmation belongs to another task or account. Reopen this task before recording work.",
   completion_account_changed: "The signed-in account changed. Sign back into the account that started this record, then retry.",
   equipment_unavailable: "This equipment is unavailable for new work. Choose another target.",
   booking_mismatch: "This booking no longer belongs to this task. Reload before trying again.",

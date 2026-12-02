@@ -32,6 +32,7 @@ export function upsertProgress(
     valueText?: string | null;
     valueNumber?: number | null;
     attachmentId?: string | null;
+    expectedReading?: { kind: "text" | "number"; value: string | null };
   },
 ): string {
   const occ = tx
@@ -68,7 +69,7 @@ export function upsertProgress(
   }
   if (values.checklistItemId !== null) {
     const item = tx
-      .select({ id: procedureChecklistItem.id })
+      .select({ id: procedureChecklistItem.id, stepId: procedureChecklistItem.stepId, kind: procedureChecklistItem.requiresValue })
       .from(procedureChecklistItem)
       .where(
         and(
@@ -77,7 +78,7 @@ export function upsertProgress(
         ),
       )
       .get();
-    if (!item) {
+    if (!item || (values.expectedReading && (item.stepId !== values.stepId || item.kind !== values.expectedReading.kind))) {
       throw new ValidationError(
         "unknown_checklist_item",
         "that checklist item is not in this task's procedure",
@@ -109,6 +110,18 @@ export function upsertProgress(
       ),
     )
     .get();
+
+  if (values.expectedReading) {
+    const current = values.expectedReading.kind === "number" ? existing?.valueNumber : existing?.valueText;
+    const intended = values.expectedReading.kind === "number" ? values.valueNumber : values.valueText;
+    const latest = current == null ? null : String(current);
+    if (existing && current === intended && values.state === undefined) return existing.id;
+    if (latest !== values.expectedReading.value && (current ?? null) !== intended) {
+      throw new ConflictError("checklist_reading_changed", "The saved reading changed.", {
+        checklistItemId: values.checklistItemId, latest,
+      });
+    }
+  }
 
   if (existing) {
     tx.update(occurrenceProgressItem)

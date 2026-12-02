@@ -9,12 +9,13 @@
  * Progress is persisted per step and per checklist item (`occurrence_progress_item`), so the phone
  * locking itself, a navigation, or a server restart all resume at the first unfinished step.
  */
-import { useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Check, ChevronDown, SkipForward, TriangleAlert } from "lucide-react";
 import { Badge, Button, Checkbox, Field, Input, Panel, ProgressBar, Spinner, cn } from "@/ui";
 import { setChecklistProgress, setStepProgress } from "@/server/actions/maintenance/progress";
 import { useAction } from "./useAction";
-import { clearEditorDirty, editorScope } from "@/features/forms/unsaved";
+import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
+import { useTaskReadings } from "./TaskReadings";
 import { formatMinutes } from "./dueDate";
 import {
   firstUnfinishedStepId,
@@ -87,7 +88,8 @@ export function ProcedureRunner({
   const summary = summariseProgress(steps, looseChecklist, currentProgress);
   const [openStepId, setOpenStepId] = useState<string | null>(resumeAt ?? steps[0]?.id ?? null);
   const [stepOperation, setStepOperation] = useState<string | null>(null);
-  const savingStep = useRef(false);
+  const readings = useTaskReadings();
+  const stepToken = useRef(Symbol());
   const stepNavigation = useRef(0);
   const stepButtons = useRef(new Map<string, HTMLButtonElement>());
 
@@ -111,13 +113,12 @@ export function ProcedureRunner({
     current: ProgressLike["state"] | undefined,
     nextStepId: string | undefined,
   ) {
-    if (savingStep.current) return;
-    savingStep.current = true;
+    if (!readings.acquire(stepToken.current)) return;
     setStepOperation(`${operation}:${stepId}`);
     const navigation = stepNavigation.current;
     const state = current === operation ? "todo" : operation;
     const result = await stepAction.run({ occurrenceId, stepId, state });
-    savingStep.current = false;
+    readings.release(stepToken.current);
     setStepOperation(null);
     if (!result) return;
     showSavedProgress(result);
@@ -281,6 +282,8 @@ export function ProcedureRunner({
                           <ChecklistRow
                             key={item.id}
                             item={item}
+                            stepId={step.id}
+                            reveal={() => setOpenStepId(step.id)}
                             state={index.checklistState.get(item.id)}
                             recorded={index.checklistValue.get(item.id)}
                             readOnly={readOnly}
@@ -296,7 +299,7 @@ export function ProcedureRunner({
                           variant={state === "done" ? "secondary" : "primary"}
                           size="sm"
                           aria-busy={stepOperation === `done:${step.id}` || undefined}
-                          aria-disabled={stepOperation !== null}
+                          aria-disabled={readings.owner !== null}
                           icon={stepOperation === `done:${step.id}` ? <Spinner /> : <Check aria-hidden="true" />}
                           onClick={(event) =>
                             void saveStep(event.currentTarget, step.id, "done", state, steps[position + 1]?.id)
@@ -308,7 +311,7 @@ export function ProcedureRunner({
                           variant="ghost"
                           size="sm"
                           aria-busy={stepOperation === `skipped:${step.id}` || undefined}
-                          aria-disabled={stepOperation !== null}
+                          aria-disabled={readings.owner !== null}
                           icon={stepOperation === `skipped:${step.id}` ? <Spinner /> : <SkipForward aria-hidden="true" />}
                           onClick={(event) =>
                             void saveStep(event.currentTarget, step.id, "skipped", state, steps[position + 1]?.id)
@@ -333,6 +336,8 @@ export function ProcedureRunner({
                 <ChecklistRow
                   key={item.id}
                   item={item}
+                  stepId={null}
+                  reveal={() => {}}
                   state={index.checklistState.get(item.id)}
                   recorded={index.checklistValue.get(item.id)}
                   readOnly={readOnly}
@@ -360,59 +365,74 @@ interface ChecklistChange {
 }
 
 function ChecklistRow({
-  item,
+  item, stepId, reveal,
   state,
   recorded,
   readOnly,
   onChange,
 }: {
   item: RunnerChecklistItem;
+  stepId: string | null;
+  reveal: () => void;
   state: ProgressLike["state"] | undefined;
   /** What is already stored for this item, so the field opens with it rather than empty. */
   recorded: ChecklistValue | undefined;
   readOnly: boolean;
   onChange: (next: ChecklistChange) => Promise<boolean>;
 }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
-  const submitting = useRef(false);
+  const readings = useTaskReadings();
+  const draft = readings.drafts.find(entry => entry.checklistItemId === item.id);
+  const scope = useRef<HTMLLIElement>(null);
+  const [token] = useState(() => Symbol());
   const numericInput = useRef<HTMLInputElement>(null);
   const hasReading = item.requiresValue === "text" || item.requiresValue === "number";
-  const stored = item.requiresValue === "number"
-    ? String(recorded?.valueNumber ?? "")
-    : recorded?.valueText ?? "";
-  const reading = draft ?? stored;
+  const storedValue = item.requiresValue === "number" ? recorded?.valueNumber : recorded?.valueText;
+  const stored = storedValue == null ? null : String(storedValue);
+  const reading = draft?.raw ?? stored ?? "";
+  const pending = readings.owner !== null;
   const done = state === "done";
 
-  const edit = (event: ChangeEvent<HTMLInputElement>) => {
-    const next = event.target.value;
-    setDraft(next === stored ? null : next);
-    const scope = editorScope(event.currentTarget);
-    if (scope && next === stored) clearEditorDirty(scope);
+  useEffect(() => {
+    const row = scope.current;
+    if (!row) return;
+    if (draft) markEditorDirty(row);
+    else clearEditorDirty(row);
+  }, [draft]);
+  useEffect(() => {
+    const row = scope.current;
+    return () => { if (row) clearEditorDirty(row); };
+  }, []);
+
+  const edit = (event: FormEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    if (!scope.current || (item.requiresValue !== "number" && item.requiresValue !== "text")) return;
+    // A partial number such as "-" can report an empty value and still be invalid.
+    const invalid = input.validity.badInput || (item.requiresValue === "text" && input.value.trim().length > 500);
+    readings.update(item.id, !invalid && input.value === (stored ?? "") ? null : {
+      checklistItemId: item.id, stepId, label: item.text, unit: item.unit, kind: item.requiresValue,
+      raw: input.value, invalid, expected: draft ? draft.expected : stored, input, scope: scope.current, reveal,
+    });
   };
 
   const submit = async (nextState?: ChecklistChange["state"]) => {
-    if (submitting.current || (nextState === undefined && draft === null)) return;
-    // Browsers expose a partially typed number (for example "-") as an empty value.
-    if (numericInput.current && !numericInput.current.reportValidity()) return;
-    submitting.current = true;
-    setPending(true);
+    if (nextState === undefined && !draft) return;
+    if ((numericInput.current && !numericInput.current.reportValidity()) || draft?.invalid) return;
+    if (!readings.acquire(token)) return;
     const change: ChecklistChange = nextState === undefined ? {} : { state: nextState };
-    if (draft !== null) {
-      if (item.requiresValue === "number") change.valueNumber = draft === "" ? null : Number(draft);
-      if (item.requiresValue === "text") change.valueText = draft === "" ? null : draft;
+    if (draft) {
+      if (item.requiresValue === "number") change.valueNumber = draft.raw === "" ? null : Number(draft.raw);
+      if (item.requiresValue === "text") change.valueText = draft.raw.trim() || null;
     }
     try {
-      if (await onChange(change)) setDraft(null);
+      if (await onChange(change)) readings.update(item.id, null);
     } finally {
-      submitting.current = false;
-      setPending(false);
+      readings.release(token);
     }
   };
 
   return (
     <li
-      data-unsaved={!readOnly && hasReading ? "" : undefined}
+      ref={scope}
       className="flex min-h-11 flex-col gap-2 rounded-md border border-line bg-surface px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
     >
       <Checkbox
@@ -444,7 +464,7 @@ function ChecklistRow({
                   value={reading}
                   readOnly={pending}
                   aria-label={`${item.text} value${item.unit === null ? "" : ` in ${item.unit}`}`}
-                  onChange={edit}
+                  onInput={edit}
                 />
               )}
             </Field>
@@ -455,11 +475,11 @@ function ChecklistRow({
               value={reading}
               readOnly={pending}
               aria-label={`${item.text} note`}
-              onChange={edit}
+              onInput={edit}
             />
           )}
           <Button size="sm" aria-label={`Save reading for ${item.text}`}
-            aria-disabled={pending || draft === null} aria-busy={pending || undefined}
+            aria-disabled={pending || !draft} aria-busy={readings.owner === token || undefined}
             onClick={() => void submit()}>
             Save reading
           </Button>

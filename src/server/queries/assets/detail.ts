@@ -94,7 +94,7 @@ export interface TaskEntry {
   dueDate: string;
   blockedReason: string | null;
   serviceBookingId: string | null;
-  booking: TaskBooking | null;
+  booking: (TaskBooking & { providerArchived: boolean }) | null;
   priority: string;
 }
 
@@ -109,8 +109,8 @@ export interface CompletionEntry {
   notes: string | null;
   title: string;
   who: string;
-  /** True when the completion belongs to a different unit in the replacement chain. */
-  viaChain: boolean;
+  professional: { id: string; name: string; archivedAtMs: number | null; loggedBy: string | null } | null;
+  relatedUnit: "earlier" | "later" | null;
 }
 
 export interface DocumentEntry {
@@ -297,26 +297,38 @@ export function readAssetDetail(
     .orderBy(asc(maintenanceOccurrence.dueDate))
     .all();
   const bookings = loadBookings(tx, openRows.flatMap(task => task.serviceBookingId ? [task.serviceBookingId] : []));
-  const openTasks: TaskEntry[] = openRows.map(task => ({
-    ...task, booking: task.serviceBookingId ? bookings.get(task.serviceBookingId) ?? null : null,
-  }));
-
   const history = assetHistory(tx, assetId);
+  const providerIds = new Set([
+    ...[...bookings.values()].map(booking => booking.providerId),
+    ...history.chainCompletions.map(entry => entry.performedByProviderId),
+  ].filter((id): id is string => Boolean(id)));
+  const professionals = new Map((providerIds.size ? tx.select({
+    id: serviceProvider.id, name: serviceProvider.name, archivedAtMs: serviceProvider.archivedAtMs,
+  }).from(serviceProvider).where(inArray(serviceProvider.id, [...providerIds])).all() : []).map(row => [row.id, row]));
+  const openTasks: TaskEntry[] = openRows.map(task => {
+    const booking = task.serviceBookingId ? bookings.get(task.serviceBookingId) : null;
+    return { ...task, booking: booking ? {
+      ...booking, providerArchived: booking.providerId ? professionals.get(booking.providerId)?.archivedAtMs != null : false,
+    } : null };
+  });
+
   const members = tx.select({ id: user.id, name: user.name }).from(user).all();
-  const names = new Map(tx.select({ id: completion.id, title: maintenanceOccurrence.title, provider: serviceProvider.name })
+  const titles = new Map(tx.select({ id: completion.id, title: maintenanceOccurrence.title })
     .from(completion)
     .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, completion.occurrenceId))
-    .leftJoin(serviceProvider, eq(serviceProvider.id, completion.performedByProviderId))
-    .where(inArray(completion.assetId, history.chain)).all().map(row => [row.id, row]));
-  const completions: CompletionEntry[] = history.chainCompletions.map((entry) => {
-    const named = names.get(entry.id);
+    .where(inArray(completion.assetId, history.chain)).all().map(row => [row.id, row.title]));
+  const unitIndex = history.chain.indexOf(assetId);
+  const completions: CompletionEntry[] = history.chainCompletions.map(entry => {
+    const professional = entry.performedByProviderId ? professionals.get(entry.performedByProviderId) : undefined;
     return {
-      id: entry.id, assetId: entry.assetId, title: named?.title ?? "Recorded completion",
+      id: entry.id, assetId: entry.assetId, title: titles.get(entry.id) ?? "Recorded completion",
       completedLocalDate: entry.completedLocalDate, completedAtMs: entry.completedAtMs,
       completedAtPrecision: entry.completedAtPrecision, outcome: entry.outcome, voidedAtMs: entry.voidedAtMs,
       notes: entry.notes,
-      who: recordedWho(members, entry.performedByUserId, named?.provider ?? null, entry.recordedBy),
-      viaChain: entry.assetId !== assetId,
+      who: recordedWho(members, entry.performedByUserId, professional?.name ?? null, entry.recordedBy),
+      professional: professional ? { ...professional, loggedBy: entry.recordedBy === null ? null :
+        members.find(member => member.id === entry.recordedBy)?.name ?? "another member" } : null,
+      relatedUnit: !entry.assetId || entry.assetId === assetId ? null : history.chain.indexOf(entry.assetId) < unitIndex ? "earlier" : "later",
     };
   });
 

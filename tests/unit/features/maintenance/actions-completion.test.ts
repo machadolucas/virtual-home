@@ -28,12 +28,15 @@ import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
 import { newId } from "@/db/ids";
 import { attachment, attachmentLink } from "@/db/schema/attachments";
+import { procedureChecklistItem, procedureStep } from "@/db/schema/procedures";
+import { upsertProgress } from "@/server/operations/maintenance/progress";
 import { stockTransaction } from "@/db/schema/inventory";
 import {
   completion,
   completionMaterial,
   maintenanceOccurrence,
   maintenancePlan,
+  occurrenceProgressItem,
 } from "@/db/schema/maintenance";
 import { availableMilli } from "@/domain/inventory";
 import { linkTaskPhoto, unlinkTaskPhoto } from "@/server/actions/maintenance/attachments";
@@ -47,6 +50,7 @@ import {
   makeOccurrence,
   makePart,
   makePlan,
+  makeProcedure,
   makeWorld,
   type TestWorld,
 } from "../../domain/fixtures";
@@ -194,6 +198,55 @@ describe("completeTask", () => {
     // One completion, one deduction.
     expect(world.handle.db.select().from(completion).all()).toHaveLength(1);
     expect(availableMilli(world.handle.db, partId)).toBe(3000);
+  });
+
+  it("binds a replay to its original task and recorder", async () => {
+    const occurrenceId = makeOccurrence(world, { dueDate: "2026-09-08" });
+    const other = makeOccurrence(world, { dueDate: "2026-09-08" });
+    const input = { occurrenceId, requestId: "bound-recording", completedAt: { mode: "now" as const } };
+    expectOk(await completeTask(input));
+    expect(expectFail(await completeTask({ ...input, occurrenceId: other })).error).toBe("completion_request_mismatch");
+    signIn(world.marja.id);
+    expect(expectFail(await completeTask(input)).error).toBe("completion_request_mismatch");
+    expect(world.handle.db.select().from(completion).all()).toHaveLength(1);
+  });
+
+  it("rolls back sibling readings on a conflict, verifies frozen item ownership and replays a clear once", async () => {
+    const { versionId } = makeProcedure(world, { requiresValue: "number" });
+    const db = world.handle.db;
+    const gauge = db.select().from(procedureChecklistItem).where(eq(procedureChecklistItem.versionId, versionId)).get()!;
+    const occurrenceId = makeOccurrence(world, { dueDate: "2026-09-08", procedureVersionId: versionId });
+    const stepId = newId();
+    const textId = newId();
+    writeTx(db, tx => {
+      tx.insert(procedureStep).values({ id: stepId, versionId, seq: 0, title: "Check seal" }).run();
+      tx.insert(procedureChecklistItem).values({ id: textId, versionId, stepId, seq: 0, text: "Seal note", requiresValue: "text" }).run();
+      upsertProgress(tx, occurrenceId, world.marja.id, world.clock.now(), {
+        itemKind: "checklist", stepId: null, checklistItemId: gauge.id, state: "done", valueNumber: 23,
+      });
+    });
+    const note = { checklistItemId: textId, stepId, kind: "text" as const, expected: null, value: "Intact" };
+    const number = { checklistItemId: gauge.id, stepId: null, kind: "number" as const, expected: null, value: null };
+    const input = { occurrenceId, requestId: "reading-rollback", completedAt: { mode: "now" as const } };
+    const progress = () => db.select().from(occurrenceProgressItem).all();
+    const failed = expectFail(await completeTask({ ...input, readings: [note, number] }));
+    expect(failed).toMatchObject({ error: "checklist_reading_changed", details: { checklistItemId: gauge.id, latest: "23" } });
+    for (const invalid of [{ ...note, stepId: null }, { ...number, checklistItemId: textId, stepId }]) {
+      expect(expectFail(await completeTask({ ...input, readings: [invalid] })).error).toBe("unknown_checklist_item");
+    }
+    expect(progress()).toMatchObject([{ checklistItemId: gauge.id, valueNumber: 23, state: "done" }]);
+    expect(db.select().from(completion).all()).toHaveLength(0);
+
+    const agreed = { ...input, readings: [note, { ...number, expected: "23" }] };
+    const first = expectOk(await completeTask(agreed));
+    const saved = progress();
+    expect(saved).toHaveLength(2);
+    expect(saved).toEqual(expect.arrayContaining([
+      expect.objectContaining({ checklistItemId: gauge.id, state: "done", valueNumber: null }),
+      expect.objectContaining({ checklistItemId: textId, state: "todo", valueText: "Intact" }),
+    ]));
+    expect(expectOk(await completeTask(agreed))).toMatchObject({ completionId: first.completionId, idempotentReplay: true });
+    expect(progress()).toEqual(saved);
   });
 
   describe("insufficient stock (§5.3)", () => {

@@ -449,7 +449,9 @@ the typed timeline, and earlier work on the same plan or unit.
   opens at the first step that is neither done nor skipped. It advances after the server confirms
   the save and keeps typed readings when a step is collapsed. **Save reading** corrects a checklist
   value independently of its checkbox. Ticking a box with an untouched field preserves a reading
-  entered on another device.
+  entered on another device. **Record completion** includes typed readings from collapsed steps.
+  Its preview shows the values that will be saved. If a saved reading changed on another device,
+  the member can compare the values before closing the task.
 - **Materials** show the ledger balance — the same number the completion transaction checks — with
   a one-click "waiting for materials" that writes a block whose reason names the parts.
 - **Photos** post to `/api/upload` (which sniffs the type and strips GPS) and are then linked by a
@@ -488,8 +490,9 @@ next one, and the page says that out loud.
 A published procedure opens as instructions. **Edit procedure** opens the editor, and a new
 procedure opens in its first draft. Saving requires at least one step and opens the published
 instructions. A manual reference with a starting page opens the attached PDF on that page.
-Version history links to published versions via `?version=<id>`. Existing tasks and
-completions keep the version they started with. Open the task in Today to record checks and readings.
+Version history links to published versions via `?version=<id>`. Under **Record checks and readings**,
+open a task by its name, target and due date. The earliest open task appears first. The current reader
+labels tasks using earlier instructions. A specific version shows only the open tasks using that version.
 
 ### 10.6 `/history`
 
@@ -731,6 +734,12 @@ measurements such as temperature, humidity and illuminance. These are measuremen
 provided by HA, not separate link roles. Power and battery level retain their specialized roles.
 Selected rows in the HA bulk importer expose entity role controls before import.
 
+
+### Equipment contacts
+
+On Equipment, a booked provider's name opens their contact details. History links to the professional
+who performed the recorded work and labels archived providers and work on another unit.
+The return control in a provider record leads back to the equipment tab or task that opened it.
 
 ### Equipment trash and focus
 

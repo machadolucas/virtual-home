@@ -26,6 +26,7 @@ import { bookingDateText, BOOKING_STATUS_PREFIX } from "@/features/maintenance/b
 import { ReassignControl, ReopenButton } from "@/features/maintenance/TaskActions";
 import { canRecordFromToday } from "@/features/maintenance/grouping";
 import { TaskActionBar } from "@/features/maintenance/TaskActionBar";
+import { TaskReadingsProvider } from "@/features/maintenance/TaskReadings";
 import { TaskReceiptFocus } from "@/features/maintenance/TaskReceiptFocus";
 import { VoidCompletionButton } from "@/features/maintenance/VoidDialog";
 import { formatQty } from "@/features/maintenance/materials";
@@ -204,6 +205,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
   );
 
   return (
+    <TaskReadingsProvider key={`${viewerId}:${task.id}`}>
     <PageScroll>
       <TaskReceiptFocus completionId={task.liveCompletion?.id ?? null} />
       <PageHeader
@@ -558,6 +560,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
         </Panel>
       )}
     </PageScroll>
+    </TaskReadingsProvider>
   );
 }
 

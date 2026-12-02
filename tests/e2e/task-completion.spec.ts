@@ -235,7 +235,8 @@ test("stock and partial work on an earlier date are reviewed before saving", asy
   await expect(work).not.toContainText(formatDate(date));
   await expect(work).toContainText("Partly done");
   await expect(work).toContainText(`${provider} · logged by Lucas`);
-  await expect(work.getByRole("link")).toHaveAttribute("href", completionPath);
+  await expect(work.getByRole("link", { name: title, exact: true })).toHaveAttribute("href", completionPath);
+  await expect(work.getByRole("link", { name: provider, exact: true })).toBeVisible();
 });
 
 test("a skipped or cancelled task shows its own status, reason and reopen action", async ({ page }, info) => {

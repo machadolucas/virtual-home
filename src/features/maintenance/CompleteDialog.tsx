@@ -32,6 +32,7 @@ import { clearEditorDirty, markEditorDirty, recordHasUnsavedEdits } from "@/feat
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import type { ButtonProps } from "@/ui/Button";
 import { completeTask } from "@/server/actions/maintenance/complete";
+import { submittedReading, useTaskReadings, type ReadingDraft } from "./TaskReadings";
 import { messageFor, useAction } from "./useAction";
 import { formatDate, formatMonth } from "./dueDate";
 import {
@@ -168,6 +169,7 @@ export function CompleteDialog({
   ...fields
 }: CompletionFields & { allowRecordLink?: boolean; trigger: Pick<ButtonProps, "variant" | "size" | "className" | "icon" | "children"> }) {
   const active = useRecordActivity();
+  const readings = useTaskReadings();
   const [open, setOpen] = useState(false);
   const [hasDraft, setHasDraft] = useState(false);
   const [recorded, setRecorded] = useState(false);
@@ -177,7 +179,7 @@ export function CompleteDialog({
   // The URL opens this form once the parent sheet is active. The canonical task title still opens
   // its reading view, including when a draft from this shortcut is parked in the same record.
   const linkedOpen = active && !recorded && allowRecordLink && pathname === taskHref && view === "record-work" &&
-    (hasDraft || !recordHasUnsavedEdits(taskHref));
+    (hasDraft || !recordHasUnsavedEdits(taskHref, readings.drafts.map(item => item.scope)));
   // Retain the form before its first input. Updating this parent from the native field listener
   // would rerender a controlled field before React receives the new value.
   if (linkedOpen && !hasDraft) setHasDraft(true);
@@ -260,6 +262,18 @@ function CompletionDraft({
   onDismiss: () => void;
   onFinish: (completed: boolean) => void;
 }) {
+  const readings = useTaskReadings();
+  const [token] = useState(() => Symbol());
+  const sending = useRef(false);
+  const reviewTarget = useRef<HTMLElement | null>(null);
+  const dialogFocus = useMemo(() => ({
+    get current() { return reviewTarget.current ?? returnFocusRef.current; },
+  }), [returnFocusRef]);
+  const release = readings.release;
+  useEffect(() => {
+    return () => release(token);
+  }, [release, token]);
+
   const trackFields = useCallback((fieldset: HTMLFieldSetElement | null) => {
     if (!fieldset) return;
     // Select reports changes on its trigger because its options live in a separate portal.
@@ -302,7 +316,11 @@ function CompletionDraft({
   const { run, pending, failure, requestKey } = useAction(completeTask, {
     success: "Completion recorded.",
     inlineErrors: true,
-    onDone: () => onFinish(true),
+    onDone: () => {
+      readings.clearSaved();
+      release(token);
+      onFinish(true);
+    },
   });
 
   const submitted = useRef<ReturnType<typeof completionInput> | null>(null);
@@ -310,6 +328,18 @@ function CompletionDraft({
   const accountUnavailable = failure?.error === "completion_account_changed" || failure?.error === "unauthorized";
   const unconfirmed = failure?.error === "connection_lost" || failure?.error === "internal" ||
     (confirmingPrevious && accountUnavailable);
+
+  useEffect(() => {
+    if (failure && !unconfirmed) release(token);
+  }, [failure, unconfirmed, release, token]);
+
+  const details = failure?.error === "checklist_reading_changed" ? failure.details : null;
+  const conflict = details && typeof details === "object" && "checklistItemId" in details &&
+    "latest" in details && (details.latest === null || typeof details.latest === "string")
+    ? { id: details.checklistItemId, latest: details.latest } : null;
+  const conflicting = conflict && readings.drafts.find(item => item.checklistItemId === conflict.id && item.expected !== conflict.latest);
+  const readingBlocked = readings.drafts.some(item => item.invalid) || Boolean(conflicting) ||
+    (readings.owner !== null && readings.owner !== token);
 
   const serverShortLines = useMemo(
     () => (failure?.error === "insufficient_stock" ? readShortLines(failure.details) : []),
@@ -379,6 +409,7 @@ function CompletionDraft({
     return {
       occurrenceId,
       expectedAccountId: viewerId,
+      ...(readings.drafts.length ? { readings: readings.drafts.map(submittedReading) } : {}),
       requestId: requestKey,
       completedAt:
         whenMode === "now"
@@ -419,17 +450,28 @@ function CompletionDraft({
     };
   }
 
-  function submit(): void {
-    setConfirmingPrevious(unconfirmed);
-    if (unconfirmed) {
-      if (submitted.current) void run(submitted.current);
-      return;
+  async function submit() {
+    if (sending.current) return;
+    if (!unconfirmed) {
+      const lines = readyLines(drafts);
+      if (blocked || readingBlocked || !lines) return;
+      submitted.current = completionInput(lines);
     }
-    const lines = readyLines(drafts);
-    if (blocked || lines === null) return;
+    if (!submitted.current || !readings.acquire(token, unconfirmed)) return;
+    setConfirmingPrevious(unconfirmed);
     onEdit();
-    submitted.current = completionInput(lines);
-    void run(submitted.current);
+    sending.current = true;
+    try {
+      await run(submitted.current);
+    } finally {
+      sending.current = false;
+    }
+  }
+
+  function reviewReading(item: ReadingDraft) {
+    reviewTarget.current = item.input;
+    item.reveal();
+    onDismiss();
   }
 
   const performerOptions = [
@@ -460,7 +502,8 @@ function CompletionDraft({
   return (
     <Dialog
       open={open}
-      returnFocusRef={returnFocusRef}
+      returnFocusRef={dialogFocus}
+      onOpenAutoFocus={() => { reviewTarget.current = null; }}
       onOpenChange={(next) => {
         if (!next && !pending) onDismiss();
       }}
@@ -476,7 +519,7 @@ function CompletionDraft({
           <Button
             variant="primary"
             loading={pending}
-            disabled={pending || (!unconfirmed && blocked)}
+            disabled={pending || (!unconfirmed && (blocked || readingBlocked))}
             icon={<Check aria-hidden="true" />}
             onClick={submit}
           >
@@ -513,6 +556,41 @@ function CompletionDraft({
             </p>
           </div>
         ) : null}
+
+        {readings.owner !== null && readings.owner !== token && (
+          <p role="status">Finish the pending task change before recording the work.</p>
+        )}
+        {readings.drafts.length > 0 && (
+          <section aria-label="Checklist readings" className="space-y-2">
+            <h3 className="font-semibold text-ink">Checklist readings</h3>
+            <p className="text-sm text-ink-2">These readings are saved with the work. Checkboxes keep their recorded state.</p>
+            <ul className="space-y-2">
+              {readings.drafts.map(item => (
+                <li key={item.checklistItemId} className="rounded-md border border-line p-2 text-sm">
+                  <span className="font-medium">{item.label}</span>{" · "}
+                  {item.invalid ? (item.kind === "number" ? "Enter a valid number." : "Use 500 characters or fewer.")
+                    : item.raw.trim() === "" ? "Clear saved reading" : [item.raw, item.unit].filter(Boolean).join(" ")}
+                  {!unconfirmed && <Button variant="ghost" size="sm" onClick={() => reviewReading(item)}>
+                    Review {item.label}
+                  </Button>}
+                  {conflicting === item && conflict && (
+                    <div role="alert" className="mt-1">
+                      This reading changed since you opened the task.
+                      <p>Previously saved · {item.expected ?? "No reading"}</p>
+                      <p>Currently saved · {conflict.latest ?? "No reading"}</p>
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" onClick={() => readings.update(item.checklistItemId, { ...item, expected: conflict.latest })}>Keep my reading</Button>
+                        <Button size="sm" variant="secondary" onClick={() => readings.update(item.checklistItemId, {
+                          ...item, expected: conflict.latest, raw: conflict.latest ?? "", invalid: false,
+                        })}>Use saved reading</Button>
+                      </div>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {materials.length > 0 ? (
           <fieldset disabled={unconfirmed} className="flex flex-col gap-3">
@@ -838,7 +916,7 @@ function CompletionDraft({
           </fieldset>
         ) : null}
 
-        {failure !== null && !unconfirmed && failure.error !== "insufficient_stock" ? (
+        {failure !== null && !unconfirmed && failure.error !== "insufficient_stock" && failure.error !== "checklist_reading_changed" ? (
           <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
             {messageFor(failure)}
           </p>

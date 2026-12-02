@@ -736,6 +736,17 @@ describe("procedure authoring", () => {
         .where(eq(maintenanceOccurrence.id, occurrenceId))
         .get()?.procedureVersionId,
     ).toBe(first.versionId);
+    const later = makeOccurrence(world, {
+      title: "Check the upstairs unit", dueDate: "2027-01-30", procedureVersionId: second.versionId,
+    });
+    makeOccurrence(world, { dueDate: "2026-09-01", procedureVersionId: first.versionId, status: "skipped" });
+    makeOccurrence(world, { dueDate: "2026-09-01", title: content.title });
+    const openTasks = (version?: string) =>
+      loadProcedureDetail(world.handle.db, created.procedureId, version)?.openTasks.map(task => task.id);
+    expect(openTasks()).toEqual([occurrenceId, later]);
+    expect(openTasks(first.versionId)).toEqual([occurrenceId]);
+    expect(openTasks(second.versionId)).toEqual([later]);
+    expect(openTasks("missing-version")).toEqual([]);
     expect(
       expectFail(
         await saveProcedure({

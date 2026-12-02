@@ -50,4 +50,8 @@ export function markActiveEditorDirty() {
   if (scope) markEditorDirty(scope);
 }
 
-export function recordHasUnsavedEdits(href: string) { return [...dirty.keys()].some(scope => scope.isConnected && scope.closest<HTMLElement>("[data-record-scope]")?.dataset.recordScope === href); }
+export function recordHasUnsavedEdits(href: string, exceptScopes: readonly HTMLElement[] = []) {
+  return [...dirty.keys()].some(scope => scope.isConnected &&
+    scope.closest<HTMLElement>("[data-record-scope]")?.dataset.recordScope === href &&
+    !exceptScopes.includes(scope));
+}

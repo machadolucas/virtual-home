@@ -81,7 +81,11 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
   const mounts=useRef(new Map<symbol,{scope:string;intercepted:boolean}>());
   const [entries, setEntries] = useState<Map<string,Entry>>(new Map());
   const [dirtyPaths,setDirtyPaths]=useState<string[]>([]);
-  useEffect(()=>{const update=()=>setDirtyPaths([...entries.keys()].filter(recordHasUnsavedEdits));update();return subscribeUnsaved(update);},[entries]);
+  useEffect(() => {
+    const update = () => setDirtyPaths([...entries.keys()].filter(href => recordHasUnsavedEdits(href)));
+    update();
+    return subscribeUnsaved(update);
+  }, [entries]);
   useEffect(()=>{const discard=(event:Event)=>{const href=(event as CustomEvent<string>).detail;setTimeout(()=>setEntries(previous=>{const next=new Map(previous);next.delete(href);return next;}),0);};window.addEventListener("vh-record-discard",discard);return()=>window.removeEventListener("vh-record-discard",discard);},[]);
   useEffect(()=>{
     const previous = previousLocation.current;

@@ -8,6 +8,7 @@ import "server-only";
  * instead of double-completing and double-deducting stock.
  */
 import { z } from "zod";
+import { upsertProgress } from "./progress";
 import { ASSET_CATEGORIES, REPLACEMENT_REASONS } from "@/db/schema/assets";
 import { COMPLETION_OUTCOMES, COMPLETION_PRECISIONS } from "@/db/schema/maintenance";
 import {
@@ -42,6 +43,16 @@ const materialLine = z.object({
   resolutionIfShort: z.enum(SHORT_RESOLUTION_OPTIONS).optional(),
   notes: z.string().trim().max(500).nullish(),
 });
+
+const readingItem = z.object({
+  checklistItemId: id,
+  stepId: id.nullable(),
+  expected: z.string().max(500).nullable(),
+});
+const reading = z.discriminatedUnion("kind", [
+  readingItem.extend({ kind: z.literal("number"), value: z.number().finite().nullable() }),
+  readingItem.extend({ kind: z.literal("text"), value: z.string().trim().max(500).nullable() }),
+]);
 
 const replacement = z.object({
   reason: z.enum(REPLACEMENT_REASONS),
@@ -97,6 +108,7 @@ export const completeTask = action(
     effortMinutes: minutes.nullish(),
     outcome: z.enum(COMPLETION_OUTCOMES).optional(),
     materials: z.array(materialLine).max(50).optional(),
+    readings: z.array(reading).max(2440).optional(),
     replacement: replacement.optional(),
   }),
   (input, session) => {
@@ -152,7 +164,24 @@ export const completeTask = action(
           }),
     };
 
-    const result = domainCall("complete", () => completeOccurrence(handle, ctx, payload));
+    const result = domainCall("complete", () => {
+      const recorded = completeOccurrence(handle, ctx, payload, {
+        saveProgress: tx => {
+          for (const item of input.readings ?? []) {
+            upsertProgress(tx, input.occurrenceId, session.user.id, ctx.clock.now(), {
+              itemKind: "checklist", stepId: item.stepId, checklistItemId: item.checklistItemId,
+              expectedReading: { kind: item.kind, value: item.expected },
+              ...(item.kind === "number" ? { valueNumber: item.value } : { valueText: item.value }),
+            });
+          }
+        },
+      });
+      if (recorded.idempotentReplay && (recorded.completion.occurrenceId !== input.occurrenceId ||
+        recorded.completion.recordedBy !== session.user.id)) {
+        throw new HttpError(409, "completion_request_mismatch");
+      }
+      return recorded;
+    });
     revalidateMaintenance(input.occurrenceId, result.completion.planId ?? undefined);
     return {
       completionId: result.completion.id,

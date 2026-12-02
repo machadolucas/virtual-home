@@ -218,8 +218,10 @@ function loadCompletionMaterials(tx: Db, completionId: string): CompletionMateri
     .all();
 }
 
-/** Test seam for §9 item 44: inject a failure after the material rows are written. */
 export interface CompleteOccurrenceHooks {
+  /** Optional task progress supplied with the completion, in the same transaction, once per request. */
+  saveProgress?: (tx: Db) => void;
+  /** Test seam for §9 item 44: inject a failure after the material rows are written. */
   afterMaterials?: () => void;
 }
 
@@ -391,6 +393,8 @@ export function completeOccurrenceInTx(
     // Throwing rolls the whole transaction back: no completion, no stock rows, nothing partial.
     throw new InsufficientStockError(short);
   }
+
+  hooks.saveProgress?.(tx);
 
   // 4 (cont.) Insert the completion. `asset_id` snapshots the unit that was *serviced* — the old
   // one on a replacement, which is what makes per-unit history honest (§5.5 step 4).

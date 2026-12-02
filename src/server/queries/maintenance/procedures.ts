@@ -1,7 +1,9 @@
 import "server-only";
-import { asc, desc, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { maintenancePlan } from "@/db/schema/maintenance";
+import { asset, system } from "@/db/schema/assets";
+import { location } from "@/db/schema/model";
+import { maintenanceOccurrence, maintenancePlan } from "@/db/schema/maintenance";
 import { procedure, procedureVersion } from "@/db/schema/procedures";
 import { loadFrozenProcedure, loadProcedureMaterials, type FrozenProcedure } from "./task";
 import type { MaterialLine } from "@/features/maintenance/materials";
@@ -97,7 +99,10 @@ export interface ProcedureDetail {
   shownMaterials: MaterialLine[];
   /** Canonical records can edit their draft or start from the published version. */
   editor: { version: FrozenProcedure; materials: MaterialLine[] } | null;
-  planCount: number;
+  openTasks: {
+    id: string; title: string; dueDate: string; version: number;
+    equipment: string | null; system: string | null; place: string | null;
+  }[];
 }
 
 export function loadProcedureDetail(
@@ -136,12 +141,19 @@ export function loadProcedureDetail(
     materials: editVersion.versionId === shownId ? shownMaterials : loadProcedureMaterials(db, editVersion.versionId),
   };
 
-  const planCount = db
-    .select({ id: maintenancePlan.id, procedureId: maintenancePlan.procedureId, status: maintenancePlan.status })
-    .from(maintenancePlan)
-    .where(eq(maintenancePlan.procedureId, procedureId))
-    .all()
-    .filter((plan) => plan.status !== "cancelled").length;
+  // Follow the version stored on the actual task, including when its plan later changes.
+  const task = maintenanceOccurrence;
+  const openTasks = shown === null ? [] : db.select({
+    id: task.id, title: task.title, dueDate: task.dueDate, version: procedureVersion.version,
+    equipment: asset.name, system: system.name, place: location.name,
+  }).from(task)
+    .innerJoin(procedureVersion, eq(procedureVersion.id, task.procedureVersionId))
+    .leftJoin(asset, eq(asset.id, task.assetId))
+    .leftJoin(system, eq(system.id, task.systemId))
+    .leftJoin(location, eq(location.id, task.locationId))
+    .where(and(eq(procedureVersion.procedureId, procedureId), isNull(task.closedAtMs),
+      versionId === undefined ? undefined : eq(procedureVersion.id, versionId)))
+    .orderBy(asc(task.dueDate), asc(task.title), asc(task.id)).all();
 
   return {
     id: row.id,
@@ -155,6 +167,6 @@ export function loadProcedureDetail(
     shown,
     shownMaterials,
     editor,
-    planCount,
+    openTasks,
   };
 }

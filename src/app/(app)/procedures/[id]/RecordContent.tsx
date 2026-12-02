@@ -2,14 +2,14 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { requireSessionPage } from "@/server/auth/session";
 import { Badge, Panel, buttonClasses } from "@/ui";
-import { formatInstant, formatMinutes } from "@/features/maintenance/dueDate";
+import { formatDate, formatInstant, formatMinutes } from "@/features/maintenance/dueDate";
 import { formatQty } from "@/features/maintenance/materials";
 import { ProcedureEquipmentNotes, ProcedureReadChecklist, ProcedureReferenceList } from "@/features/maintenance/ProcedureSupportingDetails";
 import { procedureReferenceEditorValue } from "@/features/maintenance/procedureReferenceInput";
 import type { ProcedureEditorProps } from "@/features/maintenance/ProcedureEditor";
 import { loadMembers, maintenanceContext } from "@/server/queries/maintenance/context";
 import { listMaterialOptions } from "@/server/queries/maintenance/plans";
-import { loadProcedureDetail } from "@/server/queries/maintenance/procedures";
+import { loadProcedureDetail, type ProcedureDetail } from "@/server/queries/maintenance/procedures";
 import { ProcedureSurface } from "./ProcedureRecordView";
 
 export const metadata: Metadata = { title: "Procedure" };
@@ -33,6 +33,7 @@ export default async function ProcedurePage(props: {
 
   const members = loadMembers(db, { includeInactive: true });
   const shown = detail.shown;
+  const [firstTask, ...otherTasks] = detail.openTasks;
   const history = detail.versions.filter((version) => version.status !== "draft");
 
   const editVersion = detail.editor?.version;
@@ -153,13 +154,22 @@ export default async function ProcedurePage(props: {
           </p>
         </Panel>
       ) : (
-        <Panel
-          title="Instructions"
-          subtitle={requestedVersion === undefined ? (
-            <>Open the task in <Link href="/today" className="text-accent-text underline">Today</Link> to record checks and readings.</>
-          ) : "Tasks and completions keep the instructions they started with."}
-        >
+        <Panel title="Instructions">
           <div className="flex flex-col gap-4 text-sm">
+            {firstTask && (
+              <section aria-label="Record checks and readings">
+                <h3 className="font-semibold text-ink">Record checks and readings</h3>
+                <ProcedureTaskLink task={firstTask} shownVersion={shown.version} />
+                {otherTasks.length > 0 && <details>
+                  <summary className="cursor-pointer py-2 text-sm text-accent-text">
+                    {otherTasks.length} more open {otherTasks.length === 1 ? "task" : "tasks"}
+                  </summary>
+                  <ul>{otherTasks.map(task => <li key={task.id}>
+                    <ProcedureTaskLink task={task} shownVersion={shown.version} />
+                  </li>)}</ul>
+                </details>}
+              </section>
+            )}
             {shown.safetyNotes !== null ? (
               <section>
                 <h3 className="font-semibold text-ink">Safety</h3>
@@ -251,5 +261,20 @@ export default async function ProcedurePage(props: {
         </Panel>
       )}
     </ProcedureSurface>
+  );
+}
+
+function ProcedureTaskLink({ task, shownVersion }: {
+  task: ProcedureDetail["openTasks"][number]; shownVersion: number;
+}) {
+  return (
+    <Link href={`/tasks/${task.id}`} prefetch={false}
+      className="flex min-h-11 flex-col justify-center py-1 text-accent-text hover:underline">
+      <span className="font-medium">{task.title}</span>
+      <span className="text-xs text-ink-2">
+        {[`Due ${formatDate(task.dueDate)}`, task.equipment, task.system, task.place,
+          task.version !== shownVersion && `Uses version ${task.version}`].filter(Boolean).join(" · ")}
+      </span>
+    </Link>
   );
 }

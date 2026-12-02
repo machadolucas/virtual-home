@@ -329,8 +329,8 @@ export default async function EquipmentDetailPage({
                         <span className="min-w-0 flex-1 text-sm font-medium text-accent-text">{task.title}</span>
                         <span id={`work-date-${task.id}`} className="vh-tnum text-xs text-ink-2">Due <time dateTime={task.dueDate}>{formatDate(task.dueDate)}</time></span>
                         <span id={`work-status-${task.id}`}><Badge tone={tone} size="sm">{status}</Badge></span>
-                        {task.booking && <BookingSummary booking={task.booking} id={`work-visit-${task.id}`} />}
                       </Link>
+                      {task.booking && <BookingSummary booking={task.booking} id={`work-visit-${task.id}`} />}
                     </li>
                   );
                 })}
@@ -551,7 +551,7 @@ export default async function EquipmentDetailPage({
             title="What was actually done"
             subtitle={
               detail.chainNames.length > 1
-                ? "Including the units this one replaced — the appliance's record, not just this box's."
+                ? "Includes work recorded on other units in the replacement chain."
                 : "Completions recorded against this unit."
             }
             footer={
@@ -580,14 +580,20 @@ export default async function EquipmentDetailPage({
                     </span>
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="flex flex-wrap items-center gap-2">
-                        <Link className="text-sm text-accent-text hover:underline" href={`/history/completions/${entry.id}`}>{entry.title}</Link>
+                        <Link className="inline-flex min-h-11 max-w-full items-center text-sm text-accent-text hover:underline [overflow-wrap:anywhere] md:min-h-7" href={`/history/completions/${entry.id}`}>{entry.title}</Link>
                         <Badge tone={entry.voidedAtMs !== null ? "overdue" : "neutral"} size="sm">
                           {recordedOutcome(entry.outcome, entry.voidedAtMs)}
                         </Badge>
-                        <span className="text-xs text-ink-3">{entry.who}</span>
-                        {entry.viaChain ? (
+                        <span className="min-w-0 max-w-full basis-full text-xs text-ink-3 sm:basis-auto">
+                          {entry.professional ? <>
+                            Performed by <EquipmentProviderLink id={entry.professional.id} name={entry.professional.name} />
+                            {entry.professional.archivedAtMs !== null && " (archived provider)"}
+                            {entry.professional.loggedBy && ` · logged by ${entry.professional.loggedBy}`}
+                          </> : entry.who}
+                        </span>
+                        {entry.relatedUnit ? (
                           <Badge tone="neutral" size="sm">
-                            On an earlier unit
+                            {entry.relatedUnit === "earlier" ? "On an earlier unit" : "On a later unit"}
                           </Badge>
                         ) : null}
                       </span>
@@ -612,10 +618,22 @@ export default async function EquipmentDetailPage({
 function BookingSummary({ booking, id }: { booking: NonNullable<TaskEntry["booking"]>; id: string }) {
   const date = bookingDateText(booking.status, booking.scheduledLocalDate);
   return (
-    <span id={id} className="basis-full min-w-0 text-xs text-blocked [overflow-wrap:anywhere]">
-      {BOOKING_STATUS_PREFIX[booking.status]} {booking.providerName}{date && ` · ${date}`}
+    <span id={id} className="block basis-full min-w-0 text-xs text-blocked [overflow-wrap:anywhere]">
+      {BOOKING_STATUS_PREFIX[booking.status]} {booking.providerId
+        ? <EquipmentProviderLink id={booking.providerId} name={booking.providerName} />
+        : booking.providerName}
+      {booking.providerArchived && " (archived provider)"}{date && ` · ${date}`}
       {booking.windowNote && `, ${booking.windowNote}`} · Work still open
     </span>
+  );
+}
+
+function EquipmentProviderLink({ id, name }: { id: string; name: string }) {
+  return (
+    <Link href={`/providers/${id}`} scroll={false}
+      className="inline-flex min-h-11 min-w-11 max-w-full items-center justify-center rounded px-1 align-middle text-sm font-medium text-accent-text underline underline-offset-2 [overflow-wrap:anywhere] md:min-h-7 md:text-xs">
+      {name}
+    </Link>
   );
 }
 
