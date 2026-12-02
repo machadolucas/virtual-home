@@ -1,12 +1,14 @@
 "use client";
 import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
+import type { ExcerptInterval } from "./excerptInterval";
 
 export interface ScheduleExcerptSource { accountId: string; fileId: string; page: number | null }
-interface Handoff extends ScheduleExcerptSource { text: string; origin: string; destination: string }
+export interface SelectedScheduleText { text: string; interval: ExcerptInterval | null }
+interface Handoff extends ScheduleExcerptSource, SelectedScheduleText { origin: string; destination: string }
 type Excerpts = {
   offer: (value: Handoff | null) => void;
-  take: (source: ScheduleExcerptSource, destination: string) => string | null;
+  take: (source: ScheduleExcerptSource, destination: string) => SelectedScheduleText | null;
 };
 const PendingExcerpt = createContext<Excerpts | null>(null);
 
@@ -20,7 +22,7 @@ export function ScheduleExcerptProvider({ children }: { children: ReactNode }) {
       if (!value || value.accountId !== accountId || value.fileId !== fileId ||
           value.page !== page || value.destination !== destination) return null;
       pending.current = null;
-      return value.text;
+      return { text: value.text, interval: value.interval };
     },
   }), []);
   const pathname = usePathname();

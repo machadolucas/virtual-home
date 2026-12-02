@@ -4,7 +4,7 @@ import { asc, eq, isNotNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset, attachment, attachmentLink } from "@/db/schema";
 import { EXTRACTOR_VERSION } from "@/server/documents/text";
-import { HOUSE_DOCUMENT_LABELS, HOUSE_DOCUMENT_TERMS } from "@/domain/houseDocuments";
+import { HOUSE_DOCUMENT_LABELS, HOUSE_DOCUMENT_TERMS, type HouseDocumentType } from "@/domain/houseDocuments";
 import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 
 const PAGE_SIZE = 40;
@@ -15,7 +15,7 @@ export function documentFormat(mime: string) {
 }
 
 /** Search extracted page text and retain the first page that actually contains the phrase. */
-export function matchingPdfPages(query: string) {
+export function matchingPdfPages(query: string, drawing?: HouseDocumentType) {
   const like = (value: string) => `%${value.replace(/[\\%_]/g, char => `\\${char}`)}%`;
   // The cheap whole-cache check runs before SQLite expands the pages. A JSON-encoded
   // quote or backslash in the cache still corresponds to a literal character on a page.
@@ -25,6 +25,7 @@ export function matchingPdfPages(query: string) {
     FROM document_text dt JOIN attachment a ON a.id = dt.attachment_id AND a.sha256 = dt.sha256
     CROSS JOIN json_each(dt.pages_json) p
     WHERE dt.extractor_version = ${EXTRACTOR_VERSION} AND dt.status IN ('ready','truncated')
+      ${drawing ? sql`AND a.house_document_type = ${drawing}` : sql.empty()}
       AND dt.pages_json LIKE ${like(encoded)} ESCAPE '\\'
       AND (p.value ->> '$.text') LIKE ${like(query)} ESCAPE '\\'
     GROUP BY dt.attachment_id
@@ -75,9 +76,13 @@ function equipmentByFile(db: Db, targetEquipmentId?: string) {
   return byFile;
 }
 
-function readLibraryFiles(db: Db, query: string, manualsOnly: boolean, filesForEquipmentId?: string, houseOnly = false) {
+type FileFilters = { manualsOnly: boolean; filesForEquipmentId?: string; houseOnly?: boolean; drawing?: HouseDocumentType };
+
+function readLibraryFiles(db: Db, query: string, filters: FileFilters) {
+  const { manualsOnly, filesForEquipmentId, houseOnly } = filters;
+  const drawing = houseOnly ? filters.drawing : undefined;
   const byFile = equipmentByFile(db, filesForEquipmentId);
-  const pageHits = query ? db.all<{ id: string; matchPage: number }>(matchingPdfPages(query)) : [];
+  const pageHits = query ? db.all<{ id: string; matchPage: number }>(matchingPdfPages(query, drawing)) : [];
   const textMatches = new Map(pageHits.map(hit => [hit.id, hit.matchPage]));
   const needle = query.toLocaleLowerCase();
   const terms = searchTerms(query);
@@ -88,7 +93,7 @@ function readLibraryFiles(db: Db, query: string, manualsOnly: boolean, filesForE
     id: attachment.id, originalFilename: attachment.originalFilename, caption: attachment.caption,
     mime: attachment.mime, hasWebCopy: attachment.hasWebCopy,
     kind: attachment.kind, houseDocumentType: attachment.houseDocumentType, createdAtMs: attachment.createdAtMs,
-  }).from(attachment).where(houseOnly ? isNotNull(attachment.houseDocumentType) : undefined).all();
+  }).from(attachment).where(drawing ? eq(attachment.houseDocumentType, drawing) : houseOnly ? isNotNull(attachment.houseDocumentType) : undefined).all();
   for (const { kind, createdAtMs, houseDocumentType, ...file } of files) {
     const links = byFile.get(file.id);
     if (filesForEquipmentId && (links?.filedOnTarget ||
@@ -161,9 +166,9 @@ export function readServiceRecordName(db: Db, id: string) {
   return db.get<{ name: string }>(sql`SELECT name FROM (${serviceRecordIndex}) WHERE id = ${id}`)?.name;
 }
 
-export function readDocumentLibrary(db: Db, options: { query: string; manualsOnly: boolean; serviceOnly?: boolean; houseOnly?: boolean; filesForEquipmentId?: string; page: number }) {
+export function readDocumentLibrary(db: Db, options: FileFilters & { query: string; serviceOnly?: boolean; page: number }) {
   const { query, manualsOnly, serviceOnly } = options;
-  const rows = serviceOnly ? [] : readLibraryFiles(db, query, manualsOnly, options.filesForEquipmentId, options.houseOnly);
+  const rows = serviceOnly ? [] : readLibraryFiles(db, query, options);
   if (!manualsOnly && !options.houseOnly && !options.filesForEquipmentId) {
     const needle = query.toLocaleLowerCase();
     for (const record of db.all<{ id: string; name: string; info: string; searchText: string; createdAtMs: number }>(serviceRecordIndex)) {
@@ -177,7 +182,7 @@ export function readDocumentLibrary(db: Db, options: { query: string; manualsOnl
 
 /** Source files only: a service-record ID is never an attachment. */
 export function referenceFilePage(db: Db, query: string, page: number) {
-  const result = paginateLibraryRows(readLibraryFiles(db, query, false), page);
+  const result = paginateLibraryRows(readLibraryFiles(db, query, { manualsOnly: false }), page);
   return {
     page: result.page, lastPage: result.lastPage,
     files: result.rows.flatMap(row => row.file ? [{

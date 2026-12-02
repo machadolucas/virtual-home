@@ -81,6 +81,12 @@ test("file a drawing pack once, reopening a classified duplicate and retrying on
   const row = (name: string) => results.getByRole("listitem").filter({ hasText: name });
   await expect(retry).toBeVisible();
   await expect(results.getByRole("status")).toHaveText("1 of 4 files filed");
+  const drawingType = page.getByRole("combobox", { name: "Drawing type", exact: true });
+  await drawingType.selectOption({ label: "Electrical diagram" });
+  await expect(page).toHaveURL(url => url.searchParams.get("drawing") === "electrical");
+  await expect(retry).toBeVisible();
+  await drawingType.selectOption({ label: "All drawing types" });
+  await expect(page).toHaveURL(filtered);
   await expect(row(duplicate.name).getByRole("link", { name: savedTitle, exact: true })).toHaveAttribute("href", originalPath);
   await expect(row(lost.name)).toContainText("Upload not confirmed");
   await expect(row(delayed.name)).toContainText("Sign back into the account");

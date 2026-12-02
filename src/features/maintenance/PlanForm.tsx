@@ -16,7 +16,8 @@ import type { ProcedureStart, PublishedVersion } from "@/server/queries/maintena
 import { changedTaskInstructions, ProcedureStartDetails } from "./ProcedureStartDetails";
 import { NEW_PROPERTY_TARGET } from "@/domain/wholeProperty";
 import { useRecordActivity } from "@/features/records/RecordActivity";
-import { SCHEDULE_TITLE_LIMIT, useScheduleExcerpt } from "./ScheduleExcerpt";
+import { SCHEDULE_TITLE_LIMIT, useScheduleExcerpt, type SelectedScheduleText } from "./ScheduleExcerpt";
+import type { ExcerptInterval } from "./excerptInterval";
 import { ScheduleFileLink } from "./ScheduleFileLink";
 import { ProviderPicker } from "@/features/providers/ProviderPicker";
 import { installationDateLabel } from "@/features/assets/installationDate";
@@ -203,6 +204,8 @@ export function PlanForm({
   const [title, setTitle] = useState(initial?.title ?? "");
   const titleTouched = useRef(false);
   const [suggestedTitle, setSuggestedTitle] = useState<string | null>(null);
+  const [suggestedInterval, setSuggestedInterval] = useState<ExcerptInterval | null>(null);
+  const frequencyTouched = useRef(false);
   const excerpt = useScheduleExcerpt();
   const active = useRecordActivity();
   const [description, setDescription] = useState(initial?.description ?? "");
@@ -400,14 +403,27 @@ export function PlanForm({
 
   const failure = create.failure ?? update.failure ?? seed.failure ?? cancel.failure;
   const pending = create.pending || update.pending;
+  const excerptLocked = pending || Boolean(unconfirmedFileSave) || create.failure?.error === "plan_file_request_conflict" ||
+    create.failure?.error === "plan_file_account_changed" || create.failure?.error === "unauthorized";
   function applyExcerptTitle(words: string) {
     setTitle(words);
     titleTouched.current = true;
     setSuggestedTitle(null);
     if (formScope.current) markEditorDirty(formScope.current);
   }
-  const receiveTitle = useEffectEvent((words: string) => {
-    if (submitting.current || pending || unconfirmedFileSave || savedFilePlan.current || create.failure?.error === "plan_file_request_conflict") return;
+  function editSchedule(next: ScheduleFormState) {
+    if (fileStart) {
+      frequencyTouched.current = true;
+      setSuggestedInterval(null);
+      if (formScope.current) markEditorDirty(formScope.current);
+    }
+    setSchedule(next);
+  }
+  const receiveExcerpt = useEffectEvent(({ text: words, interval }: SelectedScheduleText) => {
+    if (submitting.current || savedFilePlan.current || excerptLocked) return;
+    if (!frequencyTouched.current && schedule.kind === "interval_from_completion" && !schedule.every) {
+      setSuggestedInterval(interval);
+    }
     if (title === words) { setSuggestedTitle(null); return; }
     if (title || titleTouched.current) setSuggestedTitle(words);
     else applyExcerptTitle(words);
@@ -419,9 +435,9 @@ export function PlanForm({
     if (!active || !excerpt || !excerptFile || !excerptAccount || excerptPage === undefined) return;
     // A parked form mounts before its sheet becomes active. Only the exact visible destination may claim the handoff.
     const frame = requestAnimationFrame(() => {
-      const words = excerpt.take({ accountId: excerptAccount, fileId: excerptFile, page: excerptPage },
+      const selection = excerpt.take({ accountId: excerptAccount, fileId: excerptFile, page: excerptPage },
         location.pathname + location.search);
-      if (words) receiveTitle(words);
+      if (selection) receiveExcerpt(selection);
     });
     return () => cancelAnimationFrame(frame);
   }, [active, excerpt, excerptAccount, excerptFile, excerptPage]);
@@ -764,7 +780,8 @@ export function PlanForm({
         {!setupOnly && <Panel title={compactPlan ? "Schedule" : "How often"}>
           {showOptions && visible && <SchedulePicker
             value={schedule}
-            onChange={setSchedule}
+            onChange={editSchedule}
+            intervalSuggestion={fileStart && !excerptLocked ? suggestedInterval : null}
             anchorDate={previewAnchor}
             showPreview={!askSetup || previewAnchor !== null}
             compactChoices={compactPlan}

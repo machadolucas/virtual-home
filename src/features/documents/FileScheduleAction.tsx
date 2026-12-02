@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRef, useSyncExternalStore } from "react";
+import { intervalForExcerpt } from "@/features/maintenance/excerptInterval";
 import { fileScheduleHref } from "@/features/maintenance/fileScheduleSource";
 import { excerptTitle, SCHEDULE_TITLE_LIMIT, useScheduleExcerpt, type ScheduleExcerptSource } from "@/features/maintenance/ScheduleExcerpt";
 
@@ -11,8 +12,8 @@ function watchSelection(notify: () => void) {
   return () => document.removeEventListener("selectionchange", notify);
 }
 
-export function FileScheduleAction({ source, readSelection, passage }: {
-  source: ScheduleExcerptSource; readSelection?: () => string; passage?: string;
+export function FileScheduleAction({ source, readSelection, passage, pageText }: {
+  source: ScheduleExcerptSource; readSelection?: () => string; passage?: string; pageText?: string;
 }) {
   const pending = useScheduleExcerpt();
   const native = useSyncExternalStore(readSelection ? watchSelection : noSubscription, readSelection ?? empty, empty);
@@ -41,7 +42,7 @@ export function FileScheduleAction({ source, readSelection, passage }: {
         const text = activated.current;
         activated.current = "";
         pending?.offer(text && text.length <= SCHEDULE_TITLE_LIMIT
-          ? { ...source, text, origin: location.pathname + location.search, destination: href } : null);
+          ? { ...source, text, interval: intervalForExcerpt(text, pageText), origin: location.pathname + location.search, destination: href } : null);
       }}>
       {label}
     </Link>

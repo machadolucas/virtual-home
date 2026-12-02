@@ -19,9 +19,11 @@ import { CalendarRange, ChevronDown, Info } from "lucide-react";
 import { Badge, Button, Checkbox, Field, Input, RadioGroup, Select, Spinner } from "@/ui";
 import type { RecurrenceUnit } from "@/domain/recurrence";
 import { previewSchedule } from "@/server/actions/maintenance/plans";
+import type { ExcerptInterval } from "./excerptInterval";
 import { formatDate } from "./dueDate";
 import {
   SCHEDULE_EXPLANATIONS,
+  describeInterval,
   explanationFor,
   toRecurrenceRule,
   type ScheduleFormKind,
@@ -59,10 +61,11 @@ export interface SchedulePickerProps {
   showPreview?: boolean;
   compactChoices?: boolean;
   recurringOnly?: boolean;
+  intervalSuggestion?: ExcerptInterval | null;
 }
 
 export function SchedulePicker({
-  value, onChange, anchorDate, showPreview = true, compactChoices = false, recurringOnly = false,
+  value, onChange, anchorDate, showPreview = true, compactChoices = false, recurringOnly = false, intervalSuggestion,
 }: SchedulePickerProps) {
   const radioName = useId();
   const [calendarChoicesOpen, setCalendarChoicesOpen] = useState(false);
@@ -206,6 +209,15 @@ export function SchedulePicker({
           ) : null}
         </div>
       ) : null}
+
+      {intervalSuggestion && value.kind === "interval_from_completion" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm text-ink-2">From the selected text</span>
+          <Button onClick={() => patch(intervalSuggestion)}>
+            Use {describeInterval(intervalSuggestion.every, intervalSuggestion.unit)} after each completion
+          </Button>
+        </div>
+      )}
 
       {value.kind === "fixed_monthly" ? (
         <div className="flex flex-col gap-3">

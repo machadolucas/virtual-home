@@ -68,7 +68,7 @@ export function SelectablePassage({ label, text, onAdd, canJoinLines = false, na
         <Button size="sm" disabled={!canUse} onClick={() => nameplate.stage("serialNumber", identifier)}>Use as serial number</Button>
         {hasSelection && !nameplate.locked && !canUse && <span className="text-sm">Select a single identifier of up to 500 characters.</span>}
       </>}
-      {scheduleSource && <FileScheduleAction source={scheduleSource} passage={picked} />}
+      {scheduleSource && <FileScheduleAction source={scheduleSource} pageText={text} passage={picked} />}
       <span role="status" className="text-sm">{copyStatus}</span>
     </div>}
   </div>;

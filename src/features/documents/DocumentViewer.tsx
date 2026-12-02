@@ -241,7 +241,7 @@ function SourceTextActions({ file, page, scheduleSource, nativeText, selectedPas
   const nativePassage = page !== null && nativeText?.trim() ? nativeText : null;
   const recognitionControl = control && <RecognitionControl {...control} scheduleSource={scheduleSource} nameplate={page === null ? nameplate?.pick : undefined} />;
   return <div role="group" aria-label={page === null ? "Use this file" : "Use this page"} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-    {scheduleSource && <FileScheduleAction source={scheduleSource} readSelection={page === null ? undefined : selectedPassage} />}
+    {scheduleSource && <FileScheduleAction source={scheduleSource} pageText={nativeText} readSelection={page === null ? undefined : selectedPassage} />}
     {instructionsAccountId && <NewProcedureButton accountId={instructionsAccountId} fileDrafts={fileDrafts}
       source={{ id: file.id, name: file.caption || file.originalFilename || "Document", page, pageText: nativeText, selectedPassage }}
       recognition={instructionsAccountId === recognitionAccountId ? control : undefined} />}

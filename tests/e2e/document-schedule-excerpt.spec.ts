@@ -90,6 +90,71 @@ test("use reviewed PDF wording for a schedule and keep an existing title when re
   await expect(first.getByLabel(/^What needs doing/)).toBeEmpty();
 });
 
+test("offer the selected interval, keep each page's edits, and save only the reviewed schedule", async ({ page, context }, info) => {
+  test.setTimeout(90_000);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja", { next: "/documents?category=manuals" });
+  const filename = `Filter service ${info.project.name} ${Date.now()}.pdf`;
+  const firstText = "Clean the filter every three weeks.";
+  const secondText = "Every 2 years, inspect the valve.";
+  await page.getByLabel("Choose manual", { exact: true }).setInputFiles({
+    name: filename, mimeType: "application/pdf", buffer: syntheticPdf([`${firstText}\n${filename}`, secondText]),
+  });
+  const reader = page.getByRole("dialog", { name: "Document", exact: true });
+  const draft = (n: number) => page.getByRole("dialog", { name: `Schedule from ${filename} · page ${n}` });
+  const source = (n: number) => draft(n).getByRole("link", { name: `${filename} · page ${n}` });
+  const every = (n: number) => draft(n).getByRole("spinbutton", { name: /^Every/ });
+  const choice = (n: number) => draft(n).getByRole("button", { name: /^Use .* after each completion$/ });
+  async function scheduleSelected(n: number, words: string) {
+    await selectPdfLines(reader.locator(`.textLayer[data-rendered-page="${n}"]`), words, words);
+    await reader.getByRole("link", { name: "Schedule selected text", exact: true }).click();
+  }
+  await scheduleSelected(1, firstText);
+  await expect(choice(1)).toHaveText("Use 3 weeks after each completion");
+  await expect(every(1)).toBeEmpty();
+  await expect(draft(1).getByRole("combobox", { name: /^Unit/ })).toHaveText("months");
+  const fresh = await context.newPage();
+  await fresh.goto(page.url());
+  await expect(fresh.getByLabel(/^What needs doing/)).toBeEmpty();
+  await expect(fresh.getByRole("button", { name: /^Use .* after each completion$/ })).toHaveCount(0);
+  await fresh.close();
+  await page.bringToFront();
+
+  await source(1).press("Enter");
+  await reader.getByRole("button", { name: "Next", exact: true }).press("Enter");
+  await scheduleSelected(2, secondText);
+  await expect(choice(2)).toHaveText("Use 2 years after each completion");
+  await draft(2).getByRole("combobox", { name: /^Unit/ }).click();
+  await page.getByRole("option", { name: "days", exact: true }).click();
+  await source(2).press("Enter");
+  await scheduleSelected(2, secondText);
+  await expect(draft(2).getByRole("combobox", { name: /^Unit/ })).toHaveText("days");
+  await expect(choice(2)).toHaveCount(0);
+  await every(2).fill("4");
+  await every(2).fill("");
+  await source(2).press("Enter");
+  await scheduleSelected(2, secondText);
+  await expect(every(2)).toBeEmpty();
+  await expect(choice(2)).toHaveCount(0);
+
+  await source(2).press("Enter");
+  await reader.getByRole("button", { name: "Previous", exact: true }).press("Enter");
+  await scheduleSelected(1, firstText);
+  await choice(1).press("Enter");
+  await expect(every(1)).toHaveValue("3");
+  await expect(draft(1).getByRole("combobox", { name: /^Unit/ })).toHaveText("weeks");
+  await expect(draft(1).getByRole("radiogroup", { name: "Starting point" }).getByRole("radio", { checked: true })).toHaveCount(0);
+  await expect(draft(1).getByRole("button", { name: "Create schedule", exact: true })).toBeDisabled();
+  await every(1).fill("4");
+  await draft(1).getByRole("combobox", { name: /^Where the work applies/ }).click();
+  await page.getByRole("option", { name: /^Room A(?:\s|$)/ }).click();
+  await draft(1).getByRole("radio", { name: /^Start today/ }).check();
+  await draft(1).getByRole("button", { name: "Create schedule", exact: true }).press("Enter");
+  const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
+  await expect(plan.getByRole("heading", { name: firstText, exact: true })).toBeVisible();
+  await expect(plan.getByText("Every 4 weeks after completion", { exact: true })).toBeVisible();
+});
+
 test("use just the keyboard-selected OCR wording, leaving an ambiguous calendar and starting date open", async ({ page }, info) => {
   // The page exposes the local reader only when its configured helper exists. Its response is stubbed here.
   const dist = process.env.VH_DIST_DIR ?? ".next-e2e";
@@ -125,6 +190,7 @@ test("use just the keyboard-selected OCR wording, leaving an ambiguous calendar 
   const draft = page.getByRole("dialog", { name: `Schedule from ${filename}`, exact: true });
   const title = draft.getByLabel(/^What needs doing/);
   await expect(title).toHaveValue("Every May or after replacement");
+  await expect(draft.getByRole("button", { name: /^Use .* after each completion$/ })).toHaveCount(0);
   await expect(draft.getByRole("spinbutton", { name: /^Every/ })).toBeEmpty();
   await expect(draft.getByRole("radio", { name: /^Start today/ })).not.toBeChecked();
   await draft.getByRole("button", { name: "Calendar and seasonal schedules" }).press("Enter");
@@ -142,7 +208,7 @@ test("keyboard-selected PDF wording cannot change an unconfirmed schedule while 
   const filename = `Pending schedule ${info.project.name} ${Date.now()}.pdf`;
   const phrase = "Inspect the fan.";
   await page.getByLabel("Choose manual", { exact: true }).setInputFiles({
-    name: filename, mimeType: "application/pdf", buffer: syntheticPdf([`${phrase}\nOther work.\n${filename}`]),
+    name: filename, mimeType: "application/pdf", buffer: syntheticPdf([`${phrase}\nClean the filter every 5 weeks.\n${filename}`]),
   });
   const file = page.getByRole("dialog", { name: "Document", exact: true });
   const chooser = file.locator("summary", { hasText: /^Page text$/ });
@@ -174,10 +240,11 @@ test("keyboard-selected PDF wording cannot change an unconfirmed schedule while 
   await expect(confirm).toBeVisible();
   await draft.getByRole("link", { name: `${filename} · page 1` }).press("Enter");
   const layer = file.locator('.textLayer[data-rendered-page="1"]');
-  await selectPdfLines(layer, "Other work.", "Other work.");
+  await selectPdfLines(layer, "Clean the filter every 5 weeks.", "Clean the filter every 5 weeks.");
   await file.getByRole("link", { name: "Schedule selected text", exact: true }).click();
   await expect(title).toHaveValue(phrase);
   await expect(title).toBeDisabled();
+  await expect(draft.getByRole("button", { name: /^Use .* after each completion$/ })).toHaveCount(0);
   await expect(draft.getByRole("button", { name: "Replace title with selected text" })).toHaveCount(0);
   await confirm.press("Enter");
   const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });

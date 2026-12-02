@@ -1,4 +1,5 @@
 import type { Route } from "next";
+import { HOUSE_DOCUMENT_TYPES, type HouseDocumentType } from "@/domain/houseDocuments";
 
 export const libraryCategories = {
   all: "All documents",
@@ -9,10 +10,15 @@ export const libraryCategories = {
 
 export type LibraryCategory = keyof typeof libraryCategories;
 
-export function libraryHref(query: string, category: LibraryCategory, page = 1): Route {
+export function readDrawingType(value: unknown): HouseDocumentType | undefined {
+  return HOUSE_DOCUMENT_TYPES.find(type => type === value);
+}
+
+export function libraryHref(query: string, category: LibraryCategory, page = 1, drawing?: HouseDocumentType): Route {
   const params = new URLSearchParams();
   if (query) params.set("q", query);
   if (category !== "all") params.set("category", category);
+  if (category === "house" && drawing) params.set("drawing", drawing);
   if (page > 1) params.set("page", String(page));
   return params.size ? `/documents?${params}` : "/documents";
 }

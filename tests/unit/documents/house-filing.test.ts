@@ -6,6 +6,7 @@ import { asset, attachment, attachmentLink, auditLog, documentText } from "@/db/
 import { changeHouseFiling, fileHouseUpload, updateDocumentMetadata } from "@/server/documents/service";
 import { EXTRACTOR_VERSION } from "@/server/documents/text";
 import { readDocumentLibrary } from "@/server/queries/documents";
+import { libraryHref, readDrawingType } from "@/features/documents/libraryCategory";
 import { searchRecords } from "@/server/queries/search";
 import { seedUser, testDb } from "../../helpers/db";
 
@@ -40,10 +41,37 @@ it("files one existing manual independently, searches its type and PDF pages, an
       ]);
     }
     expect(house("isolation valve").rows[0]).toMatchObject({ id: "drawing", manual: true, matchPage: 2 });
+    const filter = { query: "isolation valve", manualsOnly: false, houseOnly: true, drawing: "electrical", page: 1 } as const;
+    expect(readDocumentLibrary(db, filter)).toMatchObject({ total: 1, rows: [{ id: "drawing", matchPage: 2 }] });
+    expect(readDocumentLibrary(db, { ...filter, drawing: "plumbing" }).total).toBe(0);
+    expect(readDocumentLibrary(db, { ...filter, houseOnly: false, manualsOnly: true, drawing: "plumbing" }).total).toBe(1);
     expect(searchRecords(db, "isolation valve", { kind: "documents" })[0]?.hits[0]?.href).toBe("/documents/drawing?page=2");
     writeTx(db, tx => changeHouseFiling(tx, user, { id: "drawing", expectedType: "electrical", type: null }));
     expect(house().total).toBe(0);
     expect(readDocumentLibrary(db, { query: "Boiler", manualsOnly: true, page: 1 }).rows.map(row => row.id)).toEqual(["drawing"]);
+  } finally { handle.close(); }
+});
+
+it("paginates within the chosen type and carries it only on House library links", () => {
+  const handle = testDb();
+  try {
+    const files = Array.from({ length: 42 }, (_, i) => ({
+      id: `file-${i}`, originalFilename: `Fixture drawing ${i}.pdf`, kind: "pdf" as const, mime: "application/pdf",
+      sha256: `hash-${i}`, storagePath: `drawings/${i}.pdf`, byteSize: 1, createdAtMs: i + 1, updatedAtMs: i + 1,
+      houseDocumentType: i === 41 ? "plumbing" as const : "electrical" as const,
+    }));
+    writeTx(handle.db, tx => tx.insert(attachment).values(files).run());
+    const filter = { query: "fixture", manualsOnly: false, houseOnly: true, drawing: "electrical" } as const;
+    const first = readDocumentLibrary(handle.db, { ...filter, page: 1 });
+    expect(first).toMatchObject({ total: 41, page: 1, lastPage: 2 });
+    expect(first.rows).toHaveLength(40);
+    expect(first.rows[0]?.id).toBe("file-40");
+    const second = readDocumentLibrary(handle.db, { ...filter, page: 2 });
+    expect(second.rows.map(row => row.id)).toEqual(["file-0"]);
+    expect(libraryHref("fixture", "house", second.page, filter.drawing)).toBe("/documents?q=fixture&category=house&drawing=electrical&page=2");
+    expect(libraryHref("fixture", "manuals", 1, filter.drawing)).toBe("/documents?q=fixture&category=manuals");
+    expect(readDrawingType(["electrical", "plumbing"])).toBeUndefined();
+    expect(readDrawingType("old")).toBeUndefined();
   } finally { handle.close(); }
 });
 

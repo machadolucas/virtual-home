@@ -971,11 +971,14 @@ paused by a sign-in change once the original account is back. New files are file
 their filename. In the reader the type can be changed to Floor plan, Electrical diagram or Plumbing diagram. Filing an existing
 document there keeps its other uses, including links to equipment. A scan filed as an electrical
 diagram can be found by searching for “wiring diagram” even if its filename is uninformative.
+Choose **Drawing type** to narrow House documents, then search for a place or phrase printed on a drawing.
+Opening a matching PDF goes to its first matching page. **Clear search** keeps the drawing type.
+Select **All drawing types** to include the rest.
 
 On an equipment overview, **Add manual** attaches a file directly to that unit. **Schedule
 maintenance** opens the recurring schedule with that equipment selected. From a manual, **Schedule
 maintenance** starts a schedule that links back to the page you are reading. A photo
-can be the source too. Enter the work, choose its equipment, system or room, then set the interval
+can be the source too. Enter the work, choose its equipment, system, place or the whole property, then set the interval
 and starting point. Each resulting task opens the source. The reader lists existing schedules
 alongside the pages they use.
 
@@ -985,8 +988,11 @@ page into a draft. The reader also links to current published instructions citin
 To reuse the manual's own wording, highlight a short task in the PDF and choose **Schedule selected
 text**. Open **Page text** to select wording with the keyboard. On a scan or photo,
 first read the image text and select the words there. The schedule opens with an editable title.
-The member chooses the dates and frequency. Returning with different wording offers to keep or
-replace an unfinished title. The selection stays in this tab, including when a link is copied.
+Selecting a simple English instruction such as “Clean the filter every three months” offers
+**Use 3 months after each completion** beside the repeat fields. Choose it to fill the editable
+interval, then choose the starting point. For conditional wording or operating hours, enter the
+schedule yourself. Returning with different wording offers to keep or replace an unfinished title
+and preserves any frequency you have already edited. The selection stays in this tab.
 
 Starting with a manual in Documents, choose an existing unit or **Add new equipment** above the preview.
 For a new unit, enter its name and choose **Add equipment and link file**. The expandable settings show

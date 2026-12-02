@@ -179,21 +179,28 @@ async function seed(env: NodeJS.ProcessEnv): Promise<void> {
 
     // The test server runs without a worker. Seed the same page cache the PDF job writes.
     const { storeUpload } = await import("@/server/files/store");
-    const { documentText } = await import("@/db/schema");
+    const { attachment, documentText } = await import("@/db/schema");
+    const { eq } = await import("drizzle-orm");
     const { EXTRACTOR_VERSION } = await import("@/server/documents/text");
-    const pages = ["Quick start", "Reseat the amber indicator", "Parts list"];
-    await storeUpload({
-      buffer: syntheticPdf(pages), origName: "Indicator reference.pdf", uploadedBy: ownerId, kind: "manual",
-      onRegistered(tx, file) {
-        tx.insert(documentText).values({
-          attachmentId: file.id, sha256: file.sha256, extractorVersion: EXTRACTOR_VERSION, status: "ready",
-          pagesJson: JSON.stringify(pages.map((text, i) => ({ page: i + 1, text }))), updatedAtMs: file.createdAtMs,
-        }).run();
-      },
-    });
+    const references = [
+      { name: "Indicator reference.pdf", type: null, pages: ["Quick start", "Reseat the amber indicator", "Parts list"] },
+      { name: "Drawing EL-317.pdf", type: "electrical", pages: ["Cabinet legend", "Isolation valve indicator wiring"] },
+      { name: "Drawing PL-317.pdf", type: "plumbing", pages: ["Pipe schedule", "Details", "Isolation valve assembly"] },
+    ] as const;
+    for (const reference of references) {
+      await storeUpload({
+        buffer: syntheticPdf([...reference.pages]), origName: reference.name, uploadedBy: ownerId, kind: reference.type ? "pdf" : "manual",
+        onRegistered(tx, file) {
+          if (reference.type) tx.update(attachment).set({ houseDocumentType: reference.type }).where(eq(attachment.id, file.id)).run();
+          tx.insert(documentText).values({
+            attachmentId: file.id, sha256: file.sha256, extractorVersion: EXTRACTOR_VERSION, status: "ready",
+            pagesJson: JSON.stringify(reference.pages.map((text, i) => ({ page: i + 1, text }))), updatedAtMs: file.createdAtMs,
+          }).run();
+        },
+      });
+    }
 
     await installFixtureModel(handle);
-    const { eq } = await import("drizzle-orm");
     const { location, storagePlace } = await import("@/db/schema");
     const fixtureProperty = handle.db.select({ id: location.id }).from(location).where(eq(location.slug, "property")).get();
     if (fixtureProperty) {
