@@ -187,6 +187,7 @@ export interface StoreUploadInput {
   uploadedBy: string;
   /** Override the kind derived from the sniffed type (`photo` / `pdf`). */
   kind?: AttachmentKind;
+  fileInHouseDocuments?: boolean;
   caption?: string;
   /** Defaults to `VH_UPLOAD_MAX_BYTES`. */
   maxBytes?: number;
@@ -326,6 +327,7 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredAttach
       hasWebCopy: derivatives !== null,
       takenAtMs: null,
       caption: input.caption ?? null,
+      houseDocumentType: input.fileInHouseDocuments ? "general" : null,
       createdAtMs: at,
       createdBy: input.uploadedBy,
       updatedAtMs: at,

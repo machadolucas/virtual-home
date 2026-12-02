@@ -9,10 +9,16 @@ import { HttpError } from "@/server/api/handler";
 import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
 import { documentText } from "@/db/schema/documentText";
 import { action, freshAction } from "@/server/api/action";
+import { changeHouseFiling, houseFilingInput } from "@/server/documents/service";
 import { equipmentFileTypeInput, changeEquipmentFileType, documentMetadataInput, documentLinkInput, serviceDocumentInput, updateDocumentMetadata, linkDocument, saveServiceDocument,detachDocumentRecord,removeServiceDocumentRecord } from "@/server/documents/service";
 export const editDocument = action(documentMetadataInput, (input, session) => {
   const result = writeTx(getDb().db, db => updateDocumentMetadata(db, session.user.id, input));
   revalidatePath("/documents", "layout"); revalidatePath(`/documents/${input.id}`); return result;
+});
+export const fileHouseDocument = action(houseFilingInput, (input, session) => {
+  const file = writeTx(getDb().db, db => changeHouseFiling(db, session.user.id, input));
+  revalidatePath("/documents", "layout");
+  return { type: file.houseDocumentType };
 });
 export const attachDocument = action(documentLinkInput, (input, session) => {
   const result = writeTx(getDb().db, db => linkDocument(db, session.user.id, input));

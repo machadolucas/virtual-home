@@ -29,6 +29,7 @@ import { recordedOutcome, recordedWhen, recordedWho } from "@/features/maintenan
 import { formatDate } from "@/features/maintenance/dueDate";
 import { system } from "@/db/schema/assets";
 import { ASSET_STATUS_LABEL } from "@/features/assets/labels";
+import { HOUSE_DOCUMENT_LABELS, HOUSE_DOCUMENT_TERMS, HOUSE_DOCUMENT_TYPES, type HouseDocumentType } from "@/domain/houseDocuments";
 import { asset, location, maintenancePlan, maintenanceOccurrence, completion, part, partLot, procedure, project, serviceProvider, storagePlace } from "@/db/schema";
 
 /** Per-group cap. Eight is what the header surface can show without becoming a page of its own. */
@@ -337,15 +338,19 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
       secondary: [row.trade, row.archivedAtMs !== null ? "Archived" : null].filter(Boolean).join(" · ") || null,
     })));
   collect("documents", () => {
+    const filingTerms = sql`CASE a.house_document_type ${sql.join(HOUSE_DOCUMENT_TYPES.map(type =>
+      sql`WHEN ${type} THEN ${HOUSE_DOCUMENT_TERMS[type]}`), sql` `)} ELSE '' END`;
+    const filedMatch = matchesFields(sql`a.caption`, sql`a.original_filename`, filingTerms);
     const pattern = `%${query.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
-    const docs = db.all<{ id: string; label: string; mime: string | null; recordType: string | null; matchPage: number | null }>(sql`
+    const docs = db.all<{ id: string; label: string; mime: string | null; recordType: string | null; houseType: HouseDocumentType | null; matchPage: number | null }>(sql`
       WITH pageHits AS (${matchingPdfPages(query)})
-      SELECT id, label, mime, recordType, matchPage FROM (
-        SELECT a.id, COALESCE(NULLIF(a.caption,''),a.original_filename) AS label, a.mime AS mime, NULL AS recordType, pageHits.matchPage
+      SELECT id, label, mime, recordType, houseType, matchPage FROM (
+        SELECT a.id, COALESCE(NULLIF(a.caption,''),a.original_filename) AS label, a.mime AS mime, NULL AS recordType, a.house_document_type AS houseType, pageHits.matchPage
         FROM attachment a
         LEFT JOIN pageHits ON pageHits.id=a.id
         WHERE a.caption LIKE ${pattern} ESCAPE '\\' OR a.original_filename LIKE ${pattern} ESCAPE '\\'
           OR pageHits.id IS NOT NULL
+          OR (a.house_document_type IS NOT NULL AND ${filedMatch})
           OR EXISTS (
             SELECT 1 FROM attachment_link al JOIN asset e ON e.id=al.entity_id
             WHERE al.attachment_id=a.id AND al.entity_kind='asset'
@@ -354,14 +359,16 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
                 OR (COALESCE(e.manufacturer,'') || ' ' || COALESCE(e.model_name,'')) LIKE ${pattern} ESCAPE '\\')
           )
         UNION ALL
-        SELECT s.id, s.name, NULL, nullif(s.info,''), NULL
+        SELECT s.id, s.name, NULL, nullif(s.info,''), NULL, NULL
         FROM (${serviceRecordIndex}) s
         WHERE s.name LIKE ${pattern} ESCAPE '\\' OR s.searchText LIKE ${pattern} ESCAPE '\\'
       ) ORDER BY label, id LIMIT ${limit + 1} OFFSET ${offset}
     `);
     return docs.map(row => ({
       id: row.id, label: row.label, href: row.matchPage ? `/documents/${row.id}?page=${row.matchPage}` : `/documents/${row.id}`,
-      secondary: row.matchPage ? `PDF · Page ${row.matchPage}` : row.mime ? documentFormat(row.mime) : row.recordType,
+      secondary: row.mime ? [documentFormat(row.mime),
+        row.houseType === "general" ? "House document" : row.houseType ? HOUSE_DOCUMENT_LABELS[row.houseType] : null,
+        row.matchPage ? `Page ${row.matchPage}` : null].filter(Boolean).join(" · ") : row.recordType,
     }));
   });
 

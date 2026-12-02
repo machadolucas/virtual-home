@@ -8,6 +8,7 @@ function sourceLabel(source: string) {
   const { pathname: path, searchParams } = new URL(source, "https://virtual-home.invalid");
   if (path === "/documents") {
     if (searchParams.get("q")) return "Back to document results";
+    if (searchParams.get("category") === "house") return "Back to house documents";
     if (searchParams.get("category") === "manuals") return "Back to manuals";
     if (searchParams.get("category") === "service") return "Back to service records";
     return "Back to Documents";

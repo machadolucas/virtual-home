@@ -13,23 +13,24 @@ import { listPlanTargets } from "@/server/queries/maintenance/targets";
 export const metadata: Metadata = { title: "New plan" };
 
 /** Today and Plans share the same target catalog and authoring controls. */
-export default async function NewPlanPage({ taskSearchParams, intercepted = false }: {
+export default async function NewPlanPage({ taskSearchParams, planSearchParams, intercepted = false }: {
   taskSearchParams?: PageProps<"/tasks/new">["searchParams"];
+  planSearchParams?: PageProps<"/plans/new">["searchParams"];
   intercepted?: boolean;
 }) {
   const taskEntry = taskSearchParams !== undefined;
   const session = await requireSessionPage(taskEntry ? "/tasks/new" : "/plans/new");
   const { db, today } = maintenanceContext(session.user.id);
 
-  const search = await taskSearchParams;
+  const search = await (taskSearchParams ?? planSearchParams);
   const equipment = search?.equipment ?? null;
-  const instructions = search?.instructions ?? null;
+  const instructions = taskEntry ? search?.instructions ?? null : null;
   if (instructions !== null && (equipment !== null || Array.isArray(instructions) || instructions.length > 64)) {
     redirect("/tasks/new?instructions=");
   }
   const source = instructions ? readProcedureStart(db, instructions) : null;
   // Ambiguous links get their own empty-target view, separate from the ordinary Today draft.
-  if (Array.isArray(equipment) || (equipment !== null && equipment.length > 64)) redirect("/tasks/new?equipment=");
+  if (Array.isArray(equipment) || (equipment !== null && equipment.length > 64)) redirect(taskEntry ? "/tasks/new?equipment=" : "/plans/new?equipment=");
   const unavailableInstructions = instructions !== null && !source;
   const targets = unavailableInstructions ? [] : listPlanTargets(db);
   const selected = equipment ? targets.find(option => option.value === `asset:${equipment}`) : undefined;
@@ -62,7 +63,12 @@ export default async function NewPlanPage({ taskSearchParams, intercepted = fals
       />
     </PageScroll>
   );
-  if (!taskEntry) return form;
+  if (!taskEntry) return (
+    <RecordSurface href="/plans/new" hub="/plans" title={selected ? `Schedule maintenance for ${selected.label}` : "New maintenance plan"}
+      queryView={{ name: "equipment", value: equipment }} compact intercepted={intercepted}>
+      {form}
+    </RecordSurface>
+  );
   return (
     <RecordSurface href="/tasks/new" hub={source ? `/procedures/${source.procedureId}` : "/today"}
       title={source ? `Add work from ${source.title}` : selected ? `Add work for ${selected.label}` : "Add work"}

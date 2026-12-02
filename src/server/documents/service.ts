@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Db } from "@/db/client";
 import { attachment, attachmentLink, asset, location, project, projectLink, serviceBooking, serviceDocument, serviceProvider, completion, maintenanceOccurrence, SERVICE_DOCUMENT_KINDS } from "@/db/schema";
 import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
+import { HOUSE_DOCUMENT_TYPES } from "@/domain/houseDocuments";
 import { newId } from "@/db/ids";
 import { HttpError } from "@/server/api/handler";
 import { publish, EVENT_TOPICS } from "@/server/events/outbox";
@@ -12,7 +13,11 @@ import { loadHousehold } from "@/domain/occurrence";
 import { auditLog } from "@/db/schema/household";
 const id = z.string().min(1).max(200);
 const nullableText = z.string().trim().max(10000).nullable().optional();
-export const documentMetadataInput = z.strictObject({ id, expectedUpdatedAtMs: z.number().int(), caption: z.string().trim().max(500).nullable().optional(), originalFilename: z.string().trim().min(1).max(240).optional() });
+export const documentMetadataInput = z.strictObject({
+  id, expectedUpdatedAtMs: z.number().int(),
+  expectedMetadata: z.strictObject({ caption: z.string().nullable(), originalFilename: z.string() }).optional(),
+  caption: z.string().trim().max(500).nullable().optional(), originalFilename: z.string().trim().min(1).max(240).optional(),
+});
 export const documentLinkInput = z.strictObject({ attachmentId: id, entityKind: z.enum(["asset", "project"]), entityId: id, role: z.string().trim().min(1).max(40).default("document") });
 export const equipmentFileTypeInput = z.strictObject({
   linkId: id, attachmentId: id, equipmentId: id,
@@ -30,7 +35,17 @@ export function updateDocumentMetadata(db: Db, userId: string, raw: z.input<type
   const input = documentMetadataInput.parse(raw);
   const row = db.select().from(attachment).where(eq(attachment.id, input.id)).get();
   if (!row) throw new HttpError(404, "document_not_found");
-  if (row.updatedAtMs !== input.expectedUpdatedAtMs) throw new HttpError(409, "document_changed", "This document changed. Refresh before saving.");
+  if (input.expectedMetadata) {
+    const expected = input.expectedMetadata;
+    const fields = (["caption", "originalFilename"] as const).filter(key => input[key] !== undefined && input[key] !== row[key]);
+    const conflicts = fields.filter(key => row[key] !== expected[key]);
+    if (conflicts.length) throw new HttpError(409, "document_metadata_changed", "Review the changed file details.", {
+      conflicts, current: { caption: row.caption, originalFilename: row.originalFilename },
+    });
+    if (!fields.length) return { id: row.id, updatedAtMs: row.updatedAtMs };
+  } else if (row.updatedAtMs !== input.expectedUpdatedAtMs) {
+    throw new HttpError(409, "document_changed", "This document changed. Refresh before saving.");
+  }
   const documentId = input.id;
   const patch = { ...(input.caption !== undefined ? {caption:input.caption} : {}), ...(input.originalFilename !== undefined ? {originalFilename:input.originalFilename} : {}) };
   const updatedAtMs = Math.max(Date.now(), row.updatedAtMs + 1);
@@ -48,6 +63,29 @@ export function markDocumentManual(db: Db, userId: string, fileId: string) {
     .where(eq(attachment.id, fileId)).returning().get();
   auditDocument(db, userId, "attachment", fileId, "updated");
   return manual;
+}
+
+export const houseFilingInput = z.strictObject({
+  id, expectedType: z.enum(HOUSE_DOCUMENT_TYPES).nullable(), type: z.enum(HOUSE_DOCUMENT_TYPES).nullable(),
+});
+
+export function changeHouseFiling(db: Db, userId: string, input: z.infer<typeof houseFilingInput>) {
+  const file = db.select().from(attachment).where(eq(attachment.id, input.id)).get();
+  if (!file) throw new HttpError(404, "document_not_found");
+  if (file.houseDocumentType === input.type) return file;
+  if (file.houseDocumentType !== input.expectedType) throw new HttpError(409, "house_filing_changed", "The filing changed.", { type: file.houseDocumentType });
+  const updated = db.update(attachment).set({
+    houseDocumentType: input.type, updatedBy: userId, updatedAtMs: Math.max(Date.now(), file.updatedAtMs + 1),
+  }).where(eq(attachment.id, file.id)).returning().get();
+  auditDocument(db, userId, "attachment", file.id, "updated");
+  return updated;
+}
+
+/** Refiling the same bytes from House documents must keep any more specific classification. */
+export function fileHouseUpload(db: Db, userId: string, id: string) {
+  const file = db.select().from(attachment).where(eq(attachment.id, id)).get();
+  if (!file) throw new HttpError(404, "document_not_found");
+  return file.houseDocumentType !== null ? file : changeHouseFiling(db, userId, { id, expectedType: null, type: "general" });
 }
 export function linkDocument(db: Db, userId: string, raw: z.input<typeof documentLinkInput>) {
   const input = documentLinkInput.parse(raw);

@@ -32,6 +32,7 @@ import { installationDateLabel } from "@/features/assets/installationDate";
 import { formatQuantity } from "@/features/inventory/units";
 import { EquipmentHaControls } from "@/features/assets/EquipmentHaControls";
 import { AssetCloseUpPhotos } from "@/features/assets/AssetCloseUpPhotos";
+import { EquipmentManualUpload } from "@/features/assets/EquipmentManualUpload";
 import { AssetDocuments } from "@/features/assets/AssetDocuments";
 import { ServiceRecordCreator } from "@/features/documents/ServiceRecordCreator";
 import type { EquipmentFormInitial } from "../EquipmentForm";
@@ -69,7 +70,7 @@ export default async function EquipmentDetailPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { assetId } = await params;
-  await requireSessionPage(`/equipment/${assetId}`);
+  const session = await requireSessionPage(`/equipment/${assetId}`);
   const query = await searchParams;
   const editing = firstValue(query["edit"]) === "1";
 
@@ -100,6 +101,12 @@ export default async function EquipmentDetailPage({
     <Link href={{ pathname: "/tasks/new", query: { equipment: asset.id } }} scroll={false}
       className={buttonClasses({ variant: "secondary", size: "sm" })}>
       Add work
+    </Link>
+  );
+  const scheduleMaintenance = asset.status === "installed" && (
+    <Link href={{ pathname: "/plans/new", query: { equipment: asset.id } }} scroll={false}
+      className={buttonClasses({ variant: "secondary", size: "sm" })}>
+      Schedule maintenance
     </Link>
   );
   const canRetire = asset.status === "installed" || asset.status === "planned";
@@ -225,8 +232,8 @@ export default async function EquipmentDetailPage({
             </Panel>
           )}
 
-          {(nextTask || manuals.length > 0 || hasHomeAssistant) ? (
-            <Panel title="Quick access" actions={addWork}>
+          {(nextTask || manuals.length > 0 || hasHomeAssistant) && (
+            <Panel title="Quick access">
               <ul className="space-y-2">
                 {nextTask && (
                   <li className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -255,7 +262,16 @@ export default async function EquipmentDetailPage({
                 )}
               </ul>
             </Panel>
-          ) : addWork && <div>{addWork}</div>}
+          )}
+          {(addWork || manuals.length === 0) && (
+            <Panel title="Equipment paperwork and tasks">
+              <div className="flex flex-wrap items-center gap-2">
+                {manuals.length === 0 && <EquipmentManualUpload assetId={asset.id} accountId={session.user.id} />}
+                {scheduleMaintenance}
+                {addWork}
+              </div>
+            </Panel>
+          )}
 
           {hasLocationNotes ? (
             <Panel title="Location notes and photos">
@@ -312,8 +328,8 @@ export default async function EquipmentDetailPage({
           <TabsPanel value="maintenance" className="flex flex-col gap-4 pt-4">
           <Panel
             title="Scheduled work"
-            actions={addWork}
           >
+            {addWork && <div className="mb-3 flex flex-wrap gap-2">{scheduleMaintenance}{addWork}</div>}
             {detail.openTasks.length === 0 ? (
               <p className="text-sm text-ink-2">No open tasks for this equipment.</p>
             ) : (
@@ -440,6 +456,7 @@ export default async function EquipmentDetailPage({
           >
             <AssetDocuments
               assetId={asset.id}
+              accountId={session.user.id}
               documents={detail.documents.map((document) => ({
                 linkId: document.linkId,
                 id: document.id,

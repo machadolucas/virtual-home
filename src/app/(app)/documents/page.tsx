@@ -21,16 +21,16 @@ export default async function DocumentsPage({ searchParams }: {
   const params = await searchParams;
   const query = firstValue(params.q)?.trim().slice(0, 200) ?? "";
   const requested = firstValue(params.category);
-  const category = requested === "manuals" || requested === "service" ? requested : "all";
+  const category = requested === "manuals" || requested === "service" || requested === "house" ? requested : "all";
   const requestedPage = Number.parseInt(firstValue(params.page) ?? "1", 10) || 1;
   const db = getDb().db;
-  const { rows, total, page, lastPage } = readDocumentLibrary(db, { query, manualsOnly: category === "manuals", serviceOnly: category === "service", page: requestedPage });
+  const { rows, total, page, lastPage } = readDocumentLibrary(db, { query, manualsOnly: category === "manuals", serviceOnly: category === "service", houseOnly: category === "house", page: requestedPage });
 
-  const resultType = category === "service" ? "service record" : category === "manuals" ? "manual" : "document";
+  const resultType = category === "house" ? "house document" : category === "service" ? "service record" : category === "manuals" ? "manual" : "document";
 
   return (
     <PageScroll>
-      <PageHeader title="Documents" description="Manuals, photos, invoices and service records." />
+      <PageHeader title="Documents" description="House drawings, manuals, photos and service records." />
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <nav aria-label="Document categories" className="mr-auto flex max-w-full flex-wrap gap-1 rounded-lg bg-surface-2 p-1 text-sm">
@@ -73,9 +73,11 @@ export default async function DocumentsPage({ searchParams }: {
         </ul>
       ) : query ? (
         <EmptyState
-          title={category === "manuals" ? "No matching manuals" : category === "service" ? "No matching service records" : "No matching documents"}
+          title={`No matching ${resultType}s`}
           actions={<Link href={libraryHref("", category)} className="text-accent-text underline">Clear search</Link>}
         />
+      ) : category === "house" ? (
+        <EmptyState title="No house documents yet" description="Upload a floor plan, electrical diagram or other house document as a PDF or image." />
       ) : category === "service" ? (
         <EmptyState title="No service records yet" description="Keep an invoice, quote or report with the equipment or work it belongs to." />
       ) : category === "manuals" ? (
@@ -86,7 +88,7 @@ export default async function DocumentsPage({ searchParams }: {
       ) : (
         <EmptyState
           title="No documents yet"
-          description="Upload a manual or photo, or create a service record."
+          description="Upload a PDF or image, or create a service record."
         />
       )}
       {lastPage > 1 ? (

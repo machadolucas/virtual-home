@@ -9,16 +9,16 @@
  * and keeps one auditable place where files enter the data directory.
  */
 import { z } from "zod";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { getDb, writeTx } from "@/db/client";
-import { newId } from "@/db/ids";
-import { asset, attachment, attachmentLink } from "@/db/schema";
+import { attachmentLink } from "@/db/schema";
 import { ConflictError, NotFoundError } from "@/domain/errors";
 import { writeAudit } from "@/domain/inventory";
 import { action } from "@/server/api/action";
 import { userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
+import { linkEquipmentAttachment } from "@/server/files/linkEquipmentAttachment";
 import { ASSET_ATTACHMENT_ROLES } from "@/features/assets/labels";
 
 function revalidateAsset(assetId: string): void {
@@ -41,74 +41,7 @@ export const linkAssetAttachment = action(
   async (input, session) => {
     const { db } = getDb();
     const linkId = mapDomainErrors(() =>
-      writeTx(db, (tx) => {
-        const ctx = userContext(session, tx);
-
-        const assetRow = tx.select({ id: asset.id }).from(asset).where(eq(asset.id, input.assetId)).get();
-        if (!assetRow) throw new NotFoundError("asset", input.assetId);
-
-        const file = tx
-          .select({ id: attachment.id, kind: attachment.kind })
-          .from(attachment)
-          .where(eq(attachment.id, input.attachmentId))
-          .get();
-        if (!file) throw new NotFoundError("attachment", input.attachmentId);
-
-        if (input.caption !== undefined) {
-          tx.update(attachment)
-            .set({ caption: input.caption })
-            .where(eq(attachment.id, input.attachmentId))
-            .run();
-        }
-
-        // `ux_attachment_link` cannot dedupe rows whose `role` is NULL, but every asset link here
-        // carries a role, so the same (attachment, asset, role) triple is the natural same-file
-        // check — re-posting the same upload with the same role is a no-op, not a duplicate row.
-        const existing = tx
-          .select({ id: attachmentLink.id })
-          .from(attachmentLink)
-          .where(
-            and(
-              eq(attachmentLink.attachmentId, input.attachmentId),
-              eq(attachmentLink.entityKind, "asset"),
-              eq(attachmentLink.entityId, input.assetId),
-              eq(attachmentLink.role, input.role),
-            ),
-          )
-          .get();
-        if (existing) return existing.id;
-
-        const next = tx
-          .select({ maxSeq: sql<number>`COALESCE(MAX(${attachmentLink.seq}), -1)` })
-          .from(attachmentLink)
-          .where(
-            and(
-              eq(attachmentLink.entityKind, "asset"),
-              eq(attachmentLink.entityId, input.assetId),
-            ),
-          )
-          .get();
-
-        const rowId = newId();
-        tx.insert(attachmentLink)
-          .values({
-            id: rowId,
-            attachmentId: input.attachmentId,
-            entityKind: "asset",
-            entityId: input.assetId,
-            role: input.role,
-            seq: (next?.maxSeq ?? -1) + 1,
-          })
-          .run();
-
-        writeAudit(tx, ctx, {
-          entityTable: "attachment_link",
-          entityId: rowId,
-          action: "created",
-          summary: `Attached ${file.kind} (${input.role}) to equipment ${input.assetId}`,
-        });
-        return rowId;
-      }),
+      writeTx(db, (tx) => linkEquipmentAttachment(tx, session, input)),
     );
     revalidateAsset(input.assetId);
     return { linkId };

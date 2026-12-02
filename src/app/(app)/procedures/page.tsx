@@ -28,7 +28,7 @@ export default async function ProceduresPage() {
         eyebrow="Household"
         title="Procedures"
         description="Open a procedure for the steps, checks and tools you need. Open the task in Today to record your work."
-        actions={<NewProcedureButton />}
+        actions={<NewProcedureButton accountId={session.user.id} />}
       />
 
       {procedures.length === 0 ? (

@@ -1250,7 +1250,7 @@ exports[`migrations > produces the expected schema 1`] = `
 	\`created_at_ms\` integer NOT NULL,
 	\`created_by\` text,
 	\`updated_at_ms\` integer NOT NULL,
-	\`updated_by\` text,
+	\`updated_by\` text, \`house_document_type\` text,
 	FOREIGN KEY (\`created_by\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE restrict,
 	FOREIGN KEY (\`updated_by\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE restrict,
 	CONSTRAINT "ck_attachment_kind" CHECK(kind IN ('photo', 'pdf', 'manual', 'video', 'other')),

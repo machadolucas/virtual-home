@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 import { writeTx } from "@/db/client";
 import { asset, attachment, attachmentLink, serviceDocument } from "@/db/schema";
-import { readDocumentLibrary } from "@/server/queries/documents";
+import { readDocumentLibrary, referenceFilePage } from "@/server/queries/documents";
 import { testDb } from "../../helpers/db";
 
 it("pages only eligible, unfiled files and recognizes a manual already filed on another unit", () => {
@@ -33,5 +33,11 @@ it("pages only eligible, unfiled files and recognizes a manual already filed on 
     expect(result.rows[0]).toMatchObject({ id: "file-39", manual: true });
     expect(result.rows.at(-1)?.id).toBe("file-0");
     expect(result.rows.every(row => row.file)).toBe(true);
+    const saved = referenceFilePage(handle.db, "Fixture guide", 1);
+    expect(saved.lastPage).toBe(2);
+    expect(saved.files).toHaveLength(40);
+    expect(saved.files[0]?.id).toBe("file-40");
+    expect(referenceFilePage(handle.db, "Fixture guide", 2).files.map(file => file.id)).toEqual(["file-0"]);
+    expect(referenceFilePage(handle.db, "unit", 1).files.map(file => file.id)).toEqual(["file-40", "file-39"]);
   } finally { handle.close(); }
 });

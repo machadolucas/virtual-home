@@ -17,7 +17,7 @@ import { changedTaskInstructions, ProcedureStartDetails } from "./ProcedureStart
 import { ProviderPicker } from "@/features/providers/ProviderPicker";
 import { isValidLocalDate } from "@/domain/time";
 import { startNowAnchor } from "@/domain/recurrence";
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useId, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDown, Plus, Save, Trash2 } from "lucide-react";
 import {
@@ -155,6 +155,12 @@ export function PlanForm({
 
   const optionsId = useId();
   const formScope = useRef<HTMLFormElement>(null);
+  const revealTargetConflict = useCallback((element: HTMLDivElement | null) => {
+    if (element && visible && element.getClientRects().length) {
+      element.focus({ preventScroll: true });
+      element.scrollIntoView({ block: "center" });
+    }
+  }, [visible]);
   const creating = mode === "create";
   const compactPlan = creating && !taskEntry;
   const compactStartingPoints = compactPlan || setupOnly;
@@ -723,7 +729,7 @@ export function PlanForm({
       )}
 
       {review ? (
-        <div role="alert" className="space-y-2 rounded-md border border-line bg-surface-2 px-3 py-3 text-sm text-ink">
+        <div role="alert" ref={revealTargetConflict} tabIndex={-1} className="space-y-2 rounded-md border border-line bg-surface-2 px-3 py-3 text-sm text-ink">
           <p>{update.failure?.error === "plan_target_changed"
             ? "The plan’s target changed while you were editing."
             : "Your selected target is no longer available for this plan."}</p>

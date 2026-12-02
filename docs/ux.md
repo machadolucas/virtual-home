@@ -493,6 +493,9 @@ names the latest target and keeps the draft while the editor decides which one t
 A published procedure opens as instructions. **Edit procedure** opens the editor, and a new
 procedure opens in its first draft. Saving requires at least one step and opens the published
 instructions. A manual reference with a starting page opens the attached PDF on that page.
+**Paste a list of steps** adds one step per nonblank line, in the order entered. The titles can
+then be edited and given detailed instructions or checks. **Choose a saved file** on a reference
+searches by document or equipment name.
 Version history links to published versions via `?version=<id>`. Under **Record checks and readings**,
 open a task by its name, target and due date. The earliest open task appears first. The current reader
 labels tasks using earlier instructions. A specific version shows only the open tasks using that version.
@@ -933,6 +936,17 @@ Moving a support later does not automatically carry items on it. Select mode ope
 Move mode keeps fixture clicks available but never selects or highlights property surfaces.
 
 ## Documents and protected edits
+
+`/documents?category=house` opens **House documents**. Choose **Upload house document** and
+select a PDF or image. It is filed immediately under General with its filename. In the reader
+the type can be changed to Floor plan, Electrical diagram or Plumbing diagram. Filing an existing
+document there keeps its other uses, including links to equipment. A scan filed as an electrical
+diagram can be found by searching for “wiring diagram” even if its filename is uninformative.
+
+On an equipment overview, **Add manual** attaches a file directly to that unit. **Schedule
+maintenance** opens the recurring schedule with that equipment selected. From a manual, **Create
+instructions from this page** carries the open PDF page into a draft. The reader also links to
+current published instructions citing the document.
 
 `/documents` lists attachment files and service-document records together. Search includes
 titles, filenames, linked equipment model details, and available PDF text. Library and header

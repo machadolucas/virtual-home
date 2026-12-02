@@ -11,12 +11,14 @@ export function LibraryControls({ category }: { category: LibraryCategory }) {
   const [uploading, setUploading] = useState(false);
   if (category === "service") return <ServiceRecordCreator />;
   const manualsOnly = category === "manuals";
+  const house = category === "house";
   const upload = (
     <AssetUploader
         accept="application/pdf,image/*"
         kind={manualsOnly ? "manual" : undefined}
-        label={manualsOnly ? "Upload manual" : "Upload document"}
-        inputLabel={manualsOnly ? "Choose manual" : "Choose document"}
+        filing={house ? "house" : undefined}
+        label={house ? "Upload house document" : manualsOnly ? "Upload manual" : "Upload document"}
+        inputLabel={house ? "Choose house document" : manualsOnly ? "Choose manual" : "Choose document"}
         onUploadStateChange={setUploading}
         onUploaded={(file) => {
           router.push(`/documents/${file.id}`);
@@ -26,7 +28,7 @@ export function LibraryControls({ category }: { category: LibraryCategory }) {
   );
   return (
     <div className="contents">
-      {manualsOnly ? upload : <ServiceRecordCreator disabled={uploading}>{upload}</ServiceRecordCreator>}
+      {manualsOnly || house ? upload : <ServiceRecordCreator disabled={uploading}>{upload}</ServiceRecordCreator>}
     </div>
   );
 }

@@ -48,6 +48,8 @@ test("review a changed plan target without losing parked notes or silently movin
     await save.press("Enter");
     const review = plan.getByRole("alert").filter({ hasText: "target changed" });
     await expect(review).toContainText(`Current target: ${latest}`);
+    await expect(review).toBeFocused();
+    await expect(review).toBeInViewport();
     await expect(save).toBeDisabled();
     await expect(plan.getByLabel("Notes", { exact: true })).toHaveValue(notes);
     const accepted = decision === "Keep" ? latest : proposed;

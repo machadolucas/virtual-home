@@ -12,6 +12,8 @@
  */
 import { useRef, useState } from "react";
 import type { ReactNode } from "react";
+import Link from "next/link";
+import type { AssetDocumentRole } from "./labels";
 import { Button } from "@/ui";
 import { toast } from "@/ui";
 
@@ -30,6 +32,8 @@ export interface AssetUploaderProps {
   capture?: boolean;
   /** Forwarded to `/api/upload`'s `kind` field. Omit to let the server sniff it. */
   kind?: "photo" | "pdf" | "manual" | "video" | "other";
+  filing?: "house";
+  equipment?: { assetId: string; role: AssetDocumentRole; accountId: string };
   label: string;
   icon?: ReactNode;
   disabled?: boolean;
@@ -44,6 +48,8 @@ export function AssetUploader({
   accept,
   capture = false,
   kind,
+  filing,
+  equipment,
   label,
   icon,
   disabled = false,
@@ -53,6 +59,9 @@ export function AssetUploader({
 }: AssetUploaderProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [unfiled, setUnfiled] = useState<UploadedFile | null>(null);
+  const unconfirmedHint = equipment ? "Reopen this equipment to check its files. Choosing the same file again will keep a single link for this file type."
+    : "Check the document library for the file before uploading it again.";
 
   async function upload(file: File): Promise<void> {
     setUploading(true);
@@ -61,12 +70,19 @@ export function AssetUploader({
       const body = new FormData();
       body.set("file", file);
       if (kind !== undefined) body.set("kind", kind);
-      const response = await fetch("/api/upload", { method: "POST", body });
+      if (filing) body.set("filing", filing);
+      if (equipment) {
+        body.set("equipmentId", equipment.assetId);
+        body.set("equipmentRole", equipment.role);
+      }
+      const response = await fetch("/api/upload", { method: "POST", body,
+        headers: equipment ? { "x-vh-equipment-account": equipment.accountId } : undefined });
       const payload: unknown = await response.json().catch(() => null);
       if (!response.ok) {
+        const unconfirmed = response.status >= 500 || response.status === 408;
         toast({
-          title: "The file was not stored",
-          description: readUploadMessage(payload) ?? `Upload failed (${response.status}).`,
+          title: unconfirmed ? "Could not confirm the upload" : "The file was not stored",
+          description: unconfirmed ? unconfirmedHint : readUploadMessage(payload) ?? `Upload failed (${response.status}).`,
           tone: "error",
           duration: 0,
         });
@@ -74,9 +90,14 @@ export function AssetUploader({
       }
       const parsed = readUploadedFile(payload);
       if (parsed === null) {
-        toast({ title: "The upload returned no file id", tone: "error", duration: 0 });
+        toast({ title: "Could not confirm the upload", description: unconfirmedHint, tone: "error", duration: 0 });
         return;
       }
+      if (equipment && (payload as { equipmentFiling?: string }).equipmentFiling !== "linked") {
+        setUnfiled(parsed);
+        return;
+      }
+      setUnfiled(null);
       await onUploaded(parsed);
     } catch {
       // A rejected `fetch` is a dropped connection or a server that went away mid-upload. Without
@@ -84,8 +105,7 @@ export function AssetUploader({
       // just stops, and nothing on screen says the file never arrived.
       toast({
         title: "Could not confirm the upload",
-        description:
-          "Check the document library for the file before uploading it again.",
+        description: unconfirmedHint,
         tone: "error",
         duration: 0,
       });
@@ -123,6 +143,10 @@ export function AssetUploader({
       >
         {label}
       </Button>
+      {unfiled && <p role="status" className="w-full break-words text-sm text-ink-2">
+        The file is saved in Documents. Its link to this equipment could not be confirmed.{" "}
+        <Link href={`/documents/${unfiled.id}`} className="text-accent-text underline">Open {unfiled.originalFilename}</Link>
+      </p>}
     </>
   );
 }

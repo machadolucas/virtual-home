@@ -1,0 +1,1 @@
+ALTER TABLE `attachment` ADD `house_document_type` text;

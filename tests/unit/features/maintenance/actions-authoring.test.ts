@@ -39,7 +39,7 @@ import { part } from "@/db/schema/inventory";
 import { listPlanTargets } from "@/server/queries/maintenance/targets";
 import { replaceAsset } from "@/domain/assets";
 import { listMaterialOptions } from "@/server/queries/maintenance/plans";
-import { loadProcedureDetail } from "@/server/queries/maintenance/procedures";
+import { currentInstructionsUsingFile, loadProcedureDetail } from "@/server/queries/maintenance/procedures";
 import {
   completion,
   maintenanceOccurrence,
@@ -758,6 +758,38 @@ describe("procedure authoring", () => {
     const version = (versionId?: string) => loadProcedureDetail(world.handle.db, created.procedureId, versionId)?.shown;
     expect(version()?.references[0]).toMatchObject({ attachmentId, pageFrom: 14, pageTo: 16 });
     expect(version(first.versionId)?.references[0]).toMatchObject({ attachmentId, pageFrom: 14, pageTo: 16 });
+  });
+
+  it("creates an unpublished citation from a real file and lists only current instructions using it", async () => {
+    const { db } = world.handle;
+    const fileId = "fixture-authoring-source";
+    const sourceFile = { id: fileId, page: 2 };
+    expect(expectFail(await createProcedure({ title: "Other account", expectedAccountId: "other-member" })).error)
+      .toBe("procedure_account_changed");
+    expect(expectFail(await createProcedure({ title: "Unknown source", sourceFile })).error).toBe("reference_file_unavailable");
+    expect(db.select().from(procedure).all()).toHaveLength(0);
+    writeTx(db, tx => tx.insert(attachment).values({
+      id: fileId, kind: "pdf", mime: "application/pdf", byteSize: 64, sha256: "c".repeat(64),
+      storagePath: "fixtures/guide.pdf", originalFilename: "guide.pdf", caption: "Equipment guide",
+      createdAtMs: clock.now(), updatedAtMs: clock.now(),
+    }).run());
+    const created = expectOk(await createProcedure({ title: content.title, sourceFile }));
+    const editor = loadProcedureDetail(db, created.procedureId)!.editor!;
+    expect(editor.version.steps).toEqual([]);
+    expect(editor.version.references).toMatchObject([{ attachmentId: fileId, label: "Equipment guide", pageFrom: 2, pageTo: null }]);
+    const references = procedureReferenceInput(editor.version.references.map(procedureReferenceEditorValue));
+    const backlinks = () => currentInstructionsUsingFile(db, fileId);
+    expect(backlinks()).toEqual([]);
+    const first = expectOk(await saveProcedure({
+      procedureId: created.procedureId, expectedVersionId: created.versionId, content: { ...content, references: [...references, ...references] },
+    }));
+    expect(backlinks()).toEqual([{ id: created.procedureId, title: content.title }]);
+    writeTx(db, tx => tx.update(procedure).set({ archivedAtMs: clock.now() }).where(eq(procedure.id, created.procedureId)).run());
+    expect(backlinks()).toEqual([]);
+    writeTx(db, tx => tx.update(procedure).set({ archivedAtMs: null }).where(eq(procedure.id, created.procedureId)).run());
+    expectOk(await saveProcedure({ procedureId: created.procedureId, expectedVersionId: first.versionId, content: { ...content, references: [] } }));
+    expect(backlinks()).toEqual([]);
+    expect(loadProcedureDetail(db, created.procedureId, first.versionId)?.shown?.references).toHaveLength(2);
   });
 
   it("refuses to publish a version with no steps", async () => {

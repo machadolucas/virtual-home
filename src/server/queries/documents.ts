@@ -1,9 +1,11 @@
 import "server-only";
 
-import { asc, eq, sql } from "drizzle-orm";
+import { asc, eq, isNotNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset, attachment, attachmentLink } from "@/db/schema";
 import { EXTRACTOR_VERSION } from "@/server/documents/text";
+import { HOUSE_DOCUMENT_LABELS, HOUSE_DOCUMENT_TERMS } from "@/domain/houseDocuments";
+import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 
 const PAGE_SIZE = 40;
 
@@ -73,20 +75,21 @@ function equipmentByFile(db: Db, targetEquipmentId?: string) {
   return byFile;
 }
 
-function readLibraryFiles(db: Db, query: string, manualsOnly: boolean, filesForEquipmentId?: string) {
+function readLibraryFiles(db: Db, query: string, manualsOnly: boolean, filesForEquipmentId?: string, houseOnly = false) {
   const byFile = equipmentByFile(db, filesForEquipmentId);
   const pageHits = query ? db.all<{ id: string; matchPage: number }>(matchingPdfPages(query)) : [];
   const textMatches = new Map(pageHits.map(hit => [hit.id, hit.matchPage]));
   const needle = query.toLocaleLowerCase();
+  const terms = searchTerms(query);
   const matches = (text: string) => text.toLocaleLowerCase().includes(needle);
   const rows: LibraryRow[] = [];
 
   const files = db.select({
     id: attachment.id, originalFilename: attachment.originalFilename, caption: attachment.caption,
     mime: attachment.mime, hasWebCopy: attachment.hasWebCopy,
-    kind: attachment.kind, createdAtMs: attachment.createdAtMs,
-  }).from(attachment).all();
-  for (const { kind, createdAtMs, ...file } of files) {
+    kind: attachment.kind, houseDocumentType: attachment.houseDocumentType, createdAtMs: attachment.createdAtMs,
+  }).from(attachment).where(houseOnly ? isNotNull(attachment.houseDocumentType) : undefined).all();
+  for (const { kind, createdAtMs, houseDocumentType, ...file } of files) {
     const links = byFile.get(file.id);
     if (filesForEquipmentId && (links?.filedOnTarget ||
         (file.mime !== "application/pdf" && !file.mime.startsWith("image/")))) continue;
@@ -94,9 +97,11 @@ function readLibraryFiles(db: Db, query: string, manualsOnly: boolean, filesForE
     if (manualsOnly && !manual) continue;
 
     const name = file.caption || file.originalFilename;
-    const info = documentFormat(file.mime);
+    const filing = houseDocumentType === "general" ? "House document" : houseDocumentType ? HOUSE_DOCUMENT_LABELS[houseDocumentType] : null;
+    const info = [documentFormat(file.mime), filing].filter(Boolean).join(" · ");
     const equipment = [...(links?.equipment.values() ?? [])];
     if (!textMatches.has(file.id) &&
+        !(houseDocumentType && matchesSearchTerms(terms, [file.caption, file.originalFilename, HOUSE_DOCUMENT_TERMS[houseDocumentType]])) &&
         !matches([file.caption, file.originalFilename, info, manual ? "Manual" : ""].join(" ")) &&
         !equipment.some((item) => matches([item.name, item.manufacturer, item.modelName].join(" ")))) continue;
 
@@ -156,10 +161,10 @@ export function readServiceRecordName(db: Db, id: string) {
   return db.get<{ name: string }>(sql`SELECT name FROM (${serviceRecordIndex}) WHERE id = ${id}`)?.name;
 }
 
-export function readDocumentLibrary(db: Db, options: { query: string; manualsOnly: boolean; serviceOnly?: boolean; filesForEquipmentId?: string; page: number }) {
+export function readDocumentLibrary(db: Db, options: { query: string; manualsOnly: boolean; serviceOnly?: boolean; houseOnly?: boolean; filesForEquipmentId?: string; page: number }) {
   const { query, manualsOnly, serviceOnly } = options;
-  const rows = serviceOnly ? [] : readLibraryFiles(db, query, manualsOnly, options.filesForEquipmentId);
-  if (!manualsOnly && !options.filesForEquipmentId) {
+  const rows = serviceOnly ? [] : readLibraryFiles(db, query, manualsOnly, options.filesForEquipmentId, options.houseOnly);
+  if (!manualsOnly && !options.houseOnly && !options.filesForEquipmentId) {
     const needle = query.toLocaleLowerCase();
     for (const record of db.all<{ id: string; name: string; info: string; searchText: string; createdAtMs: number }>(serviceRecordIndex)) {
       if (!`${record.name} ${record.searchText}`.toLocaleLowerCase().includes(needle)) continue;
@@ -167,8 +172,24 @@ export function readDocumentLibrary(db: Db, options: { query: string; manualsOnl
     }
   }
 
+  return paginateLibraryRows(rows, options.page);
+}
+
+/** Source files only: a service-record ID is never an attachment. */
+export function referenceFilePage(db: Db, query: string, page: number) {
+  const result = paginateLibraryRows(readLibraryFiles(db, query, false), page);
+  return {
+    page: result.page, lastPage: result.lastPage,
+    files: result.rows.flatMap(row => row.file ? [{
+      id: row.id, name: row.name, filename: row.file.originalFilename,
+      equipment: row.equipmentNames ?? [], matchPage: row.matchPage ?? null,
+    }] : []),
+  };
+}
+
+function paginateLibraryRows(rows: LibraryRow[], requestedPage: number) {
   rows.sort((a, b) => b.timestamp - a.timestamp || a.id.localeCompare(b.id));
   const lastPage = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
-  const page = Math.min(Math.max(1, options.page), lastPage);
+  const page = Math.min(Math.max(1, requestedPage), lastPage);
   return { rows: rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), total: rows.length, page, lastPage };
 }

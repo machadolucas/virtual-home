@@ -5,6 +5,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button, Field, Select } from "@/ui";
 import { EquipmentFileType } from "@/features/assets/EquipmentFileType";
+import { confirmDiscardEdits } from "@/features/forms/unsaved";
+import { HouseFiling } from "./HouseFiling";
 import { ASSET_DOCUMENT_ROLES, type AssetDocumentRole } from "@/features/assets/labels";
 import { useAction } from "@/features/settings/actionClient";
 import { attachDocument, setEquipmentFileType, editDocument, retryDocumentText, detachDocument } from "@/server/actions/documents";
@@ -50,14 +52,92 @@ function DocumentLinkForm({ fileId, defaultRole, targets }: { fileId: string; de
   );
 }
 
+type FileMetadata = { caption: string | null; originalFilename: string };
+type MetadataKey = keyof FileMetadata;
+const metadataKeys = ["caption", "originalFilename"] as const;
+const fieldNames = { caption: "title", originalFilename: "filename" } as const;
+
+function readMetadataReview(details: unknown) {
+  if (!details || typeof details !== "object" || !("current" in details) || !("conflicts" in details)) return null;
+  const { current, conflicts } = details;
+  if (!Array.isArray(conflicts) || !current || typeof current !== "object" ||
+      !("originalFilename" in current) || typeof current.originalFilename !== "string" ||
+      !("caption" in current) || !(current.caption === null || typeof current.caption === "string")) return null;
+  const fields = metadataKeys.filter(key => conflicts.includes(key));
+  return fields.length ? { fields, current: { caption: current.caption, originalFilename: current.originalFilename } } : null;
+}
+
+function DocumentMetadataEditor({ file, onDone }: { file: typeof attachment.$inferSelect; onDone: () => void }) {
+  const [expected, setExpected] = useState<FileMetadata>(() => ({ caption: file.caption, originalFilename: file.originalFilename }));
+  const [openedAt] = useState(file.updatedAtMs);
+  const [draft, setDraft] = useState({ caption: expected.caption ?? "", originalFilename: expected.originalFilename });
+  const [review, setReview] = useState<ReturnType<typeof readMetadataReview>>(null);
+  const [confirmed, setConfirmed] = useState<MetadataKey[]>([]);
+  const save = useAction(async () => {
+    const changed = (key: MetadataKey) => confirmed.includes(key) || draft[key].trim() !== (expected[key] ?? "");
+    const result = await editDocument({
+      id: file.id, expectedUpdatedAtMs: openedAt, expectedMetadata: expected,
+      ...(changed("caption") ? { caption: draft.caption.trim() || null } : {}),
+      ...(changed("originalFilename") ? { originalFilename: draft.originalFilename.trim() } : {}),
+    });
+    if (!result.ok && result.error === "document_metadata_changed") setReview(readMetadataReview(result.details));
+    return result;
+  }, {
+    successTitle: "Document updated", showErrorToast: false, onSuccess: onDone,
+    messages: { document_metadata_changed: "The document details changed. Review the saved values." },
+  });
+  function resolve(key: MetadataKey, keepSaved: boolean) {
+    if (!review) return;
+    const current = review.current[key];
+    setExpected(previous => ({ ...previous, [key]: current }));
+    if (keepSaved) setDraft(previous => ({ ...previous, [key]: current ?? "" }));
+    setConfirmed(previous => previous.includes(key) ? previous : [...previous, key]);
+    const remaining = review.fields.filter(field => field !== key);
+    setReview(remaining.length ? { ...review, fields: remaining } : null);
+    save.reset();
+  }
+
+  return <form data-unsaved className="space-y-3" onSubmit={event => {
+    event.preventDefault();
+    if (!review && !save.pending) save.run(undefined);
+  }}>
+    <Button disabled={save.pending} onClick={event => {
+      const form = event.currentTarget.form;
+      if (form && confirmDiscardEdits(form)) onDone();
+    }}>Cancel editing</Button>
+    <fieldset disabled={save.pending} className="grid gap-3">
+      {metadataKeys.map(key => <label key={key}>{key === "caption" ? "Title" : "Filename"}
+        <input required={key === "originalFilename"} value={draft[key]} maxLength={key === "caption" ? 500 : 240}
+          onChange={event => setDraft({ ...draft, [key]: event.target.value })}
+          className="block w-full rounded border border-line bg-surface p-2" />
+      </label>)}
+      {review && <div role="alert" className="space-y-3 rounded border border-line p-3">
+        {review.fields.map(key => <div key={key} className="space-y-2">
+          <p>The {fieldNames[key]} changed while you were editing.</p>
+          <p className="break-words text-sm">Saved {fieldNames[key]}: {review.current[key] || "No title"}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => resolve(key, true)}>Keep saved {fieldNames[key]}</Button>
+            <Button onClick={() => resolve(key, false)}>Use my {fieldNames[key]}</Button>
+          </div>
+        </div>)}
+      </div>}
+      {save.error && !review && <p role="alert" className="text-overdue">{save.error}</p>}
+      <Button type="submit" disabled={Boolean(review)} loading={save.pending}>Save changes</Button>
+    </fieldset>
+  </form>;
+}
+
 export function DocumentDetails({ file, targets, textStatus }: { file: typeof attachment.$inferSelect; targets: LinkTargets; textStatus: string }) {
-  const router = useRouter(); const [editing, setEditing] = useState(false);
-  const save = useAction(editDocument, { successTitle: "Document updated", onSuccess: () => { setEditing(false); router.refresh(); } });
+  const router = useRouter();
+  const [editing, setEditing] = useState(false);
   const retry = useAction(retryDocumentText, { successTitle: "Text extraction queued", onSuccess: () => router.refresh() });
-  return <div className="space-y-3"><Button data-discard-editor={editing || undefined} onClick={() => setEditing(v => !v)}>{editing ? "Cancel editing" : "Edit document details"}</Button>{editing && <form data-unsaved className="grid gap-3" onSubmit={e => { e.preventDefault(); const values = new FormData(e.currentTarget); save.run({ id:file.id, expectedUpdatedAtMs:file.updatedAtMs, caption:String(values.get("caption") || "") || null, originalFilename:String(values.get("filename")) }); }}><label>Title<input name="caption" defaultValue={file.caption ?? ""} maxLength={500} className="block w-full rounded border border-line bg-surface p-2" /></label><label>Filename<input required name="filename" defaultValue={file.originalFilename} maxLength={240} className="block w-full rounded border border-line bg-surface p-2" /></label><Button type="submit" loading={save.pending}>Save changes</Button></form>}
+  return <div className="space-y-3">
+    {editing ? <DocumentMetadataEditor file={file} onDone={() => { setEditing(false); router.refresh(); }} />
+      : <Button onClick={() => setEditing(true)}>Edit document details</Button>}
+    <HouseFiling key={file.id + ":" + file.houseDocumentType} fileId={file.id} type={file.houseDocumentType} />
     <DocumentLinkForm fileId={file.id} defaultRole={file.kind === "manual" ? "manual" : "document"} targets={targets} />
     {file.mime === "application/pdf" && <p className="text-sm text-ink-2">Text index: {({pending:"Waiting for background extraction",ready:"Searchable",scan:"Scanned pages need OCR for text search",encrypted:"Password-protected",failed:"Extraction failed",truncated:"Partially indexed (document limit)"} as Record<string,string>)[textStatus] ?? textStatus}. {textStatus === "failed" && <Button size="sm" loading={retry.pending} onClick={() => retry.run({id:file.id})}>Retry extraction</Button>}</p>}
-    {(save.error || retry.error) && <p role="alert" className="text-overdue">{save.error ?? retry.error}</p>}
+    {retry.error && <p role="alert" className="text-overdue">{retry.error}</p>}
   </div>;
 }
 

@@ -52,6 +52,8 @@ export interface UseActionState<I, O> {
 
 /** Human wording for the error codes these screens can actually produce. */
 export const ERROR_MESSAGES: Record<string, string> = {
+  reference_file_unavailable: "A referenced file is no longer available. Choose another file or remove that file from the reference.",
+  reference_page_unavailable: "Only a PDF can supply a page number.",
   completion_request_mismatch: "This confirmation belongs to another task or account. Reopen this task before recording work.",
   completion_account_changed: "The signed-in account changed. Sign back into the account that started this record, then retry.",
   equipment_unavailable: "This equipment is unavailable for new work. Choose another target.",

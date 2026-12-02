@@ -11,13 +11,17 @@
  */
 import { Readable } from "node:stream";
 import { z } from "zod";
+import { revalidatePath } from "next/cache";
 import { authed, badRequest, HttpError } from "@/server/api/handler";
 import { loadEnv } from "@/env";
 import { SniffError } from "@/server/files/sniff";
 import { storeUpload, UploadError } from "@/server/files/store";
 import { ImageError } from "@/server/files/images";
-import { getDb, writeTx } from "@/db/client";
-import { markDocumentManual } from "@/server/documents/service";
+import { getDb, writeTx, type Db } from "@/db/client";
+import { NotFoundError } from "@/domain/errors";
+import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
+import { linkEquipmentAttachment } from "@/server/files/linkEquipmentAttachment";
+import { auditDocument, fileHouseUpload, markDocumentManual } from "@/server/documents/service";
 import { ATTACHMENT_KINDS } from "@/db/schema";
 
 export const dynamic = "force-dynamic";
@@ -34,12 +38,18 @@ const tooLarge = (message: string): HttpError => explained(413, "upload_too_larg
 const fields = z.object({
   kind: z.enum(ATTACHMENT_KINDS).optional(),
   caption: z.string().trim().max(500).optional(),
+  filing: z.literal("house").optional(),
+  equipment: z.object({ id: z.string().min(1).max(200), role: z.enum(ASSET_DOCUMENT_ROLES) }).optional(),
 });
 
 export const POST = authed(async (session, req) => {
   const expectedAccount = req.headers.get("x-vh-photo-account");
   if (expectedAccount !== null && expectedAccount !== session.user.id) {
     throw new HttpError(403, "photo_account_changed");
+  }
+  const equipmentAccount = req.headers.get("x-vh-equipment-account");
+  if (equipmentAccount !== null && equipmentAccount !== session.user.id) {
+    throw explained(403, "equipment_account_changed", "Sign back into the account that selected this equipment.");
   }
   const maxBytes = loadEnv().VH_UPLOAD_MAX_BYTES;
 
@@ -62,11 +72,28 @@ export const POST = authed(async (session, req) => {
     throw tooLarge(`That file is larger than the ${maxBytes}-byte upload limit.`);
   }
 
+  const equipmentId = form.getAll("equipmentId");
+  const equipmentRole = form.getAll("equipmentRole");
+  const hasEquipment = equipmentId.length > 0 || equipmentRole.length > 0;
+  if (hasEquipment && (equipmentId.length !== 1 || equipmentRole.length !== 1)) throw badRequest("invalid_equipment_destination");
   const parsed = fields.parse({
     kind: form.get("kind") ?? undefined,
     caption: form.get("caption") ?? undefined,
+    filing: form.get("filing") ?? undefined,
+    equipment: hasEquipment ? { id: equipmentId[0], role: equipmentRole[0] } : undefined,
   });
 
+  let equipmentMissing = false;
+  function fileOnEquipment(tx: Db, attachmentId: string) {
+    if (!parsed.equipment) return;
+    try {
+      linkEquipmentAttachment(tx, session, { assetId: parsed.equipment.id, attachmentId, role: parsed.equipment.role });
+    } catch (error) {
+      // The unit may have been removed while the file was being transferred. Keep the saved original.
+      if (!(error instanceof NotFoundError && error.entity === "asset")) throw error;
+      equipmentMissing = true;
+    }
+  }
   try {
     const stored = await storeUpload({
       stream: Readable.fromWeb(file.stream() as Parameters<typeof Readable.fromWeb>[0]),
@@ -74,11 +101,23 @@ export const POST = authed(async (session, req) => {
       uploadedBy: session.user.id,
       kind: parsed.kind,
       caption: parsed.caption,
+      fileInHouseDocuments: parsed.filing === "house",
+      onRegistered: (tx, row) => {
+        if (parsed.filing === "house") auditDocument(tx, session.user.id, "attachment", row.id, "created");
+        fileOnEquipment(tx, row.id);
+      },
       maxBytes,
     });
-    const row = stored.deduped && parsed.kind === "manual" && stored.row.kind !== "manual"
-      ? writeTx(getDb().db, (tx) => markDocumentManual(tx, session.user.id, stored.row.id))
-      : stored.row;
+    const row = stored.deduped && (parsed.kind === "manual" || parsed.filing === "house" || parsed.equipment)
+      ? writeTx(getDb().db, tx => {
+        const file = parsed.kind === "manual" ? markDocumentManual(tx, session.user.id, stored.row.id) : stored.row;
+        fileOnEquipment(tx, file.id);
+        return parsed.filing === "house" ? fileHouseUpload(tx, session.user.id, file.id) : file;
+      }) : stored.row;
+    if (parsed.equipment && !equipmentMissing) {
+      revalidatePath(`/equipment/${parsed.equipment.id}`);
+      revalidatePath(`/documents/${row.id}`);
+    }
     return Response.json(
       {
         id: row.id,
@@ -90,6 +129,7 @@ export const POST = authed(async (session, req) => {
         hasWebCopy: row.hasWebCopy,
         originalFilename: row.originalFilename,
         deduped: stored.deduped,
+        ...(parsed.equipment && { equipmentFiling: equipmentMissing ? "equipment_missing" : "linked" }),
         /** True when the stored original may still carry EXIF the UI should warn about. */
         privateMetadataRetained: stored.exif?.residual ?? false,
         url: `/api/attachments/${row.id}`,

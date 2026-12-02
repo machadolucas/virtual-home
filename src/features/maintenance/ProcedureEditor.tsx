@@ -4,7 +4,7 @@ import { editorScope, markActiveEditorDirty, markEditorDirty } from "@/features/
  * The current procedure editor. Each save publishes a new immutable version in one transaction,
  * while older versions stay frozen for historical tasks.
  */
-import { useState, type RefCallback } from "react";
+import { useId, useRef, useState, type RefCallback } from "react";
 import { ChevronDown, ChevronUp, Plus, Save, Trash2 } from "lucide-react";
 import {
   Badge,
@@ -22,6 +22,7 @@ import { saveProcedure } from "@/server/actions/maintenance/procedures";
 import { messageFor, useAction } from "./useAction";
 import { parseQty } from "./materials";
 import { procedureReferenceInput, type EditorReference } from "./procedureReferenceInput";
+import { ReferenceFilePicker } from "./ReferenceFilePicker";
 
 export interface EditorChecklistItem {
   text: string;
@@ -99,6 +100,14 @@ export function ProcedureEditor({
   onPublished,
 }: ProcedureEditorProps) {
   const [values, setValues] = useState<ProcedureEditorValues>(initial);
+  const stepFieldsId = useId();
+  const listButton = useRef<HTMLButtonElement>(null);
+  const listInput = useRef<HTMLTextAreaElement>(null);
+  const [listOpen, setListOpen] = useState(false);
+  const [stepList, setStepList] = useState("");
+  const lines = stepList.split(/\r\n|\r|\n/).map(line => line.trim()).filter(Boolean);
+  const listProblem = values.steps.length + lines.length > 60 ? "A procedure can have up to 60 steps."
+    : lines.some(line => line.length > 200) ? "Keep each step title to 200 characters or fewer. You can add longer instructions to the step afterward." : null;
   // Keep the version these values were opened with, even if server props refresh while editing.
   const [expectedVersionId] = useState(initialVersionId);
 
@@ -107,6 +116,12 @@ export function ProcedureEditor({
   function patch(next: Partial<ProcedureEditorValues>): void {
     markActiveEditorDirty();
     setValues((current) => ({ ...current, ...next }));
+  }
+
+  function closeStepList() {
+    setStepList("");
+    setListOpen(false);
+    requestAnimationFrame(() => listButton.current?.focus());
   }
 
   function payload() {
@@ -160,6 +175,9 @@ export function ProcedureEditor({
     };
   }
 
+  const untitledStep = values.steps.findIndex(step => !step.title.trim() && Boolean(step.bodyMd.trim() ||
+    step.warning.trim() || step.expectedMinutes || step.isOptional ||
+    step.checklist.some(item => item.text.trim() || item.requiresValue || item.unit?.trim())));
   const stepCount = values.steps.filter((step) => step.title.trim() !== "").length;
   const failure = save.failure;
   const unconfirmed = failure?.error === "connection_lost" || failure?.error === "internal";
@@ -179,52 +197,57 @@ export function ProcedureEditor({
               />
             )}
           </Field>
-          <Field label="Summary" help="One line, shown when picking a procedure for a plan.">
-            {({ id }) => (
-              <Input
-                id={id}
-                value={values.summary}
-                onChange={(event) => patch({ summary: event.target.value })}
-              />
-            )}
-          </Field>
-          <Field label="Usual effort" help="Minutes. Pre-fills a plan's estimate.">
-            {({ id }) => (
-              <Input
-                id={id}
-                type="number"
-                min={1}
-                step={5}
-                inputMode="numeric"
-                value={values.defaultEffortMinutes}
-                onChange={(event) => patch({ defaultEffortMinutes: event.target.value })}
-              />
-            )}
-          </Field>
-          <Field label="Before you start" help="What has to be true before the first step.">
-            {({ id }) => (
-              <Textarea
-                id={id}
-                rows={2}
-                value={values.prerequisites}
-                placeholder="Turn the unit off at the isolator switch and wait for the fan to stop."
-                onChange={(event) => patch({ prerequisites: event.target.value })}
-              />
-            )}
-          </Field>
-          <Field
-            label="Safety notes"
-            help="Shown in a warning block at the top of every task using this procedure."
-          >
-            {({ id }) => (
-              <Textarea
-                id={id}
-                rows={2}
-                value={values.safetyNotes}
-                onChange={(event) => patch({ safetyNotes: event.target.value })}
-              />
-            )}
-          </Field>
+          <details open={Boolean(initial.summary || initial.defaultEffortMinutes || initial.prerequisites || initial.safetyNotes)}>
+            <summary className="cursor-pointer rounded py-2 text-sm font-medium">Summary, preparation and safety</summary>
+            <div className="mt-2 space-y-3">
+              <Field label="Summary" help="One line, shown when picking a procedure for a plan.">
+                {({ id }) => (
+                  <Input
+                    id={id}
+                    value={values.summary}
+                    onChange={(event) => patch({ summary: event.target.value })}
+                  />
+                )}
+              </Field>
+              <Field label="Usual effort" help="Minutes. Pre-fills a plan's estimate.">
+                {({ id }) => (
+                  <Input
+                    id={id}
+                    type="number"
+                    min={1}
+                    step={5}
+                    inputMode="numeric"
+                    value={values.defaultEffortMinutes}
+                    onChange={(event) => patch({ defaultEffortMinutes: event.target.value })}
+                  />
+                )}
+              </Field>
+              <Field label="Before you start" help="What has to be true before the first step.">
+                {({ id }) => (
+                  <Textarea
+                    id={id}
+                    rows={2}
+                    value={values.prerequisites}
+                    placeholder="Turn the unit off at the isolator switch and wait for the fan to stop."
+                    onChange={(event) => patch({ prerequisites: event.target.value })}
+                  />
+                )}
+              </Field>
+              <Field
+                label="Safety notes"
+                help="Shown in a warning block at the top of every task using this procedure."
+              >
+                {({ id }) => (
+                  <Textarea
+                    id={id}
+                    rows={2}
+                    value={values.safetyNotes}
+                    onChange={(event) => patch({ safetyNotes: event.target.value })}
+                  />
+                )}
+              </Field>
+            </div>
+          </details>
         </div>
       </Panel>
 
@@ -242,10 +265,32 @@ export function ProcedureEditor({
           </Button>
         }
       >
+        <div className="mb-3">
+          {listOpen ? (
+            <div className="space-y-2 rounded-md border border-line bg-surface-2 p-3">
+              <Field label="Paste your steps" help="One line per step. They will be added in order after the existing steps." error={listProblem ?? undefined}>
+                {({ id, describedBy, invalid }) => <Textarea ref={listInput} id={id} rows={4} value={stepList}
+                  aria-describedby={describedBy} aria-invalid={invalid || undefined}
+                  onChange={event => { markActiveEditorDirty(); setStepList(event.target.value); }} />}
+              </Field>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" disabled={!lines.length || Boolean(listProblem)} onClick={() => {
+                  patch({ steps: [...values.steps, ...lines.map(title => ({ ...EMPTY_STEP, title }))] });
+                  closeStepList();
+                }}>Add {lines.length || ""} {lines.length === 1 ? "step" : "steps"}</Button>
+                <Button size="sm" variant="ghost" onClick={closeStepList}>
+                  {stepList.trim() ? "Discard pasted text" : "Cancel"}
+                </Button>
+              </div>
+            </div>
+          ) : <Button ref={listButton} size="sm" variant="secondary" onClick={() => {
+            setListOpen(true);
+            requestAnimationFrame(() => listInput.current?.focus());
+          }}>Paste a list of steps</Button>}
+        </div>
         {values.steps.length === 0 ? (
           <p className="text-sm text-ink-3">
-            No steps yet. A procedure needs at least one before it can be saved — otherwise a
-            task would show empty instructions.
+            Add one step or paste a list you already have.
           </p>
         ) : (
           <ol className="flex flex-col gap-4">
@@ -254,10 +299,13 @@ export function ProcedureEditor({
                 <div className="flex items-start gap-2">
                   <span className="vh-tnum mt-2 text-xs text-ink-3">{index + 1}</span>
                   <div className="min-w-0 flex-1 flex flex-col gap-3">
-                    <Field label={`Step ${index + 1} title`} required hideLabel>
-                      {({ id }) => (
+                    <Field id={`${stepFieldsId}-${index}`} label={`Step ${index + 1} title`} required hideLabel
+                      error={untitledStep === index ? "Give this step a title to save its details." : undefined}>
+                      {({ id, describedBy, invalid }) => (
                         <Input
                           id={id}
+                          aria-describedby={describedBy}
+                          aria-invalid={invalid || undefined}
                           value={step.title}
                           aria-label={`Step ${index + 1} title`}
                           placeholder="Open the access panel"
@@ -457,7 +505,7 @@ export function ProcedureEditor({
 
       <Panel
         title="References"
-        subtitle="The manual and its page numbers, or a link. Manual files are attached from the equipment page."
+        subtitle="Choose a saved file, cite a printed manual or add a web link."
         actions={
           <Button
             variant="secondary"
@@ -482,6 +530,23 @@ export function ProcedureEditor({
           <ul className="flex flex-col gap-3">
             {values.references.map((reference, index) => (
               <li key={index} className="grid gap-2 rounded-md border border-line bg-surface-2 p-3 sm:grid-cols-6">
+                {(reference.attachmentId || !["url", "video"].includes(reference.kind)) && (
+                  <ReferenceFilePicker fileName={reference.attachmentId ? reference.attachmentName || reference.label : null}
+                    onChoose={file => {
+                      const replacing = reference.attachmentId !== null && reference.attachmentId !== file.id;
+                      const labelWasFileName = reference.label === reference.attachmentName?.slice(0, 200);
+                      const pageFrom = replacing ? "" : reference.pageFrom;
+                      patch({ references: values.references.map((entry, i) => i !== index ? entry : {
+                        ...entry, attachmentId: file.id, attachmentName: file.name,
+                        label: !entry.label.trim() || labelWasFileName ? file.name.slice(0, 200) : entry.label,
+                        pageFrom: pageFrom || (file.matchPage ? String(file.matchPage) : ""),
+                        pageTo: replacing ? "" : entry.pageTo,
+                      }) });
+                    }}
+                    onRemove={() => patch({ references: values.references.map((entry, i) => i === index ?
+                      { ...entry, attachmentId: null, attachmentName: null } : entry) })}
+                  />
+                )}
                 <Field label="Kind" className="sm:col-span-1">
                   {({ id }) => (
                     <Select
@@ -700,7 +765,7 @@ export function ProcedureEditor({
           variant="secondary"
           size="lg"
           loading={save.pending}
-          disabled={values.title.trim() === "" || stepCount === 0}
+          disabled={values.title.trim() === "" || stepCount === 0 || untitledStep >= 0 || stepList.trim() !== ""}
           icon={<Save aria-hidden="true" />}
           onClick={async event => {
             const scope = editorScope(event.currentTarget);
@@ -716,6 +781,11 @@ export function ProcedureEditor({
         >
           {unconfirmed ? "Confirm previous save" : "Save procedure"}
         </Button>
+        {untitledStep >= 0 && <Button variant="ghost" size="sm"
+          onClick={() => document.getElementById(`${stepFieldsId}-${untitledStep}`)?.focus()}>
+          Give step {untitledStep + 1} a title
+        </Button>}
+        {stepList.trim() && <span className="text-xs text-ink-2">Add the pasted steps before saving.</span>}
         <Badge tone="neutral" icon={null} size="sm">
           {stepCount} {stepCount === 1 ? "step" : "steps"}
         </Badge>

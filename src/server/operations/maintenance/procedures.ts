@@ -13,6 +13,7 @@ import { z } from "zod";
 import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import { writeTx, type Db } from "@/db/client";
 import { newId } from "@/db/ids";
+import { attachment } from "@/db/schema/attachments";
 import { part } from "@/db/schema/inventory";
 import {
   CHECKLIST_VALUE_KINDS,
@@ -28,7 +29,7 @@ import {
 } from "@/db/schema/procedures";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { writeAuditLog } from "@/domain/occurrence";
-import { defineOperation as action } from "@/server/operations/core";
+import { defineOperation as action, revalidatePath } from "@/server/operations/core";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
 import {
   domainCall,
@@ -251,6 +252,9 @@ function writeDraftChildren(
   }
 
   for (const ref of content.references) {
+    if (ref.attachmentId && !tx.select({ id: attachment.id }).from(attachment).where(eq(attachment.id, ref.attachmentId)).get()) {
+      throw new ValidationError("reference_file_unavailable", "Choose another saved file or remove the file from this reference.");
+    }
     if (ref.pageTo !== null && ref.pageTo !== undefined && (ref.pageFrom ?? null) === null) {
       throw new ValidationError("page_range", "a page range needs a first page");
     }
@@ -288,18 +292,23 @@ function writeDraftChildren(
   }
 }
 
-/** Create a procedure with an empty first draft. Nothing is published until someone says so. */
+/** A new draft may cite the file the member was reading. Its steps are always authored explicitly. */
 export const createProcedure = action(
   z.object({
     title: z.string().trim().min(1).max(200),
     summary: z.string().trim().max(1000).nullish(),
     defaultEffortMinutes: z.number().int().min(1).max(100_000).nullish(),
+    sourceFile: z.object({ id, page: z.number().int().min(1).max(10_000).nullable() }).optional(),
+    expectedAccountId: id.optional(),
     idempotencyKey: idempotencyKey.optional(),
   }),
   (input, session) => {
     const { handle, ctx } = maintenanceContext(session.user.id);
     const result = domainCall("create_procedure", () =>
       writeTx(handle.db, (tx) => {
+        if (input.expectedAccountId && input.expectedAccountId !== session.user.id) {
+          throw new ConflictError("procedure_account_changed", "Sign back into the account that started these instructions.");
+        }
         const now = ctx.clock.now();
         const procedureId = newId();
         const versionId = newId();
@@ -328,6 +337,18 @@ export const createProcedure = action(
             updatedBy: ctx.actorUserId,
           })
           .run();
+        if (input.sourceFile) {
+          const file = tx.select({ caption: attachment.caption, filename: attachment.originalFilename, mime: attachment.mime })
+            .from(attachment).where(eq(attachment.id, input.sourceFile.id)).get();
+          if (!file) throw new ValidationError("reference_file_unavailable", "This source file is no longer available.");
+          if (input.sourceFile.page !== null && file.mime !== "application/pdf") {
+            throw new ValidationError("reference_page_unavailable", "Only a PDF can supply a page number.");
+          }
+          tx.insert(procedureReference).values({
+            id: newId(), versionId, kind: "manual", attachmentId: input.sourceFile.id,
+            label: (file.caption?.trim() || file.filename).slice(0, 200), pageFrom: input.sourceFile.page,
+          }).run();
+        }
         writeAuditLog(tx, ctx, {
           entityTable: "procedure",
           entityId: procedureId,
@@ -337,6 +358,7 @@ export const createProcedure = action(
         return { procedureId, versionId };
       }),
     );
+    revalidatePath("/procedures");
     revalidateMaintenance();
     return result;
   },
@@ -413,6 +435,14 @@ export const saveProcedureDraft = action(
     return { versionId };
   },
 );
+
+/** A publication may add or remove a document's link back to its current instructions. */
+function refreshReferencedFiles(db: Db, previousVersionId: string | null, versionId: string) {
+  const versions = previousVersionId ? [previousVersionId, versionId] : [versionId];
+  const files = db.selectDistinct({ id: procedureReference.attachmentId }).from(procedureReference)
+    .where(inArray(procedureReference.versionId, versions)).all();
+  for (const file of files) if (file.id) revalidatePath(`/documents/${file.id}`);
+}
 
 /** Save the current procedure as one immutable version and put it in force atomically. */
 export const saveProcedure = action(
@@ -512,6 +542,7 @@ export const saveProcedure = action(
           action: "published",
           summary: `Saved "${input.content.title}" v${version.version}`,
         });
+        refreshReferencedFiles(tx, row.currentVersionId, version.id);
         return { versionId: version.id, version: version.version };
       }),
     );
@@ -589,6 +620,7 @@ export const publishProcedureDraft = action(
           action: "published",
           summary: `Published "${row.title}" v${draft.version}${input.changeNote ? ` — ${input.changeNote}` : ""}`,
         });
+        refreshReferencedFiles(tx, row.currentVersionId, draft.id);
         return { versionId: draft.id, version: draft.version };
       }),
     );

@@ -25,7 +25,7 @@ export const SECTION_DESTINATIONS = {
     aliases: ["contractors"],
   },
   documents: {
-    href: "/documents", label: "Documents", blurb: "Manuals, photos and service documentation.",
+    href: "/documents", label: "Documents", blurb: "House drawings, manuals, photos and service records.",
     aliases: ["document library"],
   },
   history: {
@@ -66,9 +66,16 @@ const serviceRecords = {
   aliases: ["service record", "service paperwork"],
 } as const;
 
+const houseDocuments = {
+  href: "/documents?category=house",
+  label: "House documents",
+  blurb: "Floor plans and electrical and plumbing diagrams",
+  aliases: ["house document", "house drawings", "floor plan", "floor plans", "blueprints", "electrical diagram", "electrical diagrams", "wiring diagram", "wiring diagrams", "plumbing diagram", "plumbing diagrams"],
+} as const;
+
 export function findSectionDestination(query: string) {
   const term = query.trim().toLowerCase().replace(/\s+/g, " ");
-  return [...Object.values(SECTION_DESTINATIONS), manuals, serviceRecords].find(item =>
+  return [...Object.values(SECTION_DESTINATIONS), manuals, serviceRecords, houseDocuments].find(item =>
     term === item.label.toLowerCase() || item.aliases.some(alias => term === alias),
   );
 }

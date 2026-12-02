@@ -9,9 +9,9 @@ import { DocumentLink, DocumentThumbnail } from "@/features/documents/DocumentVi
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { FileText, Trash2, Upload } from "lucide-react";
-import { Button, Dialog, IconButton } from "@/ui";
+import { Button, Dialog, IconButton, toast } from "@/ui";
 import { useAction } from "@/features/settings/actionClient";
-import { linkAssetAttachment, unlinkAssetAttachment } from "@/server/actions/assets/attachments";
+import { unlinkAssetAttachment } from "@/server/actions/assets/attachments";
 import { formatBytes } from "@/features/settings/format";
 import {
   ASSET_ATTACHMENT_ROLE_LABEL,
@@ -37,9 +37,11 @@ function isDocumentRole(value: string | null): value is (typeof ASSET_DOCUMENT_R
 
 export function AssetDocuments({
   assetId,
+  accountId,
   documents,
 }: {
   assetId: string;
+  accountId: string;
   documents: readonly AssetDocument[];
 }) {
   const router = useRouter();
@@ -48,10 +50,6 @@ export function AssetDocuments({
   const [linkingSaved, setLinkingSaved] = useState(false);
   const [removing, setRemoving] = useState<AssetDocument | null>(null);
 
-  const link = useAction(linkAssetAttachment, {
-    successTitle: "File attached",
-    onSuccess: () => router.refresh(),
-  });
   const unlink = useAction(unlinkAssetAttachment, {
     successTitle: "File removed. The file itself is kept.",
     onSuccess: () => {
@@ -97,15 +95,15 @@ export function AssetDocuments({
       )}
 
       <div className={linkingSaved ? "hidden" : "flex flex-wrap items-end gap-2"}>
-        <EquipmentFileType value={role} onChange={setRole} disabled={uploading || link.pending} />
+        <EquipmentFileType value={role} onChange={setRole} disabled={uploading} />
         <AssetUploader
           accept="application/pdf,image/*"
           label={role === "manual" ? "Add manual" : role === "nameplate" ? "Add nameplate" : "Upload a file"}
           icon={<Upload aria-hidden="true" />}
           inputLabel="Choose a manual, nameplate photo or other document"
-          disabled={link.pending}
+          equipment={{ assetId, role, accountId }}
           onUploadStateChange={setUploading}
-          onUploaded={(file) => link.run({ assetId, attachmentId: file.id, role })}
+          onUploaded={() => { toast({ title: "File attached", tone: "success" }); router.refresh(); }}
         />
       </div>
 

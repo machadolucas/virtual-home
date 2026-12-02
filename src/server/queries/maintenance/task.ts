@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNotNull, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset } from "@/db/schema/assets";
 import { attachment, attachmentLink } from "@/db/schema/attachments";
@@ -132,6 +132,7 @@ export interface FrozenReference {
   pageFrom: number | null;
   pageTo: number | null;
   attachmentId: string | null;
+  attachmentName: string | null;
 }
 
 export interface ProgressRow {
@@ -343,8 +344,9 @@ export function loadFrozenProcedure(db: Db, versionId: string | null): FrozenPro
     .orderBy(asc(procedureTool.id))
     .all();
   const references = db
-    .select()
+    .select({ reference: procedureReference, fileName: sql<string | null>`coalesce(nullif(${attachment.caption}, ''), ${attachment.originalFilename})` })
     .from(procedureReference)
+    .leftJoin(attachment, eq(attachment.id, procedureReference.attachmentId))
     .where(eq(procedureReference.versionId, versionId))
     .orderBy(asc(procedureReference.id))
     .all();
@@ -407,7 +409,7 @@ export function loadFrozenProcedure(db: Db, versionId: string | null): FrozenPro
       isRequired: tool.isRequired,
       notes: tool.notes,
     })),
-    references: references.map((ref) => ({
+    references: references.map(({ reference: ref, fileName }) => ({
       id: ref.id,
       kind: ref.kind,
       label: ref.label,
@@ -416,6 +418,7 @@ export function loadFrozenProcedure(db: Db, versionId: string | null): FrozenPro
       pageFrom: ref.pageFrom,
       pageTo: ref.pageTo,
       attachmentId: ref.attachmentId,
+      attachmentName: fileName,
     })),
     equipmentNotes,
   };

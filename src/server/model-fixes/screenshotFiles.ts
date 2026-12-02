@@ -56,7 +56,7 @@ export async function prepareScreenshot(source: Buffer, actor: string, at: numbe
       sha256: createHash("sha256").update(encoded.data).digest("hex"), storagePath,
       originalFilename: "Model fix screenshot.webp",
       width: encoded.info.width, height: encoded.info.height, hasWebCopy: false,
-      takenAtMs: at, caption: null, createdBy: actor, updatedBy: actor, createdAtMs: at, updatedAtMs: at,
+      takenAtMs: at, caption: null, houseDocumentType: null, createdBy: actor, updatedBy: actor, createdAtMs: at, updatedAtMs: at,
     },
   };
 }

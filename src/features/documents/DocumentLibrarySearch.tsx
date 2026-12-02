@@ -41,7 +41,7 @@ export function DocumentLibrarySearch({ query, category }: { query: string; cate
       }}>
       {category !== "all" && <input type="hidden" name="category" value={category} />}
       <input name="q" aria-label="Search documents" value={draft} onChange={event => setDraft(event.target.value)}
-        maxLength={200} placeholder={category === "service" ? "Equipment, provider or record number" : "Search title, equipment or PDF text"}
+        maxLength={200} placeholder={category === "house" ? "Search title, drawing type or PDF text" : category === "service" ? "Equipment, provider or record number" : "Search title, equipment or PDF text"}
         className="min-h-11 min-w-0 flex-1 rounded-md border border-line bg-surface px-3" />
       <Button type="submit" variant="secondary" aria-busy={pending}>{pending ? "Searching…" : "Search"}</Button>
     </form>

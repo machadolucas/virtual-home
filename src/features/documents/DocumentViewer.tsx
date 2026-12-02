@@ -4,28 +4,32 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { FullscreenSurface, FullscreenButton } from "@/ui/FullscreenSurface";
 import { Button } from "@/ui";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import type { Route } from "next";
 import "pdfjs-dist/web/pdf_viewer.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 
+const NewProcedureButton = dynamic(() => import("@/features/maintenance/NewProcedureButton").then(mod => mod.NewProcedureButton));
+
 export type PreviewDocument = { id: string; originalFilename?: string; caption?: string | null; mime?: string; hasWebCopy?: boolean };
 
 /** Private files stay behind the session-authenticated attachment endpoint. */
-export function DocumentRecordPreview({ document }: { document: PreviewDocument }) {
+export function DocumentRecordPreview({ document, instructionsAccountId }: { document: PreviewDocument; instructionsAccountId?: string }) {
   // Read the active link even if this record already has a parked metadata draft.
   const pages = useSearchParams().getAll("page");
   const requested = pages.length === 1 && /^\d+$/.test(pages[0] ?? "") ? Number(pages[0]) : 1;
   const initialPage = Number.isSafeInteger(requested) && requested > 0 ? requested : 1;
-  return <DocumentPreview key={`${document.id}:${initialPage}`} document={document} initialPage={initialPage} />;
+  return <DocumentPreview key={`${document.id}:${initialPage}`} document={document} initialPage={initialPage} instructionsAccountId={instructionsAccountId} />;
 }
 
-export function DocumentPreview(props: { document: PreviewDocument; compact?: boolean; initialPage?: number }) {
+type PreviewProps = { document: PreviewDocument; compact?: boolean; initialPage?: number; instructionsAccountId?: string };
+export function DocumentPreview(props: PreviewProps) {
   const active=useRecordActivity();
   return active ? <ActiveDocumentPreview {...props}/> : <div aria-hidden="true" className="h-20 rounded-lg bg-surface-2"/>;
 }
-function ActiveDocumentPreview({ document, compact = false, initialPage = 1 }: { document: PreviewDocument; compact?: boolean; initialPage?: number }) {
+function ActiveDocumentPreview({ document, compact = false, initialPage = 1, instructionsAccountId }: PreviewProps) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [mime, setMime] = useState(document.mime ?? "");
   const [error, setError] = useState("");
@@ -122,6 +126,12 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1 }: {
       {pdf && <><Button size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</Button><span className="text-xs">Page {page} / {pdf.numPages}</span><Button size="sm" disabled={page >= pdf.numPages} onClick={() => setPage(page + 1)}>Next</Button></>}
       <Button size="sm" onClick={() => setZoom(z => Math.max(.25, z - .25))} aria-label="Zoom out">−</Button><Button size="sm" onClick={() => setZoom(z => Math.min(4, z + .25))} aria-label="Zoom in">+</Button>
       <Button size="sm" onClick={() => setZoom(1)}>Fit width</Button><Button size="sm" onClick={() => setRotation(r => (r + 90) % 360)}>Rotate</Button><FullscreenButton />
+      {instructionsAccountId && mime && (!mime.includes("pdf") || pdf || error) && (
+        <NewProcedureButton accountId={instructionsAccountId} source={{
+          id: document.id, name: document.caption || document.originalFilename || "Document",
+          page: pdf && !error && page <= 10_000 ? page : null,
+        }} />
+      )}
       <a className="ml-auto text-sm underline" href={`${url}?download=1`} download={document.originalFilename}>Download</a>
       {pdf && <form className="flex w-full gap-2" onSubmit={e => { e.preventDefault(); void search(); }}><input aria-label="Find text in PDF" placeholder="Find in document" className="min-w-0 flex-1 rounded border border-line bg-surface px-2" value={query} onChange={e => setQuery(e.target.value)} /><Button size="sm" loading={searching} type="submit">Find next</Button><span role="status" className="text-xs">{searchStatus}</span></form>}
     </div>}

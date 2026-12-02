@@ -4,7 +4,7 @@ import type { Db } from "@/db/client";
 import { asset, system } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
 import { maintenanceOccurrence, maintenancePlan } from "@/db/schema/maintenance";
-import { procedure, procedureVersion } from "@/db/schema/procedures";
+import { procedure, procedureReference, procedureVersion } from "@/db/schema/procedures";
 import { loadFrozenProcedure, loadProcedureMaterials, type FrozenProcedure } from "./task";
 import type { MaterialLine } from "@/features/maintenance/materials";
 
@@ -23,6 +23,15 @@ export interface ProcedureListRow {
   /** How many active plans point at this procedure — deleting is never offered, this explains why. */
   planCount: number;
   archivedAtMs: number | null;
+}
+
+export function currentInstructionsUsingFile(db: Db, fileId: string) {
+  return db.selectDistinct({ id: procedure.id, title: procedure.title })
+    .from(procedureReference)
+    .innerJoin(procedureVersion, eq(procedureVersion.id, procedureReference.versionId))
+    .innerJoin(procedure, and(eq(procedure.id, procedureVersion.procedureId), eq(procedure.currentVersionId, procedureVersion.id)))
+    .where(and(eq(procedureReference.attachmentId, fileId), eq(procedureVersion.status, "published"), isNull(procedure.archivedAtMs)))
+    .orderBy(asc(procedure.title), asc(procedure.id)).all();
 }
 
 export function loadProcedures(db: Db, includeArchived = false): ProcedureListRow[] {

@@ -12,6 +12,7 @@ import { sql } from "drizzle-orm";
 import { check, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { auditQuad, oneOf } from "./columns";
 import { user } from "./auth";
+import type { HouseDocumentType } from "@/domain/houseDocuments";
 
 export const ATTACHMENT_KINDS = ["photo", "pdf", "manual", "video", "other"] as const;
 export type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
@@ -35,6 +36,7 @@ export const attachment = sqliteTable(
     hasWebCopy: integer("has_web_copy", { mode: "boolean" }).notNull().default(false),
     takenAtMs: integer("taken_at_ms"),
     caption: text("caption"),
+    houseDocumentType: text("house_document_type").$type<HouseDocumentType>(),
     ...auditQuad(),
   },
   (t) => [
