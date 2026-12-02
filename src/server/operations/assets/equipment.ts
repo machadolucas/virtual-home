@@ -13,6 +13,7 @@ import { defineOperation as action } from "@/server/operations/core";
 import { userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import { HttpError } from "@/server/api/handler";
+import { readNameplateUnit } from "@/server/queries/assets/nameplate";
 import { linkEquipmentAttachment } from "@/server/files/linkEquipmentAttachment";
 import { insertDeviceLink, insertEntityLink } from "@/server/actions/assets/linkWrites";
 import {
@@ -21,6 +22,7 @@ import {
   type CreateAssetInput,
   replaceAssetInput,
   retireAssetInput,
+  saveNameplateIdentifiersInput,
   setConsumablesInput,
   updateAssetInput,
 } from "@/server/actions/assets/schemas";
@@ -185,6 +187,49 @@ export const createEquipmentFromFile = action(createEquipmentFromFileInput, (inp
   return result;
 });
 
+type EquipmentIdentifiers = Pick<typeof asset.$inferSelect, "modelName" | "serialNumber">;
+
+/** An untouched field follows the unit. An edited field may replace only the value the member reviewed. */
+function reviewedIdentifiers(current: EquipmentIdentifiers, edits: Partial<EquipmentIdentifiers>, expected: EquipmentIdentifiers) {
+  for (const field of ["modelName", "serialNumber"] as const) {
+    // Older imports may store an unfilled identifier as an empty string.
+    const savedValue = current[field] || null;
+    if (edits[field] !== undefined && savedValue !== (expected[field] || null) && savedValue !== edits[field]) {
+      throw new ConflictError("equipment_identifiers_changed", "Review the identifiers currently on the equipment.", {
+        modelName: current.modelName, serialNumber: current.serialNumber,
+      });
+    }
+  }
+  return {
+    modelName: edits.modelName === undefined ? current.modelName : edits.modelName,
+    serialNumber: edits.serialNumber === undefined ? current.serialNumber : edits.serialNumber,
+  };
+}
+
+export const saveNameplateIdentifiers = action(saveNameplateIdentifiersInput, (input, session) => {
+  if (input.expectedAccountId !== session.user.id) throw new HttpError(403, "filing_account_changed");
+  const result = mapDomainErrors(() => writeTx(getDb().db, tx => {
+    const source = readNameplateUnit(tx, input);
+    if (!source) throw new HttpError(409, "nameplate_link_changed");
+    const identifiers = reviewedIdentifiers(source, input, input.expectedIdentifiers);
+    const changes: Record<string, [string | null, string | null]> = {};
+    for (const field of ["modelName", "serialNumber"] as const) {
+      if (identifiers[field] !== source[field]) changes[field] = [source[field], identifiers[field]];
+    }
+    if (Object.keys(changes).length) {
+      const ctx = userContext(session, tx);
+      tx.update(asset).set({ ...identifiers, updatedAtMs: Math.max(nowMs(), source.updatedAtMs + 1), updatedBy: ctx.actorUserId })
+        .where(eq(asset.id, source.id)).run();
+      writeAudit(tx, ctx, { entityTable: "asset", entityId: source.id, action: "updated",
+        summary: "Equipment identifiers updated from nameplate", changes });
+    }
+    return { assetId: source.id, ...identifiers };
+  }));
+  revalidateEquipment(result.assetId);
+  revalidatePath(`/documents/${input.fileId}`);
+  return result;
+});
+
 export const updateEquipment = action(updateAssetInput, (input, session) => {
   const { db } = getDb();
   const saved = mapDomainErrors(() =>
@@ -227,8 +272,9 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
         name: input.name,
         category: input.category,
         manufacturer: input.manufacturer ?? null,
-        modelName: input.modelName ?? null,
-        serialNumber: input.serialNumber ?? null,
+        ...(input.expectedIdentifiers
+          ? reviewedIdentifiers(before, input, input.expectedIdentifiers)
+          : { modelName: input.modelName ?? null, serialNumber: input.serialNumber ?? null }),
         productCode: input.productCode ?? null,
         locationId: input.locationId ?? null,
         parentAssetId: input.parentAssetId ?? null,

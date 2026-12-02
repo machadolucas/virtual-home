@@ -1,4 +1,4 @@
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
 import type { Db } from "@/db/client";
@@ -142,7 +142,7 @@ export function saveServiceDocument(db: Db, userId: string, raw: z.input<typeof 
   auditDocument(db, userId, "service_document", documentId, existingId ? "updated" : "created");
   return { id: documentId };
 }
-function equipmentTargets(db: Db) {
+export function documentEquipmentTargets(db: Db, ids?: string[]) {
   const parent = alias(location, "document_place_parent");
   return db.select({
     id: asset.id, name: asset.name, assignedPlace: asset.locationId, place: location.name,
@@ -151,6 +151,7 @@ function equipmentTargets(db: Db) {
   }).from(asset)
     .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
     .leftJoin(parent, eq(parent.id, location.parentId))
+    .where(ids ? inArray(asset.id, ids) : undefined)
     .orderBy(asc(asset.name), asc(location.name), asc(asset.modelName), asc(asset.id)).all()
     .map(row => {
       const source = !row.assignedPlace && row.place ? row.placeKind === "floor" ? "Map level only" : "Room from House" : null;
@@ -176,7 +177,7 @@ export function serviceRecordTargets(db: Db) {
   }).from(completion).innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, completion.occurrenceId))
     .orderBy(desc(completion.completedAtMs), asc(completion.id)).all();
   return {
-    equipment: equipmentTargets(db),
+    equipment: documentEquipmentTargets(db),
     providers: db.select({ id: serviceProvider.id, name: serviceProvider.name }).from(serviceProvider).orderBy(asc(serviceProvider.name)).all(),
     bookings: bookings.map(b => ({
       id: b.id,
@@ -189,7 +190,7 @@ export function serviceRecordTargets(db: Db) {
   };
 }
 
-export function documentLinkTargets(db: Db, equipment = equipmentTargets(db)) {
+export function documentLinkTargets(db: Db, equipment = documentEquipmentTargets(db)) {
   return { equipment, projects: db.select({ id: project.id, name: project.name }).from(project).orderBy(asc(project.name)).all() };
 }
 

@@ -60,6 +60,39 @@ export interface EquipmentFormInitial {
   systemIds: string[];
 }
 
+const identifierFields = ["modelName", "serialNumber"] as const;
+type IdentifierField = typeof identifierFields[number];
+type Identifiers = Record<IdentifierField, string | null>;
+type EditorValues = EquipmentFormInitial & { expectedIdentifiers: Identifiers; identifierConflicts: Partial<Identifiers> };
+
+function identifierChange(value: string, expected: string | null): string | null | undefined {
+  if (value === (expected ?? "")) return undefined;
+  const next = value.trim() || null;
+  return next === expected ? undefined : next;
+}
+
+function readIdentifierConflict(details: unknown): Identifiers | null {
+  if (!details || typeof details !== "object" || !("modelName" in details) || !("serialNumber" in details) ||
+    !(typeof details.modelName === "string" || details.modelName === null) ||
+    !(typeof details.serialNumber === "string" || details.serialNumber === null)) return null;
+  return { modelName: details.modelName, serialNumber: details.serialNumber };
+}
+
+function reviewIdentifiers(form: EditorValues, current: Identifiers): EditorValues {
+  const next: EditorValues = { ...form, expectedIdentifiers: { ...form.expectedIdentifiers }, identifierConflicts: {} };
+  for (const field of identifierFields) {
+    const expected = form.expectedIdentifiers[field];
+    const change = identifierChange(form[field], expected);
+    if (change === undefined || change === current[field]) {
+      next[field] = current[field] ?? "";
+      next.expectedIdentifiers[field] = current[field];
+    } else if (current[field] !== expected) {
+      next.identifierConflicts[field] = current[field];
+    }
+  }
+  return next;
+}
+
 export const EMPTY_EQUIPMENT: EquipmentFormInitial = {
   name: "",
   category: "appliance",
@@ -127,9 +160,12 @@ export function EquipmentForm({
   const additionalDetails = useRef<HTMLDetailsElement>(null);
   const notesDetails = useRef<HTMLDetailsElement>(null);
   const editing = initial.assetId !== undefined;
-  const [form, setForm] = useState<EquipmentFormInitial>(() =>
-    !editing && createLocationId ? { ...initial, locationId: createLocationId } : initial,
-  );
+  const [form, setForm] = useState<EditorValues>(() => ({
+    ...initial,
+    locationId: !editing && createLocationId ? createLocationId : initial.locationId,
+    expectedIdentifiers: { modelName: initial.modelName || null, serialNumber: initial.serialNumber || null },
+    identifierConflicts: {},
+  }));
   const [openedStatus] = useState(initial.status);
   const [savedNotes, setSavedNotes] = useState<string | null>(initial.notes || null);
   const [notesConflict, setNotesConflict] = useState<{ current: string | null } | null>(null);
@@ -150,6 +186,9 @@ export function EquipmentForm({
       const current = details && typeof details === "object" && "status" in details
         ? ASSET_STATUSES.find(status => status === details.status) : undefined;
       setStatusConflict({ current, accepted: false });
+    } else if (!result.ok && result.error === "equipment_identifiers_changed") {
+      const current = readIdentifierConflict(result.details);
+      if (current) setForm(draft => reviewIdentifiers(draft, current));
     } else if (!result.ok && result.error === "equipment_notes_changed") {
       const details = result.details;
       if (details && typeof details === "object" && "notes" in details &&
@@ -172,6 +211,7 @@ export function EquipmentForm({
       installation_date_changed: "The installation date changed while you were editing. Review the latest date and try again.",
       equipment_status_changed: "The service status changed while you were editing. Review it before saving your other details.",
       equipment_notes_changed: "The note changed while you were editing. Choose which note to save.",
+      equipment_identifiers_changed: "Equipment identification changed while you were editing. Review the saved values before saving your changes.",
     },
     onSuccess: (data) => { if (onSaved) onSaved(data.updatedAtMs); else router.refresh(); },
   });
@@ -203,7 +243,8 @@ export function EquipmentForm({
     !editing && consumableErrors.some((entry) => entry.part !== null || entry.qty !== null);
 
   const invalidAdditionalInput = price.error !== null || consumablesIncomplete ||
-    installationDate.error !== null || installationConflict !== null || statusConflict?.accepted === false || notesConflict !== null;
+    installationDate.error !== null || installationConflict !== null || statusConflict?.accepted === false || notesConflict !== null ||
+    identifierFields.some(field => form.identifierConflicts[field] !== undefined);
   const additionalError = invalidAdditionalInput ||
     Object.keys(call.fieldErrors).some((field) => !["name", "category", "locationId"].includes(field));
   useEffect(() => {
@@ -220,8 +261,6 @@ export function EquipmentForm({
       name: form.name,
       category: form.category,
       manufacturer: form.manufacturer,
-      modelName: form.modelName,
-      serialNumber: form.serialNumber,
       productCode: form.productCode,
       locationId: form.locationId === "" ? null : form.locationId,
       parentAssetId: form.parentAssetId === "" ? null : form.parentAssetId,
@@ -234,12 +273,17 @@ export function EquipmentForm({
     };
 
     if (editing) {
+      const modelName = identifierChange(form.modelName, form.expectedIdentifiers.modelName);
+      const serialNumber = identifierChange(form.serialNumber, form.expectedIdentifiers.serialNumber);
       update.run({
         ...base,
         ...(installationDate.value === savedInstallation ? {} : installationDate.value),
         assetId: initial.assetId!,
         expectedInstallationDate: savedInstallation,
         expectedStatus: openedStatus,
+        expectedIdentifiers: form.expectedIdentifiers,
+        ...(modelName === undefined ? {} : { modelName }),
+        ...(serialNumber === undefined ? {} : { serialNumber }),
         expectedNotes: savedNotes,
         ...(form.notes === (savedNotes ?? "") ? {} : { notes: form.notes }),
         ...(openedStatus === "planned" && form.status === "installed" && !statusConflict ? { status: "installed" } : {}),
@@ -248,6 +292,8 @@ export function EquipmentForm({
     }
     create.run({
       ...base,
+      modelName: form.modelName,
+      serialNumber: form.serialNumber,
       ...installationDate.value,
       status: form.status,
       notes: form.notes,
@@ -366,6 +412,22 @@ export function EquipmentForm({
     update.reset();
   };
 
+  const resolveIdentifier = (field: IdentifierField, keepSaved: boolean) => {
+    setForm(draft => {
+      const current = draft.identifierConflicts[field];
+      if (current === undefined) return draft;
+      const conflicts = { ...draft.identifierConflicts };
+      delete conflicts[field];
+      return {
+        ...draft,
+        [field]: keepSaved ? current ?? "" : draft[field],
+        expectedIdentifiers: { ...draft.expectedIdentifiers, [field]: current },
+        identifierConflicts: conflicts,
+      };
+    });
+    if (identifierFields.every(key => key === field || form.identifierConflicts[key] === undefined)) update.reset();
+  };
+
   const notes = (
     <Panel title="Notes and how to find it">
       <Field
@@ -413,27 +475,28 @@ export function EquipmentForm({
             )}
           </Field>
 
-          <Field label="Model">
-            {({ id }) => (
-              <Input
-                id={id}
-                value={form.modelName}
-                onChange={(event) => set("modelName", event.target.value)}
-              />
-            )}
-          </Field>
-
-          <Field label="Serial number" help="On the nameplate. Worth a photo as well.">
-            {({ id, describedBy }) => (
-              <Input
-                id={id}
-                aria-describedby={describedBy}
-                className="font-mono"
-                value={form.serialNumber}
-                onChange={(event) => set("serialNumber", event.target.value)}
-              />
-            )}
-          </Field>
+          {identifierFields.map(field => {
+            const serial = field === "serialNumber";
+            const label = serial ? "Serial number" : "Model";
+            const current = form.identifierConflicts[field];
+            return <Field key={field} label={label} error={fieldError(field)}
+              help={serial ? "On the nameplate. Worth a photo as well." : undefined}>
+              {({ id, describedBy, invalid }) => <>
+                <Input id={id} aria-describedby={[describedBy, current !== undefined ? `${id}-saved` : undefined].filter(Boolean).join(" ") || undefined}
+                  aria-invalid={invalid || current !== undefined || undefined} className={serial ? "font-mono" : undefined} value={form[field]}
+                  onChange={event => set(field, event.target.value)} />
+                {current !== undefined && <div className="space-y-2 rounded-md border border-line p-3">
+                  <p id={`${id}-saved`} className="break-words text-sm">Saved {label.toLowerCase()} · {current || "None recorded"}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" onClick={() => resolveIdentifier(field, true)}>Keep saved {label.toLowerCase()}</Button>
+                    <Button size="sm" onClick={() => resolveIdentifier(field, false)}>
+                      {form[field].trim() ? "Use my " : "Clear "}{label.toLowerCase()}
+                    </Button>
+                  </div>
+                </div>}
+              </>}
+            </Field>;
+          })}
 
           <Field label="Product code">
             {({ id }) => (

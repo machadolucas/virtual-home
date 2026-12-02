@@ -13,6 +13,7 @@ import { attachDocument, fileEquipmentDocument, setEquipmentFileType, editDocume
 import type { documentLinkTargets, EquipmentFileTypeChange } from "@/server/documents/service";
 import type { attachment } from "@/db/schema/attachments";
 import { NewEquipmentFromFile } from "./NewEquipmentFromFile";
+import { NameplateReview } from "./NameplateReview";
 
 type LinkTargets = ReturnType<typeof documentLinkTargets>;
 type DocumentRelationship = {
@@ -258,7 +259,10 @@ export function DocumentFileBody({ file, accountId, targets, links, textStatus, 
       equipmentFile={file.mime === "application/pdf" || file.mime.startsWith("image/")}
       onFiled={showFiled} />
   </div>;
-  const preview = <div key="preview" className="space-y-4">{children}</div>;
+  const preview = <div key="preview" className="space-y-4">
+    {file.mime.startsWith("image/") ? <NameplateReview fileId={file.id} accountId={accountId}
+      filings={rows.filter(row => row.entityKind === "asset" && row.role === "nameplate")}>{children}</NameplateReview> : children}
+  </div>;
   const details = <DocumentDetails key="details" file={file} textStatus={textStatus} />;
   return <div className="space-y-4">{early ? [filing, preview, details] : [preview, details, filing]}</div>;
 }

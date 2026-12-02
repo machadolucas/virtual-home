@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { RecognitionControl, useDocumentRecognition } from "./DocumentRecognition";
+import { useNameplateReview } from "./NameplateContext";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { FullscreenSurface, FullscreenButton } from "@/ui/FullscreenSurface";
 import { Button } from "@/ui";
@@ -183,12 +184,14 @@ function SourceTextActions({ file, page, nativeText, selectedPassage, fileDrafts
   fileDrafts?: FileInstructionDrafts; instructionsAccountId?: string; recognitionAccountId?: string;
 }) {
   const recognition = useDocumentRecognition(file.id, page, recognitionAccountId);
+  const nameplate = useNameplateReview();
   const control = recognitionAccountId ? { ...recognition, page, nativeText } : undefined;
   return <>
     {instructionsAccountId && <NewProcedureButton accountId={instructionsAccountId} fileDrafts={fileDrafts}
       source={{ id: file.id, name: file.caption || file.originalFilename || "Document", page, pageText: nativeText, selectedPassage }}
       recognition={instructionsAccountId === recognitionAccountId ? control : undefined} />}
-    {control && <RecognitionControl {...control} />}
+    {control && <RecognitionControl {...control} nameplate={page === null ? nameplate?.pick : undefined} />}
+    {page === null && nameplate?.editor}
   </>;
 }
 

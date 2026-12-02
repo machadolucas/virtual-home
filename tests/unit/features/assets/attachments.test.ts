@@ -34,9 +34,10 @@ vi.mock("@/server/auth/session", () => {
 });
 
 import { writeTx } from "@/db/client";
+import { readNameplateEquipment } from "@/server/actions/assets/readNameplateEquipment";
 import { newId, nowMs } from "@/db/ids";
 import { asset, attachment, attachmentLink, auditLog, idempotencyKey } from "@/db/schema";
-import { createEquipment, createEquipmentFromFile } from "@/server/actions/assets/equipment";
+import { createEquipment, createEquipmentFromFile, saveNameplateIdentifiers, updateEquipment } from "@/server/actions/assets/equipment";
 import { IDEMPOTENCY_RETENTION_MS, runHousekeeping } from "@/worker/jobs/housekeeping";
 import { seedUser } from "../../../helpers/db";
 import {
@@ -305,5 +306,134 @@ describe("unlinkAssetAttachment", () => {
     const attachmentId = seedAttachment();
     const error = expectRefusal(await unlinkAssetAttachment({ assetId, attachmentId }));
     expect(error).toBe("not_found");
+  });
+});
+
+describe("equipment identifiers from an attached nameplate", () => {
+  const empty = { modelName: null, serialNumber: null };
+
+  async function filedPhoto() {
+    const assetId = seedAsset(world, { name: "Fixture pump" });
+    const fileId = seedAttachment();
+    const { linkId } = unwrap(await linkAssetAttachment({ assetId, attachmentId: fileId, role: "nameplate" }));
+    return { fileId, linkId, assetId, expectedAccountId: world.user.id, expectedIdentifiers: empty };
+  }
+
+  function savedUnit(assetId: string) {
+    return world.handle.db.select().from(asset).where(eq(asset.id, assetId)).get()!;
+  }
+
+  function unitAudit(assetId: string) {
+    return world.handle.db.select().from(auditLog)
+      .where(and(eq(auditLog.entityTable, "asset"), eq(auditLog.entityId, assetId))).all();
+  }
+
+  it("reads only units filed on the open image for the requesting account and exact link", async () => {
+    const photo = await filedPhoto();
+    const another = await filedPhoto();
+    writeTx(world.handle.db, tx => tx.update(asset).set({ locationId: null, modelName: "GX-200" }).where(eq(asset.id, photo.assetId)).run());
+    const request = { fileId: photo.fileId, expectedAccountId: world.user.id };
+    expect(unwrap(await readNameplateEquipment(request))).toEqual([{
+      assetId: photo.assetId, linkId: photo.linkId, name: "Fixture pump", modelName: "GX-200", serialNumber: null, detail: "GX-200", statusLabel: "In service",
+    }]);
+    expect(unwrap(await readNameplateEquipment({ ...request, link: { id: another.linkId, assetId: another.assetId } }))).toEqual([]);
+    mocks.userId.current = null;
+    expect(expectRefusal(await readNameplateEquipment(request))).toBe("unauthorized");
+    mocks.userId.current = "another-member";
+    expect(expectRefusal(await readNameplateEquipment(request))).toBe("filing_account_changed");
+  });
+
+  it("can fill the first identifier on a legacy label without replacing an untouched empty field", async () => {
+    const photo = await filedPhoto();
+    writeTx(world.handle.db, tx => tx.update(asset).set({ serialNumber: "", modelName: "" }).where(eq(asset.id, photo.assetId)).run());
+    unwrap(await saveNameplateIdentifiers({ ...photo, serialNumber: "00076" }));
+    expect(savedUnit(photo.assetId)).toMatchObject({ modelName: "", serialNumber: "00076" });
+  });
+
+  it("preserves independent ordinary and photo edits, while legacy full-form updates retain their old semantics", async () => {
+    const photo = await filedPhoto();
+    const ordinary = { assetId: photo.assetId, name: "Pump downstairs", category: "plumbing" as const };
+    unwrap(await saveNameplateIdentifiers({ ...photo, serialNumber: "SN-O01" }));
+    unwrap(await updateEquipment({ ...ordinary, expectedIdentifiers: empty }));
+    expect(savedUnit(photo.assetId)).toMatchObject({ name: ordinary.name, modelName: null, serialNumber: "SN-O01" });
+    unwrap(await updateEquipment({ ...ordinary, expectedIdentifiers: empty, modelName: "Model I" }));
+    expect(unwrap(await saveNameplateIdentifiers({ ...photo, expectedIdentifiers: { ...empty, serialNumber: "SN-O01" }, serialNumber: "SN-O02" })))
+      .toEqual({ assetId: photo.assetId, modelName: "Model I", serialNumber: "SN-O02" });
+    unwrap(await updateEquipment({ ...ordinary, modelName: "Legacy model" }));
+    expect(savedUnit(photo.assetId)).toMatchObject({ modelName: "Legacy model", serialNumber: null });
+  });
+
+  it("reviews both saved identifiers, refuses a second stale clear, and can keep the model while clearing only the serial", async () => {
+    const photo = await filedPhoto();
+    const original = { modelName: "M0", serialNumber: "S0" };
+    const reported = { modelName: "M1", serialNumber: "S1" };
+    unwrap(await saveNameplateIdentifiers({ ...photo, ...original }));
+    unwrap(await saveNameplateIdentifiers({ ...photo, expectedIdentifiers: original, ...reported }));
+    const ordinary = { assetId: photo.assetId, category: "plumbing" as const, name: "Keep my edited name" };
+    expect(await updateEquipment({ ...ordinary, expectedIdentifiers: original, modelName: "M2", serialNumber: null }))
+      .toMatchObject({ ok: false, error: "equipment_identifiers_changed", details: reported });
+    expect(savedUnit(photo.assetId)).toMatchObject({ ...reported, name: "Fixture pump" });
+
+    const latest = { modelName: "M2", serialNumber: "S2" };
+    unwrap(await saveNameplateIdentifiers({ ...photo, expectedIdentifiers: reported, ...latest }));
+    expect(await updateEquipment({ ...ordinary, expectedIdentifiers: reported, serialNumber: null }))
+      .toMatchObject({ ok: false, error: "equipment_identifiers_changed", details: latest });
+    unwrap(await updateEquipment({ ...ordinary, expectedIdentifiers: latest, serialNumber: null }));
+    expect(savedUnit(photo.assetId)).toMatchObject({ name: ordinary.name, modelName: "M2", serialNumber: null });
+  });
+
+  it("rejects a conflicting photo edit atomically and confirms a repeated successful pair without a second change or audit", async () => {
+    const photo = await filedPhoto();
+    const input = { ...photo, modelName: "Vent 20", serialNumber: "001-O" };
+    mocks.revalidate.mockImplementationOnce(() => { throw new Error("Synthetic interruption after commit"); });
+    expect(expectRefusal(await saveNameplateIdentifiers(input))).toBe("internal");
+    const persisted = savedUnit(photo.assetId);
+    expect(persisted).toMatchObject({ modelName: input.modelName, serialNumber: input.serialNumber });
+    expect(unwrap(await saveNameplateIdentifiers(input))).toEqual({ assetId: photo.assetId, modelName: "Vent 20", serialNumber: "001-O" });
+    expect(savedUnit(photo.assetId)).toEqual(persisted);
+    expect(unitAudit(photo.assetId)).toHaveLength(1);
+    expect(await saveNameplateIdentifiers({ ...photo, expectedIdentifiers: { modelName: "Vent 20", serialNumber: null },
+      modelName: "Wrong partial update", serialNumber: "001-I" }))
+      .toMatchObject({ ok: false, error: "equipment_identifiers_changed", details: { modelName: "Vent 20", serialNumber: "001-O" } });
+    expect(savedUnit(photo.assetId)).toEqual(persisted);
+    expect(unitAudit(photo.assetId)).toHaveLength(1);
+  });
+
+  it("checks account, exact equipment, source image and filing even when the value already matches", async () => {
+    const photo = await filedPhoto();
+    const input = { ...photo, modelName: "Model O" };
+    unwrap(await saveNameplateIdentifiers(input));
+    mocks.userId.current = null;
+    expect(expectRefusal(await saveNameplateIdentifiers(input))).toBe("unauthorized");
+    mocks.userId.current = seedUser(world.handle, { username: "other-nameplate-member", name: "Second member" }).id;
+    expect(expectRefusal(await saveNameplateIdentifiers(input))).toBe("filing_account_changed");
+    mocks.userId.current = world.user.id;
+    const second = await filedPhoto();
+    for (const change of [{ assetId: second.assetId }, { fileId: second.fileId }, { linkId: second.linkId }]) {
+      expect(expectRefusal(await saveNameplateIdentifiers({ ...input, ...change }))).toBe("nameplate_link_changed");
+    }
+    const pdf = seedAttachment({ kind: "pdf" });
+    const pdfLink = unwrap(await linkAssetAttachment({ assetId: photo.assetId, attachmentId: pdf, role: "nameplate" }));
+    expect(expectRefusal(await saveNameplateIdentifiers({ ...input, fileId: pdf, linkId: pdfLink.linkId }))).toBe("nameplate_link_changed");
+    writeTx(world.handle.db, tx => tx.update(attachmentLink).set({ role: "document" }).where(eq(attachmentLink.id, photo.linkId)).run());
+    expect(expectRefusal(await saveNameplateIdentifiers(input))).toBe("nameplate_link_changed");
+    writeTx(world.handle.db, tx => tx.delete(attachmentLink).where(eq(attachmentLink.id, photo.linkId)).run());
+    const relinked = unwrap(await linkAssetAttachment({ assetId: photo.assetId, attachmentId: photo.fileId, role: "nameplate" }));
+    expect(relinked.linkId).not.toBe(photo.linkId);
+    expect(expectRefusal(await saveNameplateIdentifiers(input))).toBe("nameplate_link_changed");
+    expect(savedUnit(second.assetId)).toMatchObject(empty);
+    expect(unitAudit(photo.assetId)).toHaveLength(1);
+  });
+
+  it("rejects unsupported values and rolls both fields back when their audit cannot be saved", async () => {
+    const photo = await filedPhoto();
+    for (const fields of [{}, { serialNumber: "" }, { modelName: "Model\nTwo" }, { modelName: null }, { serialNumber: "S".repeat(501) }]) {
+      expect(expectRefusal(await saveNameplateIdentifiers({ ...photo, ...fields }))).toBe("invalid_request");
+    }
+    const before = savedUnit(photo.assetId);
+    world.handle.sqlite.exec("CREATE TRIGGER fixture_identifier_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
+    expect(expectRefusal(await saveNameplateIdentifiers({ ...photo, modelName: "M1", serialNumber: "01" }))).toBe("internal");
+    expect(savedUnit(photo.assetId)).toEqual(before);
+    expect(unitAudit(photo.assetId)).toEqual([]);
   });
 });

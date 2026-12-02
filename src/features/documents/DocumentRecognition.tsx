@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/ui";
 import { SelectablePassage } from "./SelectablePassage";
+import type { NameplatePick } from "./NameplateContext";
 
 type Recognition = { status: "idle" | "reading" } | { status: "ready"; text: string } |
   { status: "error"; message: string };
@@ -73,8 +74,9 @@ export function useDocumentRecognition(fileId: string, page: number | null, acco
   return { state, read };
 }
 
-export function RecognitionControl({ state, read, page, nativeText, onAdd }: {
+export function RecognitionControl({ state, read, page, nativeText, onAdd, nameplate }: {
   state: Recognition; read: () => void; page: number | null; nativeText?: string; onAdd?: (text: string) => void;
+  nameplate?: NameplatePick;
 }) {
   const label = page === null ? "Read text from photo" : nativeText?.trim() ? "Read text from page image" : "Read text from this page";
   return <div className={state.status === "ready" || state.status === "error" ? "w-full space-y-2" : undefined}>
@@ -85,7 +87,7 @@ export function RecognitionControl({ state, read, page, nativeText, onAdd }: {
     {state.status === "ready" && (state.text ? <>
       <p role="status" className="text-sm text-ink-2">Check the recognized text against the original.</p>
       <SelectablePassage label={page === null ? "Recognized text from photo" : `Recognized text from page ${page}`}
-        text={state.text} onAdd={onAdd} canJoinLines />
+        text={state.text} onAdd={onAdd} nameplate={nameplate} canJoinLines />
     </> : <p role="status" className="text-sm text-ink-2">No text was recognized {page === null ? "in this photo" : "on this page"}.</p>)}
   </div>;
 }

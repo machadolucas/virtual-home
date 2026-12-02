@@ -2,15 +2,18 @@
 
 import { useRef, useState } from "react";
 import { Button, Field, Textarea } from "@/ui";
+import type { NameplatePick } from "./NameplateContext";
 
-export function SelectablePassage({ label, text, onAdd, canJoinLines = false }: {
-  label: string; text: string; onAdd?: (passage: string) => void; canJoinLines?: boolean;
+export function SelectablePassage({ label, text, onAdd, canJoinLines = false, nameplate }: {
+  label: string; text: string; onAdd?: (passage: string) => void; canJoinLines?: boolean; nameplate?: NameplatePick;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const [picked, setPicked] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
   const hasSelection = Boolean(picked.trim());
   const multiline = canJoinLines && /[\r\n]/.test(picked.trim());
+  const identifier = picked.trim();
+  const canUse = !nameplate?.locked && identifier.length > 0 && identifier.length <= 500 && !/[\r\n]/.test(identifier);
   function add(join: boolean) {
     const field = input.current;
     if (!field || !onAdd) return;
@@ -51,8 +54,13 @@ export function SelectablePassage({ label, text, onAdd, canJoinLines = false }: 
       <Button size="sm" disabled={!hasSelection} onClick={() => add(false)}>
         {multiline ? "Add one step per line" : "Add selected text to steps"}
       </Button>
-    </div> : <div className="mt-2 flex items-center gap-2">
+    </div> : <div className="mt-2 flex flex-wrap items-center gap-2">
       <Button size="sm" onClick={copy}>{hasSelection ? "Copy selected text" : "Copy text"}</Button>
+      {nameplate && <>
+        <Button size="sm" disabled={!canUse} onClick={() => nameplate.stage("modelName", identifier)}>Use as model</Button>
+        <Button size="sm" disabled={!canUse} onClick={() => nameplate.stage("serialNumber", identifier)}>Use as serial number</Button>
+        {hasSelection && !nameplate.locked && !canUse && <span className="text-sm">Select a single identifier of up to 500 characters.</span>}
+      </>}
       <span role="status" className="text-sm">{copyStatus}</span>
     </div>}
   </div>;

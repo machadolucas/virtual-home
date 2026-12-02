@@ -88,11 +88,29 @@ export const createEquipmentFromFileInput = z.strictObject({
   requestId: z.string().min(8).max(200),
 });
 
+const equipmentIdentifiers = z.strictObject({
+  modelName: z.string().nullable(),
+  serialNumber: z.string().nullable(),
+});
+
+const nameplateValue = z.string().trim().min(1).max(500).regex(/^[^\r\n]+$/);
+
+export const saveNameplateIdentifiersInput = z.strictObject({
+  assetId: z.string().min(1).max(128),
+  fileId: z.string().min(1).max(128),
+  linkId: z.string().min(1).max(128),
+  expectedAccountId: z.string().min(1).max(128),
+  expectedIdentifiers: equipmentIdentifiers,
+  modelName: nameplateValue.optional(),
+  serialNumber: nameplateValue.optional(),
+}).refine(value => value.modelName !== undefined || value.serialNumber !== undefined);
+
 export const updateAssetInput = assetFields.extend({
   assetId: z.string().min(1),
   status: z.enum(ASSET_STATUSES).optional(),
   expectedStatus: z.enum(ASSET_STATUSES).optional(),
   expectedNotes: z.string().nullable().optional(),
+  expectedIdentifiers: equipmentIdentifiers.optional(),
   expectedInstallationDate: z.object({
     installedOn: localDate.nullable(),
     installedOnPrecision: z.enum(DATE_PRECISIONS).nullable(),
