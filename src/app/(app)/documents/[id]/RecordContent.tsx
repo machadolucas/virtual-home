@@ -5,6 +5,7 @@ import { getDb } from "@/db/client";
 import { attachment, attachmentLink, serviceDocument } from "@/db/schema";
 import { requireSessionPage } from "@/server/auth/session";
 import { documentLinkTargets, serviceRecordTargets } from "@/server/documents/service";
+import { hasLocalRecognition } from "@/server/documents/recognition";
 import { readDocumentText } from "@/server/documents/text";
 import { readServiceRecordName } from "@/server/queries/documents";
 import { currentInstructionsUsingFile } from "@/server/queries/maintenance/procedures";
@@ -50,7 +51,8 @@ export default async function DocumentPage({ params, searchParams }: { params: P
     {galleryIndex>=0 && gallery.length>1 && <nav aria-label="Document gallery" className="flex gap-3">{galleryIndex>0 && <Link scroll={false} href={`/documents/${gallery[galleryIndex-1]}?gallery=${encodeURIComponent(gallery.join(","))}`}>Previous file</Link>}<span>{galleryIndex+1} / {gallery.length}</span>{galleryIndex<gallery.length-1 && <Link scroll={false} href={`/documents/${gallery[galleryIndex+1]}?gallery=${encodeURIComponent(gallery.join(","))}`}>Next file</Link>}</nav>}
     {file && <DocumentFileBody key={`${session.user.id}:${file.id}`} file={file} accountId={session.user.id}
       targets={targets} links={relationships} serviceRecord={Boolean(service)} textStatus={readDocumentText(db,file.id).status}>
-      <DocumentRecordPreview document={file} instructionsAccountId={service ? undefined : session.user.id} />
+      <DocumentRecordPreview document={file} recognitionAccountId={hasLocalRecognition() ? session.user.id : undefined}
+        instructionsAccountId={service ? undefined : session.user.id} />
       {instructions.length > 0 && <section aria-label="Instructions using this file">
         <h2 className="font-medium">Instructions using this file</h2>
         <ul>{instructions.map(item => <li key={item.id}>

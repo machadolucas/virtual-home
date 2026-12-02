@@ -1,0 +1,59 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { Button, Field, Textarea } from "@/ui";
+
+export function SelectablePassage({ label, text, onAdd, canJoinLines = false }: {
+  label: string; text: string; onAdd?: (passage: string) => void; canJoinLines?: boolean;
+}) {
+  const input = useRef<HTMLTextAreaElement>(null);
+  const [picked, setPicked] = useState("");
+  const [copyStatus, setCopyStatus] = useState("");
+  const hasSelection = Boolean(picked.trim());
+  const multiline = canJoinLines && /[\r\n]/.test(picked.trim());
+  function add(join: boolean) {
+    const field = input.current;
+    if (!field || !onAdd) return;
+    const passage = field.value.slice(field.selectionStart, field.selectionEnd);
+    if (!passage.trim()) return;
+    // OCR reports visual lines. Only the reader can tell whether they form a single step.
+    onAdd(join ? passage.split(/\r\n|\r|\n/).map(line => line.trim()).filter(Boolean).join(" ") : passage);
+    field.setSelectionRange(field.selectionEnd, field.selectionEnd);
+    setPicked("");
+  }
+  async function copy() {
+    const field = input.current;
+    if (!field) return;
+    const selected = field.selectionStart !== field.selectionEnd;
+    const start = selected ? field.selectionStart : 0;
+    const end = selected ? field.selectionEnd : text.length;
+    try {
+      await navigator.clipboard.writeText(text.slice(start, end));
+      if (input.current === field) setCopyStatus("Copied.");
+    } catch {
+      // Permission UI can collapse the original selection or outlive this file/page.
+      if (input.current !== field || field.closest("[inert]")) return;
+      field.focus();
+      field.setSelectionRange(start, end);
+      setCopyStatus("Use your device’s Copy command for the selected text.");
+    }
+  }
+  return <div>
+    <Field label={label} help="Select the passage you want. You can use Shift and the arrow keys to select text.">
+      {({ id, describedBy }) => <Textarea ref={input} id={id} aria-describedby={describedBy} rows={5}
+        readOnly value={text} onSelect={event => {
+          const field = event.currentTarget;
+          setPicked(field.value.slice(field.selectionStart, field.selectionEnd));
+        }} />}
+    </Field>
+    {onAdd ? <div className="mt-2 flex flex-wrap gap-2">
+      {multiline && <Button size="sm" onClick={() => add(true)}>Add as one step</Button>}
+      <Button size="sm" disabled={!hasSelection} onClick={() => add(false)}>
+        {multiline ? "Add one step per line" : "Add selected text to steps"}
+      </Button>
+    </div> : <div className="mt-2 flex items-center gap-2">
+      <Button size="sm" onClick={copy}>{hasSelection ? "Copy selected text" : "Copy text"}</Button>
+      <span role="status" className="text-sm">{copyStatus}</span>
+    </div>}
+  </div>;
+}

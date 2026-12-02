@@ -190,7 +190,7 @@ The exact `/mcp` endpoint uses independently authenticated scoped bearer credent
 Fullscreen expands the current canvas without recreating the renderer or store. Native fullscreen has a fixed-viewport fallback; nested documents expand inside the existing fullscreen workspace. Overlay containers follow that surface. Pane collapse preserves drafts, and phone sheets keep their editor subtree in a hidden inert parking container while their modal focus/scroll machinery unmounts. Explicit Cancel is the discard action.
 
 ## D-032 Local document indexing and reversible integrity repair
-PDF.js is bundled locally for authenticated viewing and bounded worker text extraction. Cached text carries file hashes, extractor versions and page references; scans and failed/password-protected files are labelled honestly without OCR. Integrity scans report missing records without deleting them. Confirmed orphan files can be quarantined with a reversible journal and no-overwrite staging, and quarantine bytes are included in backups.
+PDF.js is bundled locally for authenticated viewing and bounded worker text extraction. Cached text carries file hashes, extractor versions and page references; scans and failed/password-protected files are labelled honestly in the search index. The Mac reader can recognize a single page or photo locally on request. Its transient results stay separate from indexed text. Integrity scans report missing records without deleting them. Confirmed orphan files can be quarantined with a reversible journal and no-overwrite staging, and quarantine bytes are included in backups.
 
 ## D-033 Connected hubs and explicit house interactions
 Records open as canonical URL modals, including direct visits over their corresponding hub.

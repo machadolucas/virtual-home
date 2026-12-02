@@ -184,6 +184,6 @@ A version/hash mismatch is queued automatically; a failed result waits for the e
 
 Extraction is limited to 300 pages, 100,000 characters per page and 1,000,000 characters per file,
 with a 30-second cancellation timer. It records `ready`, `truncated`, `scan`, `encrypted` or `failed`;
-a missing row means pending. Empty scanned pages are never represented as searchable text. OCR is
-not performed. The UI and MCP can read bounded page/offset slices with continuation fields, and
+a missing row means pending. The search index includes only embedded text. For an image-only page or photo, the reader
+can separately recognize the visible text on demand on a supported Mac. The UI and MCP can read bounded page/offset slices with continuation fields, and
 search uses only extracted text from matching file hashes. Original files are never altered.

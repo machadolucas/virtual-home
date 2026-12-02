@@ -340,6 +340,13 @@ function run(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<v
 }
 
 async function build(env: NodeJS.ProcessEnv): Promise<void> {
+  // The reader checks the local executable at request time, including on runs
+  // that reuse Next's build. Keep the fixture output separate in the serving checkout.
+  if (process.platform === "darwin") {
+    const args = ["scripts/build-document-ocr.mjs"];
+    if (env.VH_DIST_DIR === ".next-e2e") args.push("--e2e");
+    await run(process.execPath, args, env);
+  }
   const built = fs.existsSync(path.join(REPO_ROOT, env.VH_DIST_DIR ?? ".next", "BUILD_ID"));
   if (process.env["VH_E2E_SKIP_BUILD"] === "1" && built) {
     log("VH_E2E_SKIP_BUILD=1 and .next exists — reusing the existing build");

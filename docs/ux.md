@@ -1060,3 +1060,5 @@ and worker on cleanup. Metadata editors remain mounted. Background library previ
 while a record surface is active. Static Systems and Shopping routes have explicit paired
 interception adapters: the main slot renders the hub and the record slot renders nothing, preventing
 the dynamic equipment/supply ID match from treating a hub name as a record ID.
+
+On a Mac with local text recognition, open a photo or PDF in Documents and choose **Read text from photo** or the page image. Select the words you need to copy a model number, or open **Create instructions** to add the selected wording to the steps. A passage wrapped across several lines can become one step. Review letters and digits against the image before saving. PDF instructions keep a link back to the source page.

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { RecognitionControl, useDocumentRecognition } from "./DocumentRecognition";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { FullscreenSurface, FullscreenButton } from "@/ui/FullscreenSurface";
 import { Button } from "@/ui";
@@ -17,21 +18,21 @@ const NewProcedureButton = dynamic(() => import("@/features/maintenance/NewProce
 export type PreviewDocument = { id: string; originalFilename?: string; caption?: string | null; mime?: string; hasWebCopy?: boolean };
 
 /** Private files stay behind the session-authenticated attachment endpoint. */
-export function DocumentRecordPreview({ document, instructionsAccountId }: { document: PreviewDocument; instructionsAccountId?: string }) {
+export function DocumentRecordPreview({ document, instructionsAccountId, recognitionAccountId }: { document: PreviewDocument; instructionsAccountId?: string; recognitionAccountId?: string }) {
   const [fileDrafts] = useState<FileInstructionDrafts>(() => new Map());
   // Read the active link even if this record already has a parked metadata draft.
   const pages = useSearchParams().getAll("page");
   const requested = pages.length === 1 && /^\d+$/.test(pages[0] ?? "") ? Number(pages[0]) : 1;
   const initialPage = Number.isSafeInteger(requested) && requested > 0 ? requested : 1;
-  return <DocumentPreview key={`${instructionsAccountId}:${document.id}:${initialPage}`} document={document} initialPage={initialPage} instructionsAccountId={instructionsAccountId} fileDrafts={fileDrafts} />;
+  return <DocumentPreview key={JSON.stringify([instructionsAccountId, recognitionAccountId, document.id, initialPage])} document={document} initialPage={initialPage} instructionsAccountId={instructionsAccountId} recognitionAccountId={recognitionAccountId} fileDrafts={fileDrafts} />;
 }
 
-type PreviewProps = { document: PreviewDocument; compact?: boolean; initialPage?: number; instructionsAccountId?: string; fileDrafts?: FileInstructionDrafts };
+type PreviewProps = { document: PreviewDocument; compact?: boolean; initialPage?: number; instructionsAccountId?: string; recognitionAccountId?: string; fileDrafts?: FileInstructionDrafts };
 export function DocumentPreview(props: PreviewProps) {
   const active=useRecordActivity();
   return active ? <ActiveDocumentPreview {...props}/> : <div aria-hidden="true" className="h-20 rounded-lg bg-surface-2"/>;
 }
-function ActiveDocumentPreview({ document, compact = false, initialPage = 1, instructionsAccountId, fileDrafts }: PreviewProps) {
+function ActiveDocumentPreview({ document, compact = false, initialPage = 1, instructionsAccountId, recognitionAccountId, fileDrafts }: PreviewProps) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [mime, setMime] = useState(document.mime ?? "");
   const [error, setError] = useState("");
@@ -86,9 +87,10 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, ins
     let cancel: (() => void) | undefined;
     void pdf.getPage(page).then(async p => {
       if (cancelled || !canvas.current || !container.current || container.current.clientWidth <= 24) return;
-      const base = p.getViewport({ scale: 1, rotation });
+      const pageRotation = (p.rotate + rotation) % 360;
+      const base = p.getViewport({ scale: 1, rotation: pageRotation });
       const scale = Math.min(2, (container.current.clientWidth - 24) / base.width) * zoom;
-      const viewport = p.getViewport({ scale, rotation });
+      const viewport = p.getViewport({ scale, rotation: pageRotation });
       const target = canvas.current;
       const ratio = Math.min(window.devicePixelRatio || 1, 2);
       target.width = Math.round(viewport.width * ratio);
@@ -109,12 +111,12 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, ins
       const renderer = new lib.TextLayer({ textContentSource: content, container: layer, viewport });
       cancel = () => renderer.cancel();
       await renderer.render();
-      if (cancelled || !instructionsAccountId) return;
+      if (cancelled || !(instructionsAccountId || recognitionAccountId)) return;
       layer.dataset.renderedPage = String(page);
       setPassagePage({ page, text: content.items.map(item => "str" in item ? item.str + (item.hasEOL ? "\n" : "") : "").join("") });
     }).catch(e => { if (!cancelled && e.name !== "RenderingCancelledException") setError("This page could not be rendered."); });
     return () => { cancelled = true; cancel?.(); };
-  }, [pdf, page, zoom, rotation, width, compact, instructionsAccountId]);
+  }, [pdf, page, zoom, rotation, width, compact, instructionsAccountId, recognitionAccountId]);
 
   function selectedPassage() {
     const layer = textLayer.current;
@@ -138,23 +140,25 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, ins
         const text = (await p.getTextContent()).items.map(i => "str" in i ? i.str : "").join(" ");
         if (text.toLocaleLowerCase().includes(query.toLocaleLowerCase())) { setPage(n); setSearchStatus(`Found on page ${n}`); return; }
       }
-      setSearchStatus("No matching text. Scanned pages may need OCR.");
+      setSearchStatus(recognitionAccountId
+        ? "No match in the PDF text. You can read text from the image on an individual page."
+        : "No match in the PDF text.");
     } catch {
       setSearchStatus("Text search could not read this document. You can still view its pages or download it.");
     } finally { setSearching(false); }
   }
+  const sourcePage = pdf && page <= 10_000 ? page : null;
+  const canReadImage = mime.startsWith("image/") || sourcePage !== null;
   const preview = <div ref={container} className="flex h-full min-w-0 flex-col rounded-lg border border-line bg-surface">
     {!compact && <div className="flex flex-wrap items-center gap-2 border-b border-line p-2">
       {pdf && <><Button size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</Button><span className="text-xs">Page {page} / {pdf.numPages}</span><Button size="sm" disabled={page >= pdf.numPages} onClick={() => setPage(page + 1)}>Next</Button></>}
       <Button size="sm" onClick={() => setZoom(z => Math.max(.25, z - .25))} aria-label="Zoom out">−</Button><Button size="sm" onClick={() => setZoom(z => Math.min(4, z + .25))} aria-label="Zoom in">+</Button>
       <Button size="sm" onClick={() => setZoom(1)}>Fit width</Button><Button size="sm" onClick={() => setRotation(r => (r + 90) % 360)}>Rotate</Button><FullscreenButton />
-      {instructionsAccountId && mime && (!mime.includes("pdf") || pdf || error) && (
-        <NewProcedureButton accountId={instructionsAccountId} fileDrafts={fileDrafts} source={{
-          id: document.id, name: document.caption || document.originalFilename || "Document",
-          page: pdf && !error && page <= 10_000 ? page : null,
-          pageText: passagePage?.page === page ? passagePage.text : undefined,
-          selectedPassage,
-        }} />
+      {(instructionsAccountId || recognitionAccountId) && mime && (!mime.includes("pdf") || pdf || error) && (
+        <SourceTextActions key={JSON.stringify([document.id, sourcePage, instructionsAccountId, recognitionAccountId])}
+          file={document} page={sourcePage} nativeText={passagePage?.page === page ? passagePage.text : undefined}
+          selectedPassage={selectedPassage} fileDrafts={fileDrafts} instructionsAccountId={instructionsAccountId}
+          recognitionAccountId={canReadImage ? recognitionAccountId : undefined} />
       )}
       <a className="ml-auto text-sm underline" href={`${url}?download=1`} download={document.originalFilename}>Download</a>
       {pdf && <form className="flex w-full gap-2" onSubmit={e => { e.preventDefault(); void search(); }}><input aria-label="Find text in PDF" placeholder="Find in document" className="min-w-0 flex-1 rounded border border-line bg-surface px-2" value={query} onChange={e => setQuery(e.target.value)} /><Button size="sm" loading={searching} type="submit">Find next</Button><span role="status" className="text-xs">{searchStatus}</span></form>}
@@ -171,6 +175,21 @@ function ActiveDocumentPreview({ document, compact = false, initialPage = 1, ins
     </div>
   </div>;
   return compact ? preview : <FullscreenSurface className="[&[data-fullscreen]]:z-[80]">{preview}</FullscreenSurface>;
+}
+
+/** The recognition response and its instruction picker share the exact same source lifetime. */
+function SourceTextActions({ file, page, nativeText, selectedPassage, fileDrafts, instructionsAccountId, recognitionAccountId }: {
+  file: PreviewDocument; page: number | null; nativeText?: string; selectedPassage: () => string;
+  fileDrafts?: FileInstructionDrafts; instructionsAccountId?: string; recognitionAccountId?: string;
+}) {
+  const recognition = useDocumentRecognition(file.id, page, recognitionAccountId);
+  const control = recognitionAccountId ? { ...recognition, page, nativeText } : undefined;
+  return <>
+    {instructionsAccountId && <NewProcedureButton accountId={instructionsAccountId} fileDrafts={fileDrafts}
+      source={{ id: file.id, name: file.caption || file.originalFilename || "Document", page, pageText: nativeText, selectedPassage }}
+      recognition={instructionsAccountId === recognitionAccountId ? control : undefined} />}
+    {control && <RecognitionControl {...control} />}
+  </>;
 }
 
 export function DocumentLink({ document, children, className, gallery, page }: { document: PreviewDocument; children?: ReactNode; className?: string; gallery?: PreviewDocument[]; page?: number | null }) {

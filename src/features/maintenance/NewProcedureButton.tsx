@@ -2,10 +2,12 @@
 /**
  * A title opens a saved draft in the detailed editor. Written steps publish the first version.
  */
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ComponentProps } from "react";
 import { useRouter } from "next/navigation";
 import { Plus } from "lucide-react";
 import { Button, Dialog, Field, Input, Textarea } from "@/ui";
+import { RecognitionControl } from "@/features/documents/DocumentRecognition";
+import { SelectablePassage } from "@/features/documents/SelectablePassage";
 import { createProcedure } from "@/server/actions/maintenance/procedures";
 import { readWrittenSteps, type WrittenStep } from "./writtenSteps";
 import { messageFor, useAction } from "./useAction";
@@ -19,9 +21,10 @@ function fileActionLabel(file: FileSource) {
   return file.page === null ? "Create instructions from this file" : "Create instructions from this page";
 }
 
-export function NewProcedureButton({ source, fileDrafts, equipment, accountId }: {
+export function NewProcedureButton({ source, fileDrafts, equipment, accountId, recognition }: {
   source?: FileSource & { selectedPassage?: () => string };
   fileDrafts?: FileInstructionDrafts;
+  recognition?: Omit<ComponentProps<typeof RecognitionControl>, "onAdd">;
   equipment?: { id: string; name: string };
   accountId: string;
 }) {
@@ -166,8 +169,11 @@ export function NewProcedureButton({ source, fileDrafts, equipment, accountId }:
             {highlight && <Button size="sm" onClick={() => { appendPassage(highlight); setHighlight(""); }}>
               Add highlighted PDF text to steps
             </Button>}
-            {openedFile?.page && pageText?.trim() ? <PagePassagePicker page={openedFile.page}
-              text={pageText} onAdd={appendPassage} /> : null}
+            {openedFile?.page && pageText?.trim() ? <details>
+              <summary className="cursor-pointer py-2 text-sm font-medium text-accent-text">Choose text from page {openedFile.page}</summary>
+              <SelectablePassage label={`Text on page ${openedFile.page}`} text={pageText} onAdd={appendPassage} />
+            </details> : null}
+            {openedFile && source?.id === openedFile.id && source.page === openedFile.page && recognition && <RecognitionControl {...recognition} onAdd={appendPassage} />}
             {!source && !equipment && <Field label="Summary" help="One line, shown when picking a procedure for a plan.">
               {({ id }) => (
                 <Input
@@ -186,29 +192,5 @@ export function NewProcedureButton({ source, fileDrafts, equipment, accountId }:
         </form>
       </Dialog>
     </>
-  );
-}
-
-function PagePassagePicker({ page, text, onAdd }: { page: number; text: string; onAdd: (value: string) => void }) {
-  const input = useRef<HTMLTextAreaElement>(null);
-  const [hasSelection, setHasSelection] = useState(false);
-  function selected() {
-    const field = input.current;
-    return field ? field.value.slice(field.selectionStart, field.selectionEnd) : "";
-  }
-  return (
-    <details>
-      <summary className="cursor-pointer py-2 text-sm font-medium text-accent-text">Choose text from page {page}</summary>
-      <Field label={`Text on page ${page}`} help="Select the passage you want. You can use Shift and the arrow keys to select text.">
-        {({ id, describedBy }) => <Textarea ref={input} id={id} aria-describedby={describedBy} rows={5}
-          value={text} readOnly onSelect={() => setHasSelection(Boolean(selected().trim()))} />}
-      </Field>
-      <Button size="sm" className="mt-2" disabled={!hasSelection} onClick={() => {
-        onAdd(selected());
-        const field = input.current;
-        if (field) field.setSelectionRange(field.selectionEnd, field.selectionEnd);
-        setHasSelection(false);
-      }}>Add selected text to steps</Button>
-    </details>
   );
 }

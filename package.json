@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev --port 3010",
-    "build": "next build && pnpm run worker:build",
+    "build": "node scripts/build-document-ocr.mjs && next build && pnpm run worker:build",
     "start": "next start --hostname ${HOST:-127.0.0.1} --port ${PORT:-3010}",
     "worker:dev": "VH_ROLE=worker tsx --env-file-if-exists=.env.local watch src/worker/index.ts",
     "worker:build": "esbuild src/worker/index.ts --bundle --platform=node --target=node24 --format=esm --packages=external --alias:server-only=./scripts/lib/serverOnlyEmpty.ts --sourcemap --outfile=dist/worker/index.mjs && node --input-type=module -e \"await import('./dist/worker/index.mjs')\"",
