@@ -130,7 +130,16 @@ history, reassigns plans and open tasks, revokes sessions and AI connections, re
 requests, and stops reminders. Restoring an account does not restore old tokens, devices or
 assignments. Shared reminders and assignment choices support every active household member.
 
-## Home Assistant import review
+## Home Assistant equipment
+
+If a device already exists in Home Assistant, choose **Equipment → Import from Home Assistant**
+to open the device list. If you have already created its equipment record, open it and choose
+**Link Home Assistant**. Search by room, device name or entity ID. Connections to the same
+device appear first. Choose the reading, check its suggested role, and select **Link it**.
+Open **Role and note** if you need to change what the reading is used for.
+
+Renames update the linked equipment automatically. A missing-link alert opens that equipment’s
+**Connections** tab. You can look up an old name under **Settings → Home Assistant → Name change history**.
 
 Devices and individual entities can be ignored locally without changing Home Assistant or
 removing existing equipment links. Ignore uses registry/device identities, survives cache refresh

@@ -57,6 +57,7 @@ export type BatterySignalHandler = (
   entityRegistryId: string,
   rawState: string,
   lastUpdatedMs: number,
+  observedTimestampOnly?: boolean,
 ) => void;
 
 export interface HaBridgeOptions {
@@ -176,7 +177,7 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
     for (const record of records) {
       const registryId = canonical.get(record.entityId);
       if (!registryId) continue;
-      onBatterySignal(registryId, record.state, record.lastUpdatedMs);
+      onBatterySignal(registryId, record.state, record.lastUpdatedMs, record.observedTimestampOnly);
     }
   }
 

@@ -181,7 +181,8 @@ legitimately emit no change for days.
 `diffRegistry(prev, next)` returns `{added, removed, renamed, changed}`:
 
 - **`renamed`** — same identity *and* that identity is a real registry id, with a different
-  `entityId`. Nothing breaks on a rename (every link stores the registry id), but the user is told.
+  `entityId`. Links keep their registry id. **Settings → Home Assistant → Name change history** shows the previous
+  and current names and when the change was detected. A routine rename does not increment the bell.
   A renamed record is reported only in `renamed`, and its `fields` list carries its other edits too.
 - An `entity_id` change on a record identified only by `(platform, unique_id)` is **not** a rename —
   rename and replacement cannot be distinguished there, so it lands in `changed`.
@@ -369,6 +370,13 @@ boundary so the device count, import choices, condition-rule picker and equipmen
 disagree about whether an entity is available.
 
 ## Equipment link roles
+
+From an unlinked equipment record, choose **Link Home Assistant**. For additional entities use
+**Connections → Link an entity**. Search by reading name, device, room or entity ID. Results from
+a device already connected to this equipment appear first. Select a result to review its role,
+add an optional note or confirm the link. A role defaults to a status reading unless an
+unoccupied role clearly matches the entity. Replacing a whole-device primary requires an explicit
+selection under **Role and note**.
 
 A link role describes the entity's purpose for equipment, separately from HA's sensor device class.
 Use **Primary** for occupancy on a motion sensor or the light on a lamp. Use **Status / reading**

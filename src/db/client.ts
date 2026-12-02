@@ -15,6 +15,7 @@ import path from "node:path";
 // Relative, not `@/env`: this module is bundled by esbuild for the worker, where `@/` is not mapped.
 import { loadEnv } from "../env";
 import { collapsePdfWhitespace } from "../domain/pdfText";
+import { normaliseSearchText } from "../features/search/terms";
 import * as schema from "./schema";
 
 export type Db = BetterSQLite3Database<typeof schema>;
@@ -40,6 +41,8 @@ export function openDatabase(filePath: string): DbHandle {
   if (filePath !== ":memory:") fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const sqlite = new Database(filePath);
   applyPragmas(sqlite);
+  sqlite.function("vh_search_text", { deterministic: true }, value =>
+    typeof value === "string" ? normaliseSearchText(value) : null);
   sqlite.function("pdf_phrase_text", { deterministic: true }, value =>
     typeof value === "string" ? collapsePdfWhitespace(value) : null);
   const db = drizzle(sqlite, { schema });

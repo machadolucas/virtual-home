@@ -210,6 +210,7 @@ async function seed(env: NodeJS.ProcessEnv): Promise<void> {
       }))).run());
     }
     await seedHaImportDevices(handle);
+    await seedHaNameHistory(handle);
   } finally {
     setDbForTests(null);
     handle.close();
@@ -245,6 +246,22 @@ async function installFixtureModel(handle: DbHandle): Promise<void> {
     // A half-generated fixture must not take the whole auth suite down with it.
     log(`fixture model install failed: ${err instanceof Error ? err.message : String(err)}`);
   }
+}
+
+async function seedHaNameHistory(handle: DbHandle): Promise<void> {
+  const { haEntityRename, appAlert } = await import("@/db/schema");
+  const { writeTx } = await import("@/db/client");
+  const at = Date.now();
+  writeTx(handle.db, tx => {
+    const registryId = "e2e-desktop-motion-occupancy";
+    for (let i = 0; i < 26; i++) {
+      tx.insert(haEntityRename).values({ id: `name-change-${i}`, registryId,
+        oldEntityId: `binary_sensor.hall_${i}`, newEntityId: `binary_sensor.hall_${i + 1}`,
+        source: "registry_sync", detectedAtMs: at + i }).run();
+    }
+    tx.insert(appAlert).values({ id: "legacy-rename", kind: "ha_entity_renamed", severity: "info",
+      title: "Routine fixture rename", dedupeKey: "legacy-rename", firstSeenAtMs: at, lastSeenAtMs: at }).run();
+  });
 }
 
 /**
@@ -294,6 +311,12 @@ async function seedHaImportDevices(handle: DbHandle): Promise<void> {
   const { writeTx } = await import("@/db/client");
   const at = Date.now();
   writeTx(handle.db, (tx) => {
+    // Standalone entities stay out of device import while exercising the equipment picker's old 400-row cutoff.
+    for (let index = 0; index < 405; index++) {
+      const suffix = String(index).padStart(3, "0");
+      tx.insert(haEntity).values({ registryId: "entity-search-" + suffix, entityId: "sensor.z_search_fixture_" + suffix,
+        originalName: "Paging sample " + suffix, domain: "sensor", firstSeenMs: at, lastSeenMs: at }).run();
+    }
     for (const viewport of E2E_HA_FIXTURE_KEYS) {
       const deviceId = `e2e-${viewport}-motion`;
       tx.insert(haDevice).values({ deviceId, name: `E2E ${viewport} motion`, manufacturer: "Synthetic", model: "Test sensor", firstSeenMs: at, lastSeenMs: at }).run();
@@ -322,6 +345,8 @@ async function seedHaImportDevices(handle: DbHandle): Promise<void> {
           }).run();
         }
       }
+      tx.insert(haEntity).values({ registryId: deviceId + "-late", deviceId, domain: "sensor", deviceClass: "temperature",
+        entityId: `sensor.zzz_e2e_${viewport}_inlet`, name: "Lämpömittari", unitOfMeasurement: "°C", firstSeenMs: at, lastSeenMs: at }).run();
       const weatherDeviceId = `e2e-${viewport}-weather`;
       const weatherEntityId = `weather.e2e_${viewport}_home`;
       tx.insert(haDevice).values({ deviceId: weatherDeviceId, name: `E2E ${viewport} weather`, manufacturer: "Synthetic", model: "Test forecast", firstSeenMs: at, lastSeenMs: at }).run();

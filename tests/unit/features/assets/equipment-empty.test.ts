@@ -33,7 +33,7 @@ it("offers one name-first action and a direct Manuals destination in a new house
   expect(links.filter(link => link.includes('href="/documents?category=manuals"'))).toEqual([
     expect.stringContaining(">Start with a manual</a>"),
   ]);
-  for (const href of ["/settings/home-assistant", "/equipment/systems", "/equipment?view=trash"]) {
+  for (const href of ["/settings/home-assistant#device-import", "/equipment/systems", "/equipment?view=trash"]) {
     expect(links.filter(link => link.includes(`href="${href}"`))).toHaveLength(1);
   }
 });

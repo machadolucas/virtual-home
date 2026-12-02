@@ -10,8 +10,7 @@
  *  - **Soft delete only.** A registry row that disappears from HA gets `removed_at_ms`; links point
  *    at these rows and hard-deleting them would cascade real household data away.
  *  - **Renames break nothing.** Links store the registry id, so a rename updates the cached
- *    `entity_id`, records `ha_entity_rename`, refreshes `asset_ha_link.entity_id_snapshot`, and
- *    raises an *informational* alert.
+ *    `entity_id`, records `ha_entity_rename` for the name-change history, and refreshes the link snapshot.
  *  - **Removals are loud.** Every referencing link goes `link_state='missing'` and raises a
  *    warning naming the asset, because silence here looks exactly like "the sensor is fine".
  *  - **One transaction per sync.** The web must never observe a half-updated registry.
@@ -181,8 +180,8 @@ function jsonOrNull(value: unknown[]): string | null {
 }
 
 interface AlertInput {
-  kind: "ha_entity_renamed" | "ha_link_missing";
-  severity: "info" | "warning";
+  kind: "ha_link_missing";
+  severity: "warning";
   entityTable: string;
   entityId: string;
   title: string;
@@ -813,8 +812,7 @@ function syncEntities(
       })
       .run();
 
-    // Links are keyed on the registry id, so nothing breaks — only the informational snapshot
-    // needs refreshing, and the user is told.
+    // Name changes belong in the registry history. Refresh the label on each stable link.
     const links = linksForEntity(tx, rename.next.registryId);
     for (const link of links) {
       if (
@@ -827,20 +825,6 @@ function syncEntities(
         .where(eq(assetHaLink.id, link.id))
         .run();
     }
-
-    raiseAlert(
-      tx,
-      {
-        kind: "ha_entity_renamed",
-        severity: "info",
-        entityTable: "ha_entity",
-        entityId: rename.next.registryId,
-        title: `Home Assistant renamed ${rename.from}`,
-        body: `It is now ${rename.to}. Links kept working — they are keyed on the registry id.`,
-        dedupeKey: `ha_entity_renamed:${rename.next.registryId}:${rename.to}`,
-      },
-      nowMs,
-    );
   }
 
   counters.entitiesSeen = next.length;

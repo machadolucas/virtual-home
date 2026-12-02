@@ -5,6 +5,7 @@ import { getDb, type Db } from "@/db/client";
 import { loadEnv } from "@/env";
 import {
   appAlert,
+  assetHaLink,
   backupRun,
   haNotifyCommand,
   haSyncRun,
@@ -119,6 +120,7 @@ export interface AlertRow {
   body: string | null;
   entityTable: string | null;
   entityId: string | null;
+  linkedAssetId: string | null;
   firstSeenAtMs: number;
   lastSeenAtMs: number;
   seenCount: number;
@@ -256,6 +258,15 @@ export function readSystemHealth(tx: Db, nowMs = Date.now()): SystemHealth {
 }
 
 /** Unresolved alerts, worst and freshest first. */
+/** Earlier releases also wrote an informational alert for every registry rename.
+ * The durable rename history covers those changes. Other informational alerts still belong here.
+ */
+export function openAlertFilter(unseenOnly = false) {
+  return and(isNull(appAlert.resolvedAtMs),
+    or(ne(appAlert.kind, "ha_entity_renamed"), ne(appAlert.severity, "info")),
+    unseenOnly ? isNull(appAlert.acknowledgedAtMs) : undefined);
+}
+
 export function readAlerts(tx: Db, limit = 25, options: { offset?: number; unseenOnly?: boolean } = {}): AlertRow[] {
   const severityRank = sql`CASE ${appAlert.severity} WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END`;
   return tx
@@ -267,6 +278,7 @@ export function readAlerts(tx: Db, limit = 25, options: { offset?: number; unsee
       body: appAlert.body,
       entityTable: appAlert.entityTable,
       entityId: appAlert.entityId,
+      linkedAssetId: assetHaLink.assetId,
       firstSeenAtMs: appAlert.firstSeenAtMs,
       lastSeenAtMs: appAlert.lastSeenAtMs,
       seenCount: appAlert.seenCount,
@@ -275,7 +287,8 @@ export function readAlerts(tx: Db, limit = 25, options: { offset?: number; unsee
     })
     .from(appAlert)
     .leftJoin(user, eq(user.id, appAlert.acknowledgedBy))
-    .where(and(isNull(appAlert.resolvedAtMs), options.unseenOnly ? isNull(appAlert.acknowledgedAtMs) : undefined))
+    .leftJoin(assetHaLink, and(eq(appAlert.entityTable, "asset_ha_link"), eq(assetHaLink.id, appAlert.entityId)))
+    .where(openAlertFilter(options.unseenOnly))
     .orderBy(severityRank, desc(appAlert.lastSeenAtMs), asc(appAlert.id))
     .limit(limit)
     .offset(options.offset ?? 0)

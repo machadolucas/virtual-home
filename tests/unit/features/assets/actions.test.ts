@@ -51,11 +51,13 @@ import {
   auditLog,
   conditionEpisode,
   conditionRule,
+  haArea,
   haDevice,
   haEntity,
   maintenancePlan,
   systemAsset,
 } from "@/db/schema";
+import { defaultEquipmentEntityRole } from "@/features/assets/equipmentEntityRole";
 import { listLinkableEntities } from "@/server/queries/ha/registry";
 import { listTrashEquipment } from "@/server/queries/assets/trash";
 import { listPlanTargets } from "@/server/queries/maintenance/targets";
@@ -866,6 +868,18 @@ describe("device and entity role compatibility", () => {
     expect(links.find((link) => link.linkKind === "entity")?.role).toBe("primary");
   });
 
+  it("keeps a device primary when the picker did not explicitly review that link", async () => {
+    const { deviceId, registryId } = seedHaDevice();
+    const { assetId } = unwrap(await createEquipment({ name: "Fixture motion", category: "safety", haDeviceId: deviceId }));
+    const current = world.handle.db.select().from(assetHaLink).where(eq(assetHaLink.assetId, assetId)).get()!;
+    const choice = { assetId, registryId, role: "primary", expectedAccountId: world.user.id };
+    expect(expectRefusal(await linkHaEntity(choice))).toBe("ha_device_primary_changed");
+    expect(expectRefusal(await linkHaEntity({ ...choice, replaceDevicePrimaryId: "previous-device-link" }))).toBe("ha_device_primary_changed");
+    expect(world.handle.db.select().from(assetHaLink).where(eq(assetHaLink.assetId, assetId)).all()).toMatchObject([{ id: current.id, role: "primary" }]);
+    unwrap(await linkHaEntity({ ...choice, replaceDevicePrimaryId: current.id }));
+    expect(world.handle.db.select().from(assetHaLink).where(eq(assetHaLink.id, current.id)).get()?.role).toBe("status");
+  });
+
   it("creates equipment with both a device and primary entity in one transaction", async () => {
     const { deviceId, registryId } = seedHaDevice();
     const { assetId } = unwrap(await createEquipment({ name: "Motion sensor", category: "safety", haDeviceId: deviceId,
@@ -886,6 +900,45 @@ describe("device and entity role compatibility", () => {
 
 
 describe("equipment entity picker", () => {
+  it("searches across the full eligible registry with stable pages and entity area overrides", async () => {
+    const { db } = world.handle;
+    const target = seedHaDevice();
+    const o = seedHaDevice();
+    const assetId = seedAsset(world);
+    writeTx(db, tx => {
+      for (let n = 0; n < 405; n++) {
+        const id = "sample_" + String(n).padStart(3, "0");
+        tx.insert(haEntity).values({ registryId: id, entityId: "sensor.aaa_" + id, domain: "sensor", firstSeenMs: 1, lastSeenMs: 1 }).run();
+      }
+      tx.insert(haArea).values([{ areaId: "plant", name: "Plant room", lastSeenMs: 1 }, { areaId: "other", name: "Hall", lastSeenMs: 1 }]).run();
+      tx.update(haDevice).set({ nameByUser: "Boiler", areaId: "other", canonicalBatteryEntityId: target.registryId }).where(eq(haDevice.deviceId, target.deviceId)).run();
+      tx.update(haEntity).set({ name: "Välianturi", areaId: "plant", entityId: "sensor.zzz_regression" }).where(eq(haEntity.registryId, target.registryId)).run();
+    });
+    const read = (query: string, offset = 0) => listLinkableEntities(db, { assetId, limit: 20, query, offset });
+    expect(listLinkableEntities(db, { assetId, limit: 400 }).entities.some(r => r.registryId === target.registryId)).toBe(false);
+    expect(read("sample").truncated).toBe(true);
+    expect(read("sample", 20).entities[0]?.registryId).toBe("sample_020");
+    expect(read("hall valianturi").entities).toEqual([]);
+    const match = read("plant VÄLIANTURI boiler").entities;
+    expect(match).toHaveLength(1);
+    expect(match[0]).toMatchObject({ registryId: target.registryId, name: "Välianturi", areaName: "Plant room", canonicalBattery: true });
+    expect(defaultEquipmentEntityRole(match[0]!, [])).toBe("battery_level");
+    expect(defaultEquipmentEntityRole(match[0]!, [{ role: "battery_level", linkKind: "entity" }])).toBe("status");
+    expect(defaultEquipmentEntityRole({ ...match[0]!, deviceClass: "voltage" }, [])).toBe("status");
+    const occupancy = { ...match[0]!, canonicalBattery: false, domain: "binary_sensor", deviceClass: "occupancy", belongsToDevice: true };
+    expect(defaultEquipmentEntityRole(occupancy, [{ role: "primary", linkKind: "device" }])).toBe("status");
+    expect(defaultEquipmentEntityRole(occupancy, [])).toBe("primary");
+    const submit = { assetId, registryId: target.registryId, role: "status", expectedAccountId: world.user.id, idempotencyKey: "bounded-ha-link-retry" };
+    expect(expectRefusal(await linkHaEntity({ ...submit, expectedAccountId: "another-user" }))).toBe("ha_link_account_changed");
+    writeTx(db, tx => tx.update(haEntity).set({ hiddenBy: "user" }).where(eq(haEntity.registryId, target.registryId)).run());
+    expect(read("valianturi").entities).toEqual([]);
+    expect(expectRefusal(await linkHaEntity(submit))).toBe("ha_entity_unavailable");
+    writeTx(db, tx => tx.update(haEntity).set({ hiddenBy: null }).where(eq(haEntity.registryId, target.registryId)).run());
+    expect(unwrap(await linkHaEntity(submit))).toEqual(unwrap(await linkHaEntity(submit)));
+    expect(db.select().from(assetHaLink).where(eq(assetHaLink.assetId, assetId)).all()).toMatchObject([{ haEntityRegistryId: target.registryId }]);
+    expect(read(o.entityId).entities[0]?.registryId).toBe(o.registryId);
+  });
+
   it("prioritizes the linked device before limiting and filters hidden rows before limiting", async () => {
     const unrelated = seedHaDevice();
     const own = seedHaDevice();

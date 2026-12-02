@@ -13,6 +13,7 @@ import {
   conditionEpisode,
   conditionSignal,
   haDevice,
+  haEntityState,
   maintenanceOccurrence,
   notificationRecipientState,
   occurrenceEvent,
@@ -25,6 +26,7 @@ import {
   closeEpisodeWithoutMaintenance,
   evaluateBatterySignal,
   onEntityRemoved,
+  reconcileStaleBatteryAlerts,
   resolveCanonicalBatteryEntity,
   resolveRule,
   syncCanonicalBatteryEntity,
@@ -270,6 +272,85 @@ describe("evaluateBatterySignal", () => {
     expect(result.action).toBe("invalid");
     expect(result.alertId).not.toBeNull();
     expect(alertsOf(f, "stale_sensor")).toHaveLength(1);
+  });
+
+  it("resolves only the superseded warning on a real, newer battery percentage, leaving the low-battery work open", () => {
+    const { entityRegistryId } = batteryScenario(f);
+    const read = (rawState: string, lastUpdatedMs: number, observedTimestampOnly = false) =>
+      evaluateBatterySignal(f.handle, f.workerCtx, { entityRegistryId, rawState, lastUpdatedMs, observedTimestampOnly });
+    read("12", f.clock.now());
+    f.clock.advance(2 * HOUR);
+    const task = read("12", f.clock.now()).occurrenceId;
+    expect(task).toBeTruthy();
+    const incident = f.clock.now();
+    const warning = read("12", incident - 72 * HOUR).alertId;
+    f.clock.advance(MINUTE);
+    const now = f.clock.now();
+    read("12", incident);
+    read("unknown", now);
+    read("12 volts", now);
+    read("125", now);
+    read("12", now + HOUR);
+    read("12", now, true);
+    expect(alertsOf(f, "stale_sensor").map(row => row.id)).toEqual([warning]);
+    read("12", now);
+    expect(alertsOf(f, "stale_sensor")).toHaveLength(0);
+    expect(occurrencesOf(f)).toMatchObject([{ id: task, status: "pending" }]);
+    expect(f.tx(tx => tx.select().from(completion).all())).toHaveLength(0);
+    f.clock.advance(72 * HOUR);
+    expect(read("12", now).alertId).not.toBe(warning);
+    expect(alertsOf(f, "stale_sensor")).toHaveLength(1);
+  });
+
+  it("on restart reconciles a matching recent HA percentage once, preserving uncertain legacy incidents", () => {
+    const incident = f.clock.now();
+    const scenarios = [
+      "recovered", "aged", "same_incident", "later_incident", "future", "unavailable", "fallback",
+      "missing_cache", "other_owner", "malformed",
+    ];
+    const entities = scenarios.map(name => {
+      const entityId = `sensor.test_battery_${name}`;
+      const registryId = f.addEntity({ entityId });
+      evaluateBatterySignal(f.handle, f.workerCtx, {
+        entityRegistryId: registryId, rawState: "41", lastUpdatedMs: incident - 72 * HOUR,
+      });
+      return { name, entityId, registryId };
+    });
+    f.clock.advance(60 * HOUR);
+    const now = f.clock.now();
+    // Reproduce pre-fix rows: a signal was evaluated but its stale warning remained open.
+    for (const { name, entityId, registryId } of entities) {
+      let updated = now - MINUTE;
+      if (name === "aged") updated = now - 49 * HOUR;
+      if (name === "same_incident") updated = incident;
+      if (name === "future") updated = now + MINUTE;
+      if (name === "fallback") updated = now;
+      const raw = name === "unavailable" ? "unavailable" : name === "malformed" ? "41 volts" : "41";
+      f.tx(tx => {
+        tx.update(conditionSignal).set({
+          rawState: raw, numericValue: name === "unavailable" ? null : 41,
+          isValid: name !== "unavailable", invalidReason: name === "unavailable" ? "unavailable" : null,
+          isStale: false, lastChangedMs: updated, lastUpdatedMs: updated, observedAtMs: now,
+        }).where(eq(conditionSignal.haEntityRegistryId, registryId)).run();
+        if (name !== "missing_cache") tx.insert(haEntityState).values({
+          entityId, registryId: name === "other_owner" ? null : registryId, state: raw,
+          lastChangedMs: updated, lastUpdatedMs: updated, observedAtMs: now,
+        }).run();
+        if (name === "later_incident") tx.update(appAlert).set({ lastSeenAtMs: now })
+          .where(eq(appAlert.entityId, registryId)).run();
+        if (name === "recovered") tx.update(appAlert).set({ acknowledgedAtMs: incident })
+          .where(eq(appAlert.entityId, registryId)).run();
+      });
+    }
+    expect(reconcileStaleBatteryAlerts(f.handle, now)).toBe(1);
+    expect(reconcileStaleBatteryAlerts(f.handle, now)).toBe(0);
+    const expectedOpen = entities.filter(row => row.name !== "recovered").map(row => row.registryId).sort();
+    expect(alertsOf(f, "stale_sensor").map(row => row.entityId).sort()).toEqual(expectedOpen);
+    const closed = f.tx(tx => tx.select().from(appAlert).where(eq(appAlert.resolvedAtMs, now)).all());
+    expect(closed).toMatchObject([{ acknowledgedAtMs: incident }]);
+    expect(episodesOf(f)).toHaveLength(0);
+    expect(occurrencesOf(f)).toHaveLength(0);
+    expect(f.tx(tx => tx.select().from(completion).all())).toHaveLength(0);
   });
 
   // §9 item 74.

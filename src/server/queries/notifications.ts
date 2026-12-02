@@ -4,10 +4,11 @@ import { getDb, type Db } from "@/db/client";
 import { mcpRequest, mcpConnection } from "@/db/schema/mcp";
 import { appAlert } from "@/db/schema/inventory";
 import { householdTimezone } from "./settings/household";
-import { readAlerts } from "./settings/system";
+import { openAlertFilter, readAlerts } from "./settings/system";
 import { loadMaintenanceHealth } from "./maintenance/status";
 
-export function alertHref(alert: { kind: string; entityTable?: string | null; entityId?: string | null }): string {
+export function alertHref(alert: { kind: string; entityTable?: string | null; entityId?: string | null; linkedAssetId?: string | null }): string {
+  if (alert.kind === "ha_link_missing" && alert.linkedAssetId) return `/equipment/${encodeURIComponent(alert.linkedAssetId)}?tab=connections`;
   const routes: Record<string, string> = { asset: "/equipment/", part: "/supplies/", maintenance_occurrence: "/tasks/", maintenance_plan: "/plans/", project: "/projects/" };
   if (alert.entityTable && alert.entityId && routes[alert.entityTable]) return routes[alert.entityTable] + encodeURIComponent(alert.entityId);
   if (alert.kind === "integrity") return "/settings/system/integrity";
@@ -19,7 +20,7 @@ export function alertHref(alert: { kind: string; entityTable?: string | null; en
 
 export function countOpenAlerts(db: Db, unseenOnly = false): number {
   return db.select({ n: count() }).from(appAlert)
-    .where(and(isNull(appAlert.resolvedAtMs), unseenOnly ? isNull(appAlert.acknowledgedAtMs) : undefined))
+    .where(openAlertFilter(unseenOnly))
     .get()?.n ?? 0;
 }
 

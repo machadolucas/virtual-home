@@ -15,10 +15,11 @@
  * (`NotFoundError`), not a reason to take the worker down.
  */
 import type { DbHandle } from "@/db/client";
-import { evaluateBatterySignal, type BatterySignalResult } from "@/domain/condition";
+import { evaluateBatterySignal, type BatterySignalInput, type BatterySignalResult } from "@/domain/condition";
 import { NotFoundError } from "@/domain/errors";
 import type { Clock } from "@/domain/time";
 import { log } from "@/server/log";
+import type { BatterySignalHandler } from "@/worker/haBridge";
 
 export interface BatterySignalAdapterOptions {
   handle: DbHandle;
@@ -30,20 +31,21 @@ export interface BatterySignalAdapterOptions {
 
 /**
  * The `onBatterySignal` callback `startHaBridge` expects: `(entityRegistryId, rawState,
- * lastUpdatedMs)`. `lastChangedMs` is deliberately not passed — the domain carries the stored
+ * lastUpdatedMs, observedTimestampOnly)`. `lastChangedMs` is deliberately not passed — the domain carries the stored
  * value forward for an unchanged state, which is what makes "unavailable for three days"
  * measurable.
  */
 export function createBatterySignalHandler(
   options: BatterySignalAdapterOptions,
-): (entityRegistryId: string, rawState: string, lastUpdatedMs: number) => void {
+): BatterySignalHandler {
   const logger = options.logger ?? log;
 
-  return (entityRegistryId, rawState, lastUpdatedMs) => {
+  return (entityRegistryId, rawState, lastUpdatedMs, observedTimestampOnly) => {
     const result = evaluateBatterySignalSafely(options, {
       entityRegistryId,
       rawState,
       lastUpdatedMs,
+      observedTimestampOnly,
     });
     if (!result) return;
     // Only a transition is worth a line; a battery reporting 87 % every hour is not news.
@@ -62,11 +64,7 @@ export function createBatterySignalHandler(
   };
 }
 
-export interface BatterySignalRequest {
-  entityRegistryId: string;
-  rawState: string;
-  lastUpdatedMs: number;
-}
+export type BatterySignalRequest = BatterySignalInput;
 
 /** `evaluateBatterySignal` with every failure turned into a log line. Returns `null` on failure. */
 export function evaluateBatterySignalSafely(

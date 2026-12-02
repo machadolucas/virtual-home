@@ -20,7 +20,6 @@ import { listSpareOptions, readAssetDetail, type TaskEntry } from "@/server/quer
 import { listSystems } from "@/server/queries/assets/systems";
 import { listAssetOptions } from "@/server/queries/inventory/detail";
 import { listPartOptions } from "@/server/queries/inventory/list";
-import { listLinkableEntities } from "@/server/queries/ha/registry";
 import {
   ASSET_STATUS_LABEL,
   ASSET_STATUS_TONE,
@@ -41,6 +40,7 @@ import { EquipmentEditButton, EquipmentEditContent, EquipmentEditMode } from "..
 import { EquipmentTabs, EquipmentTabShortcut } from "../EquipmentTabs";
 import { ConsumablesEditor } from "./ConsumablesEditor";
 import { LinksPanel } from "./LinksPanel";
+import { AddLinkDialog } from "./AddLinkDialog";
 import { ReplaceFlow, RetireButton } from "./ReplaceFlow";
 
 export async function generateMetadata({
@@ -100,7 +100,7 @@ export default async function EquipmentDetailPage({
   const nextTask = detail.openTasks[0];
   const manuals = detail.documents.filter(document => document.role === "manual");
   const singleManual = manuals.length === 1 ? manuals[0] : undefined;
-  const hasHomeAssistant = detail.haLinks.some(link => link.linkState === "active");
+  const hasHomeAssistant = detail.haLinks.some(link => link.linkState === "active" || link.linkState === "renamed");
   const addWork = asset.status === "installed" && (
     <Link href={{ pathname: "/tasks/new", query: { equipment: asset.id } }} scroll={false}
       className={buttonClasses({ variant: "secondary", size: "sm" })}>
@@ -127,27 +127,6 @@ export default async function EquipmentDetailPage({
       }))}
     />
   );
-
-  // Entities to offer in the "link an entity" picker: everything live and visible in the cache,
-  // capped so a 3000-entity instance does not turn a `Select` into a scroll of despair. The
-  // browser under Settings -> Home Assistant is the tool for finding something in a big instance;
-  // this picker is for the handful a person already has in mind.
-  const linkable = listLinkableEntities(db, { limit: 400, assetId });
-  const entityOptions = linkable.entities.map((entity) => ({
-    value: entity.registryId,
-    label: entity.entityId,
-    hint: [
-      entity.belongsToDevice ? "This equipment’s device" : null,
-      entity.deviceName,
-      entity.areaName,
-      entity.state === null
-        ? "no reading cached"
-        : `${entity.state}${entity.unitOfMeasurement === null ? "" : ` ${entity.unitOfMeasurement}`}`,
-      entity.linkedAssetName === null ? null : `already on ${entity.linkedAssetName}`,
-    ]
-      .filter(Boolean)
-      .join(" · "),
-  }));
 
   const editForm = {
     initial: toFormInitial(detail),
@@ -314,6 +293,8 @@ export default async function EquipmentDetailPage({
                 {isActiveUnit && <NewProcedureButton accountId={session.user.id} equipment={{ id: asset.id, name: asset.name }} />}
                 {scheduleMaintenance}
                 {addWork}
+                {isActiveUnit && !detail.haLinks.length && <AddLinkDialog key={session.user.id + ":" + asset.id} assetId={asset.id}
+                  accountId={session.user.id} links={[]} label="Link Home Assistant" />}
               </div>
             </Panel>
           )}
@@ -540,14 +521,7 @@ export default async function EquipmentDetailPage({
 
           </TabsPanel>
           <TabsPanel value="connections" className="flex flex-col gap-4 pt-4">
-          <Panel
-            title="Home Assistant"
-            subtitle={
-              linkable.truncated
-                ? `Bound by registry id, so a rename in Home Assistant changes nothing here. The picker lists the first ${linkable.entities.length} entities — use Settings → Home Assistant to browse the rest.`
-                : "Bound by registry id, so a rename in Home Assistant changes nothing here."
-            }
-          >
+          <Panel title="Home Assistant">
             <EquipmentHaControls key={asset.id} assetId={asset.id} />
             <LinksPanel
               assetId={asset.id}
@@ -558,6 +532,7 @@ export default async function EquipmentDetailPage({
                 linkState: link.linkState,
                 entityId: link.entityId,
                 entityIdSnapshot: link.entityIdSnapshot,
+                entityName: link.entityName,
                 haDeviceName: link.haDeviceName,
                 haEntityRegistryId: link.haEntityRegistryId,
                 state: link.state,
@@ -565,7 +540,7 @@ export default async function EquipmentDetailPage({
                 notes: link.notes,
               }))}
               suggestions={detail.relinkSuggestions}
-              entityOptions={entityOptions}
+              accountId={session.user.id}
             />
           </Panel>
 

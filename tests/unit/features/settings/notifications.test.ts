@@ -6,8 +6,9 @@ vi.mock("@/server/auth/session", () => {
   return { UnauthorizedError, requireSession: async () => { if (!auth.allowed) throw new UnauthorizedError(); return { user: { id: "first-user" } }; } };
 });
 import { setDbForTests, writeTx, type DbHandle } from "@/db/client";
-import { appAlert, mcpConnection, mcpRequest } from "@/db/schema";
-import { notificationSnapshot } from "@/server/queries/notifications";
+import { appAlert, asset, assetHaLink, haEntity, haEntityRename, mcpConnection, mcpRequest } from "@/db/schema";
+import { countOpenAlerts, notificationSnapshot } from "@/server/queries/notifications";
+import { readNameChanges } from "@/server/queries/ha/registry";
 import { readAlerts } from "@/server/queries/settings/system";
 import { GET } from "@/app/api/notifications/route";
 import { seedUser, testDb } from "../../../helpers/db";
@@ -36,6 +37,28 @@ function request(options: { id: string; userId?: string; revoked?: boolean; expi
   });
 }
 describe("notification paging and filtering", () => {
+  it("keeps historical renames out of alert counts, while preserving other informational alerts and the change log", () => {
+    writeTx(handle.db, tx => {
+      tx.insert(haEntity).values({ registryId: "sensor", entityId: "sensor.final", domain: "sensor", firstSeenMs: now, lastSeenMs: now }).run();
+      tx.insert(asset).values({ id: "fixture-unit", name: "Garage sensor", category: "other", status: "installed", createdAtMs: now, updatedAtMs: now }).run();
+      tx.insert(assetHaLink).values({ id: "missing-link", assetId: "fixture-unit", linkKind: "entity", role: "status", haEntityRegistryId: "sensor", linkState: "missing", createdAtMs: now, updatedAtMs: now }).run();
+      for (let n = 0; n < 28; n++) {
+        tx.insert(haEntityRename).values({ id: String(n), registryId: "sensor", oldEntityId: `sensor.old_${n}`, newEntityId: `sensor.new_${n}`, detectedAtMs: now + n, source: "registry_sync" }).run();
+      }
+      for (const [id, kind, severity] of [["routine","ha_entity_renamed","info"],["review","integrity","info"],["missing","ha_link_missing","warning"]] as const) {
+        tx.insert(appAlert).values({ id, title: id, severity, kind, entityTable: id === "missing" ? "asset_ha_link" : null, entityId: id === "missing" ? "missing-link" : null, dedupeKey: id, firstSeenAtMs: now, lastSeenAtMs: now }).run();
+      }
+    });
+    for (const includeAcknowledged of [true, false]) {
+      const result = notificationSnapshot({ includeAcknowledged });
+      expect(result.alerts[0]?.href).toBe("/equipment/fixture-unit?tab=connections");
+      expect(result.alerts.map(alert => alert.id)).toEqual(["missing","review"]);
+      expect([result.total, result.unseen, countOpenAlerts(handle.db)]).toEqual([2, 2, 2]);
+    }
+    expect(readAlerts(handle.db).map(alert => alert.id)).toEqual(["missing","review"]);
+    expect(readNameChanges(handle.db, 1).changes[0]?.current).toBe("sensor.new_27");
+    expect(readNameChanges(handle.db, 9)).toMatchObject({ page: 2, pages: 2, total: 28, changes: [{id:"2"}, {id:"1"}, {id:"0"}] });
+  });
   it("finds old unseen alerts behind more than a hundred newer acknowledged alerts", () => {
     alerts(120, { seen: true, prefix: "seen" });
     alerts(3, { prefix: "unseen", timestamp: now - 100000 });

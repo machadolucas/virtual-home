@@ -186,6 +186,9 @@ export const replaceAssetInput = z
   );
 
 export const linkHaEntityInput = z.object({
+  replaceDevicePrimaryId: z.string().min(1).optional(),
+  expectedAccountId: z.string().min(1).optional(),
+  idempotencyKey: z.string().min(8).max(200).optional(),
   assetId: z.string().min(1),
   registryId: z.string().min(1),
   role: z.enum(HA_LINK_ROLES),

@@ -66,6 +66,8 @@ export interface HaStateRecord {
   lastUpdatedMs: number;
   lastReportedMs: number | null;
   observedAtMs: number;
+  /** Present on an incoming state when its update time had to be supplied by the cache. */
+  observedTimestampOnly?: true;
 }
 
 export interface ApplyStatesOptions {
@@ -311,6 +313,9 @@ function toRecord(
     // HA omits the timestamps on synthetic states; "when we saw it" is the honest fallback.
     lastChangedMs: normalized.lastChangedMs ?? nowMs,
     lastUpdatedMs: normalized.lastUpdatedMs ?? normalized.lastChangedMs ?? nowMs,
+    ...(normalized.lastUpdatedMs === null && normalized.lastChangedMs === null
+      ? { observedTimestampOnly: true as const }
+      : {}),
     lastReportedMs: normalized.lastReportedMs,
     observedAtMs: nowMs,
   };

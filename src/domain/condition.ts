@@ -16,10 +16,11 @@
  * evidence that maintenance happened. Recovery closes the *episode*, snoozes the reminders, and
  * leaves the task open for a human to decide.
  */
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, between, eq, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { writeTx, type Db, type DbHandle } from "@/db/client";
 import { newId } from "@/db/ids";
 import {
+  appAlert,
   asset,
   assetHaLink,
   conditionEpisode,
@@ -27,6 +28,7 @@ import {
   conditionSignal,
   haDevice,
   haEntity,
+  haEntityState,
   maintenanceOccurrence,
   procedure,
   type AssignmentMode,
@@ -275,6 +277,8 @@ export interface BatterySignalInput {
   rawState: string;
   /** HA's `last_updated`. */
   lastUpdatedMs: number;
+  /** The cache supplied its observation time because HA sent no timestamp. */
+  observedTimestampOnly?: boolean;
   /**
    * HA's `last_changed`. Optional: when omitted we carry the stored value forward for an unchanged
    * state, which is what makes "unavailable for 3 days" measurable.
@@ -299,6 +303,71 @@ function classify(raw: string): Classified {
   const parsed = Number.parseFloat(trimmed);
   if (!Number.isFinite(parsed)) return { valid: false, value: null, reason: "non_numeric" };
   return { valid: true, value: parsed, reason: null };
+}
+
+/** Close only the data-quality incident this reported battery percentage actually supersedes. */
+function resolveFreshBatteryAlert(
+  tx: Db,
+  registryId: string,
+  rawState: string,
+  value: number | null,
+  updatedMs: number,
+  now: number,
+): number {
+  // Historic condition rows used parseFloat, which also accepts prefixes such as "12 volts".
+  if (!rawState.trim() || value === null || Number(rawState) !== value || value < 0 || value > 100) return 0;
+  return tx.update(appAlert).set({ resolvedAtMs: now }).where(and(
+    eq(appAlert.dedupeKey, `stale_sensor:entity:${registryId}`),
+    isNull(appAlert.resolvedAtMs),
+    eq(appAlert.kind, "stale_sensor"),
+    eq(appAlert.entityTable, "ha_entity"),
+    eq(appAlert.entityId, registryId),
+    lt(appAlert.lastSeenAtMs, updatedMs),
+  )).run().changes;
+}
+
+/** One startup pass over open warnings. Recheck the household freshness window as of *this* boot. */
+export function reconcileStaleBatteryAlerts(handle: DbHandle, now: number): number {
+  return writeTx(handle.db, (tx) => {
+    const earliest = now - loadHousehold(tx).batteryStaleHours * 3_600_000;
+    const readings = tx.select({
+      registryId: haEntity.registryId,
+      rawState: conditionSignal.rawState,
+      value: conditionSignal.numericValue,
+      updatedMs: conditionSignal.lastUpdatedMs,
+    }).from(appAlert)
+      .innerJoin(haEntity, eq(haEntity.registryId, appAlert.entityId))
+      .innerJoin(conditionSignal, eq(conditionSignal.haEntityRegistryId, haEntity.registryId))
+      .innerJoin(haEntityState, and(
+        eq(haEntityState.entityId, haEntity.entityId),
+        eq(haEntityState.registryId, haEntity.registryId),
+        eq(haEntityState.lastUpdatedMs, conditionSignal.lastUpdatedMs),
+        eq(haEntityState.state, conditionSignal.rawState),
+      ))
+      .where(and(
+        eq(appAlert.kind, "stale_sensor"),
+        isNull(appAlert.resolvedAtMs),
+        eq(appAlert.entityTable, "ha_entity"),
+        isNull(haEntity.removedAtMs),
+        eq(conditionSignal.isValid, true),
+        eq(conditionSignal.isStale, false),
+        lt(appAlert.lastSeenAtMs, conditionSignal.lastUpdatedMs),
+        between(conditionSignal.lastUpdatedMs, earliest, now),
+        between(conditionSignal.observedAtMs, conditionSignal.lastUpdatedMs, now),
+        between(haEntityState.observedAtMs, haEntityState.lastUpdatedMs, now),
+        // On historical rows, identical times could be the cache's local fallback for both
+        // missing HA timestamps. Wait for the next explicitly timestamped reading in that case.
+        or(
+          ne(haEntityState.lastUpdatedMs, haEntityState.observedAtMs),
+          ne(haEntityState.lastChangedMs, haEntityState.observedAtMs),
+        ),
+      )).all();
+    let resolved = 0;
+    for (const reading of readings) {
+      resolved += resolveFreshBatteryAlert(tx, reading.registryId, reading.rawState, reading.value, reading.updatedMs, now);
+    }
+    return resolved;
+  });
 }
 
 /** Evaluate one HA state change (or one worker tick's re-read) for a battery-level entity. */
@@ -398,6 +467,13 @@ export function evaluateBatterySignalInTx(
       dedupeKey: `stale_sensor:entity:${entity.registryId}`,
     }).id;
     return { action: "stale", signal, value, episodeId: null, occurrenceId: null, alertId };
+  }
+
+  if (
+    !input.observedTimestampOnly && entity.removedAtMs === null && input.lastUpdatedMs <= now &&
+    (!previous || previous.lastUpdatedMs > now || previous.lastUpdatedMs <= input.lastUpdatedMs)
+  ) {
+    resolveFreshBatteryAlert(tx, entity.registryId, input.rawState, value, input.lastUpdatedMs, now);
   }
 
   // Canonical-entity dedupe: a device reports one battery level, not three (§6.2).

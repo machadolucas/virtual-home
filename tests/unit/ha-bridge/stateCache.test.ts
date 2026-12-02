@@ -242,6 +242,15 @@ describe("state cache", () => {
     expect(attributes).not.toHaveProperty("effect_list");
   });
 
+  it("identifies missing HA timestamps even when a genuine timestamp coincides with observation", () => {
+    const state = { entity_id: DOOR_BATTERY_ENTITY, state: "44", attributes: {} };
+    const observedOnly = applyStates(handle, [state], T0)[0];
+    expect(observedOnly).toMatchObject({ lastUpdatedMs: T0, observedTimestampOnly: true });
+    const reported = applyStates(handle, [{ ...state, last_changed: new Date(T0).toISOString() }], T0)[0];
+    expect(reported?.lastUpdatedMs).toBe(T0);
+    expect(reported?.observedTimestampOnly).toBeUndefined();
+  });
+
   it("onlyInteresting: false stores the whole instance", () => {
     applyStates(handle, [...registry.states.values()], T0, { onlyInteresting: false });
     expect(countCachedStates(handle.db)).toBe(registry.states.size);

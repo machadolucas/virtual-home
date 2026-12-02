@@ -1,13 +1,14 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { getDb, writeTx } from "@/db/client";
 import { nowMs } from "@/db/ids";
-import { assetHaLink, haEntity } from "@/db/schema";
+import { assetHaLink, haDevice, haEntity } from "@/db/schema";
 import { NotFoundError, ValidationError } from "@/domain/errors";
 import { resolveAlert, writeAudit } from "@/domain/inventory";
 import { action } from "@/server/api/action";
+import { HttpError } from "@/server/api/handler";
 import { userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import { insertDeviceLink, insertEntityLink } from "./linkWrites";
@@ -29,10 +30,22 @@ function revalidateLinks(assetId: string): void {
 }
 
 export const linkHaEntity = action(linkHaEntityInput, async (input, session) => {
+  if (input.expectedAccountId && input.expectedAccountId !== session.user.id) throw new HttpError(403, "ha_link_account_changed");
   const { db } = getDb();
   const linkId = mapDomainErrors(() =>
     writeTx(db, (tx) => {
       const ctx = userContext(session, tx);
+      if (input.expectedAccountId) {
+        const selected = tx.select({ hidden: haEntity.hiddenBy, disabled: haEntity.disabledBy, removed: haEntity.removedAtMs,
+          deviceDisabled: haDevice.disabledBy, deviceRemoved: haDevice.removedAtMs }).from(haEntity)
+          .leftJoin(haDevice, eq(haDevice.deviceId, haEntity.deviceId)).where(eq(haEntity.registryId, input.registryId)).get();
+        if (!selected || Object.values(selected).some(value => value !== null)) throw new ValidationError("ha_entity_unavailable", "Choose another entity.");
+        if (input.role === "primary") {
+          const existing = tx.select({ id: assetHaLink.id }).from(assetHaLink).where(and(eq(assetHaLink.assetId, input.assetId),
+            eq(assetHaLink.role, "primary"), eq(assetHaLink.linkKind, "device"))).get();
+          if (existing && existing.id !== input.replaceDevicePrimaryId) throw new ValidationError("ha_device_primary_changed", "Review the current device link.");
+        }
+      }
       const id = insertEntityLink(tx, ctx, {
         assetId: input.assetId,
         registryId: input.registryId,

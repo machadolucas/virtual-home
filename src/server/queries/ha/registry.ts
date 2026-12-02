@@ -1,12 +1,14 @@
 import "server-only";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
+import { searchTerms } from "@/features/search/terms";
 import {
   asset,
   assetHaLink,
   haArea,
   haDevice,
   haEntity,
+  haEntityRename,
   haEntityState,
   haFloor,
   haReview,
@@ -559,10 +561,21 @@ export function deviceCountsByArea(tx: Db): Map<string, number> {
   );
 }
 
+function stateAttribute(key: "friendly_name" | "device_class" | "unit_of_measurement") {
+  return sql<string | null>`case when json_valid(${haEntityState.attributesJson}) then json_extract(${haEntityState.attributesJson}, ${"$." + key}) end`;
+}
+
+/** Display text only. Links and writes always carry the stable entity registry ID. */
+export function entityDisplayName() {
+  return sql<string | null>`coalesce(nullif(trim(${haEntity.name}), ''), nullif(trim(${stateAttribute("friendly_name")}), ''), nullif(trim(${haEntity.originalName}), ''))`;
+}
+
 export interface LinkableEntity {
   registryId: string;
   entityId: string;
+  name: string;
   domain: string;
+  canonicalBattery: boolean;
   deviceClass: string | null;
   unitOfMeasurement: string | null;
   deviceName: string | null;
@@ -576,15 +589,19 @@ export interface LinkableEntity {
  * Registry entities a person could sensibly link to a piece of equipment. Diagnostic entities are
  * included because Home Assistant categorises useful readings such as battery level as diagnostic.
  *
- * Capped, because a household instance has thousands of entities and this feeds a `Select`. The
- * cap is generous enough to cover every instance we expect and the caller says when it bites, so
- * a truncated list is never silently a complete one.
+ * Search the eligible registry before paginating. A stable device association ranks first.
  */
 export function listLinkableEntities(
   tx: Db,
-  options: { limit?: number; includeHidden?: boolean; assetId?: string } = {},
+  options: { limit?: number; offset?: number; query?: string; includeHidden?: boolean; assetId?: string } = {},
 ): { entities: LinkableEntity[]; truncated: boolean } {
   const limit = options.limit ?? 500;
+  const name = entityDisplayName();
+  const deviceClass = sql<string | null>`coalesce(${haEntity.deviceClass}, ${haEntity.originalDeviceClass}, ${stateAttribute("device_class")})`;
+  const unit = sql<string | null>`coalesce(${haEntity.unitOfMeasurement}, ${stateAttribute("unit_of_measurement")})`;
+  const terms = [...new Set(searchTerms(options.query ?? ""))];
+  const searchable = sql`vh_search_text(concat_ws(' ', ${haEntity.name}, ${stateAttribute("friendly_name")}, ${haEntity.originalName}, ${haEntity.entityId}, ${haEntity.registryId},
+    ${haDevice.nameByUser}, ${haDevice.name}, ${haDevice.manufacturer}, ${haDevice.model}, ${haArea.name}, ${deviceClass}, ${haEntity.domain}, ${unit}))`;
   const deviceIds = options.assetId === undefined ? [] : tx.select({
     deviceId: sql<string | null>`coalesce(${assetHaLink.haDeviceId}, ${haEntity.deviceId})`,
   }).from(assetHaLink).leftJoin(haEntity, eq(haEntity.registryId, assetHaLink.haEntityRegistryId))
@@ -598,8 +615,8 @@ export function listLinkableEntities(
       deviceId: haEntity.deviceId,
       entityId: haEntity.entityId,
       domain: haEntity.domain,
-      deviceClass: haEntity.deviceClass,
-      unitOfMeasurement: haEntity.unitOfMeasurement,
+      name, deviceClass, unitOfMeasurement: unit,
+      canonicalBatteryId: haDevice.canonicalBatteryEntityId,
       disabledBy: haEntity.disabledBy,
       hiddenBy: haEntity.hiddenBy,
       deviceName: haDevice.name,
@@ -609,11 +626,12 @@ export function listLinkableEntities(
     })
     .from(haEntity)
     .leftJoin(haDevice, eq(haDevice.deviceId, haEntity.deviceId))
-    .leftJoin(haArea, eq(haArea.areaId, haDevice.areaId))
-    .leftJoin(haEntityState, eq(haEntityState.registryId, haEntity.registryId))
+    .leftJoin(haArea, eq(haArea.areaId, sql`coalesce(${haEntity.areaId}, ${haDevice.areaId})`))
+    .leftJoin(haEntityState, and(eq(haEntityState.registryId, haEntity.registryId), eq(haEntityState.entityId, haEntity.entityId)))
     .where(
       and(
-        isNull(haEntity.removedAtMs),
+        isNull(haEntity.removedAtMs), isNull(haDevice.removedAtMs),
+        ...terms.map(term => sql`instr(${searchable}, ${term}) > 0`),
         options.includeHidden
           ? undefined
           : and(
@@ -623,16 +641,18 @@ export function listLinkableEntities(
             ),
       ),
     )
-    .orderBy(preferred, asc(haEntity.entityId))
-    .limit(limit + 1)
+    .orderBy(preferred, asc(haEntity.entityId), asc(haEntity.registryId))
+    .limit(limit + 1).offset(options.offset ?? 0)
     .all();
 
+  if (!rows.length) return { entities: [], truncated: false };
   const linked = new Map<string, string>();
   for (const row of tx
     .select({ registryId: assetHaLink.haEntityRegistryId, name: asset.name })
     .from(assetHaLink)
     .innerJoin(asset, eq(asset.id, assetHaLink.assetId))
-    .where(inArray(assetHaLink.linkState, ["active", "renamed"]))
+    .where(and(inArray(assetHaLink.linkState, ["active", "renamed"]), inArray(assetHaLink.haEntityRegistryId, rows.map(row => row.registryId))))
+    .orderBy(asc(asset.name), asc(asset.id))
     .all()) {
     if (row.registryId !== null) linked.set(row.registryId, row.name);
   }
@@ -641,7 +661,7 @@ export function listLinkableEntities(
   return {
     truncated,
     entities: rows.slice(0, limit).map((row) => ({
-      registryId: row.registryId,
+      registryId: row.registryId, name: row.name ?? row.entityId, canonicalBattery: row.registryId === row.canonicalBatteryId,
       belongsToDevice: row.deviceId !== null && deviceIds.includes(row.deviceId),
       entityId: row.entityId,
       domain: row.domain,
@@ -653,4 +673,18 @@ export function listLinkableEntities(
       linkedAssetName: linked.get(row.registryId) ?? null,
     })),
   };
+}
+
+/** Read the change log when someone opens the Home Assistant history. */
+export function readNameChanges(db: Db, requestedPage: number) {
+  const size = 25;
+  const total = db.select({ n: count() }).from(haEntityRename).get()?.n ?? 0;
+  const pages = Math.max(1, Math.ceil(total / size));
+  const page = Math.min(requestedPage, pages);
+  const changes = db.select({
+    id: haEntityRename.id, previous: haEntityRename.oldEntityId,
+    current: haEntityRename.newEntityId, atMs: haEntityRename.detectedAtMs,
+  }).from(haEntityRename).orderBy(desc(haEntityRename.detectedAtMs), desc(haEntityRename.id))
+    .limit(size).offset((page - 1) * size).all();
+  return { changes, total, page, pages };
 }

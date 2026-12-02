@@ -27,7 +27,7 @@ test("an appliance can be added from its name with the basic defaults", async ({
   await expect(record.getByRole("heading", { name: "New equipment", exact: true })).toHaveCount(1);
   await expect(record.getByRole("heading", { name: "Add equipment", exact: true })).toHaveCount(0);
   await expect(record.getByRole("link", { name: "Import from Home Assistant", exact: true }))
-    .toHaveAttribute("href", "/settings/home-assistant");
+    .toHaveAttribute("href", "/settings/home-assistant#device-import");
   await expect(save).toHaveCount(1);
   await expect(record.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(1);
   await expect(category).toHaveText("Appliance");
@@ -35,7 +35,7 @@ test("an appliance can be added from its name with the basic defaults", async ({
   await expect(record.getByRole("textbox", { name: "Manufacturer", exact: true })).toBeHidden();
   await expect(record.getByRole("button", { name: "Add a consumable", exact: true })).toBeHidden();
   await record.getByRole("textbox", { name: /^Name/ }).fill(name);
-  for (const control of [category, location, additional, record.locator("summary").filter({ hasText: "Manual or nameplate" }), save]) {
+  for (const control of [category, location, record.locator("summary").filter({ hasText: "Manual or nameplate" }), additional, save]) {
     await page.keyboard.press("Tab");
     await expect(control).toBeFocused();
   }

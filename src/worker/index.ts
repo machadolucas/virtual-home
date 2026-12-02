@@ -35,6 +35,7 @@ import { pathToFileURL } from "node:url";
 import { getDb, type DbHandle } from "@/db/client";
 import { resolveMigrationsFolder } from "@/db/migrate";
 import { completeFromAction } from "@/domain/completion";
+import { reconcileStaleBatteryAlerts } from "@/domain/condition";
 import { loadHousehold } from "@/domain/occurrence";
 import { systemClock, type Clock } from "@/domain/time";
 import { exitOnEnvError, loadEnv, type Env } from "@/env";
@@ -159,6 +160,7 @@ export function startWorker(options: StartWorkerOptions): WorkerRuntime {
 
   // The household's time zone, not the machine's: every local date in the domain resolves with it.
   const tz = loadHousehold(handle.db).timezone;
+  reconcileStaleBatteryAlerts(handle, clock.now());
 
   let socket: HaSocket | null = null;
   let bridge: HaBridge | null = null;

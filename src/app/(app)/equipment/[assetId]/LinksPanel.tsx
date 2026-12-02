@@ -2,14 +2,14 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Link2, Link2Off, Plus, Wand2 } from "lucide-react";
-import { HA_LINK_ROLES, type HaLinkRole } from "@/db/schema";
-import { Badge, Button, Dialog, Field, IconButton, Select, Textarea } from "@/ui";
-import { HA_LINK_ROLE_HELP, HA_LINK_ROLE_LABEL, LINK_STATE_META } from "@/features/assets/labels";
+import { AddLinkDialog } from "./AddLinkDialog";
+import { Link2, Link2Off, Wand2 } from "lucide-react";
+import type { HaLinkRole } from "@/db/schema";
+import { Badge, Button, Dialog, IconButton } from "@/ui";
+import { HA_LINK_ROLE_LABEL, LINK_STATE_META } from "@/features/assets/labels";
 import type { RelinkSuggestion } from "@/features/assets/haLink";
 import { useAction } from "@/features/settings/actionClient";
 import {
-  linkHaEntity,
   relinkHa,
   setHaLinkState,
   unlinkHa,
@@ -21,18 +21,13 @@ export interface LinkRow {
   role: HaLinkRole;
   linkState: keyof typeof LINK_STATE_META;
   entityId: string | null;
+  entityName: string | null;
   entityIdSnapshot: string | null;
   haDeviceName: string | null;
   haEntityRegistryId: string | null;
   state: string | null;
   unitOfMeasurement: string | null;
   notes: string | null;
-}
-
-export interface EntityOption {
-  value: string;
-  label: string;
-  hint?: string;
 }
 
 /**
@@ -47,19 +42,18 @@ export function LinksPanel({
   assetId,
   links,
   suggestions,
-  entityOptions,
+  accountId,
 }: {
   assetId: string;
   links: readonly LinkRow[];
   suggestions: readonly RelinkSuggestion[];
-  entityOptions: readonly EntityOption[];
+  accountId: string;
 }) {
   return (
     <div className="flex flex-col gap-4">
       {links.length === 0 ? (
         <p className="text-sm leading-6 text-ink-2">
-          Not linked to Home Assistant — which is the normal case for most equipment. Nothing about
-          scheduling or history needs a link; it only adds battery levels and live state.
+          Link a reading or control from Home Assistant to see it on this equipment.
         </p>
       ) : (
         <ul className="flex list-none flex-col divide-y divide-line">
@@ -77,7 +71,8 @@ export function LinksPanel({
                   <Badge tone="neutral" size="sm">
                     {HA_LINK_ROLE_LABEL[link.role]}
                   </Badge>
-                  <span className="font-mono text-sm text-ink">
+                  {link.entityName && link.entityName !== subject && <span className="text-sm font-medium [overflow-wrap:anywhere]">{link.entityName}</span>}
+                  <span className="font-mono text-sm text-ink [overflow-wrap:anywhere]">
                     {link.entityId ?? link.entityIdSnapshot ?? link.haDeviceName ?? "—"}
                   </span>
                   {link.linkKind === "device" ? (
@@ -141,11 +136,7 @@ export function LinksPanel({
       )}
 
       <div className="flex flex-wrap items-center gap-2">
-        <AddLinkDialog assetId={assetId} entityOptions={entityOptions} />
-        <span className="text-xs text-ink-3">
-          A link is bound to the entity registry id, never to the entity id — so renaming it in
-          Home Assistant changes nothing here.
-        </span>
+        <AddLinkDialog key={accountId + ":" + assetId} assetId={assetId} accountId={accountId} links={links} />
       </div>
     </div>
   );
@@ -290,118 +281,6 @@ function UnlinkButton({
           {call.error}
         </p>
       )}
-    </Dialog>
-  );
-}
-
-function AddLinkDialog({
-  assetId,
-  entityOptions,
-}: {
-  assetId: string;
-  entityOptions: readonly EntityOption[];
-}) {
-  const router = useRouter();
-  const [open, setOpen] = useState(false);
-  const [registryId, setRegistryId] = useState("");
-  const [role, setRole] = useState<HaLinkRole>("primary");
-  const [notes, setNotes] = useState("");
-
-  const call = useAction(linkHaEntity, {
-    successTitle: "Linked",
-    onSuccess: () => {
-      setOpen(false);
-      setRegistryId("");
-      router.refresh();
-    },
-  });
-
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={setOpen}
-      trigger={
-        <Button variant="secondary" size="sm" icon={<Plus aria-hidden="true" />}>
-          Link an entity
-        </Button>
-      }
-      title="Link a Home Assistant entity"
-      description="Pick the entity and say what it is for. The role decides what the app does with it."
-      footer={
-        <>
-          <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>
-            Cancel
-          </Button>
-          <Button
-            loading={call.pending}
-            disabled={registryId === ""}
-            onClick={() => call.run({ assetId, registryId, role, notes })}
-          >
-            Link it
-          </Button>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-4">
-        {entityOptions.length === 0 ? (
-          <p className="text-sm leading-6 text-ink-2">
-            The registry cache is empty, so there is nothing to pick from. That means the worker has
-            not synced with Home Assistant yet — check Settings → Home Assistant.
-          </p>
-        ) : (
-          <>
-            <Field
-              label="Entity"
-              required
-              help="Diagnostic entities, including battery readings, are listed. Entities disabled or hidden in Home Assistant are left out."
-            >
-              {({ id, describedBy }) => (
-                <Select
-                  id={id}
-                  describedBy={describedBy}
-                  value={registryId}
-                  onValueChange={setRegistryId}
-                  placeholder="Choose an entity…"
-                  options={entityOptions}
-                />
-              )}
-            </Field>
-
-            <Field label="What it is for" required help={HA_LINK_ROLE_HELP[role]}>
-              {({ id, describedBy }) => (
-                <Select
-                  id={id}
-                  describedBy={describedBy}
-                  value={role}
-                  onValueChange={(value) => setRole(value as HaLinkRole)}
-                  options={HA_LINK_ROLES.map((entry) => ({
-                    value: entry,
-                    label: HA_LINK_ROLE_LABEL[entry],
-                    hint: HA_LINK_ROLE_HELP[entry],
-                  }))}
-                />
-              )}
-            </Field>
-
-            <Field label="Note">
-              {({ id }) => (
-                <Textarea
-                  id={id}
-                  rows={2}
-                  value={notes}
-                  onChange={(event) => setNotes(event.target.value)}
-                />
-              )}
-            </Field>
-          </>
-        )}
-
-        {call.error === null ? null : (
-          <p role="alert" className="text-sm font-medium text-overdue">
-            {call.error}
-          </p>
-        )}
-      </div>
     </Dialog>
   );
 }

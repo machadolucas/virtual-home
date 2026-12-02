@@ -96,3 +96,23 @@ test("a member follows an open household alert from Today and resolves it by cou
   await expect(page).toHaveURL(openAlertsPath);
   await expect(alert).toHaveCount(0);
 });
+
+test("routine HA name changes have a browseable history and stay out of the attention list", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja", { next: "/notifications" });
+  const nav = page.getByRole("navigation", { name: "Alert view" });
+  await nav.getByRole("link", { name: "All open alerts" }).press("Enter");
+  await expect(page.getByText("Routine fixture rename", { exact: true })).toHaveCount(0);
+  await page.goto("/settings/home-assistant");
+  await page.getByRole("link", { name: "Name change history" }).press("Enter");
+  const history = page.getByRole("region", { name: "Home Assistant name changes" });
+  await expect(history.getByText("binary_sensor.hall_26", { exact: true })).toBeVisible();
+  await expect(history.getByText("Previously binary_sensor.hall_25", { exact: true })).toBeVisible();
+  await history.getByRole("link", { name: "Older changes" }).press("Enter");
+  await expect(history.getByText("Previously binary_sensor.hall_0", { exact: true })).toBeVisible();
+  await expect(history.getByRole("link", { name: "Older changes" })).toHaveCount(0);
+  await history.getByRole("link", { name: "Newer changes" }).press("Enter");
+  await expect(history.getByText("Page 1 of 2")).toBeVisible();
+  await history.getByRole("link", { name: "Back to Home Assistant" }).press("Enter");
+  await expect(page).toHaveURL(/\/settings\/home-assistant#device-import$/);
+});

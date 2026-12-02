@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { ignoredHaItems } from "@/server/services/haReview";
 import { IgnoredItems } from "@/features/ha/ReviewControls";
 import type { Metadata } from "next";
@@ -98,8 +99,7 @@ export default async function HomeAssistantSettingsPage({
     hint: asset.locationName ?? undefined,
   }));
 
-  // Targets for an entity-scoped rule. The same capped list the equipment page links against; the
-  // panel says when it was truncated rather than presenting a shortlist as the whole instance.
+  // The condition-rule picker discloses its cap. Equipment linking searches the registry on demand.
   const linkable = listLinkableEntities(db, { limit: 400 });
   const ruleEntities = linkable.entities.map((entity) => ({
     value: entity.registryId,
@@ -205,9 +205,10 @@ export default async function HomeAssistantSettingsPage({
       </Panel>
 
       <Panel
-        title="Import & link"
+        title={<span id="device-import" tabIndex={-1}>Import &amp; link</span>}
         subtitle="Browse the cached registry by floor and area, then turn a device into equipment."
       >
+        <Link prefetch={false} href="/settings/home-assistant/name-changes" className="inline-block py-2 text-sm text-accent-text underline">Name change history</Link>
         <IgnoredItems items={ignoredItems} showIgnored={showIgnored}/>
         <RegistryBrowser
           groups={registry.groups.map((floor) => ({

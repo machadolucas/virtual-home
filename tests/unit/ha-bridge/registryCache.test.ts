@@ -181,7 +181,7 @@ describe("registry cache", () => {
     ).toBe("reg_door_battery_voltage");
   });
 
-  it("records a rename, refreshes the link snapshot, keeps the link active and raises an info alert", () => {
+  it("records a rename in history and keeps the link active without raising an alert", () => {
     applySnapshot(handle, snapshotOf(registry), T0);
     const assetId = seedAsset(handle, { name: "Bedroom door sensor" });
     const linkId = linkEntity(handle, {
@@ -224,7 +224,7 @@ describe("registry cache", () => {
       handle,
       `SELECT kind, severity FROM app_alert WHERE kind = 'ha_entity_renamed'`,
     );
-    expect(alert).toEqual({ kind: "ha_entity_renamed", severity: "info" });
+    expect(alert).toBeUndefined();
   });
 
   it("flags links missing and warns when an entity disappears", () => {

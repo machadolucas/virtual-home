@@ -48,7 +48,7 @@ export default async function NewEquipmentRecord({ searchParams, intercepted = f
   ) : (
     <>
       <Link
-        href="/settings/home-assistant"
+        href="/settings/home-assistant#device-import"
         className="inline-flex w-fit items-center gap-2 text-sm text-accent-text underline decoration-line-strong underline-offset-2 hover:decoration-current"
       >
         <Radio aria-hidden="true" className="size-4" />

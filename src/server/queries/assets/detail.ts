@@ -37,6 +37,7 @@ import type { LocalDate } from "@/domain/time";
 import { describeStoredRule } from "@/domain/recurrence";
 import { plansWaitingForStart } from "../maintenance/planSetup";
 import { instructionsFromEquipmentFiles } from "./fileInstructions";
+import { entityDisplayName } from "../ha/registry";
 import { equipmentServicePaperwork } from "../documents";
 import { loadClosedOneTimeTasks, type ClosedOneTimeTask } from "../maintenance/plans";
 import { recordedWho } from "@/features/maintenance/recordedWork";
@@ -61,6 +62,7 @@ export interface ConsumableEntry {
 }
 
 export interface HaLinkEntry {
+  entityName: string | null;
   id: string;
   linkKind: "device" | "entity";
   role: HaLinkRole;
@@ -458,6 +460,7 @@ export function readHaLinks(tx: Db, assetId: string): HaLinkEntry[] {
       haDeviceId: assetHaLink.haDeviceId,
       haDeviceName: haDevice.name,
       haDeviceNameByUser: haDevice.nameByUser,
+      entityName: entityDisplayName(),
       haEntityRegistryId: assetHaLink.haEntityRegistryId,
       entityId: haEntity.entityId,
       entityIdSnapshot: assetHaLink.entityIdSnapshot,
@@ -471,7 +474,7 @@ export function readHaLinks(tx: Db, assetId: string): HaLinkEntry[] {
     .from(assetHaLink)
     .leftJoin(haEntity, eq(haEntity.registryId, assetHaLink.haEntityRegistryId))
     .leftJoin(haDevice, eq(haDevice.deviceId, assetHaLink.haDeviceId))
-    .leftJoin(haEntityState, eq(haEntityState.registryId, assetHaLink.haEntityRegistryId))
+    .leftJoin(haEntityState, and(eq(haEntityState.registryId, assetHaLink.haEntityRegistryId), eq(haEntityState.entityId, haEntity.entityId)))
     .where(eq(assetHaLink.assetId, assetId))
     .orderBy(asc(assetHaLink.role))
     .all()
@@ -483,6 +486,7 @@ export function readHaLinks(tx: Db, assetId: string): HaLinkEntry[] {
       linkStateChangedAtMs: row.linkStateChangedAtMs,
       haDeviceId: row.haDeviceId,
       haDeviceName: row.haDeviceNameByUser ?? row.haDeviceName,
+      entityName: row.entityName,
       haEntityRegistryId: row.haEntityRegistryId,
       entityId: row.entityId,
       entityIdSnapshot: row.entityIdSnapshot,

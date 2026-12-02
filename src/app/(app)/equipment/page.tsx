@@ -61,7 +61,7 @@ export default async function EquipmentPage({
         <Trash2 aria-hidden="true" className="size-4" />
         Trash
       </Link>
-      <Link href="/settings/home-assistant" className={buttonClasses({ variant: "secondary" })}>
+      <Link href="/settings/home-assistant#device-import" className={buttonClasses({ variant: "secondary" })}>
         <Radio aria-hidden="true" className="size-4" />
         Import from Home Assistant
       </Link>
