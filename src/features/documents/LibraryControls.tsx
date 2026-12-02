@@ -2,16 +2,17 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { AssetUploader } from "@/features/assets/AssetUploader";
+import type { HouseDocumentType } from "@/domain/houseDocuments";
 import type { LibraryCategory } from "./libraryCategory";
 import { HouseDocumentUpload } from "./HouseDocumentUpload";
 import { ServiceRecordCreator } from "./ServiceRecordCreator";
 type DocumentTarget = { id: string; name: string; detail?: string };
 export type DocumentTargets = Record<"equipment" | "projects" | "providers" | "bookings" | "completions", DocumentTarget[]>;
-export function LibraryControls({ category, accountId }: { category: LibraryCategory; accountId: string }) {
+export function LibraryControls({ category, accountId, drawing }: { category: LibraryCategory; accountId: string; drawing?: HouseDocumentType }) {
   const router = useRouter();
   const [uploading, setUploading] = useState(false);
   if (category === "service") return <ServiceRecordCreator />;
-  if (category === "house") return <HouseDocumentUpload accountId={accountId} />;
+  if (category === "house") return <HouseDocumentUpload accountId={accountId} drawing={drawing} />;
   const manualsOnly = category === "manuals";
   const upload = (
     <AssetUploader

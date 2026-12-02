@@ -151,7 +151,11 @@ You can change the target in the form. Each equipment record keeps its own unfin
 **Create task** opens the resulting task. **Repeat or add details** keeps those entries while
 you add a schedule, assignment, instructions or materials. A recurring schedule has its own
 starting point. **Plans → New plan** asks you to choose what the plan applies to and when its
-schedule starts. Use **Start today** to begin without a previous service date, or **Ask me later**
+schedule starts. For work that repeats after completion, **Choose the first due date** puts the
+first task on the household calendar date you enter. If you already entered a due date for a
+one-time task, switching it to repeat after completion keeps that deadline. Later due dates count from when someone
+records doing the work. The original task keeps the chosen deadline in its record.
+Use **Start today** to begin without a previous service date, or **Ask me later**
 to save a paused plan until you can set it up. Calendar schedules and optional plan details are
 available in the same form.
 A snooze delays only your reminder. Today offers a one-day snooze when tomorrow would delay the

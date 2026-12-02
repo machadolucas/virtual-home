@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import sharp from "sharp";
+import { formatDate } from "@/features/maintenance/dueDate";
 import { syntheticPdf } from "../helpers/pdf";
 import { login, nextClientIp } from "./fixtures";
 
@@ -227,4 +228,85 @@ test("schedule work for the whole property from an unlinked house drawing and re
   await task.locator(`a[href="${file}?page=2"]`).press("Enter");
   await expect(reader.getByText("Page 2 / 2", { exact: true })).toBeVisible();
   await expect(reader.getByRole("region", { name: "Schedules using this file" }).getByRole("link", { name: /Inspect the property drains/ })).toContainText("Whole property");
+});
+
+test("choose when a manual's first monthly inspection is due, then use its real completion for the next task", async ({ page }, info) => {
+  test.setTimeout(120_000);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/documents?category=manuals" });
+  const title = `Inspect drain ${info.project.name} ${Date.now()}`;
+  const name = title + ".pdf";
+  await page.getByLabel("Choose manual", { exact: true }).setInputFiles({
+    name, mimeType: "application/pdf", buffer: syntheticPdf([name, "Inspect the drain monthly."]),
+  });
+  const reader = page.getByRole("dialog", { name: "Document", exact: true });
+  await reader.getByRole("button", { name: "Next", exact: true }).press("Enter");
+  await expect(reader.getByText("Page 2 / 2", { exact: true })).toBeVisible();
+  const file = new URL(page.url()).pathname + "?page=2";
+  await reader.getByRole("link", { name: "Schedule maintenance from this page" }).press("Enter");
+  const draft = page.getByRole("dialog", { name: `Schedule from ${name} · page 2`, exact: true });
+  await draft.getByLabel(/^What needs doing/).fill(title);
+  await draft.getByRole("combobox", { name: /^Where the work applies/ }).click();
+  await page.getByRole("option", { name: /^Room A(?:\s|$)/ }).click();
+  await draft.getByRole("spinbutton", { name: /^Every/ }).fill("1");
+  const first = draft.getByRole("radio", { name: /^Choose the first due date/ });
+  await expect(first).not.toBeChecked();
+  await first.check();
+  const chosen = draft.getByLabel(/^First task due on/);
+  const save = draft.getByRole("button", { name: "Create schedule", exact: true });
+  await expect(save).toBeDisabled();
+  await chosen.fill("2024-12-31");
+  await draft.getByRole("button", { name: "Calendar and seasonal schedules" }).press("Enter");
+  await draft.getByRole("radio", { name: /^Certain months/ }).check();
+  await expect(first).toHaveCount(0);
+  await draft.getByRole("radio", { name: /^Repeat after each completion/ }).check();
+  await expect(first).toBeChecked();
+  await expect(chosen).toHaveValue("2024-12-31");
+  await draft.getByRole("link", { name: name + " · page 2" }).press("Enter");
+  await reader.getByRole("button", { name: "Back to schedule draft" }).press("Enter");
+  await expect(chosen).toHaveValue("2024-12-31");
+  const preview = draft.locator("section").filter({ has: page.getByRole("heading", { name: "Next three dates" }) });
+  await expect(preview.getByRole("listitem").first()).toHaveText(formatDate("2024-12-31"));
+  await save.press("Enter");
+  const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
+  await expect(plan.getByText("The first task’s due date, chosen at setup.", { exact: true })).toBeVisible();
+  await expect(plan.locator('a[href^="/tasks/"] time[datetime="2024-12-31"]')).toBeVisible();
+  await plan.locator('a[href^="/tasks/"]:visible').first().press("Enter");
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  await expect(task.locator(`a[href="${file}"]`)).toBeVisible();
+  await task.getByRole("button", { name: "Complete…", exact: true }).click();
+  const record = page.getByRole("dialog", { name: "Record work", exact: true });
+  await record.getByRole("button", { name: "Change details or add notes", exact: true }).press("Enter");
+  await record.getByRole("radio", { name: "On an earlier date", exact: true }).check();
+  await record.getByLabel(/^Date/).fill("2025-01-04");
+  await record.getByRole("button", { name: "Record completion", exact: true }).press("Enter");
+  await expect(task.getByRole("heading", { name: "Recorded work", exact: true })).toBeVisible();
+  await task.getByRole("link", { name: "View maintenance plan", exact: true }).press("Enter");
+  await plan.locator('a[href^="/tasks/"] time[datetime="2025-02-04"]').click();
+  await expect(task.locator('time[datetime="2025-02-04"]')).toBeVisible();
+  await expect(task.locator(`a[href="${file}"]`)).toBeVisible();
+});
+
+test("repeat a dated task without retyping the chosen first deadline; finish a parked plan from its record", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/tasks/new" });
+  const task = page.getByRole("dialog", { name: "Add work", exact: true });
+  await task.getByLabel(/^What needs doing/).fill("Inspect water trap " + Date.now());
+  await task.getByRole("combobox", { name: /^What it is attached to/ }).click();
+  await page.getByRole("option", { name: /Yard lamp/ }).click();
+  await task.getByLabel(/^Due date/).fill("2028-03-31");
+  await task.getByRole("button", { name: "Repeat or add details" }).press("Enter");
+  await task.getByRole("radio", { name: /^A set time after it was last done/ }).check();
+  await expect(task.getByRole("radio", { name: /^Choose the first due date/ })).toBeChecked();
+  await expect(task.getByLabel(/^First task due on/)).toHaveValue("2028-03-31");
+  await task.getByRole("radio", { name: /^Ask me later/ }).check();
+  await task.getByRole("button", { name: "Create the plan", exact: true }).press("Enter");
+  const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
+  await plan.getByRole("button", { name: "Set a starting point", exact: true }).press("Enter");
+  await plan.getByRole("radio", { name: /^Choose the first due date/ }).check();
+  await plan.getByLabel(/^First task due on/).fill("2028-08-31");
+  await expect(plan.getByRole("heading", { name: "Next three dates" })).toBeVisible();
+  await expect(plan.locator("ol li").first()).toHaveText(formatDate("2028-08-31"));
+  await plan.getByRole("button", { name: "Set the starting point", exact: true }).press("Enter");
+  await expect(plan.locator('a[href^="/tasks/"] time[datetime="2028-08-31"]')).toBeVisible();
 });

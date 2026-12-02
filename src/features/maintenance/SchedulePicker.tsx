@@ -58,6 +58,7 @@ export interface SchedulePickerProps {
   onChange: (next: ScheduleFormState) => void;
   /** The plan's anchor, so the preview can start from the right place. */
   anchorDate: string | null;
+  firstDueDate?: string;
   showPreview?: boolean;
   compactChoices?: boolean;
   recurringOnly?: boolean;
@@ -65,7 +66,7 @@ export interface SchedulePickerProps {
 }
 
 export function SchedulePicker({
-  value, onChange, anchorDate, showPreview = true, compactChoices = false, recurringOnly = false, intervalSuggestion,
+  value, onChange, anchorDate, firstDueDate, showPreview = true, compactChoices = false, recurringOnly = false, intervalSuggestion,
 }: SchedulePickerProps) {
   const radioName = useId();
   const [calendarChoicesOpen, setCalendarChoicesOpen] = useState(false);
@@ -75,38 +76,7 @@ export function SchedulePicker({
   );
   const ruleResult = useMemo(() => toRecurrenceRule(value), [value]);
   const offeredInterval = value.kind === "interval_from_completion" ? intervalSuggestion : null;
-  const [preview, setPreview] = useState<{
-    ruleJson: string;
-    anchorDate: string | null;
-    result: SchedulePreview | null;
-  } | null>(null);
   const previewVisible = showPreview && value.kind !== "one_off";
-  const ruleJson = ruleResult.ok && previewVisible ? JSON.stringify(ruleResult.rule) : null;
-  const currentPreview = previewVisible && preview !== null && preview.ruleJson === ruleJson && preview.anchorDate === anchorDate
-    ? preview
-    : null;
-  const previewResult = currentPreview?.result ?? null;
-  const loading = ruleJson !== null && currentPreview === null;
-  const unavailable = currentPreview !== null && previewResult === null;
-
-  useEffect(() => {
-    if (ruleJson === null) return;
-    let cancelled = false;
-    // Keep an earlier preview out of sight while the new rule or starting date is being checked.
-    const timer = setTimeout(() => {
-      void previewSchedule({ rule: JSON.parse(ruleJson), anchorDate, count: 3 })
-        .then((result) => {
-          if (!cancelled) setPreview({ ruleJson, anchorDate, result: result.ok ? result.data : null });
-        })
-        .catch(() => {
-          if (!cancelled) setPreview({ ruleJson, anchorDate, result: null });
-        });
-    }, 250);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [ruleJson, anchorDate]);
 
   const explanation = explanationFor(value.kind);
 
@@ -432,51 +402,91 @@ export function SchedulePicker({
       {recurringOnly && !ruleResult.ok ? (
         (!offeredInterval || value.every !== null) && <p role="status" className="text-sm text-ink-2">{ruleResult.error}</p>
       )
-        : (!ruleResult.ok || previewVisible) && <section className="rounded-md border border-line bg-surface-2 px-3 py-3">
-        <h4 className="flex items-center gap-2 text-sm font-semibold text-ink">
-          <CalendarRange aria-hidden="true" className="size-4 text-ink-3" />
-          Next three dates
-          {loading ? <Spinner /> : null}
-        </h4>
-        {!ruleResult.ok ? (
-          <p className="mt-1 text-sm text-ink-3">{ruleResult.error}</p>
-        ) : unavailable ? (
-          <p className="mt-1 text-sm text-ink-2">
-            The preview could not be worked out just now — it is computed on the server, in the
-            household time zone. The schedule itself is fine and the plan can still be saved.
-          </p>
-        ) : previewResult === null ? (
-          <p className="mt-1 text-sm text-ink-3">Working it out…</p>
-        ) : previewResult.error !== null ? (
-          <p className="mt-1 text-sm text-overdue">{previewResult.error}</p>
-        ) : previewResult.entries.length === 0 ? (
-          <p className="mt-1 text-sm text-ink-3">{previewResult.assumption}</p>
-        ) : (
-          <>
-            <ol className="vh-tnum mt-2 flex flex-col gap-1 text-sm text-ink">
-              {previewResult.entries.map((entry, index) => (
-                <li key={`${entry.dueDate}-${index}`} className="flex flex-wrap items-baseline gap-2">
-                  <span>{formatDate(entry.dueDate)}</span>
-                  {entry.windowStartDate !== null && entry.windowEndDate !== null ? (
-                    <span className="text-xs text-ink-3">
-                      window {formatDate(entry.windowStartDate)} – {formatDate(entry.windowEndDate)}
-                    </span>
-                  ) : null}
-                  {entry.missedSeriesDates.length > 0 ? (
-                    <Badge tone="unknown" size="sm">
-                      {entry.missedSeriesDates.length} earlier date
-                      {entry.missedSeriesDates.length === 1 ? "" : "s"} rolled over
-                    </Badge>
-                  ) : null}
-                </li>
-              ))}
-            </ol>
-            <p className="mt-2 text-xs text-ink-3">
-              {previewResult.ruleText}. {previewResult.assumption}
-            </p>
-          </>
-        )}
-      </section>}
+        : (!ruleResult.ok || previewVisible) && <ScheduleDates ruleResult={ruleResult} anchorDate={anchorDate} firstDueDate={firstDueDate} />}
     </div>
   );
+}
+
+/** Shared by the schedule editor and a saved plan's starting-point form. */
+export function ScheduleDates({ ruleResult, anchorDate, firstDueDate }: {
+  ruleResult: ReturnType<typeof toRecurrenceRule>; anchorDate: string | null; firstDueDate?: string;
+}) {
+  const [preview, setPreview] = useState<{
+    ruleJson: string;
+    anchorDate: string | null;
+    firstDueDate?: string;
+    result: SchedulePreview | null;
+  } | null>(null);
+  const ruleJson = ruleResult.ok ? JSON.stringify(ruleResult.rule) : null;
+  const currentPreview = preview !== null && preview.ruleJson === ruleJson && preview.anchorDate === anchorDate && preview.firstDueDate === firstDueDate
+    ? preview
+    : null;
+  const previewResult = currentPreview?.result ?? null;
+  const loading = ruleJson !== null && currentPreview === null;
+  const unavailable = currentPreview !== null && previewResult === null;
+
+  useEffect(() => {
+    if (ruleJson === null) return;
+    let cancelled = false;
+    // Keep an earlier preview out of sight while the new rule or starting date is being checked.
+    const timer = setTimeout(() => {
+      void previewSchedule({ rule: JSON.parse(ruleJson), anchorDate, firstDueDate, count: 3 })
+        .then((result) => {
+          if (!cancelled) setPreview({ ruleJson, anchorDate, firstDueDate, result: result.ok ? result.data : null });
+        })
+        .catch(() => {
+          if (!cancelled) setPreview({ ruleJson, anchorDate, firstDueDate, result: null });
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [ruleJson, anchorDate, firstDueDate]);
+
+  return <section className="rounded-md border border-line bg-surface-2 px-3 py-3">
+    <h4 className="flex items-center gap-2 text-sm font-semibold text-ink">
+      <CalendarRange aria-hidden="true" className="size-4 text-ink-3" />
+      Next three dates
+      {loading ? <Spinner /> : null}
+    </h4>
+    {!ruleResult.ok ? (
+      <p className="mt-1 text-sm text-ink-3">{ruleResult.error}</p>
+    ) : unavailable ? (
+      <p className="mt-1 text-sm text-ink-2">
+        The preview could not be worked out just now — it is computed on the server, in the
+        household time zone. The schedule itself is fine and the plan can still be saved.
+      </p>
+    ) : previewResult === null ? (
+      <p className="mt-1 text-sm text-ink-3">Working it out…</p>
+    ) : previewResult.error !== null ? (
+      <p className="mt-1 text-sm text-overdue">{previewResult.error}</p>
+    ) : previewResult.entries.length === 0 ? (
+      <p className="mt-1 text-sm text-ink-3">{previewResult.assumption}</p>
+    ) : (
+      <>
+        <ol className="vh-tnum mt-2 flex flex-col gap-1 text-sm text-ink">
+          {previewResult.entries.map((entry, index) => (
+            <li key={`${entry.dueDate}-${index}`} className="flex flex-wrap items-baseline gap-2">
+              <span>{formatDate(entry.dueDate)}</span>
+              {entry.windowStartDate !== null && entry.windowEndDate !== null ? (
+                <span className="text-xs text-ink-3">
+                  window {formatDate(entry.windowStartDate)} – {formatDate(entry.windowEndDate)}
+                </span>
+              ) : null}
+              {entry.missedSeriesDates.length > 0 ? (
+                <Badge tone="unknown" size="sm">
+                  {entry.missedSeriesDates.length} earlier date
+                  {entry.missedSeriesDates.length === 1 ? "" : "s"} rolled over
+                </Badge>
+              ) : null}
+            </li>
+          ))}
+        </ol>
+        <p className="mt-2 text-xs text-ink-3">
+          {previewResult.ruleText}. {previewResult.assumption}
+        </p>
+      </>
+    )}
+  </section>;
 }

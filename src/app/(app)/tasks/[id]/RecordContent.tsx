@@ -325,7 +325,9 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
               <dt className="text-xs uppercase tracking-[0.06em] text-ink-3">Schedule</dt>
               <dd className="mt-0.5 text-ink">{task.plan.ruleText}</dd>
               <dd className="vh-tnum text-xs text-ink-3">
-                {task.plan.scheduleAnchorDate === null
+                {task.chosenFirstDue
+                  ? `The first due date was set to ${formatDate(task.originalDueDate)} at setup.`
+                  : task.plan.scheduleAnchorDate === null
                   ? "No starting point recorded."
                   : `Measured from ${formatDate(task.plan.scheduleAnchorDate)} (${anchorWording(task.plan.scheduleAnchorSource)}).`}
               </dd>

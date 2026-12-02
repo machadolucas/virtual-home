@@ -45,12 +45,14 @@ import { asset, system } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
 import { registerRevision } from "@/server/house-model/revision";
 import { FIXTURE_DIR, loadManifest } from "../../house/glb";
-import { part } from "@/db/schema/inventory";
+import { part, stockTransaction } from "@/db/schema/inventory";
+import { completeOccurrence, voidCompletion } from "@/domain/completion";
 import { listPlanTargets } from "@/server/queries/maintenance/targets";
 import { readAssetDetail } from "@/server/queries/assets/detail";
 import { assetDeletionBlockers } from "@/server/queries/assets/trash";
 import { replaceAsset } from "@/domain/assets";
-import { listMaterialOptions } from "@/server/queries/maintenance/plans";
+import { listMaterialOptions, loadPlanDetail } from "@/server/queries/maintenance/plans";
+import { loadTaskDetail } from "@/server/queries/maintenance/task";
 import { currentInstructionsUsingFile, loadProcedureDetail } from "@/server/queries/maintenance/procedures";
 import {
   completion,
@@ -231,6 +233,64 @@ describe("recurring schedules from a file", () => {
       sourceFile: { id: fileId, page, expectedAccountId: world.lucas.id, requestId: "fixture-file-plan" },
     };
   }
+
+  it("keeps the selected month-end first due date and source; later tasks follow the real completion", async () => {
+    const { db } = world.handle;
+    const assetId = makeAsset(world);
+    const rule = { ...SIX_MONTHS, every: 1 };
+    const manual = file();
+    const request = { ...input(assetId, manual.id, 2), plan: planFields(assetId, { rule }),
+      seed: { kind: "first_due_date", date: "2026-12-31" } };
+    const dates = expectOk(await previewSchedule({ rule, firstDueDate: request.seed.date }));
+    expect(dates.entries.map(entry => entry.dueDate)).toEqual(["2026-12-31", "2027-01-31", "2027-02-28"]);
+    const created = expectOk(await createPlan(request));
+    expect(created.firstDueDate).toBe("2026-12-31");
+    const id = created.firstOccurrenceId!;
+    expect(expectOk(await createPlan(request))).toEqual(created);
+    expect(expectFail(await createPlan({ ...request, seed: { ...request.seed, date: "2026-12-30" } })).error).toBe("plan_file_request_conflict");
+    expect(expectFail(await seedPlan({ planId: created.planId, seed: request.seed })).error).toBe("plan_start_changed");
+    expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([{ id, dueDate: "2026-12-31", originalDueDate: "2026-12-31" }]);
+    expect(loadTaskDetail(db, id)?.chosenFirstDue).toBe(true);
+    expect(loadPlanDetail(db, created.planId)).toMatchObject({ chosenFirstDue: "2026-12-31", scheduleAnchorSource: "user_chosen", lastCompletion: null });
+    expect(db.select().from(completion).all()).toHaveLength(0);
+    expect(db.select().from(stockTransaction).all()).toHaveLength(0);
+
+    world.clock.advanceToLocal("2027-01-04T11:00", world.tz);
+    const closed = completeOccurrence(world.handle, world.ctx, { occurrenceId: id, requestId: "first-inspection", completedAtMs: world.clock.now(),
+      performedByUserId: world.lucas.id, recordedByUserId: world.lucas.id });
+    expect(closed.next?.dueDate).toBe("2027-02-04");
+    const next = loadTaskDetail(db, closed.next!.id)!;
+    expect(next.chosenFirstDue).toBe(false);
+    expect(loadTaskDetail(db, id)?.chosenFirstDue).toBe(true);
+    expect(readPlanFileCitation(db, next.planId)).toMatchObject({ fileId: manual.id, page: 2 });
+    expect(loadPlanDetail(db, created.planId)).toMatchObject({ chosenFirstDue: null, scheduleAnchorDate: "2027-01-04", scheduleAnchorSource: "completion" });
+
+    voidCompletion(world.handle, world.ctx, { requestId: "void-first-inspection", completionId: closed.completion.id, reason: "Wrong date" });
+    expect(loadPlanDetail(db, created.planId)).toMatchObject({ chosenFirstDue: "2026-12-31", scheduleAnchorDate: "2026-12-31",
+      scheduleAnchorSource: "user_chosen", openOccurrence: { id, dueDate: "2026-12-31" } });
+  });
+
+  it("offers a direct first deadline only for an unstarted completion interval, including guarded setup", async () => {
+    const { db } = world.handle;
+    const unit = makeAsset(world);
+    const seed = { kind: "first_due_date", date: "2026-12-31" };
+    const fixed = { v: 1, kind: "fixed_monthly", months: [12], dayOfMonth: 31 };
+    for (const rule of [fixed, { v: 1, kind: "one_off" }]) {
+      expect(expectFail(await createPlan({ plan: planFields(unit, { rule, scheduleFormKind: rule.kind }), seed })).error).toBe("first_due_interval_required");
+      expect(expectFail(await previewSchedule({ rule, firstDueDate: seed.date })).error).toBe("invalid_request");
+    }
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(0);
+    const planId = makePlan(world, { assetId: unit, rule: SIX_MONTHS, status: "paused" });
+    const expectedStart = { target: `asset:${unit}`, rule: SIX_MONTHS };
+    const submit = { planId, expectedStart, seed, idempotencyKey: "confirm-first-due-setup" };
+    expect(expectFail(await seedPlan({ ...submit, seed: { kind: seed.kind } })).error).toBe("seed_date_required");
+    const result = expectOk(await seedPlan(submit));
+    expect(result.dueDate).toBe(seed.date);
+    expect(expectOk(await seedPlan(submit))).toEqual(result);
+    signIn(world.marja.id);
+    expect(expectFail(await seedPlan({ ...submit, seed: { ...seed, date: "2027-01-01" }, idempotencyKey: "peer-first-due-setup" })).error).toBe("plan_start_changed");
+    expect(db.select().from(maintenanceOccurrence).all()).toHaveLength(1);
+  });
 
   it("saves the first whole-property schedule atomically and keeps its target through a later model import", async () => {
     const { db } = world.handle;

@@ -20,6 +20,7 @@ import { finished } from "node:stream/promises";
 import { eq } from "drizzle-orm";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
+import type { HouseDocumentType } from "@/domain/houseDocuments";
 import { attachment, type AttachmentKind } from "@/db/schema";
 import { loadEnv } from "@/env";
 import { log } from "@/server/log";
@@ -187,7 +188,7 @@ export interface StoreUploadInput {
   uploadedBy: string;
   /** Override the kind derived from the sniffed type (`photo` / `pdf`). */
   kind?: AttachmentKind;
-  fileInHouseDocuments?: boolean;
+  houseDocumentType?: HouseDocumentType;
   caption?: string;
   /** Defaults to `VH_UPLOAD_MAX_BYTES`. */
   maxBytes?: number;
@@ -327,7 +328,7 @@ export async function storeUpload(input: StoreUploadInput): Promise<StoredAttach
       hasWebCopy: derivatives !== null,
       takenAtMs: null,
       caption: input.caption ?? null,
-      houseDocumentType: input.fileInHouseDocuments ? "general" : null,
+      houseDocumentType: input.houseDocumentType ?? null,
       createdAtMs: at,
       createdBy: input.uploadedBy,
       updatedAtMs: at,

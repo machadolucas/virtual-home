@@ -41,9 +41,8 @@ test("Add work keeps a one-time draft and opens the task on its chosen date", as
 
   await options.press("Enter");
   await editor.getByRole("radio", { name: /^A set time after/ }).check();
-  await expect(editor.getByRole("radiogroup", { name: "Starting point" }).getByRole("radio", { checked: true })).toHaveCount(0);
-  await expect(editor.getByRole("heading", { name: "Next three dates" })).toHaveCount(0);
-  await expect(editor.getByRole("button", { name: "Create the plan" })).toBeDisabled();
+  await expect(editor.getByRole("radio", { name: /^Choose the first due date/ })).toBeChecked();
+  await expect(editor.getByLabel(/^First task due on/)).toHaveValue(due);
   await editor.getByRole("radio", { name: /^I know the exact date/ }).check();
   const baseline = editor.getByLabel(/^Date(?:\s*\(required\))?$/);
   await expect(baseline).toHaveValue("");

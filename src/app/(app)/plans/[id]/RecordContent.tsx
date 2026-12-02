@@ -95,6 +95,7 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
     members: members.map((member) => ({ id: member.id, name: member.name })),
     today,
     anchorDate: plan.scheduleAnchorDate,
+    openFirstDueDate: plan.chosenFirstDue ? plan.openOccurrence?.dueDate : undefined,
   } : null;
 
   return (
@@ -120,7 +121,8 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
                 ? "Not set"
                 : formatDate(plan.scheduleAnchorDate)}
             </dd>
-            <dd className="text-xs text-ink-3">{anchorWording(plan.scheduleAnchorSource)}</dd>
+            <dd className="text-xs text-ink-3">{plan.chosenFirstDue && plan.scheduleAnchorSource === "user_chosen" && plan.scheduleAnchorDate === plan.chosenFirstDue
+              ? "The first task’s due date, chosen at setup." : anchorWording(plan.scheduleAnchorSource)}</dd>
             {plan.scheduleAnchorNote !== null ? (
               <dd className="text-xs text-ink-2">“{plan.scheduleAnchorNote}”</dd>
             ) : null}

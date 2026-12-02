@@ -505,13 +505,17 @@ export const previewSchedule = action(
   z.object({
     rule: recurrenceRuleSchema,
     anchorDate: localDate.nullish(),
+    firstDueDate: localDate.optional(),
     count: z.number().int().min(1).max(6).optional(),
+  }).refine(input => input.firstDueDate === undefined || input.rule.kind === "interval_from_completion", {
+    message: "Only an interval from completion can start with an explicit first due date.",
   }),
   (input, session) => {
     const { settings, nowMs, today } = maintenanceContext(session.user.id);
     const preview = previewDueDates({
       rule: input.rule,
       anchorDate: input.anchorDate ?? null,
+      firstDueDate: input.firstDueDate,
       nowMs,
       tz: settings.timezone,
       count: input.count ?? 3,

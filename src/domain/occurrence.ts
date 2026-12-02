@@ -1236,6 +1236,7 @@ export function reopen(tx: Db, ctx: DomainCtx, occurrenceId: string): void {
 // ---------------------------------------------------------------------------------------------
 
 export const SEED_KINDS = [
+  "first_due_date",
   "baseline_exact",
   "baseline_approx",
   "user_chosen",
@@ -1282,6 +1283,19 @@ export function seedPlanSchedule(
   let anchorDate: LocalDate | null;
   let anchorSource: AnchorSource;
   switch (seed.kind) {
+    case "first_due_date": {
+      if (rule.kind !== "interval_from_completion") {
+        throw new ValidationError("first_due_interval_required", "Choose a schedule that repeats after completion.");
+      }
+      const prior = tx.select({ id: maintenanceOccurrence.id }).from(maintenanceOccurrence)
+        .where(eq(maintenanceOccurrence.planId, plan.id)).limit(1).get();
+      if (plan.scheduleAnchorSource !== "none" || plan.scheduleAnchorDate !== null || prior) {
+        throw new ConflictError("plan_start_changed", "This plan has already been started.");
+      }
+      anchorDate = requireDate();
+      anchorSource = "user_chosen";
+      break;
+    }
     case "baseline_exact":
       anchorDate = requireDate();
       anchorSource = "baseline_exact";
@@ -1336,6 +1350,7 @@ export function seedPlanSchedule(
     summary:
       seed.kind === "ask_later"
         ? `Plan "${plan.title}" paused until a baseline is provided`
+        : seed.kind === "first_due_date" ? `First task due on ${anchorDate}, as chosen at setup`
         : `Schedule anchor set to ${anchorDate ?? "none"} (${anchorSource})${seed.note ? ` — ${seed.note}` : ""}`,
     changes: {
       scheduleAnchorDate: [plan.scheduleAnchorDate, anchorDate],
@@ -1345,9 +1360,17 @@ export function seedPlanSchedule(
 
   if (seed.kind === "ask_later") return null;
 
+  const anchor = { date: anchorDate, source: anchorSource };
+  const note = { seedKind: seed.kind, ...(seed.note ? { note: seed.note } : {}) };
+  // The chosen deadline is already the first due date. Later occurrences follow the real
+  // completion or skip. Subtracting the interval to simulate an anchor loses month-end dates.
+  if (seed.kind === "first_due_date" && anchorDate !== null) {
+    return insertOccurrence(tx, ctx, { plan, rule, anchor, source: "plan", extraNote: note,
+      next: { dueDate: anchorDate, missedSeriesDates: [] } });
+  }
   return createOccurrenceForPlan(tx, ctx, planId, {
-    anchor: { date: anchorDate, source: anchorSource },
-    note: { seedKind: seed.kind, ...(seed.note ? { note: seed.note } : {}) },
+    anchor,
+    note,
   });
 }
 

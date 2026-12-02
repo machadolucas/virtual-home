@@ -13,7 +13,7 @@ import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { Camera, FileText, Trash2, Upload } from "lucide-react";
-import { Button, IconButton, Panel, toast } from "@/ui";
+import { Button, IconButton, Panel } from "@/ui";
 import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
 import { linkTaskPhoto, unlinkTaskPhoto } from "@/server/actions/maintenance/attachments";
 import { changedCheckPhoto, taskThumbnail, useTaskPhotos, type PhotoCheck, type CheckProgress } from "./TaskPhotoCatalog";
@@ -45,6 +45,7 @@ export function TaskPhotoUpload({ accountId, occurrenceId, scope, entityId, chec
   const draftScope = useRef<HTMLSpanElement>(null);
   const attempt = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmation, setConfirmation] = useState("");
   const [draft, setDraft] = useState<PhotoDraft | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -68,6 +69,7 @@ export function TaskPhotoUpload({ accountId, occurrenceId, scope, entityId, chec
     if (attempt.current || (photo.check && !acquire(token, true))) return;
     const controller = new AbortController();
     attempt.current = controller;
+    setConfirmation("");
     setBusy(true);
     setError(null);
     let current = photo;
@@ -120,7 +122,7 @@ export function TaskPhotoUpload({ accountId, occurrenceId, scope, entityId, chec
       catalog.added(result.data.photo);
       if (result.data.progress) onProgress?.(result.data.progress);
       clearDraft();
-      toast({ title: current.check ? "Photo saved for this check." : "Photo attached.", tone: "success" });
+      setConfirmation(label ? `Photo saved for ${label}.` : `${current.name} attached to this task.`);
       router.refresh();
     } catch {
       if (!controller.signal.aborted) {
@@ -140,6 +142,7 @@ export function TaskPhotoUpload({ accountId, occurrenceId, scope, entityId, chec
         icon={<Camera aria-hidden="true" />} onClick={() => inputRef.current?.click()}>
         {label ? `Add photo for ${label}` : "Add a photo"}
       </Button>
+      <span role="status" className="sr-only">{confirmation}</span>
       <span ref={draftScope} data-unsaved hidden />
       <input
         ref={inputRef}

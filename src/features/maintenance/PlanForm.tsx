@@ -53,7 +53,7 @@ import {
   updatePlan,
 } from "@/server/actions/maintenance/plans";
 import { messageFor, useAction, type ActionFailure } from "./useAction";
-import { SchedulePicker } from "./SchedulePicker";
+import { ScheduleDates, SchedulePicker } from "./SchedulePicker";
 import { formatQty, parseQty } from "./materials";
 import {
   DEFAULT_SCHEDULE_FORM,
@@ -111,6 +111,7 @@ export interface PlanFormProps {
   today: string;
   /** The plan's current anchor, for the preview. Ignored while creating. */
   anchorDate: string | null;
+  openFirstDueDate?: string;
   /** Show the starting-point section on create and when an existing plan still needs setup. */
   askSetup: boolean;
   canCancel?: boolean;
@@ -159,6 +160,7 @@ export function PlanForm({
   members,
   today,
   anchorDate,
+  openFirstDueDate,
   askSetup,
   canCancel = false,
   setupOnly = false,
@@ -233,7 +235,10 @@ export function PlanForm({
   const [materials, setMaterials] = useState<PlanFormMaterial[]>(initial?.materials ?? []);
   const [status, setStatus] = useState<"active" | "paused">(initial?.status ?? "active");
 
-  const [seedKind, setSeedKind] = useState<SeedExplanationKind | undefined>();
+  const [chosenSeed, setSeedKind] = useState<SeedExplanationKind | undefined>();
+  const completionInterval = schedule.kind === "interval_from_completion";
+  const seedKind = chosenSeed === "first_due_date" && !completionInterval ? undefined : chosenSeed;
+  const oneOffDateEdited = useRef(false);
   const [startingDates, setStartingDates] = useState<Partial<Record<SeedExplanationKind, string>>>({});
   const [dueDate, setDueDate] = useState(taskEntry ? today : "");
   const once = schedule.kind === "one_off";
@@ -241,7 +246,10 @@ export function PlanForm({
   // A deadline and the date of previous work are separate answers.
   const seedDate = once ? dueDate : seedKind ? startingDates[seedKind] ?? "" : "";
   function setSeedDate(value: string) {
-    if (once) setDueDate(value);
+    if (once) {
+      oneOffDateEdited.current = true;
+      setDueDate(value);
+    }
     else if (seedKind) setStartingDates((dates) => ({ ...dates, [seedKind]: value }));
   }
   const [seedNote, setSeedNote] = useState("");
@@ -307,6 +315,8 @@ export function PlanForm({
     else if (seedKind === "install_date") previewAnchor = installDate;
     else previewAnchor = seedNeedsDate(seedKind) && !dateError ? seedDate || null : null;
   }
+  let firstDuePreview = completionInterval ? openFirstDueDate : undefined;
+  if (askSetup) firstDuePreview = seedKind === "first_due_date" && !dateError ? seedDate || undefined : undefined;
   const reportedVersion = changedTaskInstructions(create.failure, instructionVersion);
   const latestVersion = reportedVersion === undefined ? latestKnownVersion : reportedVersion;
   const reviewInstructions = Boolean(procedureStart && procedureId !== NO_PROCEDURE &&
@@ -332,9 +342,10 @@ export function PlanForm({
   const canSave = !review && !reviewInstructions && target !== "" && title.trim() !== "" && ruleResult.ok && (!creating || seedReady);
 
   const seedOptions = SEED_EXPLANATIONS.filter((entry) =>
+    (entry.kind !== "first_due_date" || completionInterval) &&
     (entry.kind !== "ask_later" || !setupOnly) &&
     (!compactStartingPoints || seedOptionsOpen || entry.kind === seedKind ||
-      entry.kind === "start_now" || entry.kind === "baseline_exact" || entry.kind === "ask_later"),
+      entry.kind === "start_now" || entry.kind === "baseline_exact" || entry.kind === "first_due_date" || entry.kind === "ask_later"),
   );
 
   function seedPayload() {
@@ -412,6 +423,11 @@ export function PlanForm({
     if (formScope.current) markEditorDirty(formScope.current);
   }
   function editSchedule(next: ScheduleFormState) {
+    if (taskEntry && once && next.kind === "interval_from_completion" && chosenSeed === undefined &&
+        oneOffDateEdited.current && isValidLocalDate(dueDate)) {
+      setSeedKind("first_due_date");
+      setStartingDates(dates => ({ ...dates, first_due_date: dueDate }));
+    }
     if (fileStart) {
       frequencyTouched.current = true;
       setSuggestedInterval(null);
@@ -456,7 +472,7 @@ export function PlanForm({
 
   const dateField = (
     <Field
-      label={once ? "Due date" : seedKind === "baseline_approx" ? "Approximate date" : compactStartingPoints && seedKind === "baseline_exact" ? "Last done on" : "Date"}
+      label={once ? "Due date" : seedKind === "first_due_date" ? "First task due on" : seedKind === "baseline_approx" ? "Approximate date" : compactStartingPoints && seedKind === "baseline_exact" ? "Last done on" : "Date"}
       required
       error={dateError}
       help={
@@ -491,6 +507,7 @@ export function PlanForm({
     else if (once) disabledHint = "Choose a due date.";
     else if (!ruleResult.ok) disabledHint = "Review the schedule.";
     else if (missingInstallDate) disabledHint = "Choose another starting point or equipment with a recorded installation day.";
+    else if (seedKind === "first_due_date" && dateRequired) disabledHint = "Choose when the first task is due.";
     else if (seedKind !== undefined && dateRequired) disabledHint = "Enter the starting date.";
     else disabledHint = "Choose a starting point for the schedule.";
   }
@@ -782,7 +799,8 @@ export function PlanForm({
             value={schedule}
             onChange={editSchedule}
             intervalSuggestion={fileStart && !excerptLocked ? suggestedInterval : null}
-            anchorDate={previewAnchor}
+            anchorDate={firstDuePreview ? null : previewAnchor}
+            firstDueDate={firstDuePreview}
             showPreview={!askSetup || previewAnchor !== null}
             compactChoices={compactPlan}
             recurringOnly={Boolean(fileStart)}
@@ -814,6 +832,9 @@ export function PlanForm({
                       ariaLabel="Starting point"
                       value={seedKind ?? ""}
                       onValueChange={(value) => {
+                        if (value === "first_due_date" && taskEntry && oneOffDateEdited.current && startingDates.first_due_date === undefined) {
+                          setStartingDates(dates => ({ ...dates, first_due_date: dueDate }));
+                        }
                         setSeedKind(value as SeedExplanationKind);
                         if (seed.failure?.error === "no_install_date" || seed.failure?.error === "install_date_changed") seed.clearFailure();
                         if (create.failure?.error === "no_install_date" || create.failure?.error === "install_date_changed") create.clearFailure();
@@ -850,6 +871,9 @@ export function PlanForm({
               {dateRequired ? (
                 dateField
               ) : null}
+              {setupOnly && visible && firstDuePreview && (
+                <ScheduleDates ruleResult={ruleResult} anchorDate={null} firstDueDate={firstDuePreview} />
+              )}
               {schedule.kind !== "one_off" && seedKind === "baseline_approx" ? (
                 <Field label="In your words" help="Kept with the anchor, so nobody has to guess later.">
                   {({ id }) => (
@@ -1018,7 +1042,7 @@ export function PlanForm({
 }
 
 function seedNeedsDate(kind: SeedExplanationKind | undefined): boolean {
-  return kind === "baseline_exact" || kind === "baseline_approx" || kind === "user_chosen";
+  return kind === "first_due_date" || kind === "baseline_exact" || kind === "baseline_approx" || kind === "user_chosen";
 }
 
 function MaterialEditor({

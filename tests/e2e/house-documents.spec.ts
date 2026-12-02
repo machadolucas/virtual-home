@@ -109,3 +109,36 @@ test("file an existing manual and reupload it to House documents without losing 
   await expect(row).toContainText("Manual");
   await expect(row).toContainText("Floor plan");
 });
+
+test("a drawing uploaded from Plumbing appears there and a duplicate uploaded from Electrical keeps its original filing", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  const plumbing = "/documents?category=house&drawing=plumbing";
+  await login(page, "lucas", { next: plumbing });
+  const file = { name: `Survey-${Date.now()}.pdf`, mimeType: "application/pdf", buffer: syntheticPdf([randomBytes(8).toString("hex")]) };
+  const upload = page.getByLabel("Choose house document", { exact: true });
+  const plumbingButton = page.getByRole("button", { name: "Upload plumbing diagrams", exact: true });
+  await expect(plumbingButton).toBeVisible();
+  const picker = page.waitForEvent("filechooser");
+  await plumbingButton.press("Enter");
+  await (await picker).setFiles(file);
+  const reader = page.getByRole("dialog", { name: "Document", exact: true });
+  await expect(reader.getByRole("heading", { name: file.name, exact: true })).toBeVisible();
+  const filePath = new URL(page.url()).pathname;
+  const type = reader.getByRole("combobox", { name: "House document type", exact: true });
+  await expect(type).toContainText("Plumbing diagram");
+  await reader.getByRole("button", { name: "Back to house documents", exact: true }).press("Enter");
+  await expect(page).toHaveURL(plumbing);
+  await expect(page.getByRole("main").locator(`a[href="${filePath}"]`)).toBeVisible();
+
+  await page.getByRole("combobox", { name: "Drawing type", exact: true }).selectOption({ label: "Electrical diagram" });
+  await expect(page.getByRole("button", { name: "Upload electrical diagrams", exact: true })).toBeVisible();
+  await upload.setInputFiles({ ...file, name: "Renamed copy.pdf" });
+  const results = page.getByRole("region", { name: "House document uploads" });
+  await expect(results).toContainText("Already filed as Plumbing diagram");
+  await expect(page).toHaveURL(url => url.pathname === "/documents" && url.searchParams.get("drawing") === "electrical");
+  const original = results.getByRole("link", { name: file.name, exact: true });
+  await expect(original).toHaveAttribute("href", filePath);
+  await original.press("Enter");
+  await expect(reader.getByRole("heading", { name: file.name, exact: true })).toBeVisible();
+  await expect(type).toContainText("Plumbing diagram");
+});

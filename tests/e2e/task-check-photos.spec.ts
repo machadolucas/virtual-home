@@ -63,6 +63,7 @@ test("a member resumes two distinct check photos from Today and reads them in th
   await before.getByLabel("Take or choose a photo for Before cleaning", { exact: true }).setInputFiles(first);
   await before.getByRole("button", { name: "Retry attaching photo", exact: true }).click();
   await expect(before.getByRole("checkbox")).toBeChecked();
+  await expect(before.getByRole("status")).toHaveText("Photo saved for Before cleaning.");
   const firstLink = before.getByRole("link", { name: first.name, exact: true });
   await expect(firstLink).toHaveAttribute("href", /\/documents\//);
   await expect(firstLink.locator("img")).toHaveAttribute("src", /\?v=thumb$/);

@@ -19,6 +19,7 @@ import { describeStoredRule, parseRecurrenceRule, type RecurrenceRule } from "@/
 import type { LocalDate } from "@/domain/time";
 import type { MaterialLine } from "@/features/maintenance/materials";
 import { needsPlanStartingPoint } from "./planSetup";
+import { readGenerationNote } from "./today";
 import { resolveTargets, targetOf, type TaskTarget } from "./targets";
 import { publishedVersion, readLinkedEquipmentByVersion, type PublishedVersion } from "./procedureStart";
 
@@ -188,6 +189,8 @@ export function loadPlans(db: Db, includeCancelled = false): ListedPlan[] {
 }
 
 export interface PlanDetail extends PlanListRow {
+  /** Original chosen deadline when the plan's first task is still open. */
+  chosenFirstDue: LocalDate | null;
   needsActiveTargetForSetup: boolean;
   lastCompletion: PlanReceipt | null;
   description: string | null;
@@ -236,6 +239,8 @@ export function loadPlanDetail(db: Db, planId: string): PlanDetail | null {
   const open = db
     .select({
       id: maintenanceOccurrence.id,
+      generationNoteJson: maintenanceOccurrence.generationNoteJson,
+      originalDueDate: maintenanceOccurrence.originalDueDate,
       dueDate: maintenanceOccurrence.dueDate,
       status: maintenanceOccurrence.status,
     })
@@ -286,6 +291,7 @@ export function loadPlanDetail(db: Db, planId: string): PlanDetail | null {
     scheduleKind: row.scheduleKind,
     ruleText: describeStoredRule(row.recurrenceJson),
     rule: safeRule(row.recurrenceJson),
+    chosenFirstDue: open && readGenerationNote(open.generationNoteJson).seedKind === "first_due_date" ? open.originalDueDate : null,
     priority: row.priority,
     assignmentMode: row.assignmentMode,
     assigneeUserId: row.assigneeUserId,

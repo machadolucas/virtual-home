@@ -28,7 +28,9 @@ it("files one existing manual independently, searches its type and PDF pages, an
     const upload = () => writeTx(db, tx => fileHouseUpload(tx, user, "drawing"));
     expect(house().rows).toHaveLength(0);
     expect(upload().houseDocumentType).toBe("general");
+    expect(writeTx(db, tx => fileHouseUpload(tx, user, "drawing", "plumbing")).houseDocumentType).toBe("general");
     const classified = writeTx(db, tx => changeHouseFiling(tx, user, { id: "drawing", expectedType: "general", type: "electrical" }));
+    expect(writeTx(db, tx => fileHouseUpload(tx, user, "drawing", "floor_plan")).updatedAtMs).toBe(classified.updatedAtMs);
     expect(upload()).toMatchObject({ houseDocumentType: "electrical", kind: "manual", caption: "East wing", originalFilename: "SCAN001.pdf", updatedAtMs: classified.updatedAtMs });
     expect(() => writeTx(db, tx => changeHouseFiling(tx, user, { id: "drawing", expectedType: "general", type: null }))).toThrow();
     // A replay of the successful change is a no-op, including its audit entry and timestamp.
@@ -48,6 +50,9 @@ it("files one existing manual independently, searches its type and PDF pages, an
     expect(searchRecords(db, "isolation valve", { kind: "documents" })[0]?.hits[0]?.href).toBe("/documents/drawing?page=2");
     writeTx(db, tx => changeHouseFiling(tx, user, { id: "drawing", expectedType: "electrical", type: null }));
     expect(house().total).toBe(0);
+    expect(writeTx(db, tx => fileHouseUpload(tx, user, "drawing", "plumbing"))).toMatchObject({
+      houseDocumentType: "plumbing", kind: "manual", caption: "East wing", originalFilename: "SCAN001.pdf",
+    });
     expect(readDocumentLibrary(db, { query: "Boiler", manualsOnly: true, page: 1 }).rows.map(row => row.id)).toEqual(["drawing"]);
   } finally { handle.close(); }
 });

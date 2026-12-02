@@ -179,6 +179,7 @@ function loadTaskRows(db: Db, viewerId: string, where: SQL | undefined): TaskRow
 }
 
 interface GenerationNote {
+  seedKind?: string;
   missedSeriesDates?: LocalDate[];
   anchorSource?: string;
   anchorPrecision?: "exact" | "approx";

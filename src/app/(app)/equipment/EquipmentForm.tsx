@@ -971,6 +971,10 @@ export function EquipmentForm({
           <div className="grid gap-4 sm:grid-cols-2">{basics}</div>
         </Panel>
       )}
+      {!editing && <EquipmentDraftAttachment value={attachment} showError={Boolean(attachment && create.error && !confirming)} onChange={choice => {
+        setAttachment(choice);
+        if (formRef.current) markEditorDirty(formRef.current);
+      }} />}
       {editing ? detailFields : (
         <details ref={additionalDetails} className="group rounded-lg border border-line">
           <summary className="cursor-pointer rounded-lg px-4 py-3 font-medium focus-visible:outline-2 focus-visible:outline-offset-2">
@@ -984,10 +988,6 @@ export function EquipmentForm({
         </details>
       )}
 
-      {!editing && <EquipmentDraftAttachment value={attachment} showError={Boolean(attachment && create.error && !confirming)} onChange={choice => {
-        setAttachment(choice);
-        if (formRef.current) markEditorDirty(formRef.current);
-      }} />}
       </fieldset>
       {call.error === null ? null : (
         <p role="alert" className="text-sm font-medium text-overdue">

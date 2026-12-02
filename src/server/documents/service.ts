@@ -5,7 +5,7 @@ import type { Db } from "@/db/client";
 import { attachment, attachmentLink, asset, location, project, projectLink, serviceBooking, serviceDocument, serviceProvider, completion, maintenanceOccurrence, SERVICE_DOCUMENT_KINDS } from "@/db/schema";
 import { ASSET_DOCUMENT_ROLES, ASSET_STATUS_LABEL } from "@/features/assets/labels";
 import { equipmentDirectoryLocationId } from "@/server/queries/equipmentHouse";
-import { HOUSE_DOCUMENT_TYPES } from "@/domain/houseDocuments";
+import { HOUSE_DOCUMENT_TYPES, type HouseDocumentType } from "@/domain/houseDocuments";
 import { newId } from "@/db/ids";
 import { assertPhotoCanDetach } from "@/server/operations/maintenance/taskPhotos";
 import { HttpError } from "@/server/api/handler";
@@ -84,11 +84,11 @@ export function changeHouseFiling(db: Db, userId: string, input: z.infer<typeof 
   return updated;
 }
 
-/** Refiling the same bytes from House documents must keep any more specific classification. */
-export function fileHouseUpload(db: Db, userId: string, id: string) {
+/** Apply the upload destination only to an unfiled copy. Explicit reader edits own later changes. */
+export function fileHouseUpload(db: Db, userId: string, id: string, type: HouseDocumentType = "general") {
   const file = db.select().from(attachment).where(eq(attachment.id, id)).get();
   if (!file) throw new HttpError(404, "document_not_found");
-  return file.houseDocumentType !== null ? file : changeHouseFiling(db, userId, { id, expectedType: null, type: "general" });
+  return file.houseDocumentType !== null ? file : changeHouseFiling(db, userId, { id, expectedType: null, type });
 }
 export function linkDocument(db: Db, userId: string, raw: z.input<typeof documentLinkInput>) {
   const input = documentLinkInput.parse(raw);

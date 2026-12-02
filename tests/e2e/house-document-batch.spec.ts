@@ -35,6 +35,11 @@ test("file a drawing pack once, reopening a classified duplicate and retrying on
   await reader.getByRole("button", { name: "Back to document results", exact: true }).click();
   await expect(page).toHaveURL(filtered);
 
+  const drawingType = page.getByRole("combobox", { name: "Drawing type", exact: true });
+  await drawingType.selectOption({ label: "Electrical diagram" });
+  await expect(page).toHaveURL(url => url.searchParams.get("drawing") === "electrical");
+  await expect(page.getByRole("button", { name: "Upload electrical diagrams", exact: true })).toBeVisible();
+
   const other = await loggedIn(browser, "marja");
   const attempts: string[] = [];
   const committedIds: string[] = [];
@@ -62,6 +67,7 @@ test("file a drawing pack once, reopening a classified duplicate and retrying on
     } else {
       expect(response.ok()).toBe(true);
       const uploaded = await response.json();
+      expect(uploaded.houseDocumentType).toBe(name === duplicate.name ? "floor_plan" : "electrical");
       if (name === duplicate.name) expect(uploaded).toMatchObject({ deduped: true, title: savedTitle });
       if (name === lost.name) {
         committedIds.push(uploaded.id);
@@ -81,13 +87,13 @@ test("file a drawing pack once, reopening a classified duplicate and retrying on
   const row = (name: string) => results.getByRole("listitem").filter({ hasText: name });
   await expect(retry).toBeVisible();
   await expect(results.getByRole("status")).toHaveText("1 of 4 files filed");
-  const drawingType = page.getByRole("combobox", { name: "Drawing type", exact: true });
-  await drawingType.selectOption({ label: "Electrical diagram" });
-  await expect(page).toHaveURL(url => url.searchParams.get("drawing") === "electrical");
+  await drawingType.selectOption({ label: "Plumbing diagram" });
+  await expect(page).toHaveURL(url => url.searchParams.get("drawing") === "plumbing");
   await expect(retry).toBeVisible();
   await drawingType.selectOption({ label: "All drawing types" });
   await expect(page).toHaveURL(filtered);
   await expect(row(duplicate.name).getByRole("link", { name: savedTitle, exact: true })).toHaveAttribute("href", originalPath);
+  await expect(row(duplicate.name)).toContainText("Already filed as Floor plan");
   await expect(row(lost.name)).toContainText("Upload not confirmed");
   await expect(row(delayed.name)).toContainText("Sign back into the account");
   await expect(row(last.name)).toContainText("Waiting");
@@ -118,5 +124,9 @@ test("file a drawing pack once, reopening a classified duplicate and retrying on
 
   await page.goto(`/documents?category=house&q=${marker}`);
   await expect(page.getByText("4 house documents", { exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: new RegExp(savedTitle) })).toHaveCount(1);
+  const savedFloorPlan = page.getByRole("link", { name: new RegExp(savedTitle) });
+  await expect(savedFloorPlan).toHaveCount(1);
+  await drawingType.selectOption({ label: "Electrical diagram" });
+  await expect(page.getByText("3 house documents", { exact: true })).toBeVisible();
+  await expect(savedFloorPlan).toHaveCount(0);
 });

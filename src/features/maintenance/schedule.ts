@@ -301,6 +301,8 @@ export interface SchedulePreview {
 }
 
 export interface PreviewInput {
+  /** An explicit first deadline for a new completion-based interval, or its still-open first task. */
+  firstDueDate?: LocalDate;
   rule: RecurrenceRule;
   /** The plan's schedule anchor, or `null` for "no anchor chosen yet". */
   anchorDate: LocalDate | null;
@@ -334,7 +336,7 @@ export function previewDueDates(input: PreviewInput): SchedulePreview {
     };
   }
 
-  if (completionAnchored && input.anchorDate === null) {
+  if (completionAnchored && input.anchorDate === null && input.firstDueDate === undefined) {
     return {
       entries: [],
       ruleText,
@@ -349,7 +351,11 @@ export function previewDueDates(input: PreviewInput): SchedulePreview {
   let anchor: LocalDate | null = input.anchorDate;
 
   try {
-    for (let i = 0; i < count; i++) {
+    if (rule.kind === "interval_from_completion" && input.firstDueDate !== undefined) {
+      anchor = input.firstDueDate;
+      entries.push({ dueDate: anchor, windowStartDate: null, windowEndDate: null, missedSeriesDates: [] });
+    }
+    for (let i = entries.length; i < count; i++) {
       const next = computeNextDue(
         rule,
         { date: anchor, source: anchor === null ? "none" : "user_chosen" },
@@ -409,6 +415,11 @@ export function describeInterval(every: number, unit: RecurrenceUnit): string {
 }
 
 export const SEED_EXPLANATIONS = [
+  {
+    kind: "first_due_date" as const,
+    label: "Choose the first due date",
+    plain: "The first task is due on that day. Later dates follow when the work is done.",
+  },
   {
     kind: "baseline_exact" as const,
     label: "I know the exact date",

@@ -24,6 +24,7 @@ import { NotFoundError } from "@/domain/errors";
 import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
 import { linkEquipmentAttachment } from "@/server/files/linkEquipmentAttachment";
 import { auditDocument, fileHouseUpload, markDocumentManual } from "@/server/documents/service";
+import { HOUSE_DOCUMENT_TYPES } from "@/domain/houseDocuments";
 import { ATTACHMENT_KINDS } from "@/db/schema";
 
 export const dynamic = "force-dynamic";
@@ -41,6 +42,7 @@ const fields = z.object({
   kind: z.enum(ATTACHMENT_KINDS).optional(),
   caption: z.string().trim().max(500).optional(),
   filing: z.literal("house").optional(),
+  houseDocumentType: z.enum(HOUSE_DOCUMENT_TYPES).optional(),
   equipment: z.object({ id: z.string().min(1).max(200), role: z.enum(ASSET_DOCUMENT_ROLES) }).optional(),
 });
 
@@ -86,10 +88,15 @@ export const POST = authed(async (session, req) => {
   const equipmentRole = form.getAll("equipmentRole");
   const hasEquipment = equipmentId.length > 0 || equipmentRole.length > 0;
   if (hasEquipment && (equipmentId.length !== 1 || equipmentRole.length !== 1)) throw badRequest("invalid_equipment_destination");
+  const filing = form.getAll("filing");
+  const drawing = form.getAll("houseDocumentType");
+  if (filing.length > 1 || drawing.length > 1 || (drawing.length && filing[0] !== "house")) throw badRequest("invalid_house_filing");
+  if (drawing.length && !houseDocumentAccount) throw badRequest("missing_house_document_account");
   const parsed = fields.parse({
     kind: form.get("kind") ?? undefined,
     caption: form.get("caption") ?? undefined,
-    filing: form.get("filing") ?? undefined,
+    filing: filing[0],
+    houseDocumentType: drawing[0],
     equipment: hasEquipment ? { id: equipmentId[0], role: equipmentRole[0] } : undefined,
   });
 
@@ -119,7 +126,7 @@ export const POST = authed(async (session, req) => {
       uploadedBy: session.user.id,
       kind: newEquipment?.role === "manual" ? "manual" : parsed.kind,
       caption: parsed.caption,
-      fileInHouseDocuments: parsed.filing === "house",
+      houseDocumentType: parsed.filing === "house" ? parsed.houseDocumentType ?? "general" : undefined,
       onRegistered: (tx, row) => {
         if (parsed.filing === "house") auditDocument(tx, session.user.id, "attachment", row.id, "created");
         registerDraft(tx, row);
@@ -139,7 +146,7 @@ export const POST = authed(async (session, req) => {
       ? writeTx(getDb().db, tx => {
         const file = parsed.kind === "manual" ? markDocumentManual(tx, session.user.id, stored.row.id) : stored.row;
         fileOnEquipment(tx, file.id);
-        return parsed.filing === "house" ? fileHouseUpload(tx, session.user.id, file.id) : file;
+        return parsed.filing === "house" ? fileHouseUpload(tx, session.user.id, file.id, parsed.houseDocumentType) : file;
       }) : stored.row;
     if (parsed.equipment && !equipmentMissing) {
       revalidatePath(`/equipment/${parsed.equipment.id}`);
@@ -155,7 +162,7 @@ export const POST = authed(async (session, req) => {
         height: row.height,
         hasWebCopy: row.hasWebCopy,
         originalFilename: row.originalFilename,
-        ...(parsed.filing === "house" && { title: row.caption || row.originalFilename }),
+        ...(parsed.filing === "house" && { title: row.caption || row.originalFilename, houseDocumentType: row.houseDocumentType }),
         deduped: stored.deduped,
         ...(parsed.equipment && { equipmentFiling: equipmentMissing ? "equipment_missing" : "linked" }),
         /** True when the stored original may still carry EXIF the UI should warn about. */

@@ -10,7 +10,7 @@
  * callback instead of calling a server action itself — the equipment page needs two different
  * links (a close-up photo, a manual with a chosen role) from the same upload mechanics.
  */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import Link from "next/link";
 import type { AssetDocumentRole } from "./labels";
@@ -20,15 +20,16 @@ import { toast } from "@/ui";
 import { uploadAsset, type UploadedFile } from "./uploadAsset";
 export type { UploadedFile } from "./uploadAsset";
 
-export interface AssetUploaderProps {
+type FileHandler = { onUploaded: (file: UploadedFile) => Promise<void> | void; onFilesSelected?: never }
+  | { onFilesSelected: (files: File[]) => Promise<void>; onUploaded?: never };
+
+export type AssetUploaderProps = FileHandler & {
   /** e.g. `"image/jpeg,image/png,image/webp"` or `"application/pdf,image/*"`. */
   accept: string;
   /** Opens the rear camera directly on a phone. Only sensible when `accept` is image-only. */
   capture?: boolean;
   /** Forwarded to `/api/upload`'s `kind` field. Omit to let the server sniff it. */
   kind?: "photo" | "pdf" | "manual" | "video" | "other";
-  houseAccountId?: string;
-  onMultipleFiles?: (files: File[]) => Promise<void>;
   equipment?: { assetId: string; role: AssetDocumentRole; accountId: string };
   label: string;
   icon?: ReactNode;
@@ -36,16 +37,14 @@ export interface AssetUploaderProps {
   /** Accessible name for the hidden input, read by screen readers before the button's own label. */
   inputLabel: string;
   onUploadStateChange?: (uploading: boolean) => void;
-  onUploaded: (file: UploadedFile) => Promise<void> | void;
-}
+};
 
 /** `POST /api/upload`, then `onUploaded` — see `src/app/api/upload/route.ts` for the response shape. */
 export function AssetUploader({
   accept,
   capture = false,
   kind,
-  houseAccountId,
-  onMultipleFiles,
+  onFilesSelected,
   equipment,
   label,
   icon,
@@ -56,6 +55,13 @@ export function AssetUploader({
 }: AssetUploaderProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const processingSelection = useRef(false);
+  const openedPicker = useRef<typeof onFilesSelected>(undefined);
+  useEffect(() => {
+    const input = inputRef.current;
+    const clearSelection = () => { openedPicker.current = undefined; };
+    input?.addEventListener("cancel", clearSelection);
+    return () => input?.removeEventListener("cancel", clearSelection);
+  }, []);
   const [uploading, setUploading] = useState(false);
   const [unfiled, setUnfiled] = useState<UploadedFile | null>(null);
   const unconfirmedHint = equipment ? "Reopen this equipment to check its files. Choosing the same file again will keep a single link for this file type."
@@ -65,7 +71,7 @@ export function AssetUploader({
     setUploading(true);
     onUploadStateChange?.(true);
     try {
-      const result = await uploadAsset(file, { kind, houseAccountId, equipment });
+      const result = await uploadAsset(file, { kind, equipment });
       if (!result.ok) {
         toast({
           title: result.unconfirmed ? "Could not confirm the upload" : "The file was not stored",
@@ -79,7 +85,7 @@ export function AssetUploader({
         return;
       }
       setUnfiled(null);
-      await onUploaded(result.file);
+      await onUploaded?.(result.file);
     } catch {
       toast({
         title: "Could not confirm the upload",
@@ -98,7 +104,10 @@ export function AssetUploader({
     if (!first || disabled || processingSelection.current) return;
     processingSelection.current = true;
     try {
-      if (files.length > 1 && onMultipleFiles) await onMultipleFiles(files);
+      // The visible upload action owns the destination even if its filter changes while the native picker is open.
+      const handler = openedPicker.current ?? onFilesSelected;
+      openedPicker.current = undefined;
+      if (handler) await handler(files);
       else await upload(first);
     } finally {
       processingSelection.current = false;
@@ -112,7 +121,7 @@ export function AssetUploader({
         ref={inputRef}
         type="file"
         accept={accept}
-        multiple={Boolean(onMultipleFiles)}
+        multiple={Boolean(onFilesSelected)}
         capture={capture ? "environment" : undefined}
         className="sr-only"
         tabIndex={-1}
@@ -129,7 +138,7 @@ export function AssetUploader({
         loading={uploading}
         disabled={disabled}
         icon={icon}
-        onClick={() => inputRef.current?.click()}
+        onClick={() => { openedPicker.current = onFilesSelected; inputRef.current?.click(); }}
       >
         {label}
       </Button>

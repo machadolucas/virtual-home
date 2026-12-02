@@ -45,7 +45,7 @@ export default async function DocumentsPage({ searchParams }: {
               </Link>
             ))}
           </nav>
-          <LibraryControls key={category} category={category} accountId={session.user.id} />
+          <LibraryControls key={category} category={category} accountId={session.user.id} drawing={drawing} />
         </div>
         <DocumentLibrarySearch query={query} category={category} drawing={drawing} />
       </div>

@@ -56,6 +56,7 @@ export interface TaskDetail {
   completionId: string | null;
   target: TaskTarget | null;
   approximateAnchor: boolean;
+  chosenFirstDue: boolean;
   missedSeriesDates: LocalDate[];
   booking: TaskBooking | null;
   condition: ConditionInfo | null;
@@ -286,6 +287,7 @@ export function loadTaskDetail(db: Db, occurrenceId: string): TaskDetail | null 
     closeReason: occ.closeReason,
     completionId: occ.completionId,
     target: targetOf(targets, occ),
+    chosenFirstDue: note.seedKind === "first_due_date",
     approximateAnchor: note.anchorPrecision === "approx" || note.anchorSource === "baseline_approx",
     missedSeriesDates: note.missedSeriesDates ?? [],
     booking: occ.serviceBookingId === null ? null : (bookings.get(occ.serviceBookingId) ?? null),

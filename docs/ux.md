@@ -975,12 +975,15 @@ Move mode keeps fixture clicks available but never selects or highlights propert
 
 `/documents?category=house` opens **House documents**. From the 3D House, open Browse at **Property**
 and choose **House drawings and documents** to reach the same library. Browser Back returns to the
-House selection. Choose **Upload house documents** to select
-PDFs or images. A single file opens in the reader. A batch stays on the current results page and shows
-a link to each filed document. **Retry remaining files** retries unconfirmed files and continues a batch
-paused by a sign-in change once the original account is back. New files are filed under General with
-their filename. In the reader the type can be changed to Floor plan, Electrical diagram or Plumbing diagram. Filing an existing
-document there keeps its other uses, including links to equipment. A scan filed as an electrical
+House selection. In **All drawing types**, **Upload house documents** files new PDFs and images under
+General. Choose a drawing type first to file into it directly, for example with **Upload floor plans**.
+The selected type applies to new files and existing files that have no House filing. An already filed
+drawing keeps its title and type. A single file opens in the reader. If its existing type differs
+from the chosen filter, the results show its saved type and a link to the original. A batch stays on
+the results page and shows a link to each filed document. **Retry remaining files** keeps the original
+type even after a filter change. A batch paused by a sign-in change resumes when the selecting
+account signs back in and retries. The reader also lets you change a drawing’s type. Filing an existing
+document keeps its other uses, including links to equipment. A scan filed as an electrical
 diagram can be found by searching for “wiring diagram” even if its filename is uninformative.
 Choose **Drawing type** to narrow House documents, then search for a place or phrase printed on a drawing.
 Opening a matching PDF goes to its first matching page. **Clear search** keeps the drawing type.

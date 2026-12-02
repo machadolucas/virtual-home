@@ -1,9 +1,11 @@
+import { HOUSE_DOCUMENT_TYPES, type HouseDocumentType } from "@/domain/houseDocuments";
 import type { AssetDocumentRole } from "./labels";
 
 export interface UploadedFile {
   id: string;
   originalFilename: string;
   title: string;
+  houseDocumentType?: HouseDocumentType;
   byteSize: number;
   width: number | null;
   height: number | null;
@@ -12,7 +14,7 @@ export interface UploadedFile {
 interface UploadOptions {
   kind?: "photo" | "pdf" | "manual" | "video" | "other";
   equipment?: { assetId: string; role: AssetDocumentRole; accountId: string };
-  houseAccountId?: string;
+  houseFiling?: { accountId: string; type: HouseDocumentType };
   signal?: AbortSignal;
 }
 
@@ -20,14 +22,15 @@ type UploadResult =
   | { ok: true; file: UploadedFile; equipmentMissing: boolean }
   | { ok: false; status: number; unconfirmed: boolean; message: string };
 
-export async function uploadAsset(file: File, { kind, equipment, houseAccountId, signal }: UploadOptions): Promise<UploadResult> {
+export async function uploadAsset(file: File, { kind, equipment, houseFiling, signal }: UploadOptions): Promise<UploadResult> {
   const body = new FormData();
   const headers = new Headers();
   body.set("file", file);
   if (kind) body.set("kind", kind);
-  if (houseAccountId) {
+  if (houseFiling) {
     body.set("filing", "house");
-    headers.set("x-vh-house-document-account", houseAccountId);
+    body.set("houseDocumentType", houseFiling.type);
+    headers.set("x-vh-house-document-account", houseFiling.accountId);
   }
   if (equipment) {
     body.set("equipmentId", equipment.assetId);
@@ -69,6 +72,7 @@ function readUploadedFile(payload: unknown): UploadedFile | null {
   return {
     id: row.id,
     originalFilename,
+    houseDocumentType: HOUSE_DOCUMENT_TYPES.find(type => type === row.houseDocumentType),
     title: typeof row.title === "string" && row.title ? row.title : originalFilename,
     byteSize: typeof row.byteSize === "number" ? row.byteSize : 0,
     width: typeof row.width === "number" ? row.width : null,
