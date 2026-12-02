@@ -56,6 +56,7 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
     : taskCount > 1 ? `${taskCount} tasks, newest due date first` : taskCount === 1 ? "1 task" : undefined;
   const form: EditablePlan | null = editable && plan.rule ? {
     planId: plan.id,
+    savedTargetName: plan.target?.name,
     initial: {
       target:
         plan.assetId !== null

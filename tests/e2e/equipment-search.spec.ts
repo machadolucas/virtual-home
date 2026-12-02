@@ -22,6 +22,20 @@ test("a room placement leads from directory search to the exact marker without a
   } });
   expect(saved.ok()).toBe(true);
 
+  await page.goto("/tasks/new");
+  const work = page.getByRole("dialog", { name: "Add work", exact: true });
+  await work.getByLabel(/^What needs doing/).fill("Check the reading");
+  await work.getByRole("combobox", { name: /^What it is attached to/ }).press("Enter");
+  const search = page.getByRole("searchbox", { name: "Search options", exact: true });
+  await search.fill(`Room A ${name}`);
+  const mapped = page.getByRole("option", { name: new RegExp(name) });
+  await expect(mapped).toContainText("Room from House · Room A");
+  await search.press("Enter");
+  await work.getByRole("button", { name: "Create task", exact: true }).press("Enter");
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  await expect(task.getByText(/^Room from House · Room A/)).toBeVisible();
+  await expect(task.getByRole("link", { name: /Locate.*[Hh]ouse/ })).toHaveAttribute("href", `/house?sel=equipment:${marker}`);
+
   await page.goto("/equipment");
   await page.getByRole("searchbox", { name: "Filter equipment", exact: true }).fill(`Room A ${name}`);
   const item = page.getByRole("link", { name: new RegExp(name) });
@@ -60,6 +74,13 @@ test("a room placement leads from directory search to the exact marker without a
     .toHaveAttribute("href", `/house?sel=equipment:${marker}`);
   await record.getByRole("button", { name: "Edit details", exact: true }).click();
   await expect(location).toHaveText("Use map level · Lower floor");
+
+  await page.goto("/tasks/new");
+  await work.getByRole("combobox", { name: /^What it is attached to/ }).press("Enter");
+  await search.fill(`Room A ${name}`);
+  await expect(mapped).toHaveCount(0);
+  await search.fill(`Lower floor ${name}`);
+  await expect(mapped).toContainText("Map level only · Lower floor");
 });
 
 test("equipment combines search clues and selects only the filtered rows", async ({ page }) => {

@@ -8,7 +8,7 @@ import { RecordActivityProvider } from "./RecordActivity";
 import { deriveNavigation, isRecordPath, matchingNavigation, type RecordNavigation } from "./navigation";
 import { Sheet } from "@/ui/Sheet";
 
-type QueryView = { name: string; value: string | null };
+type QueryView = { name: string; value: string | null; exclude?: string };
 type Entry = { href: string; queryView?: QueryView; hub: string; title: string; compact?: boolean; children: ReactNode; intercepted: boolean; opener: HTMLElement | null; sourceOpener?: HTMLElement | null; generation?: number; navigation?:RecordNavigation };
 // Some records have read-only views that must be able to open while a draft of the same record is parked.
 function recordScope(entry: Pick<Entry, "href" | "queryView">) {
@@ -20,6 +20,7 @@ function matchesView(entry: Pick<Entry, "href" | "queryView">, pathname: string,
   const view = entry.queryView;
   if (!view) return true;
   const values = search.getAll(view.name);
+  if (view.exclude && (search.has(view.exclude) || values.length > 1)) return false;
   return (values.length === 1 ? values[0] : null) === view.value;
 }
 
@@ -201,10 +202,11 @@ export function RecordSurface({href,hub,title,children,compact,queryView,interce
   const register=useContext(Records);
   const queryName = queryView?.name;
   const queryValue = queryView?.value;
+  const queryExclude = queryView?.exclude;
   const entry=useMemo(()=>({
     href,hub,title,children,compact,intercepted,
-    queryView: queryName && queryValue !== undefined ? { name: queryName, value: queryValue } : undefined,
-  }),[href,hub,title,children,compact,intercepted,queryName,queryValue]);
+    queryView: queryName && queryValue !== undefined ? { name: queryName, value: queryValue, exclude: queryExclude } : undefined,
+  }),[href,hub,title,children,compact,intercepted,queryName,queryValue,queryExclude]);
   useEffect(()=>register?.(entry),[register,entry]);
   return null;
 }

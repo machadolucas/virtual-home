@@ -35,7 +35,8 @@ import {
 } from "@/features/maintenance/schedule";
 import { defineOperation as action, revalidatePath } from "@/server/operations/core";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
-import { parseTargetValue } from "@/server/queries/maintenance/targets";
+import { readProcedureStart } from "@/server/queries/maintenance/procedureStart";
+import { listPlanTargets, parseTargetValue, resolveTargets, targetKey, targetOf, type TargetRef } from "@/server/queries/maintenance/targets";
 import {
   domainCall,
   id,
@@ -145,6 +146,7 @@ export const createPlan = action(
     plan: planFields,
     seed: seedInput,
     expectedEquipmentStatus: z.literal("installed").optional(),
+    expectedProcedureVersionId: id.optional(),
     idempotencyKey: idempotencyKey.optional(),
   }),
   (input, session) => {
@@ -163,6 +165,15 @@ export const createPlan = action(
         }
         if (plan.assignmentMode === "user" && (!plan.assigneeUserId || !isActiveMember(tx, plan.assigneeUserId))) throw new ValidationError("inactive_assignee", "Choose an active member.");
         assertActiveProvider(tx,plan.defaultProviderId);
+        if (input.expectedProcedureVersionId) {
+          const source = readProcedureStart(tx, input.expectedProcedureVersionId);
+          if (!source || source.procedureId !== plan.procedureId || source.current?.id !== input.expectedProcedureVersionId) {
+            throw new ConflictError("task_instructions_changed", "Review the instructions for this task.", {
+              expected: input.expectedProcedureVersionId,
+              current: source?.procedureId === plan.procedureId ? source?.current ?? null : null,
+            });
+          }
+        }
         const procedureId = assertProcedure(tx, plan.procedureId);
         const planId = newId();
         const now = ctx.clock.now();
@@ -212,10 +223,30 @@ export const createPlan = action(
     );
     const { assetId } = parseTarget(plan.target);
     if (assetId !== null) revalidatePath(`/equipment/${assetId}`);
+    if (plan.procedureId) revalidatePath(`/procedures/${plan.procedureId}`);
     revalidateMaintenance(undefined, result.planId);
     return result;
   },
 );
+
+function editPlanTarget(tx: Db, existing: TargetRef, requested: string, expected: string | undefined, reviewed: boolean): TargetRef {
+  const current = targetKey(existing);
+  const conflicting = expected !== undefined && expected !== current;
+  if (!reviewed && requested === expected) return existing;
+  if (requested === current && !(reviewed && conflicting)) return existing;
+  const proposed = parseTarget(requested);
+  const eligible = listPlanTargets(tx, proposed).length > 0;
+  if (conflicting || !eligible) {
+    const saved = targetOf(resolveTargets(tx, [existing]), existing);
+    const details = {
+      currentTarget: current, currentLabel: saved?.name, currentHint: saved?.context,
+      unavailableTarget: eligible ? null : requested,
+    };
+    if (conflicting) throw new ConflictError("plan_target_changed", "The plan is now attached to a different target.", details);
+    throw new ValidationError("plan_target_unavailable", "Choose equipment, a system or a place that is available for this plan.", details);
+  }
+  return proposed;
+}
 
 /**
  * Edit a plan. Open work is **not** rewritten: an occurrence snapshots the plan at generation
@@ -227,6 +258,8 @@ export const updatePlan = action(
   z.object({
     planId: id,
     plan: planFields,
+    expectedTarget: planFields.shape.target.optional(),
+    targetReviewed: z.boolean().default(false),
     idempotencyKey: idempotencyKey.optional(),
   }),
   (input, session) => {
@@ -242,7 +275,7 @@ export const updatePlan = action(
         if (existing.status === "cancelled") {
           throw new ConflictError("plan_cancelled", "a cancelled plan cannot be edited");
         }
-        const ref = parseTarget(plan.target);
+        const ref = editPlanTarget(tx, existing, plan.target, input.expectedTarget, input.targetReviewed);
         if (plan.assignmentMode === "user" && (!plan.assigneeUserId || !isActiveMember(tx, plan.assigneeUserId))) throw new ValidationError("inactive_assignee", "Choose an active member.");
         assertActiveProvider(tx,plan.defaultProviderId);
         const procedureId = assertProcedure(tx, plan.procedureId);
@@ -281,6 +314,7 @@ export const updatePlan = action(
             title: [existing.title, plan.title],
             recurrenceJson: [existing.recurrenceJson, JSON.stringify(plan.rule)],
             status: [existing.status, plan.status],
+            target: [targetKey(existing), targetKey(ref)],
           },
         });
 
@@ -288,6 +322,10 @@ export const updatePlan = action(
         // occurrence is left alone, because pausing is not cancelling.
         if (plan.status === "active" && openOccurrenceOfPlan(tx, input.planId) === null) {
           createOccurrenceForPlan(tx, ctx, input.planId);
+        }
+        if (existing.assetId !== ref.assetId) {
+          if (existing.assetId) revalidatePath(`/equipment/${existing.assetId}`);
+          if (ref.assetId) revalidatePath(`/equipment/${ref.assetId}`);
         }
       }),
     );

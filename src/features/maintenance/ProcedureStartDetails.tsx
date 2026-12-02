@@ -1,0 +1,42 @@
+"use client";
+import Link from "next/link";
+import { Button } from "@/ui";
+import type { PublishedVersion } from "@/server/queries/maintenance/procedureStart";
+import type { ActionFailure } from "./useAction";
+
+/** Only accept a server verdict for the version still selected in this draft. */
+export function changedTaskInstructions(failure: ActionFailure | null, expected: PublishedVersion | null) {
+  const details = failure?.error === "task_instructions_changed" ? failure.details : null;
+  if (!details || typeof details !== "object" || !("expected" in details) || details.expected !== expected?.id || !("current" in details)) return undefined;
+  const current = details.current;
+  if (current && typeof current === "object" && "id" in current && typeof current.id === "string" &&
+    "version" in current && typeof current.version === "number") return { id: current.id, version: current.version };
+  return null;
+}
+
+export function ProcedureStartDetails({ procedureId, title, expected, latest, onChooseLatest, remove }: {
+  procedureId: string; title: string; expected: PublishedVersion; latest: PublishedVersion | null;
+  onChooseLatest: (version: PublishedVersion) => void; remove: () => void;
+}) {
+  const changed = latest?.id !== expected.id;
+  return (
+    <section aria-label="Task instructions" className="space-y-2 text-sm">
+      <p><span className="font-semibold">Instructions</span> · {title} · v{expected.version}</p>
+      {changed && (
+        <div className="rounded-md border border-line bg-surface-2 p-3">
+          <p role="status">{latest ? `Version ${latest.version} was published after these instructions. Review it before creating the task.`
+            : "These instructions are no longer available for new work. Choose another procedure under Repeat or add details, or remove the instructions."}</p>
+          <div className="mt-2 flex flex-wrap items-center gap-3">
+            {latest ? <>
+              <Link href={`/procedures/${procedureId}?version=${encodeURIComponent(latest.id)}`} scroll={false} className="text-accent-text underline">
+                Review version {latest.version}
+              </Link>
+              <Button size="sm" onClick={() => onChooseLatest(latest)}>Use version {latest.version}</Button>
+            </> : null}
+            <Button size="sm" variant="ghost" onClick={remove}>Remove instructions</Button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

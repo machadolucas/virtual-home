@@ -1,9 +1,9 @@
 import "server-only";
-import { asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset, system } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
-import { equipmentHouseDestinations } from "@/server/queries/equipmentHouse";
+import { equipmentDirectoryLocationId, equipmentHouseDestinations } from "@/server/queries/equipmentHouse";
 import { mappedHouseLocations } from "@/server/queries/houseLocations";
 
 /**
@@ -53,6 +53,17 @@ function locationTrail(byId: Map<string, LocationRow>, startId: string): string[
   return trail;
 }
 
+function equipmentPlace(byId: Map<string, LocationRow>, row: {
+  locationId: string | null; assignedLocationId: string | null;
+}): string {
+  if (!row.locationId) return "";
+  const place = byId.get(row.locationId);
+  if (!place) return "";
+  const trail = locationTrail(byId, place.id).join(" · ");
+  if (row.assignedLocationId) return trail;
+  return `${place.kind === "floor" ? "Map level only" : "Room from House"} · ${trail}`;
+}
+
 /**
  * Resolve many targets in a handful of queries rather than one per row — Today renders dozens of
  * rows and an N+1 here is the difference between instant and visibly slow.
@@ -69,7 +80,8 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
           .select({
             id: asset.id,
             name: asset.name,
-            locationId: asset.locationId,
+            locationId: equipmentDirectoryLocationId,
+            assignedLocationId: asset.locationId,
             manufacturer: asset.manufacturer,
             modelName: asset.modelName,
             status: asset.status,
@@ -107,7 +119,6 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
   const out = new Map<string, TaskTarget>();
 
   for (const row of assets) {
-    const trail = row.locationId === null ? [] : locationTrail(locationById, row.locationId);
     const place = equipmentPlaces.get(row.id);
     const model = [row.manufacturer, row.modelName].filter((part) => part !== null).join(" ");
     out.set(`asset:${row.id}`, {
@@ -115,7 +126,7 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
       kind: "asset",
       id: row.id,
       name: row.name,
-      context: [trail.join(" · "), model, row.status === "removed" ? "removed" : null]
+      context: [equipmentPlace(locationById, row), model, row.status === "removed" ? "removed" : null]
         .filter((part): part is string => part !== null && part.length > 0)
         .join(" · ") || null,
       locateHref: place?.href ?? "/house",
@@ -186,25 +197,26 @@ export interface TargetOption {
 /**
  * The picker searches locally, so it needs every eligible target from each category.
  */
-export function listPlanTargets(db: Db): TargetOption[] {
-  const assets = db
+export function listPlanTargets(db: Db, only?: TargetRef): TargetOption[] {
+  const assets = only && !only.assetId ? [] : db
     .select({
       id: asset.id,
       name: asset.name,
       manufacturer: asset.manufacturer,
       modelName: asset.modelName,
       installedOn: asset.installedOn,
-      locationId: asset.locationId,
+      locationId: equipmentDirectoryLocationId,
+      assignedLocationId: asset.locationId,
     })
     .from(asset)
-    .where(eq(asset.status, "installed"))
+    .where(and(eq(asset.status, "installed"), only?.assetId ? eq(asset.id, only.assetId) : undefined))
     .orderBy(asc(asset.name))
     .all();
 
-  const systems = db
+  const systems = only && !only.systemId ? [] : db
     .select({ id: system.id, name: system.name, kind: system.kind })
     .from(system)
-    .where(eq(system.status, "active"))
+    .where(and(eq(system.status, "active"), only?.systemId ? eq(system.id, only.systemId) : undefined))
     .orderBy(asc(system.name))
     .all();
 
@@ -222,12 +234,11 @@ export function listPlanTargets(db: Db): TargetOption[] {
 
   const out: TargetOption[] = [];
   for (const row of assets) {
-    const trail = row.locationId === null ? [] : locationTrail(locationById, row.locationId);
     out.push({
       value: `asset:${row.id}`,
       label: row.name,
       installedOn: row.installedOn,
-      hint: [trail.join(" · "), [row.manufacturer, row.modelName].filter(Boolean).join(" ")]
+      hint: [equipmentPlace(locationById, row), [row.manufacturer, row.modelName].filter(Boolean).join(" ")]
         .filter((part) => part.length > 0)
         .join(" — "),
     });
@@ -236,7 +247,7 @@ export function listPlanTargets(db: Db): TargetOption[] {
     out.push({ value: `system:${row.id}`, label: row.name, hint: `${row.kind} system` });
   }
   for (const row of locations) {
-    if (row.kind === "property") continue;
+    if (row.kind === "property" || (only && row.id !== only.locationId)) continue;
     out.push({
       value: `location:${row.id}`,
       label: row.name,

@@ -484,6 +484,9 @@ and generates nothing.
 
 Editing a plan never rewrites open work: an occurrence is a snapshot, so changes take effect on the
 next one, and the page says that out loud.
+The equipment picker shows the recorded location or, when available, the room or level from House.
+A note-only edit follows the plan's current equipment. If two people change its target, the form
+names the latest target and keeps the draft while the editor decides which one to use.
 
 ### 10.5 `/procedures`
 
@@ -493,6 +496,9 @@ instructions. A manual reference with a starting page opens the attached PDF on 
 Version history links to published versions via `?version=<id>`. Under **Record checks and readings**,
 open a task by its name, target and due date. The earliest open task appears first. The current reader
 labels tasks using earlier instructions. A specific version shows only the open tasks using that version.
+From the current instructions, **Start a task with these instructions** fills in the title and
+version. Choose what the work is for and save. If work is already open, its links appear first,
+followed by **Start another task**. A version published during editing can be reviewed before saving.
 
 ### 10.6 `/history`
 

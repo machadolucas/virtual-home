@@ -12,6 +12,8 @@
  * immediately-overdue first task and an empty history, which is the truth (§2.4).
  */
 import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
+import type { ProcedureStart, PublishedVersion } from "@/server/queries/maintenance/procedureStart";
+import { changedTaskInstructions, ProcedureStartDetails } from "./ProcedureStartDetails";
 import { ProviderPicker } from "@/features/providers/ProviderPicker";
 import { isValidLocalDate } from "@/domain/time";
 import { startNowAnchor } from "@/domain/recurrence";
@@ -40,7 +42,7 @@ import {
   seedPlan,
   updatePlan,
 } from "@/server/actions/maintenance/plans";
-import { messageFor, useAction } from "./useAction";
+import { messageFor, useAction, type ActionFailure } from "./useAction";
 import { SchedulePicker } from "./SchedulePicker";
 import { formatQty, parseQty } from "./materials";
 import {
@@ -83,11 +85,13 @@ export interface PlanFormValues {
 export interface PlanFormProps {
   mode: "create" | "edit";
   taskEntry?: boolean;
+  procedureStart?: ProcedureStart;
   unavailableEquipment?: boolean;
   planId?: string;
+  savedTargetName?: string;
   initial?: Partial<PlanFormValues>;
   targets: readonly (PickerOption & { installedOn?: string | null })[];
-  procedures: readonly PickerOption[];
+  procedures: readonly (PickerOption & { published?: PublishedVersion | null })[];
   parts: readonly (PickerOption & { unit: PartUnit })[];
   providers: readonly PickerOption[];
   members: readonly { id: string; name: string }[];
@@ -106,6 +110,18 @@ export interface PlanFormProps {
 const NO_PROCEDURE = "__none__";
 const NO_PROVIDER = "__none__";
 
+function targetReview(failure: ActionFailure | null) {
+  if (failure?.error !== "plan_target_changed" && failure?.error !== "plan_target_unavailable") return null;
+  const details = failure.details;
+  if (!details || typeof details !== "object" || !("currentTarget" in details) || typeof details.currentTarget !== "string") return null;
+  return {
+    value: details.currentTarget,
+    label: "currentLabel" in details && typeof details.currentLabel === "string" ? details.currentLabel : "Saved target",
+    hint: "currentHint" in details && typeof details.currentHint === "string" ? details.currentHint : undefined,
+    unavailable: "unavailableTarget" in details && typeof details.unavailableTarget === "string" ? details.unavailableTarget : null,
+  };
+}
+
 const PRIORITY_OPTIONS: { value: Priority; label: string; hint?: string }[] = [
   { value: "low", label: "Low" },
   { value: "normal", label: "Normal" },
@@ -116,8 +132,10 @@ const PRIORITY_OPTIONS: { value: Priority; label: string; hint?: string }[] = [
 export function PlanForm({
   mode,
   taskEntry = false,
+  procedureStart,
   unavailableEquipment = false,
   planId,
+  savedTargetName,
   initial,
   targets,
   procedures,
@@ -144,10 +162,21 @@ export function PlanForm({
   const [seedOptionsOpen, setSeedOptionsOpen] = useState(false);
   const showOptions = !taskEntry || optionsOpen;
   const [chosenTarget, setTarget] = useState(initial?.target ?? "");
-  const target = creating && !targets.some(option => option.value === chosenTarget) ? "" : chosenTarget;
+  const selectedTarget = targets.find(option => option.value === chosenTarget);
+  const target = creating && !selectedTarget ? "" : chosenTarget;
+  const [savedTarget, setSavedTarget] = useState<PickerOption & { reviewed: boolean }>(() => ({
+    value: initial?.target ?? "",
+    label: savedTargetName ?? selectedTarget?.label ?? "Saved target",
+    reviewed: false,
+  }));
+  const targetOptions = !creating && chosenTarget === savedTarget.value && !selectedTarget
+    ? [...targets, { ...savedTarget, disabled: true }]
+    : targets;
   const [title, setTitle] = useState(initial?.title ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
   const [procedureId, setProcedureId] = useState(initial?.procedureId ?? NO_PROCEDURE);
+  const [instructionVersion, setInstructionVersion] = useState(procedureStart?.opened ?? null);
+  const [latestKnownVersion, setLatestKnownVersion] = useState(procedureStart?.current ?? null);
   const [schedule, setSchedule] = useState<ScheduleFormState>(
     initial?.schedule ?? (taskEntry ? { ...DEFAULT_SCHEDULE_FORM, kind: "one_off" } : DEFAULT_SCHEDULE_FORM),
   );
@@ -184,13 +213,14 @@ export function PlanForm({
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
 
-  const create = useAction(createPlan, { refresh: false });
-  const update = useAction(updatePlan, { success: "Plan saved." });
+  const create = useAction(createPlan, { refresh: false, inlineErrors: Boolean(procedureStart) });
+  const update = useAction(updatePlan, { success: "Plan saved.", inlineErrors: true });
+  const review = targetReview(update.failure);
   const seed = useAction(seedPlan, { success: "Starting point recorded. No completion was logged.", onDone: onSaved });
   const cancel = useAction(cancelPlanAction, { refresh: false });
 
   const ruleResult = toRecurrenceRule(schedule);
-  const installDate = targets.find(option => option.value === target)?.installedOn ?? null;
+  const installDate = selectedTarget?.installedOn ?? null;
   const dateRequired = once || seedNeedsDate(seedKind);
   const previousWork = !once && (seedKind === "baseline_exact" || seedKind === "baseline_approx");
   const dateError = seedDate !== "" && !isValidLocalDate(seedDate) ? "Enter a valid calendar date."
@@ -205,7 +235,19 @@ export function PlanForm({
     else if (seedKind === "install_date") previewAnchor = installDate;
     else previewAnchor = seedNeedsDate(seedKind) && !dateError ? seedDate || null : null;
   }
-  const canSave = target !== "" && title.trim() !== "" && ruleResult.ok && (!creating || seedReady);
+  const reportedVersion = changedTaskInstructions(create.failure, instructionVersion);
+  const latestVersion = reportedVersion === undefined ? latestKnownVersion : reportedVersion;
+  const reviewInstructions = Boolean(procedureStart && procedureId !== NO_PROCEDURE &&
+    (!instructionVersion || latestVersion?.id !== instructionVersion.id));
+  function chooseInstructions(value: string) {
+    setProcedureId(value);
+    if (!procedureStart) return;
+    const selected = procedures.find(option => option.value === value)?.published ?? null;
+    setInstructionVersion(selected);
+    setLatestKnownVersion(selected);
+    create.clearFailure();
+  }
+  const canSave = !review && !reviewInstructions && target !== "" && title.trim() !== "" && ruleResult.ok && (!creating || seedReady);
 
   const seedOptions = SEED_EXPLANATIONS.filter((entry) =>
     (entry.kind !== "ask_later" || !setupOnly) &&
@@ -254,6 +296,7 @@ export function PlanForm({
         plan: planPayload(),
         seed: seedPayload(),
         expectedEquipmentStatus: target.startsWith("asset:") ? "installed" : undefined,
+        expectedProcedureVersionId: procedureStart && procedureId !== NO_PROCEDURE ? instructionVersion?.id : undefined,
         idempotencyKey: create.requestKey,
       });
       if (result !== null) {
@@ -264,12 +307,23 @@ export function PlanForm({
       return;
     }
     if (planId === undefined) return;
-    const result = await update.run({ planId, plan: planPayload(), idempotencyKey: update.requestKey });
+    const result = await update.run({
+      planId, plan: planPayload(), expectedTarget: savedTarget.value, targetReviewed: savedTarget.reviewed,
+      idempotencyKey: update.requestKey,
+    });
     if (result !== null) onSaved?.();
   }
 
   const failure = create.failure ?? update.failure ?? seed.failure ?? cancel.failure;
   const pending = create.pending || update.pending;
+
+  function chooseTarget(value: string) {
+    if (review) {
+      setSavedTarget({ value: review.value, label: review.label, hint: review.hint, reviewed: true });
+      update.clearFailure();
+    }
+    setTarget(value);
+  }
 
   const dateField = (
     <Field
@@ -302,6 +356,7 @@ export function PlanForm({
   if (creating && !canSave) {
     if (targets.length === 0) disabledHint = "Add equipment or a room before creating work.";
     else if (!target) disabledHint = "Choose equipment, a system or a room.";
+    else if (reviewInstructions) disabledHint = "Review the task instructions before creating work.";
     else if (!title.trim()) disabledHint = "Enter what needs doing.";
     else if (dateError) disabledHint = dateError;
     else if (once) disabledHint = "Choose a due date.";
@@ -346,10 +401,10 @@ export function PlanForm({
             id={id}
             describedBy={describedBy}
             value={procedureId}
-            onValueChange={setProcedureId}
+            onValueChange={chooseInstructions}
             options={[
               { value: NO_PROCEDURE, label: "No procedure" },
-              ...procedures.map((option) => ({
+              ...procedures.filter(option => !procedureStart || option.published).map((option) => ({
                 value: option.value,
                 label: option.label,
                 hint: option.hint,
@@ -488,13 +543,14 @@ export function PlanForm({
 
           <Field
             label="What it is attached to"
+            id={`${optionsId}-target`}
             required
             help={!target && (unavailableEquipment || chosenTarget)
               ? "This equipment is unavailable for new work. Choose another target."
-              : creating ? undefined : "One piece of equipment, one system, or one room. This is what the “Locate in house” link points at."}
+              : selectedTarget?.hint || (creating ? undefined : "Choose the equipment, system or room this plan is for.")}
           >
             {({ id, describedBy }) =>
-              targets.length === 0 && !taskEntry ? (
+              targetOptions.length === 0 && !taskEntry ? (
                 <p id={describedBy} className="text-sm text-ink-3">
                   Nothing to attach to yet. Equipment and rooms come from the house model and the
                   equipment pages.
@@ -507,17 +563,30 @@ export function PlanForm({
                   required
                   disabled={targets.length === 0}
                   placeholder={targets.length === 0 ? "No equipment, systems or rooms yet" : "Choose equipment, a system or a room"}
-                  onValueChange={setTarget}
-                  options={targets.map((option) => ({
-                    value: option.value,
-                    label: option.label,
-                    hint: option.hint,
-                  }))}
+                  onValueChange={chooseTarget}
+                  options={review?.unavailable ? targetOptions.map(option =>
+                    option.value === review.unavailable ? { ...option, disabled: true } : option) : targetOptions}
                 />
               )
             }
           </Field>
 
+          {procedureStart && (instructionVersion ? (
+            <ProcedureStartDetails procedureId={procedureId}
+              title={procedures.find(option => option.value === procedureId)?.label ?? procedureStart.title}
+              expected={instructionVersion} latest={latestVersion}
+              onChooseLatest={version => {
+                if (formScope.current) markEditorDirty(formScope.current);
+                setInstructionVersion(version);
+                setLatestKnownVersion(version);
+                create.clearFailure();
+              }}
+              remove={() => {
+                if (formScope.current) markEditorDirty(formScope.current);
+                chooseInstructions(NO_PROCEDURE);
+              }}
+            />
+          ) : <p className="text-sm text-ink-2">No instructions attached.</p>)}
           {quickOnce && dateField}
           {taskEntry && (
             <>
@@ -653,7 +722,21 @@ export function PlanForm({
         </details>
       )}
 
-      {failure !== null ? (
+      {review ? (
+        <div role="alert" className="space-y-2 rounded-md border border-line bg-surface-2 px-3 py-3 text-sm text-ink">
+          <p>{update.failure?.error === "plan_target_changed"
+            ? "The plan’s target changed while you were editing."
+            : "Your selected target is no longer available for this plan."}</p>
+          <p>Current target: <strong>{review.label}</strong>{review.hint && ` · ${review.hint}`}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" onClick={() => chooseTarget(review.value)}>Keep {review.label}</Button>
+            {target !== review.value && target !== review.unavailable && selectedTarget && (
+              <Button variant="secondary" onClick={() => chooseTarget(target)}>Use {selectedTarget.label}</Button>
+            )}
+            {targets.length > 0 && <Button variant="ghost" onClick={() => document.getElementById(`${optionsId}-target`)?.focus()}>Choose another target</Button>}
+          </div>
+        </div>
+      ) : failure !== null && failure.error !== "task_instructions_changed" ? (
         <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
           {messageFor(failure)}
         </p>

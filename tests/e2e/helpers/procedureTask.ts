@@ -2,6 +2,11 @@ import { expect, type Page } from "@playwright/test";
 import { login } from "../fixtures";
 
 export async function openGaugeTask(page: Page, title: string) {
+  await publishGaugeProcedure(page, title);
+  return openProcedureTask(page, title);
+}
+
+export async function publishGaugeProcedure(page: Page, title: string) {
   await login(page, "lucas", { next: "/procedures" });
   await page.getByRole("button", { name: "New procedure", exact: true }).click();
   await page.getByRole("dialog").getByLabel(/^Title/).fill(title);
@@ -16,7 +21,7 @@ export async function openGaugeTask(page: Page, title: string) {
   await page.getByRole("textbox", { name: "Step 2 title", exact: true }).fill("Check the cover");
   await page.getByRole("button", { name: "Save procedure", exact: true }).click();
   await expect(page.getByRole("button", { name: "Edit procedure", exact: true })).toBeVisible();
-  return openProcedureTask(page, title);
+  return new URL(page.url()).pathname;
 }
 
 export async function openProcedureTask(page: Page, title: string) {

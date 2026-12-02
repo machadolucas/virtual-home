@@ -352,6 +352,7 @@ export interface ProcedureOption {
   value: string;
   label: string;
   hint: string;
+  published: { id: string; version: number } | null;
 }
 
 /** Published procedures, for the plan wizard's "instructions" step. */
@@ -365,17 +366,20 @@ export function loadProcedureOptions(db: Db): ProcedureOption[] {
       version: procedureVersion.version,
     })
     .from(procedure)
-    .leftJoin(procedureVersion, eq(procedure.currentVersionId, procedureVersion.id))
+    .leftJoin(procedureVersion, and(eq(procedure.currentVersionId, procedureVersion.id),
+      eq(procedureVersion.procedureId, procedure.id), eq(procedureVersion.status, "published")))
     .where(isNull(procedure.archivedAtMs))
     .orderBy(asc(procedure.title))
     .all()
     .map((row) => ({
       value: row.id,
       label: row.title,
+      published: row.currentVersionId !== null && row.version !== null
+        ? { id: row.currentVersionId, version: row.version } : null,
       hint:
-        row.currentVersionId === null
+        row.version === null
           ? "No published version yet — tasks will have no instructions"
-          : [`v${row.version ?? 1}`, row.summary].filter(Boolean).join(" · "),
+          : [`v${row.version}`, row.summary].filter(Boolean).join(" · "),
     }));
 }
 

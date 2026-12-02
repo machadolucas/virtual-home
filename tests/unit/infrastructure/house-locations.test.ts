@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
-import { householdSetting, location, modelNode } from "@/db/schema";
+import { asset, assetPlacement, householdSetting, location, modelNode } from "@/db/schema";
 import { equipmentLocationScope, installedMapMatches, locationRecordLinks, mappedHouseLocations } from "@/server/queries/houseLocations";
-import { resolveTargets } from "@/server/queries/maintenance/targets";
+import { listPlanTargets, resolveTargets } from "@/server/queries/maintenance/targets";
 import { searchRecords } from "@/server/queries/search";
-import { seedRevision, setupHarness, teardownHarness, type Harness } from "./harness";
+import { seedAsset, seedRevision, setupHarness, teardownHarness, type Harness } from "./harness";
 
 vi.mock("server-only", () => ({}));
 let h: Harness;
@@ -37,6 +37,29 @@ beforeEach(async () => {
   });
 });
 afterEach(() => teardownHarness(h));
+
+it("offers the same verified place in the work picker and task without assigning a room", () => {
+  const db = h.handle.db;
+  const id = seedAsset(h.handle, "Gauge");
+  writeTx(db, tx => tx.insert(assetPlacement).values({
+    id: "gauge-body", assetId: id, modelRevisionId: h.revisionId, modelNodeId: "r-test",
+    posX: 1, posY: 1, posZ: 1, createdAtMs: 1, updatedAtMs: 1,
+  }).run());
+  const key = `asset:${id}`;
+  const hints = () => [
+    listPlanTargets(db).find(option => option.value === key)?.hint,
+    resolveTargets(db, [{ assetId: id, locationId: null, systemId: null }]).get(key)?.context,
+  ];
+  const room = "Room from House · Studio · Lower level · Fixture house";
+  expect(hints()).toEqual([room, room]);
+  writeTx(db, tx => tx.update(asset).set({ locationId: "garage" }).where(eq(asset.id, id)).run());
+  expect(hints()).toEqual(["Garage", "Garage"]);
+  writeTx(db, tx => {
+    tx.update(asset).set({ locationId: null }).where(eq(asset.id, id)).run();
+    tx.update(assetPlacement).set({ needsReconciliation: true }).where(eq(assetPlacement.id, "gauge-body")).run();
+  });
+  expect(hints()).toEqual(["", null]);
+});
 
 it("opens the addressable kind and exact semantic ID from search, linked records and maintenance", () => {
   const { db } = h.handle;

@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Pencil } from "lucide-react";
+import { ArrowLeft, Pencil } from "lucide-react";
 import { confirmDiscardEdits, recordHasUnsavedEdits } from "@/features/forms/unsaved";
-import { RecordSurface } from "@/features/records/RecordSurface";
+import { RecordSurface, usePreviousRecordView } from "@/features/records/RecordSurface";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { ProcedureEditor, type ProcedureEditorProps } from "@/features/maintenance/ProcedureEditor";
 import { Button } from "@/ui";
@@ -42,6 +42,8 @@ function ProcedureRecordView({
 }: ProcedureViewProps & { children: ReactNode }) {
   const router = useRouter();
   const active = useRecordActivity();
+  const previous = usePreviousRecordView();
+  const fromTaskDraft = previous?.source.split(/[?#]/, 1)[0] === "/tasks/new";
   const [editing, setEditing] = useState(initialEditing);
   const [savedVersion, setSavedVersion] = useState<number | null>(null);
   const waitingForInstructions = savedVersion !== null && (publishedVersion ?? 0) < savedVersion;
@@ -74,7 +76,12 @@ function ProcedureRecordView({
   return (
     <PageScroll>
       <PageHeader
-        eyebrow={<Link href="/procedures" className="hover:underline">Procedures</Link>}
+        eyebrow={fromTaskDraft && previous ? (
+          <button type="button" onClick={previous.back}
+            className="inline-flex min-h-11 items-center gap-1 text-sm font-medium normal-case tracking-normal text-accent-text hover:underline md:min-h-8">
+            <ArrowLeft aria-hidden="true" className="size-4" />Back to task draft
+          </button>
+        ) : <Link href="/procedures" className="hover:underline">Procedures</Link>}
         title={title}
         description={summary ?? undefined}
         actions={editing || waitingForInstructions ? null : (

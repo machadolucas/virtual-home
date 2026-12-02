@@ -37,6 +37,7 @@ import { asset, system } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
 import { part } from "@/db/schema/inventory";
 import { listPlanTargets } from "@/server/queries/maintenance/targets";
+import { replaceAsset } from "@/domain/assets";
 import { listMaterialOptions } from "@/server/queries/maintenance/plans";
 import { loadProcedureDetail } from "@/server/queries/maintenance/procedures";
 import {
@@ -317,6 +318,68 @@ describe("seedPlan", () => {
 });
 
 describe("updatePlan", () => {
+  it("preserves a replacement as the plan target when a parked edit only changes notes", async () => {
+    const original = makeAsset(world);
+    const fields = planFields(original);
+    const { planId, firstOccurrenceId } = expectOk(await createPlan({ plan: fields, seed: { kind: "start_now" } }));
+    const replacement = writeTx(world.handle.db, tx => replaceAsset(tx, world.ctx, {
+      oldAssetId: original, newAsset: { name: "Replacement unit" }, replacedOn: "2026-09-08", reason: "end_of_life",
+    }));
+    expectOk(await updatePlan({
+      planId, expectedTarget: fields.target, plan: { ...fields, description: "Use a clean brush" },
+    }));
+    expect(world.handle.db.select().from(maintenancePlan).where(eq(maintenancePlan.id, planId)).get()).toMatchObject({
+      assetId: replacement.newAsset.id, description: "Use a clean brush",
+    });
+    expect(world.handle.db.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.id, firstOccurrenceId!)).get()?.assetId).toBe(original);
+  });
+
+  it("reviews concurrent retargets and lets an editor keep or deliberately change the latest target", async () => {
+    const original = makeAsset(world);
+    const second = makeAsset(world, { name: "Second pump" });
+    const third = makeAsset(world, { name: "Third pump" });
+    const fourth = makeAsset(world, { name: "Fourth pump" });
+    const { planId } = expectOk(await createPlan({ plan: planFields(original), seed: { kind: "start_now" } }));
+    const save = (expected: string, selected: string, description: string, targetReviewed = false) => updatePlan({
+      planId, expectedTarget: `asset:${expected}`, targetReviewed, plan: planFields(selected, { description }),
+    });
+    const stored = () => world.handle.db.select().from(maintenancePlan).where(eq(maintenancePlan.id, planId)).get();
+    expectOk(await save(original, second, "New target"));
+    expect(expectFail(await save(original, third, "Parked note"))).toMatchObject({
+      error: "plan_target_changed", details: { currentTarget: `asset:${second}`, currentLabel: "Second pump", unavailableTarget: null },
+    });
+    expect(stored()).toMatchObject({ assetId: second, description: "New target" });
+    expectOk(await save(second, fourth, "Second move"));
+    // Both explicit review choices must compare against the target the member just saw.
+    for (const reviewed of [second, third, fourth]) {
+      expect(expectFail(await save(second, reviewed, "Reviewed note", true))).toMatchObject({
+        error: "plan_target_changed", details: { currentLabel: "Fourth pump" },
+      });
+    }
+    expect(stored()).toMatchObject({ assetId: fourth, description: "Second move" });
+    expectOk(await save(fourth, second, "Kept second after review", true));
+    expect(stored()).toMatchObject({ assetId: second, description: "Kept second after review" });
+    expectOk(await save(second, third, "Parked note"));
+    expectOk(await save(second, third, "Parked note"));
+    expect(stored()).toMatchObject({ assetId: third, description: "Parked note" });
+  });
+
+  it("refuses newly chosen retired, missing and property targets without applying the other fields", async () => {
+    const original = makeAsset(world, { name: "Current pump" });
+    const retired = makeAsset(world);
+    const { planId } = expectOk(await createPlan({ plan: planFields(original), seed: { kind: "start_now" } }));
+    writeTx(world.handle.db, tx => {
+      tx.update(asset).set({ status: "retired" }).where(eq(asset.id, retired)).run();
+      tx.insert(location).values({ id: "home", slug: "home", name: "Home", kind: "property", createdAtMs: world.clock.now(), updatedAtMs: world.clock.now() }).run();
+    });
+    for (const target of [`asset:${retired}`, "system:absent", "location:home"]) {
+      expect(expectFail(await updatePlan({ planId, expectedTarget: `asset:${original}`, plan: planFields(original, { target, description: "Unsaved" }) }))).toMatchObject({
+        error: "plan_target_unavailable", details: { currentLabel: "Current pump", unavailableTarget: target },
+      });
+    }
+    expect(world.handle.db.select().from(maintenancePlan).where(eq(maintenancePlan.id, planId)).get()).toMatchObject({ assetId: original, description: null });
+  });
+
   it("changes the plan without rewriting the task already open", async () => {
     const assetId = makeAsset(world);
     const created = expectOk(
@@ -482,6 +545,40 @@ describe("procedure authoring", () => {
       { assetId: null, assetModelName: "096 MV (2019)", note: "The filter clip is reversed." },
     ],
   };
+
+  it("starts work only with the selected procedure's reviewed, current, unarchived instructions", async () => {
+    const { db } = world.handle;
+    const assetId = makeAsset(world);
+    const opened = expectOk(await createProcedure({ title: "Synthetic inspection" }));
+    const other = expectOk(await createProcedure({ title: "Different synthetic inspection" }));
+    const start = (expectedProcedureVersionId: string, procedureId = opened.procedureId) =>
+      createPlan({
+        plan: planFields(assetId, { procedureId, scheduleFormKind: "one_off", rule: { v: 1, kind: "one_off" } }),
+        seed: { kind: "user_chosen", date: "2026-09-10" }, expectedProcedureVersionId,
+      });
+    expect(expectFail(await start(opened.versionId)).error).toBe("task_instructions_changed");
+    const first = expectOk(await saveProcedure({
+      procedureId: opened.procedureId, expectedVersionId: opened.versionId, content,
+    }));
+    expect(expectFail(await start(first.versionId, other.procedureId)).error).toBe("task_instructions_changed");
+    const second = expectOk(await saveProcedure({
+      procedureId: opened.procedureId, expectedVersionId: first.versionId, content: { ...content, safetyNotes: "Review before work." },
+    }));
+    expect(expectFail(await start(first.versionId))).toMatchObject({
+      error: "task_instructions_changed", details: { expected: first.versionId, current: { id: second.versionId, version: 2 } },
+    });
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(0);
+    const { firstOccurrenceId } = expectOk(await start(second.versionId));
+    writeTx(db, tx => tx.update(procedure).set({ archivedAtMs: clock.now() }).where(eq(procedure.id, opened.procedureId)).run());
+    expect(expectFail(await start(second.versionId))).toMatchObject({
+      error: "task_instructions_changed", details: { expected: second.versionId, current: null },
+    });
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(1);
+    expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([
+      { id: firstOccurrenceId, procedureVersionId: second.versionId, assetId },
+    ]);
+    expect(db.select().from(completion).all()).toHaveLength(0);
+  });
 
   it("creates a draft, saves it, publishes it, and forks a fresh draft on the next edit", async () => {
     const created = expectOk(await createProcedure({ title: "Replace the ventilation filters" }));

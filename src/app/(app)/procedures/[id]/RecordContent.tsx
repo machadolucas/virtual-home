@@ -34,6 +34,9 @@ export default async function ProcedurePage(props: {
   const members = loadMembers(db, { includeInactive: true });
   const shown = detail.shown;
   const [firstTask, ...otherTasks] = detail.openTasks;
+  const startHref = search.version === undefined && detail.archivedAtMs === null &&
+    shown?.status === "published" && shown.versionId === detail.currentVersionId
+    ? `/tasks/new?instructions=${encodeURIComponent(shown.versionId)}` as const : null;
   const history = detail.versions.filter((version) => version.status !== "draft");
 
   const editVersion = detail.editor?.version;
@@ -169,6 +172,12 @@ export default async function ProcedurePage(props: {
                   </li>)}</ul>
                 </details>}
               </section>
+            )}
+            {startHref && (
+              <Link href={startHref} className={firstTask ? "self-start py-2 text-accent-text underline" :
+                `${buttonClasses({ variant: "secondary", size: "sm" })} self-start`}>
+                {firstTask ? "Start another task" : "Start a task with these instructions"}
+              </Link>
             )}
             {shown.safetyNotes !== null ? (
               <section>
