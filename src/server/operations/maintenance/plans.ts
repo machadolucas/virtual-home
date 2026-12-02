@@ -17,7 +17,7 @@ import { writeTx, type Db } from "@/db/client";
 import { newId } from "@/db/ids";
 import { asset, system } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
-import { part } from "@/db/schema/inventory";
+import { PART_UNITS, part } from "@/db/schema/inventory";
 import { PRIORITIES, maintenancePlan, planFileCitation, planMaterial, serviceProvider } from "@/db/schema/maintenance";
 import { idempotencyKey as receiptTable, PLAN_FROM_FILE_RECEIPT_PREFIX } from "@/db/schema/system";
 import { procedure } from "@/db/schema/procedures";
@@ -64,6 +64,10 @@ const materialInput = z.object({
   isRequired: z.boolean(),
   notes: z.string().trim().max(500).nullish(),
 });
+
+const expectedMaterialUnits = z.array(z.object({
+  partId: id, unit: z.enum(PART_UNITS), isKit: z.boolean().optional(),
+})).max(50).optional();
 
 export const planFields = z.object({
   /** A saved target key, or the explicit whole-property choice before its first save. */
@@ -114,16 +118,28 @@ function writeMaterials(
   tx: Db,
   planId: string,
   materials: readonly z.infer<typeof materialInput>[],
+  expectedUnits: z.infer<typeof expectedMaterialUnits>,
 ): void {
   const partIds = [...new Set(materials.map((line) => line.partId))];
   if (partIds.length > 0) {
     const known = tx
-      .select({ id: part.id })
+      .select({ id: part.id, name: part.name, unit: part.unit, isKit: part.isKit, archivedAtMs: part.archivedAtMs })
       .from(part)
       .where(inArray(part.id, partIds))
-      .all()
-      .map((row) => row.id);
-    const missing = partIds.filter((partId) => !known.includes(partId));
+      .all();
+    const byId = new Map(known.map(row => [row.id, row]));
+    for (const expected of expectedUnits ?? []) {
+      if (!partIds.includes(expected.partId)) continue;
+      const current = byId.get(expected.partId);
+      if (!current || current.archivedAtMs !== null || current.unit !== expected.unit ||
+          (expected.isKit !== undefined && current.isKit !== expected.isKit)) {
+        throw new ConflictError("plan_material_unit_changed", "Review the supply before using its quantity.", {
+          partId: expected.partId, name: current?.name, currentUnit: current && current.archivedAtMs === null ? current.unit : null,
+          isKit: current?.isKit,
+        });
+      }
+    }
+    const missing = partIds.filter(partId => !byId.has(partId));
     if (missing.length > 0) throw new NotFoundError("part", missing[0]);
   }
   tx.delete(planMaterial).where(eq(planMaterial.planId, planId)).run();
@@ -181,6 +197,8 @@ export const createPlan = action(
     plan: planFields,
     seed: seedInput,
     expectedEquipmentStatus: z.literal("installed").optional(),
+    expectedAccountId: id.optional(),
+    expectedMaterialUnits,
     expectedProcedureVersionId: id.optional(),
     sourceFile: planSourceFile.optional(),
     idempotencyKey: idempotencyKey.optional(),
@@ -190,12 +208,14 @@ export const createPlan = action(
   (input, session) => {
     const { plan, seed, sourceFile } = input;
     const userId = session.user.id;
+    if (input.expectedAccountId && input.expectedAccountId !== userId) throw new HttpError(403, "plan_material_account_changed");
     if (sourceFile && sourceFile.expectedAccountId !== userId) throw new HttpError(403, "plan_file_account_changed");
     const { handle, ctx } = maintenanceContext(userId);
     // Include all parsed plan fields, material lines, starting date and contextual guards.
     const receipt = sourceFile ? {
       key: PLAN_FROM_FILE_RECEIPT_PREFIX + digest([userId, sourceFile.requestId]),
-      payloadHash: digest([sourceFile.id, sourceFile.page, plan, seed, input.expectedEquipmentStatus, input.expectedProcedureVersionId]),
+      payloadHash: digest([sourceFile.id, sourceFile.page, plan, seed, input.expectedEquipmentStatus, input.expectedProcedureVersionId,
+        ...(input.expectedMaterialUnits?.length ? [input.expectedMaterialUnits] : [])]),
     } : null;
 
     const result = domainCall("create_plan", () =>
@@ -270,7 +290,7 @@ export const createPlan = action(
           })
           .run();
 
-        writeMaterials(tx, planId, plan.materials);
+        writeMaterials(tx, planId, plan.materials, input.expectedMaterialUnits);
         writeAuditLog(tx, ctx, {
           entityTable: "maintenance_plan",
           entityId: planId,
@@ -330,10 +350,13 @@ export const updatePlan = action(
     planId: id,
     plan: planFields,
     expectedTarget: planFields.shape.target.optional(),
+    expectedAccountId: id.optional(),
+    expectedMaterialUnits,
     targetReviewed: z.boolean().default(false),
     idempotencyKey: idempotencyKey.optional(),
   }),
   (input, session) => {
+    if (input.expectedAccountId && input.expectedAccountId !== session.user.id) throw new HttpError(403, "plan_material_account_changed");
     const { handle, ctx } = maintenanceContext(session.user.id);
     const { plan } = input;
     if (plan.assignmentMode === "user" && (plan.assigneeUserId ?? null) === null) {
@@ -375,7 +398,7 @@ export const updatePlan = action(
           .where(eq(maintenancePlan.id, input.planId))
           .run();
 
-        writeMaterials(tx, input.planId, plan.materials);
+        writeMaterials(tx, input.planId, plan.materials, input.expectedMaterialUnits);
         writeAuditLog(tx, ctx, {
           entityTable: "maintenance_plan",
           entityId: input.planId,

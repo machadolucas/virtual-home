@@ -47,6 +47,8 @@ import { registerRevision } from "@/server/house-model/revision";
 import { FIXTURE_DIR, loadManifest } from "../../house/glb";
 import { part, stockTransaction } from "@/db/schema/inventory";
 import { completeOccurrence, voidCompletion } from "@/domain/completion";
+import { readEquipmentSupplies } from "@/server/queries/maintenance/equipmentSupplies";
+import { reorderSuggestions } from "@/domain/reorder";
 import { listPlanTargets } from "@/server/queries/maintenance/targets";
 import { readAssetDetail } from "@/server/queries/assets/detail";
 import { assetDeletionBlockers } from "@/server/queries/assets/trash";
@@ -86,7 +88,7 @@ import {
   startProcedureDraft,
 } from "@/server/actions/maintenance/procedures";
 import { bookProfessional, createProvider, updateBooking } from "@/server/actions/maintenance/bookings";
-import { makeAsset, makeOccurrence, makePart, makePlan, makeWorld, type TestWorld } from "../../domain/fixtures";
+import { addConsumable, makeAsset, makeOccurrence, makePart, makePlan, makeWorld, type TestWorld } from "../../domain/fixtures";
 import {
   clearTestDb,
   expectFail,
@@ -1482,4 +1484,52 @@ describe("bookProfessional", () => {
       expectFail(await bookProfessional({ occurrenceId, providerId: provider.providerId })).error,
     ).toBe("occurrence_not_open");
   });
+});
+
+it("offers only this installed unit’s available supplies and counts just a chosen amount in scheduled demand", async () => {
+  const { db } = world.handle;
+  const unit = makeAsset(world);
+  const other = makeAsset(world);
+  const fluid = makePart(world, { name: "Fixture oil", unit: "l", trackingMode: "measured" });
+  const unrelated = makePart(world);
+  const archived = makePart(world);
+  addConsumable(world, unit, fluid, 375, "fluid");
+  addConsumable(world, unit, fluid, 125, "other");
+  addConsumable(world, unit, archived, 1000);
+  addConsumable(world, other, unrelated, 2000);
+  writeTx(db, tx => tx.update(part).set({ archivedAtMs: clock.now() }).where(eq(part.id, archived)).run());
+
+  const choices = readEquipmentSupplies(db, unit);
+  expect(choices.map(row => [row.partId, row.qtyMilli, row.role])).toEqual([[fluid, 375, "fluid"], [fluid, 125, "other"]]);
+  expect(readEquipmentSupplies(db, "missing")).toEqual([]);
+  const chosen = choices[0]!;
+  const plan = planFields(unit, { materials: [{ partId: chosen.partId, qtyMilli: chosen.qtyMilli, isRequired: true }] });
+  const input = { plan, seed: { kind: "first_due_date", date: "2026-09-10" }, expectedAccountId: world.lucas.id,
+    expectedMaterialUnits: [{ partId: fluid, unit: "l", isKit: false }] };
+  signIn(world.marja.id);
+  expect(expectFail(await createPlan(input)).error).toBe("plan_material_account_changed");
+  signIn(world.lucas.id);
+  writeTx(db, tx => tx.update(part).set({ unit: "ml" }).where(eq(part.id, fluid)).run());
+  expect(expectFail(await createPlan(input))).toMatchObject({ error: "plan_material_unit_changed", details: { partId: fluid, currentUnit: "ml" } });
+  expect(db.select().from(maintenancePlan).all()).toHaveLength(0);
+  writeTx(db, tx => tx.update(part).set({ unit: "l" }).where(eq(part.id, fluid)).run());
+  const { planId, firstOccurrenceId } = expectOk(await createPlan(input));
+  expect(loadTaskDetail(db, firstOccurrenceId!)?.materials).toMatchObject([{ partId: fluid, expectedQtyMilli: 375 }]);
+  const demand = reorderSuggestions(db, { today: "2026-09-08", horizonDays: 30 });
+  expect(demand.find(row => row.partId === fluid)).toMatchObject({ onHandMilli: 0, expectedDemandMilli: 375 });
+  expect(demand.find(row => row.partId === unrelated)?.expectedDemandMilli).toBe(0);
+  expect(db.select().from(stockTransaction).all()).toHaveLength(0);
+
+  writeTx(db, tx => tx.update(part).set({ archivedAtMs: clock.now() }).where(eq(part.id, fluid)).run());
+  expect(expectFail(await updatePlan({ planId, plan, expectedMaterialUnits: input.expectedMaterialUnits })))
+    .toMatchObject({ error: "plan_material_unit_changed", details: { partId: fluid, currentUnit: null } });
+  expect(db.select().from(planMaterial).all()).toMatchObject([{ partId: fluid, qtyMilli: 375 }]);
+  signIn(world.marja.id);
+  expect(expectFail(await updatePlan({ planId, plan, expectedAccountId: world.lucas.id })).error).toBe("plan_material_account_changed");
+  expectOk(await updatePlan({ planId, plan: planFields(other) }));
+  signIn(world.lucas.id);
+  expect(expectFail(await updatePlan({ planId, plan, expectedTarget: `asset:${unit}`, targetReviewed: true })).error).toBe("plan_target_changed");
+  expect(db.select().from(planMaterial).all()).toHaveLength(0);
+  writeTx(db, tx => tx.update(asset).set({ status: "retired" }).where(eq(asset.id, unit)).run());
+  expect(readEquipmentSupplies(db, unit)).toEqual([]);
 });

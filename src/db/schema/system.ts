@@ -63,6 +63,9 @@ export const EQUIPMENT_FROM_FILE_RECEIPT_PREFIX = "equipment.from-file:";
 export const PLAN_FROM_FILE_RECEIPT_PREFIX = "plan.from-file:";
 export const ENDPOINT_CREATE_RECEIPT_PREFIX = "house.endpoint-create:";
 
+/** A saved supply stays confirmable when the originating work draft loses its reply. */
+export const PART_CREATE_RECEIPT_PREFIX = "supplies.part-create:";
+
 /** Supplier creation receipts retain the original result even after the supplier is deleted. */
 export const SUPPLIER_CREATE_RECEIPT_PREFIX = "supplies.supplier-create:";
 export const SUPPLIER_EDIT_RECEIPT_PREFIX = "supplies.supplier:";

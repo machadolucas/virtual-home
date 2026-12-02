@@ -452,7 +452,7 @@ export default async function EquipmentDetailPage({
 
           <Panel
             title="What it consumes"
-            subtitle="This is what pre-fills a task's materials and what the shopping list counts as demand."
+            subtitle="Choose these saved quantities when adding supplies to work on this unit."
             actions={
               <ConsumablesEditor
                 assetId={asset.id}
@@ -471,8 +471,7 @@ export default async function EquipmentDetailPage({
           >
             {detail.consumables.length === 0 ? (
               <p className="text-sm text-ink-3">
-                Nothing recorded. Adding a battery or a filter here is what makes a task able to
-                say “2 × AAA” without anybody typing it.
+                Save the batteries, filters or other supplies this unit uses, with the amount needed for one change.
               </p>
             ) : (
               <ul className="flex list-none flex-col divide-y divide-line">

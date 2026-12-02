@@ -158,6 +158,14 @@ records doing the work. The original task keeps the chosen deadline in its recor
 Use **Start today** to begin without a previous service date, or **Ask me later**
 to save a paused plan until you can set it up. Calendar schedules and optional plan details are
 available in the same form.
+
+Open **What it needs** to add supplies to the work. If the equipment has a saved filter or
+other supply, choose **Add to this work** to use its usual quantity. An inspection can leave this
+section empty. If you change equipment, the form asks which of its supplies you want to keep.
+For an item you haven't entered before, choose **New supply**, enter its name, unit and expected
+quantity, then **Save supply and add to work**. This saves the item in **Supplies** even if you
+later cancel the work. Stock changes when someone records receiving or using the item.
+
 A snooze delays only your reminder. Today offers a one-day snooze when tomorrow would delay the
 first notification. Open an upcoming task to choose a later reminder date. If another member
 postpones a task while your dialog is open, it shows you their new due date and keeps your proposal

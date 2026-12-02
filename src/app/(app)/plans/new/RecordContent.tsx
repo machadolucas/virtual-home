@@ -58,7 +58,7 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
     </PageScroll>
   ) : (
     <PageScroll>
-      <PlanForm
+      <PlanForm key={session.user.id} accountId={session.user.id}
         mode="create"
         taskEntry={taskEntry}
         targets={targets}

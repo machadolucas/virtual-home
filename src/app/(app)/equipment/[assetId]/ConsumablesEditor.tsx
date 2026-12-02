@@ -19,8 +19,8 @@ export interface ConsumableRowDraft {
 /**
  * Edit what a unit consumes.
  *
- * This is the table that makes a completion form able to say "2 × AAA" without anybody typing it,
- * and the table that puts a filter on the shopping list before the task is due. The whole set is
+ * Work editors offer these saved quantities. Condition-driven battery tasks also use the battery
+ * lines as defaults. The whole set is
  * posted at once, because a diff between what the browser thinks and what the database holds is a
  * second source of truth nobody asked for.
  */
@@ -64,7 +64,7 @@ export function ConsumablesEditor({
         </Button>
       }
       title="What this unit consumes"
-      description="Batteries, filters, bags, belts, lamps, fluid. A task on this unit pre-fills these lines, and the shopping list counts them as demand."
+      description="Record which supplies fit and how much one change takes. You can reuse these amounts when planning work on this unit."
       footer={
         <>
           <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>

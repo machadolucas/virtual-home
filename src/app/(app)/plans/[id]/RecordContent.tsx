@@ -58,6 +58,7 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
   const taskHistorySummary = taskCount === 50 ? "Latest 50 tasks, newest due date first"
     : taskCount > 1 ? `${taskCount} tasks, newest due date first` : taskCount === 1 ? "1 task" : undefined;
   const form: EditablePlan | null = editable && plan.rule ? {
+    accountId: session.user.id,
     planId: plan.id,
     savedRule: plan.rule,
     savedTargetName: plan.target?.name,
@@ -99,7 +100,7 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
   } : null;
 
   return (
-    <PlanRecordView
+    <PlanRecordView key={session.user.id}
       title={plan.title}
       description={plan.description}
       form={form}

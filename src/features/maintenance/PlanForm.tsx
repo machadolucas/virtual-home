@@ -19,6 +19,7 @@ import { useRecordActivity } from "@/features/records/RecordActivity";
 import { SCHEDULE_TITLE_LIMIT, useScheduleExcerpt, type SelectedScheduleText } from "./ScheduleExcerpt";
 import type { ExcerptInterval } from "./excerptInterval";
 import { ScheduleFileLink } from "./ScheduleFileLink";
+import { PlanSupplyCreator, type WorkSupply } from "./PlanSupplyCreator";
 import { ProviderPicker } from "@/features/providers/ProviderPicker";
 import { installationDateLabel } from "@/features/assets/installationDate";
 import { exactInstallationDay, type StoredInstallationDate } from "@/domain/installationDate";
@@ -31,7 +32,6 @@ import { getURLFromRedirectError } from "next/dist/client/components/redirect";
 import Link from "next/link";
 import { ChevronDown, Plus, Save, Trash2 } from "lucide-react";
 import {
-  Badge,
   Button,
   Checkbox,
   Dialog,
@@ -54,7 +54,10 @@ import {
 } from "@/server/actions/maintenance/plans";
 import { messageFor, useAction, type ActionFailure } from "./useAction";
 import { ScheduleDates, SchedulePicker } from "./SchedulePicker";
-import { formatQty, parseQty } from "./materials";
+import { parseQty } from "./materials";
+import { formatQuantity } from "@/features/inventory/units";
+import type { EquipmentSupply } from "@/server/queries/maintenance/equipmentSupplies";
+import { EquipmentMaterialChoices } from "./EquipmentMaterialChoices";
 import {
   DEFAULT_SCHEDULE_FORM,
   FILE_SCHEDULE_FORM,
@@ -75,6 +78,9 @@ export interface PlanFormMaterial {
   partId: string;
   qtyMilli: number;
   isRequired: boolean;
+  expectedUnit?: { unit: PartUnit; isKit?: boolean };
+  /** Only the open draft tracks where a member chose the quantity. */
+  pickedFor?: { target: string; label: string; name: string; unit: PartUnit; isKit: boolean; reviewedTarget?: string };
 }
 
 export interface PlanFormValues {
@@ -94,6 +100,7 @@ export interface PlanFormValues {
 }
 
 export interface PlanFormProps {
+  accountId: string;
   mode: "create" | "edit";
   taskEntry?: boolean;
   procedureStart?: ProcedureStart;
@@ -144,6 +151,7 @@ const PRIORITY_OPTIONS: { value: Priority; label: string; hint?: string }[] = [
 ];
 
 export function PlanForm({
+  accountId,
   mode,
   taskEntry = false,
   procedureStart,
@@ -181,6 +189,7 @@ export function PlanForm({
   const creating = mode === "create";
   const compactPlan = creating && !taskEntry;
   const compactStartingPoints = compactPlan || setupOnly;
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [seedOptionsOpen, setSeedOptionsOpen] = useState(false);
   const showOptions = !taskEntry || optionsOpen;
@@ -233,6 +242,16 @@ export function PlanForm({
     initial?.defaultProviderId ?? NO_PROVIDER,
   );
   const [materials, setMaterials] = useState<PlanFormMaterial[]>(initial?.materials ?? []);
+  const [definedSupplies, setDefinedSupplies] = useState<WorkSupply[]>([]);
+  // Keep the new definition selectable before a refreshed catalog reaches this parked form.
+  const availableParts = [...parts, ...definedSupplies.filter(added => !parts.some(saved => saved.value === added.value))];
+  function addDefinedSupply(supply: WorkSupply, qtyMilli: number) {
+    if (formScope.current) markEditorDirty(formScope.current);
+    setDefinedSupplies(previous => previous.some(option => option.value === supply.value) ? previous : [...previous, supply]);
+    setMaterials(previous => previous.some(line => line.partId === supply.value) ? previous : [...previous, {
+      partId: supply.value, qtyMilli, isRequired: true, expectedUnit: { unit: supply.unit, isKit: false },
+    }]);
+  }
   const [status, setStatus] = useState<"active" | "paused">(initial?.status ?? "active");
 
   const [chosenSeed, setSeedKind] = useState<SeedExplanationKind | undefined>();
@@ -339,7 +358,20 @@ export function PlanForm({
     setLatestKnownVersion(selected);
     create.clearFailure();
   }
-  const canSave = !review && !reviewInstructions && target !== "" && title.trim() !== "" && ruleResult.ok && (!creating || seedReady);
+  const reviewMaterials = materials.filter(line => line.pickedFor && line.pickedFor.target !== target && line.pickedFor.reviewedTarget !== target);
+  const usesEquipmentSupply = materials.some(line => line.pickedFor);
+  const expectedMaterialUnits = materials.flatMap(line => line.expectedUnit ? [{ partId: line.partId, ...line.expectedUnit }] : []);
+  const [supplyRevision, setSupplyRevision] = useState(0);
+  function addEquipmentSupply(supply: EquipmentSupply) {
+    if (!selectedTarget) return;
+    if (formScope.current) markEditorDirty(formScope.current);
+    const label = [selectedTarget.label, selectedTarget.hint].filter(Boolean).join(" · ");
+    setMaterials(previous => previous.some(line => line.partId === supply.partId) ? previous : [...previous, {
+      partId: supply.partId, qtyMilli: supply.qtyMilli, isRequired: true, expectedUnit: { unit: supply.unit, isKit: supply.isKit },
+      pickedFor: { target, label, name: supply.name, unit: supply.unit, isKit: supply.isKit },
+    }]);
+  }
+  const canSave = !reviewMaterials.length && !review && !reviewInstructions && target !== "" && title.trim() !== "" && ruleResult.ok && (!creating || seedReady);
 
   const seedOptions = SEED_EXPLANATIONS.filter((entry) =>
     (entry.kind !== "first_due_date" || completionInterval) &&
@@ -391,6 +423,8 @@ export function PlanForm({
       try {
         const input = unconfirmedFileSave?.input ?? {
           plan: planPayload(),
+          expectedAccountId: expectedMaterialUnits.length && !fileStart ? accountId : undefined,
+          expectedMaterialUnits: expectedMaterialUnits.length ? expectedMaterialUnits : undefined,
           seed: seedPayload(),
           expectedEquipmentStatus: target.startsWith("asset:") ? "installed" : undefined,
           expectedProcedureVersionId: procedureStart && procedureId !== NO_PROCEDURE ? instructionVersion?.id : undefined,
@@ -406,13 +440,17 @@ export function PlanForm({
     }
     if (planId === undefined) return;
     const result = await update.run({
-      planId, plan: planPayload(), expectedTarget: savedTarget.value, targetReviewed: savedTarget.reviewed,
+      planId, plan: planPayload(), expectedTarget: savedTarget.value, targetReviewed: savedTarget.reviewed || usesEquipmentSupply,
+      expectedAccountId: expectedMaterialUnits.length ? accountId : undefined,
+      expectedMaterialUnits: expectedMaterialUnits.length ? expectedMaterialUnits : undefined,
       idempotencyKey: update.requestKey,
     });
     if (result !== null) onSaved?.();
   }
 
   const failure = create.failure ?? update.failure ?? seed.failure ?? cancel.failure;
+  const materialFailure = failure?.error === "plan_material_unit_changed" && failure.details && typeof failure.details === "object" &&
+    "partId" in failure.details && typeof failure.details.partId === "string" ? failure.details : null;
   const pending = create.pending || update.pending;
   const excerptLocked = pending || Boolean(unconfirmedFileSave) || create.failure?.error === "plan_file_request_conflict" ||
     create.failure?.error === "plan_file_account_changed" || create.failure?.error === "unauthorized";
@@ -498,7 +536,8 @@ export function PlanForm({
     ? "Shared with the household"
     : members.find(member => member.id === assigneeUserId)?.name;
   let disabledHint: string | undefined;
-  if (creating && !canSave) {
+  if (reviewMaterials.length && target) disabledHint = "Review supplies for the changed target.";
+  else if (creating && !canSave) {
     if (eligibleTargets.length === 0) disabledHint = "Add equipment or a room before creating work.";
     else if (!target) disabledHint = "Choose equipment, system or place.";
     else if (reviewInstructions) disabledHint = taskEntry ? "Review the task instructions before creating work." : "Review the instructions before creating the plan.";
@@ -657,9 +696,17 @@ export function PlanForm({
 
       <Panel
         title="What it needs"
-        subtitle="Pre-fills the completion form and feeds the reorder list. The procedure's own materials are added on top of these."
+        actions={<PlanSupplyCreator accountId={accountId} visible={active && visible} onAdded={addDefinedSupply} />}
+        subtitle={procedureId === NO_PROCEDURE
+          ? "Choose supplies for this work. You can adjust what was actually used at completion."
+          : "Instructions also supply materials. For an item listed in both, the amount you choose here applies."}
       >
-        <MaterialEditor parts={parts} materials={materials} onChange={(next) => {
+        {active && visible && (compactPlan ? detailsOpen : showOptions) && selectedTarget?.value.startsWith("asset:") && (
+          <EquipmentMaterialChoices key={accountId + ":" + selectedTarget.value + ":" + supplyRevision} accountId={accountId}
+            assetId={selectedTarget.value.slice(6)} name={selectedTarget.label}
+            added={new Set(materials.map(line => line.partId))} onAdd={addEquipmentSupply} />
+        )}
+        <MaterialEditor parts={availableParts} materials={materials} onChange={(next) => {
           if (formScope.current) markEditorDirty(formScope.current);
           setMaterials(next);
         }} />
@@ -738,6 +785,27 @@ export function PlanForm({
             }
           </Field>
 
+          {reviewMaterials.length > 0 && (
+            <section aria-label="Review supplies for the changed target" className="space-y-2 rounded-md border border-line p-3 text-sm">
+              <p>Which supplies should stay for <strong>{selectedTarget?.label ?? "the new target"}</strong>?</p>
+              <ul className="space-y-2">{reviewMaterials.map(line => {
+                const from = line.pickedFor!;
+                return <li key={line.partId} className="flex flex-wrap items-center gap-2">
+                  <span className="min-w-0 flex-1 break-words">{from.name} · {formatQuantity(line.qtyMilli, from.unit, from.isKit)}
+                    <span className="block text-xs text-ink-2">Chosen for {from.label}</span></span>
+                  <Button size="sm" className="min-h-11 md:min-h-8" disabled={!selectedTarget} aria-label={`Keep ${from.name} for ${selectedTarget?.label ?? "the new target"}`} onClick={() => {
+                    if (formScope.current) markEditorDirty(formScope.current);
+                    setMaterials(rows => rows.map(row => row.partId === line.partId && row.pickedFor
+                      ? { ...row, pickedFor: { ...row.pickedFor, reviewedTarget: target } } : row));
+                  }}>Keep</Button>
+                  <Button size="sm" variant="ghost" className="min-h-11 md:min-h-8" aria-label={`Remove ${from.name} from this work`} onClick={() => {
+                    if (formScope.current) markEditorDirty(formScope.current);
+                    setMaterials(rows => rows.filter(row => row.partId !== line.partId));
+                  }}>Remove</Button>
+                </li>;
+              })}</ul>
+            </section>
+          )}
           {singleSuggestion && (
             <div className="-mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <Button size="sm" className="!h-auto min-h-11 max-w-full py-1 text-left md:min-h-8"
@@ -909,7 +977,7 @@ export function PlanForm({
       </div>
 
       {compactPlan && (
-        <details className="rounded-lg border border-line bg-surface">
+        <details onToggle={event => setDetailsOpen(event.currentTarget.open)} className="rounded-lg border border-line bg-surface">
           <summary className="cursor-pointer rounded-lg px-4 py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2">
             More plan details
             <span className="ms-2 font-normal text-ink-3">{scopeLabel} · {priority} priority</span>
@@ -944,6 +1012,20 @@ export function PlanForm({
             onSaved?.();
             router.refresh();
           }}>Discard my starting point and view the saved plan</Button>
+        </div>
+      ) : materialFailure ? (
+        <div role="alert" className="space-y-2 rounded-md border border-line p-3 text-sm">
+          <p>{"name" in materialFailure && typeof materialFailure.name === "string" ? materialFailure.name : "This supply"} {
+            "currentUnit" in materialFailure && typeof materialFailure.currentUnit === "string"
+              ? `is now measured in ${"isKit" in materialFailure && materialFailure.isKit ? "kits" : materialFailure.currentUnit}. Review its quantity before adding it again.`
+              : "is no longer available. Remove it to continue."}</p>
+          <Button size="sm" onClick={() => {
+            if (formScope.current) markEditorDirty(formScope.current);
+            setMaterials(rows => rows.filter(row => row.partId !== materialFailure.partId));
+            setSupplyRevision(value => value + 1);
+            if (creating) create.clearFailure(); else update.clearFailure();
+            router.refresh();
+          }}>Remove this supply from the draft</Button>
         </div>
       ) : failure !== null && failure.error !== "task_instructions_changed" ? (
         <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
@@ -1054,14 +1136,13 @@ function MaterialEditor({
   materials: readonly PlanFormMaterial[];
   onChange: (next: PlanFormMaterial[]) => void;
 }) {
-  const [partId, setPartId] = useState(parts[0]?.value ?? "");
+  const [partId, setPartId] = useState("");
   const [qty, setQty] = useState("1");
 
-  if (parts.length === 0) {
+  if (parts.length === 0 && materials.length === 0) {
     return (
       <p className="text-sm text-ink-3">
-        No parts are defined yet. Add them under Supplies first, then come back — a plan can only
-        require a part the inventory knows about.
+        No supplies saved yet. Choose New supply to enter the first one.
       </p>
     );
   }
@@ -1080,11 +1161,11 @@ function MaterialEditor({
               className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface-2 px-3 py-2"
             >
               <span className="text-sm text-ink">
-                {parts.find((part) => part.value === line.partId)?.label ?? line.partId}
+                {line.pickedFor?.name ?? parts.find((part) => part.value === line.partId)?.label ?? line.partId}
               </span>
               <span className="flex items-center gap-2">
                 <span className="vh-tnum text-sm text-ink-2">
-                  {formatQty(line.qtyMilli, unitOf(line.partId))}
+                  {formatQuantity(line.qtyMilli, line.pickedFor?.unit ?? unitOf(line.partId), line.pickedFor?.isKit)}
                 </span>
                 <Checkbox
                   checked={line.isRequired}
@@ -1098,7 +1179,7 @@ function MaterialEditor({
                   label="Required"
                 />
                 <IconButton
-                  label={`Remove ${line.partId}`}
+                  label={`Remove ${line.pickedFor?.name ?? parts.find(part => part.value === line.partId)?.label ?? line.partId}`}
                   size="sm"
                   icon={<Trash2 aria-hidden="true" />}
                   onClick={() => onChange(materials.filter((_, i) => i !== index))}
@@ -1115,6 +1196,7 @@ function MaterialEditor({
             <Select
               id={id}
               value={partId}
+              placeholder="Choose a part"
               onValueChange={setPartId}
               options={parts.map((part) => ({
                 value: part.value,
@@ -1155,15 +1237,10 @@ function MaterialEditor({
             setQty("1");
           }}
         >
-          Add
+          {materials.some(line => line.partId === partId) ? "Update quantity" : "Add"}
         </Button>
       </div>
-      <p className="text-xs text-ink-3">
-        <Badge tone="neutral" icon={null} size="sm">
-          Quantities are exact
-        </Badge>{" "}
-        Two filters means two will be deducted from stock when the task is completed.
-      </p>
+
     </div>
   );
 }

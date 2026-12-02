@@ -47,6 +47,7 @@ import { fakeClock } from "../../../helpers/clock";
 import { seedUser } from "../../../helpers/db";
 import {
   createPart,
+  createSupplyForWork,
   removeSupplier,
   setKitComponents,
   setPartArchived,
@@ -91,6 +92,40 @@ describe("the session boundary", () => {
     mocks.userId.current = null;
     const result = await addPurchase({ partId: "whatever", qtyMilli: 1000 });
     expect(expectRefusal(result)).toBe("unauthorized");
+  });
+});
+
+describe("defining a supply while drafting work", () => {
+  it("replays the committed catalog entry and protects its account, payload and reviewed unit", async () => {
+    const db = world.handle.db;
+    const draft = { name: "Synthetic cleaning fluid", unit: "l", expectedAccountId: world.user.id, requestId: "plan-supply-fixture" };
+    const other = seedUser(world.handle, { username: "editor", name: "Other editor" });
+    mocks.userId.current = other.id;
+    expect(expectRefusal(await createSupplyForWork(draft))).toBe("plan_supply_account_changed");
+    expect(db.select().from(part).all()).toHaveLength(0);
+    mocks.userId.current = world.user.id;
+    mocks.revalidatePath.mockImplementationOnce(() => { throw new Error("fixture cache interruption after commit"); });
+    expect(expectRefusal(await createSupplyForWork(draft))).toBe("internal");
+    runHousekeeping({ handle: world.handle, clock: fakeClock(Date.now() + IDEMPOTENCY_RETENTION_MS + 1), checkpoint: false });
+    const saved = unwrap(await createSupplyForWork(draft));
+    expect(unwrap(await createSupplyForWork(draft))).toEqual(saved);
+    expect(db.select().from(part).all()).toMatchObject([{ id: saved.partId, name: draft.name, unit: "l", trackingMode: "measured", createdBy: world.user.id }]);
+    expect(db.select().from(auditLog).where(eq(auditLog.entityId, saved.partId)).all()).toHaveLength(1);
+    expect(db.select().from(stockTransaction).all()).toHaveLength(0);
+    expect(db.select().from(shoppingRequest).all()).toHaveLength(0);
+    expect(expectRefusal(await createSupplyForWork({ ...draft, name: "Different fluid" }))).toBe("plan_supply_request_conflict");
+    expect(expectRefusal(await createSupplyForWork({ ...draft, unit: "ml" }))).toBe("plan_supply_request_conflict");
+    writeTx(db, tx => tx.update(part).set({ unit: "ml" }).where(eq(part.id, saved.partId)).run());
+    expect(expectRefusal(await createSupplyForWork(draft))).toBe("plan_supply_changed");
+    writeTx(db, tx => tx.update(part).set({ unit: "l", archivedAtMs: Date.now() }).where(eq(part.id, saved.partId)).run());
+    expect(expectRefusal(await createSupplyForWork(draft))).toBe("plan_supply_changed");
+
+    mocks.userId.current = other.id;
+    expect(expectRefusal(await createSupplyForWork(draft))).toBe("plan_supply_account_changed");
+    const second = unwrap(await createSupplyForWork({ ...draft, expectedAccountId: other.id, name: "Synthetic seal", unit: "pcs" }));
+    expect(second.partId).not.toBe(saved.partId);
+    expect(getPart(db, second.partId)).toMatchObject({ trackingMode: "discrete", createdBy: other.id });
+    expect(db.select().from(stockTransaction).all()).toHaveLength(0);
   });
 });
 
@@ -810,7 +845,7 @@ describe("part definition edits", () => {
   it("isolates supplier replay from other users and actions using the same raw key", async () => {
     const requestId = "fixture-raw-key";
     const partData = { name: "Fixture part", trackingMode: "discrete", unit: "pcs", idempotencyKey: requestId };
-    for (const key of ["supplies.supplier-create:fixture", "SUPPLIES.SUPPLIER:fixture", "SUPPLIES.PURCHASE:fixture", "HOUSE.ENDPOINT-CREATE:fixture"]) {
+    for (const key of ["SUPPLIES.PART-CREATE:fixture", "supplies.supplier-create:fixture", "SUPPLIES.SUPPLIER:fixture", "SUPPLIES.PURCHASE:fixture", "HOUSE.ENDPOINT-CREATE:fixture"]) {
       expect(expectRefusal(await createPart({ ...partData, idempotencyKey: key }))).toBe("invalid_request");
     }
     const item = unwrap(await createPart(partData));

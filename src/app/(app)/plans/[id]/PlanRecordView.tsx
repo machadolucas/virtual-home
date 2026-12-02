@@ -133,7 +133,7 @@ export function PlanRecordView({
           {mounted === "edit" && <p className="text-sm text-ink-3">
             {setupLink && needsSetup
               ? "Save your plan edits or choose View plan to return to the starting point."
-              : "Changes take effect on the next task. The open task keeps its existing schedule, materials and instructions."}
+              : "The open task keeps its schedule and instructions. Changes to required supplies also apply to open work."}
           </p>}
           <PlanForm
             key={mounted}

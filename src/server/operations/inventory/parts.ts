@@ -7,6 +7,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
+import { HttpError } from "@/server/api/handler";
 import {
   idempotencyKey,
   kitComponent,
@@ -15,12 +16,13 @@ import {
   partSupplier,
   shoppingRequest,
   stockTransaction,
+  PART_CREATE_RECEIPT_PREFIX,
   SUPPLIER_CREATE_RECEIPT_PREFIX,
   SUPPLIER_EDIT_RECEIPT_PREFIX,
 } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { getPart, writeAudit } from "@/domain/inventory";
-import { defineOperation as action } from "@/server/operations/core";
+import { defineOperation as action, type OperationActor } from "@/server/operations/core";
 import { userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import {
@@ -78,6 +80,28 @@ function assertReorderPair(
 }
 
 export const createPart = action(createPartInput, (input, session) => {
+  const { partId } = savePart(input, session);
+  return { partId };
+});
+
+const supplyForWorkInput = createPartInput.pick({ name: true, unit: true }).extend({
+  expectedAccountId: z.string().min(1).max(200),
+  requestId: z.string().min(8).max(128),
+}).strict();
+
+export const createSupplyForWork = action(supplyForWorkInput, (draft, session) => {
+  if (draft.expectedAccountId !== session.user.id) throw new HttpError(403, "plan_supply_account_changed");
+  const input = createPartInput.parse({
+    name: draft.name, unit: draft.unit, trackingMode: draft.unit === "pcs" ? "discrete" : "measured",
+  });
+  const receipt = {
+    key: PART_CREATE_RECEIPT_PREFIX + createHash("sha256").update(JSON.stringify([session.user.id, draft.requestId])).digest("hex"),
+    payloadHash: createHash("sha256").update(JSON.stringify([draft.name, draft.unit])).digest("hex"),
+  };
+  return savePart(input, session, receipt);
+});
+
+function savePart(input: z.output<typeof createPartInput>, session: OperationActor, receipt?: { key: string; payloadHash: string }) {
   const { db } = getDb();
   // Inside `mapDomainErrors` even though it runs before the transaction: a `ValidationError` that
   // escapes it reaches `action()` as a generic failure, and the screen would say "something went
@@ -92,8 +116,21 @@ export const createPart = action(createPartInput, (input, session) => {
     }
   });
 
-  const partId = mapDomainErrors(() =>
+  const saved = mapDomainErrors(() =>
     writeTx(db, (tx) => {
+      if (receipt) {
+        const previous = tx.select({ response: idempotencyKey.responseJson }).from(idempotencyKey)
+          .where(and(eq(idempotencyKey.key, receipt.key), eq(idempotencyKey.userId, session.user.id))).get();
+        if (previous) {
+          const saved = JSON.parse(previous.response) as { partId: string; payloadHash: string };
+          if (saved.payloadHash !== receipt.payloadHash) throw new ConflictError("plan_supply_request_conflict", "This request already saved different supply details.");
+          const current = getPart(tx, saved.partId);
+          if (current.archivedAtMs !== null || current.unit !== input.unit) {
+            throw new ConflictError("plan_supply_changed", "The saved supply’s unit or availability changed. Choose it again in Supplies.");
+          }
+          return { partId: current.id, name: current.name, unit: current.unit };
+        }
+      }
       const ctx = userContext(session, tx);
       const at = nowMs();
       const id = newId();
@@ -180,13 +217,17 @@ export const createPart = action(createPartInput, (input, session) => {
         action: "created",
         summary: `part ${input.name} created`,
       });
-      return id;
+      if (receipt) tx.insert(idempotencyKey).values({
+        key: receipt.key, userId: session.user.id, createdAtMs: at,
+        responseJson: JSON.stringify({ payloadHash: receipt.payloadHash, partId: id }),
+      }).run();
+      return { partId: id, name: input.name, unit: input.unit };
     }),
   );
 
-  revalidateSupplies(partId);
-  return { partId };
-});
+  revalidateSupplies(saved.partId);
+  return saved;
+}
 
 /**
  * True when this part has any movement recorded against it.
