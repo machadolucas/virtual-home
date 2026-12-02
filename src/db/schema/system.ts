@@ -56,7 +56,9 @@ export const SHOPPING_REQUEST_RECEIPT_PREFIX = "supplies.shopping-request:";
 
 /** A service-record confirmation retains the first document ID and saved revision. */
 export const SERVICE_RECORD_RECEIPT_PREFIX = "documents.service-record:";
-/** Filing a document on newly created equipment can be confirmed after a lost reply. */
+/** A retry of the original equipment draft reopens the unit, with its optional file. */
+export const EQUIPMENT_CREATE_RECEIPT_PREFIX = "equipment.create:";
+/** Filing an existing document on newly created equipment can be confirmed after a lost reply. */
 export const EQUIPMENT_FROM_FILE_RECEIPT_PREFIX = "equipment.from-file:";
 export const PLAN_FROM_FILE_RECEIPT_PREFIX = "plan.from-file:";
 export const ENDPOINT_CREATE_RECEIPT_PREFIX = "house.endpoint-create:";

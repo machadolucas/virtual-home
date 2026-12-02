@@ -14,8 +14,10 @@ import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { authed, badRequest, HttpError } from "@/server/api/handler";
 import { loadEnv } from "@/env";
+import { equipmentFileDraftInput } from "@/server/actions/assets/schemas";
+import { saveEquipmentDraft } from "@/server/operations/assets/equipment";
 import { SniffError } from "@/server/files/sniff";
-import { storeUpload, UploadError } from "@/server/files/store";
+import { sanitizeOrigName, storeUpload, UploadError } from "@/server/files/store";
 import { ImageError } from "@/server/files/images";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { NotFoundError } from "@/domain/errors";
@@ -76,6 +78,10 @@ export const POST = authed(async (session, req) => {
     throw tooLarge(`That file is larger than the ${maxBytes}-byte upload limit.`);
   }
 
+  const newEquipment = readEquipmentDraft(form);
+  if (newEquipment && (equipmentAccount !== session.user.id || newEquipment.equipment.expectedAccountId !== session.user.id)) {
+    throw explained(403, "equipment_account_changed", "Sign back into the account that started this equipment record.");
+  }
   const equipmentId = form.getAll("equipmentId");
   const equipmentRole = form.getAll("equipmentRole");
   const hasEquipment = equipmentId.length > 0 || equipmentRole.length > 0;
@@ -87,6 +93,14 @@ export const POST = authed(async (session, req) => {
     equipment: hasEquipment ? { id: equipmentId[0], role: equipmentRole[0] } : undefined,
   });
 
+  const filename = sanitizeOrigName(file.name);
+  const creation: { result?: ReturnType<typeof saveEquipmentDraft> } = {};
+  function registerDraft(tx: Db, row: { id: string; mime: string }) {
+    if (!newEquipment) return;
+    creation.result = saveEquipmentDraft(tx, session, newEquipment.equipment, {
+      id: row.id, mime: row.mime, role: newEquipment.role, filename,
+    });
+  }
   let equipmentMissing = false;
   function fileOnEquipment(tx: Db, attachmentId: string) {
     if (!parsed.equipment) return;
@@ -103,15 +117,24 @@ export const POST = authed(async (session, req) => {
       stream: Readable.fromWeb(file.stream() as Parameters<typeof Readable.fromWeb>[0]),
       origName: file.name,
       uploadedBy: session.user.id,
-      kind: parsed.kind,
+      kind: newEquipment?.role === "manual" ? "manual" : parsed.kind,
       caption: parsed.caption,
       fileInHouseDocuments: parsed.filing === "house",
       onRegistered: (tx, row) => {
         if (parsed.filing === "house") auditDocument(tx, session.user.id, "attachment", row.id, "created");
+        registerDraft(tx, row);
         fileOnEquipment(tx, row.id);
       },
       maxBytes,
     });
+    if (newEquipment) {
+      // Existing bytes already have a committed row, including when another upload won the SHA race.
+      if (stored.deduped) writeTx(getDb().db, tx => registerDraft(tx, stored.row));
+      if (!creation.result) throw new Error("Missing equipment creation result");
+      const { assetId } = creation.result;
+      for (const path of ["/equipment", "/equipment/systems", `/equipment/${assetId}`, "/documents", `/documents/${stored.row.id}`]) revalidatePath(path);
+      return Response.json(creation.result, { status: 200, headers: { "Cache-Control": "private, no-store" } });
+    }
     const row = stored.deduped && (parsed.kind === "manual" || parsed.filing === "house" || parsed.equipment)
       ? writeTx(getDb().db, tx => {
         const file = parsed.kind === "manual" ? markDocumentManual(tx, session.user.id, stored.row.id) : stored.row;
@@ -150,3 +173,14 @@ export const POST = authed(async (session, req) => {
     throw err;
   }
 });
+
+function readEquipmentDraft(form: FormData) {
+  const values = form.getAll("newEquipment");
+  if (!values.length) return null;
+  if (values.length !== 1 || typeof values[0] !== "string" || form.getAll("file").length !== 1 ||
+      [...form.keys()].some(key => key !== "file" && key !== "newEquipment")) throw badRequest("invalid_equipment_draft");
+  let raw: unknown;
+  try { raw = JSON.parse(values[0]); } catch { throw badRequest("invalid_equipment_draft"); }
+  const { fileRole, ...equipment } = equipmentFileDraftInput.parse(raw);
+  return { equipment, role: fileRole };
+}

@@ -8,28 +8,13 @@
  * step" survive a phone locking itself, a navigation, or a server restart.
  */
 import { z } from "zod";
-import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
-import { occurrenceProgressItem, PROGRESS_STATES } from "@/db/schema/maintenance";
-import { upsertProgress } from "@/server/operations/maintenance/progress";
+import { PROGRESS_STATES } from "@/db/schema/maintenance";
+import { savedProgress, upsertProgress } from "@/server/operations/maintenance/progress";
+import { HttpError } from "@/server/api/handler";
 import { action } from "@/server/api/action";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
 import { domainCall, id } from "./shared";
-
-// Only the procedure runner reads these rows. Return the committed state so it can update the
-// active task in place without reloading its intercepted route and losing the open form or focus.
-function savedProgress(tx: Parameters<typeof upsertProgress>[0], id: string) {
-  return tx.select({
-    id: occurrenceProgressItem.id,
-    itemKind: occurrenceProgressItem.itemKind,
-    stepId: occurrenceProgressItem.stepId,
-    checklistItemId: occurrenceProgressItem.checklistItemId,
-    state: occurrenceProgressItem.state,
-    valueText: occurrenceProgressItem.valueText,
-    valueNumber: occurrenceProgressItem.valueNumber,
-    changedAtMs: occurrenceProgressItem.changedAtMs,
-  }).from(occurrenceProgressItem).where(eq(occurrenceProgressItem.id, id)).get()!;
-}
 
 export const setStepProgress = action(
   z.object({
@@ -66,12 +51,15 @@ export const setChecklistProgress = action(
     valueText: z.string().trim().max(500).nullish(),
     valueNumber: z.number().finite().nullish(),
     attachmentId: id.nullish(),
+    expectedPhotoRevision: z.number().int().nullable().optional(),
+    expectedAccountId: id.optional(),
   }).refine((value) =>
     value.state !== undefined || value.valueText !== undefined ||
     value.valueNumber !== undefined || value.attachmentId !== undefined,
     { message: "Choose a checklist state or supply a reading." },
   ),
   (input, session) => {
+    if (input.expectedAccountId !== undefined && input.expectedAccountId !== session.user.id) throw new HttpError(403, "photo_account_changed");
     const { handle, nowMs } = maintenanceContext(session.user.id);
     return domainCall("checklist_progress", () =>
       writeTx(handle.db, (tx) => {
@@ -85,6 +73,7 @@ export const setChecklistProgress = action(
           valueText: input.valueText,
           valueNumber: input.valueNumber,
           attachmentId: input.attachmentId,
+          expectedPhotoRevision: input.expectedPhotoRevision,
         });
         return savedProgress(tx, rowId);
       }),

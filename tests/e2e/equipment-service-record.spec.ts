@@ -133,7 +133,8 @@ test("return to an invoice PDF and reopen the exact paperwork filed against it",
     await reader.getByLabel("Record type", { exact: true }).selectOption(i === 0 ? "invoice" : "receipt");
     await reader.getByLabel("Document number", { exact: true }).fill(number);
     await reader.getByRole("button", { name: "Save service record", exact: true }).press("Enter");
-    await expect(reader.getByRole("heading", { name: number, exact: true })).toBeVisible();
+    await expect(reader.getByRole("heading", { name: number, exact: true })).toBeFocused();
+    await expect(page.getByText("Service record saved", { exact: true })).toHaveCount(0);
     savedPaths.push(new URL(page.url()).pathname);
     await expect(records).toHaveCount(0);
     await page.goBack();

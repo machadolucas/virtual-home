@@ -32,6 +32,8 @@ export type ActionResult<O> =
   | { ok: false; error: string; details?: unknown };
 
 export interface UseActionOptions<O> {
+  /** A fetch that can finish with its editor parked must not hold the router’s React transition open. */
+  backgroundRequest?: boolean;
   /** Toast title on success. Omit for a silent action (a filter, a read). */
   successTitle?: string;
   successDescription?: (data: O) => string | undefined;
@@ -133,7 +135,8 @@ export function useAction<I, O>(
 ): UseActionReturn<I, O> {
   const committedOptions = useRef(suppliedOptions);
   useLayoutEffect(() => { committedOptions.current = suppliedOptions; }, [suppliedOptions]);
-  const [pending, startTransition] = useTransition();
+  const [transitionPending, startTransition] = useTransition();
+  const [backgroundCount, setBackgroundCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [unconfirmed, setUnconfirmed] = useState(false);
@@ -157,7 +160,7 @@ export function useAction<I, O>(
       const editorSaved = savingEditor();
       setError(null);
       setFieldErrors({});
-      startTransition(async () => {
+      const execute = async () => {
         let result: ActionResult<O>;
         try {
           result = await fn(input);
@@ -197,12 +200,18 @@ export function useAction<I, O>(
         if (options.showErrorToast !== false) {
           toast({ title: "Not saved", description: message, tone: "error", duration: 0 });
         }
-      });
+      };
+      if (options.backgroundRequest) {
+        setBackgroundCount(count => count + 1);
+        void execute().finally(() => setBackgroundCount(count => count - 1));
+      } else {
+        startTransition(execute);
+      }
     },
     [fn],
   );
 
-  return { run, pending, error, fieldErrors, data, unconfirmed, reset, idempotencyKey };
+  return { run, pending: transitionPending || backgroundCount > 0, error, fieldErrors, data, unconfirmed, reset, idempotencyKey };
 }
 
 function freshKey(): string {

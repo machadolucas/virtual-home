@@ -1,10 +1,27 @@
 import "server-only";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "@/db/client";
+import { readTaskPhoto } from "./taskPhotos";
 import { newId } from "@/db/ids";
 import { maintenanceOccurrence, occurrenceProgressItem, type PROGRESS_STATES } from "@/db/schema/maintenance";
 import { procedureChecklistItem, procedureStep } from "@/db/schema/procedures";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
+
+// Only the procedure runner reads these rows. Return the committed state so it can update the
+// active task in place without reloading its intercepted route and losing the open form or focus.
+export function savedProgress(tx: Db, id: string) {
+  return tx.select({
+    id: occurrenceProgressItem.id,
+    itemKind: occurrenceProgressItem.itemKind,
+    stepId: occurrenceProgressItem.stepId,
+    checklistItemId: occurrenceProgressItem.checklistItemId,
+    state: occurrenceProgressItem.state,
+    attachmentId: occurrenceProgressItem.attachmentId,
+    valueText: occurrenceProgressItem.valueText,
+    valueNumber: occurrenceProgressItem.valueNumber,
+    changedAtMs: occurrenceProgressItem.changedAtMs,
+  }).from(occurrenceProgressItem).where(eq(occurrenceProgressItem.id, id)).get()!;
+}
 
 /**
  * Write one progress row.
@@ -32,6 +49,7 @@ export function upsertProgress(
     valueText?: string | null;
     valueNumber?: number | null;
     attachmentId?: string | null;
+    expectedPhotoRevision?: number | null;
     expectedReading?: { kind: "text" | "number"; value: string | null };
   },
 ): string {
@@ -67,6 +85,7 @@ export function upsertProgress(
       .get();
     if (!step) throw new ValidationError("unknown_step", "that step is not in this task's procedure");
   }
+  let photoCheck = false;
   if (values.checklistItemId !== null) {
     const item = tx
       .select({ id: procedureChecklistItem.id, stepId: procedureChecklistItem.stepId, kind: procedureChecklistItem.requiresValue })
@@ -78,12 +97,19 @@ export function upsertProgress(
         ),
       )
       .get();
-    if (!item || (values.expectedReading && (item.stepId !== values.stepId || item.kind !== values.expectedReading.kind))) {
+    photoCheck = item?.kind === "photo";
+    const compareStep = photoCheck || values.expectedPhotoRevision !== undefined || values.expectedReading !== undefined;
+    if (!item || (compareStep && item.stepId !== values.stepId) ||
+        (values.expectedReading && item.kind !== values.expectedReading.kind)) {
       throw new ValidationError(
         "unknown_checklist_item",
         "that checklist item is not in this task's procedure",
       );
     }
+  }
+
+  if (!photoCheck && (values.attachmentId != null || values.expectedPhotoRevision !== undefined)) {
+    throw new ValidationError("unknown_checklist_item", "Choose a photo check from this task.");
   }
 
   // The unique index covers NULLable columns, where SQLite treats NULLs as distinct — so the
@@ -92,6 +118,7 @@ export function upsertProgress(
     .select({
       id: occurrenceProgressItem.id,
       state: occurrenceProgressItem.state,
+      changedAtMs: occurrenceProgressItem.changedAtMs,
       valueText: occurrenceProgressItem.valueText,
       valueNumber: occurrenceProgressItem.valueNumber,
       attachmentId: occurrenceProgressItem.attachmentId,
@@ -110,6 +137,22 @@ export function upsertProgress(
       ),
     )
     .get();
+
+  if (photoCheck) {
+    const current = existing?.attachmentId ?? null;
+    const photo = values.attachmentId === undefined ? current : values.attachmentId;
+    const state = values.state ?? existing?.state ?? "todo";
+    const same = existing && state === existing.state && photo === current;
+    if (values.expectedPhotoRevision !== undefined && values.expectedPhotoRevision !== (existing?.changedAtMs ?? null) && !same) {
+      throw new ConflictError("checklist_photo_changed", "Review the photo now recorded on this check.",
+        { progress: existing ? savedProgress(tx, existing.id) : null, photo: current ? readTaskPhoto(tx, occurrenceId, current) : null });
+    }
+    if ((values.attachmentId != null || state === "done") && (!photo || !readTaskPhoto(tx, occurrenceId, photo))) {
+      throw new ValidationError("checklist_photo_required", "Choose an image attached to this task.");
+    }
+    if (same) return existing.id;
+    if (existing) nowMs = Math.max(nowMs, existing.changedAtMs + 1);
+  }
 
   if (values.expectedReading) {
     const current = values.expectedReading.kind === "number" ? existing?.valueNumber : existing?.valueText;

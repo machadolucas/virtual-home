@@ -5,6 +5,7 @@ import { bindOperation } from "@/server/operations/web";
 import * as operations from "@/server/operations/assets/equipment";
 
 export const createEquipment = bindOperation(operations.createEquipment, false);
+export const createEquipmentDraft = bindOperation(operations.createEquipmentDraft, false);
 export const createEquipmentFromFile = bindOperation(operations.createEquipmentFromFile, false);
 export const saveNameplateIdentifiers = bindOperation(operations.saveNameplateIdentifiers, false);
 export const updateEquipment = bindOperation(operations.updateEquipment, false);

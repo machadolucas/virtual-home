@@ -39,6 +39,7 @@ export function PageScroll({
 export function PageHeader({
   eyebrow,
   title,
+  focusTitle,
   description,
   actions,
   children,
@@ -46,6 +47,8 @@ export function PageHeader({
 }: {
   eyebrow?: ReactNode;
   title: ReactNode;
+  /** Announce the record name when its contextual sheet opens. */
+  focusTitle?: boolean;
   description?: ReactNode;
   actions?: ReactNode;
   /** Extra row under the description: filters, tabs, breadcrumbs. */
@@ -61,7 +64,8 @@ export function PageHeader({
               {eyebrow}
             </p>
           ) : null}
-          <h1 className="mt-0.5 text-xl font-semibold tracking-[-0.015em] text-ink sm:text-2xl">
+          <h1 data-record-initial-focus={focusTitle ? "" : undefined} tabIndex={focusTitle ? -1 : undefined}
+            className="mt-0.5 text-xl font-semibold tracking-[-0.015em] text-ink sm:text-2xl">
             {title}
           </h1>
           {description ? (

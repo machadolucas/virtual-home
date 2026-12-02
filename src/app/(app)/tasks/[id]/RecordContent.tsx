@@ -28,6 +28,7 @@ import { bookingDateText, BOOKING_STATUS_PREFIX } from "@/features/maintenance/b
 import { ReassignControl, ReopenButton } from "@/features/maintenance/TaskActions";
 import { canRecordFromToday } from "@/features/maintenance/grouping";
 import { TaskActionBar } from "@/features/maintenance/TaskActionBar";
+import { TaskPhotoCatalog } from "@/features/maintenance/TaskPhotoCatalog";
 import { TaskReadingsProvider } from "@/features/maintenance/TaskReadings";
 import { TaskReceiptFocus } from "@/features/maintenance/TaskReceiptFocus";
 import { VoidCompletionButton } from "@/features/maintenance/VoidDialog";
@@ -209,6 +210,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
 
   return (
     <TaskReadingsProvider key={`${viewerId}:${task.id}`}>
+      <TaskPhotoCatalog accountId={viewerId} occurrenceId={task.id} photos={task.photos}>
     <PageScroll>
       <TaskReceiptFocus completionId={task.liveCompletion?.id ?? null} />
       <PageHeader
@@ -504,7 +506,6 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
         occurrenceId={task.id}
         scope={task.completionId === null ? "occurrence" : "completion"}
         entityId={task.completionId ?? task.id}
-        photos={task.photos}
         readOnly={!open && task.completionId === null}
       />
 
@@ -565,6 +566,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
         </Panel>
       )}
     </PageScroll>
+      </TaskPhotoCatalog>
     </TaskReadingsProvider>
   );
 }

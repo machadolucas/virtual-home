@@ -26,7 +26,7 @@ export default async function NewEquipmentRecord({ searchParams, intercepted = f
   searchParams: PageProps<"/equipment/new">["searchParams"];
   intercepted?: boolean;
 }) {
-  await requireSessionPage("/equipment/new");
+  const session = await requireSessionPage("/equipment/new");
   const { location: requested } = await searchParams;
   // A repeated query cannot identify a location or share the ordinary creator's parked draft.
   if (Array.isArray(requested)) redirect("/equipment/new?location=");
@@ -56,6 +56,7 @@ export default async function NewEquipmentRecord({ searchParams, intercepted = f
       </Link>
       <EquipmentForm
         initial={EMPTY_EQUIPMENT}
+        createAccountId={session.user.id}
         directCreate={!intercepted}
         createLocationId={selected?.id}
         locations={locations.map((location) => ({

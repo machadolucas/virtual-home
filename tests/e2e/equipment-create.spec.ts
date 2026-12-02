@@ -35,7 +35,7 @@ test("an appliance can be added from its name with the basic defaults", async ({
   await expect(record.getByRole("textbox", { name: "Manufacturer", exact: true })).toBeHidden();
   await expect(record.getByRole("button", { name: "Add a consumable", exact: true })).toBeHidden();
   await record.getByRole("textbox", { name: /^Name/ }).fill(name);
-  for (const control of [category, location, additional, save]) {
+  for (const control of [category, location, additional, record.locator("summary").filter({ hasText: "Manual or nameplate" }), save]) {
     await page.keyboard.press("Tab");
     await expect(control).toBeFocused();
   }

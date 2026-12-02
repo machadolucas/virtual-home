@@ -1,7 +1,7 @@
 import "server-only";
 import { and, eq, isNull } from "drizzle-orm";
 import { writeTx, type Db } from "@/db/client";
-import { attachment, attachmentLink, completion, maintenanceOccurrence, maintenancePlan, procedureChecklistItem, procedureStep, serviceProvider } from "@/db/schema";
+import { completion, maintenanceOccurrence, maintenancePlan, procedureChecklistItem, procedureStep, serviceProvider } from "@/db/schema";
 import { completeOccurrenceInTx } from "@/domain/completion";
 import type { DomainCtx } from "@/domain/occurrence";
 import type { ManifestIndex } from "@/house/model/manifestIndex";
@@ -9,15 +9,9 @@ import type { HeadsetTaskWrite } from "@/house/xr/headsetTasksTypes";
 import { badRequest, conflict, notFound } from "@/server/api/handler";
 import { headsetEquipmentByPlacement } from "@/server/queries/maintenance/headset";
 import { loadFrozenProcedure, loadMaterialLines, loadProgress } from "@/server/queries/maintenance/task";
+import { readTaskPhoto } from "./taskPhotos";
 import { upsertProgress } from "./progress";
 import { domainCall } from "./shared";
-
-function checkPhoto(db: Db, occurrenceId: string, id: string) {
-  return db.select({ id: attachment.id, mime: attachment.mime }).from(attachment)
-    .innerJoin(attachmentLink, eq(attachment.id, attachmentLink.attachmentId)).where(and(
-      eq(attachment.id, id), eq(attachmentLink.entityKind, "occurrence"), eq(attachmentLink.entityId, occurrenceId),
-    )).get()?.mime.startsWith("image/") === true;
-}
 
 export function writeHeadsetTask(db: Db, ctx: DomainCtx, index: ManifestIndex, placementId: string, input: HeadsetTaskWrite) {
   return domainCall("headset_task", () => writeTx(db, (tx) => {
@@ -54,7 +48,7 @@ export function writeHeadsetTask(db: Db, ctx: DomainCtx, index: ManifestIndex, p
       const text = typeof input.value === "string" ? input.value : undefined;
       const numeric = typeof input.value === "number" ? input.value : undefined;
       if (input.state === "done" && ((item.requiresValue === "number" && numeric === undefined) ||
-        (item.requiresValue === "text" && !text) || (item.requiresValue === "photo" && (!text || !checkPhoto(tx, occurrence.id, text)))))
+        (item.requiresValue === "text" && !text) || (item.requiresValue === "photo" && (!text || !readTaskPhoto(tx, occurrence.id, text)))))
         throw badRequest("headset_checklist_value_required");
       return { progressId: upsertProgress(tx, occurrence.id, ctx.actorUserId, at, {
         itemKind: "checklist", stepId: item.stepId, checklistItemId: item.id, state: input.state,
@@ -86,7 +80,7 @@ export function writeHeadsetTask(db: Db, ctx: DomainCtx, index: ManifestIndex, p
         const row = checklist.get(item.id);
         if (row?.state !== "done" || (item.requiresValue === "number" && row.valueNumber === null) ||
           (item.requiresValue === "text" && !row.valueText) ||
-          (item.requiresValue === "photo" && (!row.attachmentId || !checkPhoto(tx, occurrence.id, row.attachmentId))))
+          (item.requiresValue === "photo" && (!row.attachmentId || !readTaskPhoto(tx, occurrence.id, row.attachmentId))))
           throw badRequest("headset_checklist_value_required");
       }
     }

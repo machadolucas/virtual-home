@@ -54,7 +54,7 @@ export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAtt
   const options = relationships.flatMap(([key, group, label]) => links[key] ? [] :
     targets[group].map(item => ({ value: `${key}:${item.id}`, label: item.name, hint: [label, item.detail].filter(Boolean).join(" · "), key, id: item.id })));
   const save = useAction(editServiceDocument, {
-    successTitle: "Service record saved", showErrorToast: false,
+    successTitle: initial ? "Service record saved" : undefined, showErrorToast: false,
     messages: { service_record_request_conflict: "This save already recorded different service details. Reopen the record before editing it.",
       document_changed: "This service record changed elsewhere. Reload before editing it again.",
       document_relationship_not_found: "A linked record is no longer available. Review the links and provider before saving." },

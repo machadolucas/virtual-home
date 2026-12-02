@@ -120,6 +120,10 @@ choose another location and return to the original directory. A planned unit can
 before installation and put into service from its details when ready. That change makes it
 eligible for maintenance. The installation date stays optional.
 
+On **New equipment**, open **Manual or nameplate (optional)** to include a manual or a photo of
+the equipment label. The file stays in the draft until you choose **Add the equipment**. If the
+network drops during saving, confirm the original submission to recover the unit with its file.
+
 Equipment records enter **Edit details** locally inside their current panel. Save and Discard
 controls stay available at the top and bottom of the form. Save returns to details only after a
 successful write; Discard confirms unsaved work. Neither action navigates away from a House
@@ -452,6 +456,11 @@ the typed timeline, and earlier work on the same plan or unit.
   entered on another device. **Record completion** includes typed readings from collapsed steps.
   Its preview shows the values that will be saved. If a saved reading changed on another device,
   the member can compare the values before closing the task.
+- For a check that asks for a photo, **Choose a task photo** reuses a picture already on the task.
+  **Add photo** takes or uploads one for that check. Saving the photo checks the item. On an open
+  task, **Clear photo from check** reopens the item and keeps the picture in the gallery. Closed
+  tasks keep their recorded pictures beside their original checks. Older checks with no recorded
+  picture say so.
 - **Materials** show the ledger balance — the same number the completion transaction checks — with
   a one-click "waiting for materials" that writes a block whose reason names the parts.
 - **Photos** post to `/api/upload` (which sniffs the type and strips GPS) and are then linked by a

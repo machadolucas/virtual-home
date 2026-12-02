@@ -79,6 +79,13 @@ export const createAssetInput = assetFields.extend({
     .default([]),
 });
 
+/** The manual creator binds both plain and file-backed saves to the account that opened the sheet. */
+export const equipmentDraftInput = createAssetInput.omit({ idempotencyKey: true }).extend({
+  expectedAccountId: z.string().min(1).max(128), requestId: z.string().min(8).max(200),
+}).strict();
+export type EquipmentDraft = z.infer<typeof equipmentDraftInput>;
+export const equipmentFileDraftInput = equipmentDraftInput.extend({ fileRole: z.enum(["manual", "nameplate"]) });
+
 export const createEquipmentFromFileInput = z.strictObject({
   fileId: z.string().min(1).max(128),
   name: assetFields.shape.name,

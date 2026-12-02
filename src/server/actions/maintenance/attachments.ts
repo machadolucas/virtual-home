@@ -13,7 +13,9 @@ import { writeTx } from "@/db/client";
 import { newId } from "@/db/ids";
 import { attachment, attachmentLink } from "@/db/schema/attachments";
 import { completion, maintenanceOccurrence } from "@/db/schema/maintenance";
-import { NotFoundError } from "@/domain/errors";
+import { assertPhotoCanDetach } from "@/server/operations/maintenance/taskPhotos";
+import { savedProgress, upsertProgress } from "@/server/operations/maintenance/progress";
+import { NotFoundError, ValidationError } from "@/domain/errors";
 import { writeAuditLog } from "@/domain/occurrence";
 import { action } from "@/server/api/action";
 import { HttpError } from "@/server/api/handler";
@@ -32,6 +34,7 @@ export const linkTaskPhoto = action(
     /** For revalidation, and so the caller does not have to look it up again. */
     occurrenceId: id,
     expectedAccountId: id.optional(),
+    check: z.object({ checklistItemId: id, stepId: id.nullable(), expectedPhotoRevision: z.number().int().nullable() }).optional(),
     idempotencyKey: idempotencyKey.optional(),
   }),
   async (input, session) => {
@@ -39,15 +42,19 @@ export const linkTaskPhoto = action(
       throw new HttpError(403, "photo_account_changed");
     }
     const { handle, ctx } = maintenanceContext(session.user.id);
-    const linkId = domainCall("link_photo", () =>
+    const result = domainCall("link_photo", () =>
       writeTx(handle.db, (tx) => {
         const file = tx
-          .select({ id: attachment.id, kind: attachment.kind })
+          .select({ id: attachment.id, kind: attachment.kind, mime: attachment.mime, hasWebCopy: attachment.hasWebCopy, caption: attachment.caption,
+            originalFilename: attachment.originalFilename, width: attachment.width, height: attachment.height })
           .from(attachment)
           .where(eq(attachment.id, input.attachmentId))
           .get();
         if (!file) throw new NotFoundError("attachment", input.attachmentId);
 
+        if (input.check && (!input.expectedAccountId || input.scope !== "occurrence" || input.entityId !== input.occurrenceId)) {
+          throw new ValidationError("checklist_photo_required", "Choose a photo for this task.");
+        }
         if (input.scope === "occurrence") {
           const occ = tx
             .select({ id: maintenanceOccurrence.id })
@@ -77,41 +84,47 @@ export const linkTaskPhoto = action(
             ),
           )
           .all();
-        if (existing.length > 0) return existing[0]!.id;
+        let rowId = existing[0]?.id;
+        if (!rowId) {
+          const next = tx
+            .select({ maxSeq: sql<number>`COALESCE(MAX(${attachmentLink.seq}), -1)` })
+            .from(attachmentLink)
+            .where(
+              and(
+                eq(attachmentLink.entityKind, input.scope),
+                eq(attachmentLink.entityId, input.entityId),
+              ),
+            )
+            .get();
 
-        const next = tx
-          .select({ maxSeq: sql<number>`COALESCE(MAX(${attachmentLink.seq}), -1)` })
-          .from(attachmentLink)
-          .where(
-            and(
-              eq(attachmentLink.entityKind, input.scope),
-              eq(attachmentLink.entityId, input.entityId),
-            ),
-          )
-          .get();
-
-        const rowId = newId();
-        tx.insert(attachmentLink)
-          .values({
-            id: rowId,
-            attachmentId: input.attachmentId,
-            entityKind: input.scope,
-            entityId: input.entityId,
-            role: input.role ?? null,
-            seq: (next?.maxSeq ?? -1) + 1,
-          })
-          .run();
-        writeAuditLog(tx, ctx, {
-          entityTable: "attachment_link",
-          entityId: rowId,
-          action: "created",
-          summary: `Attached ${file.kind} to ${input.scope} ${input.entityId}`,
-        });
-        return rowId;
+          rowId = newId();
+          tx.insert(attachmentLink)
+            .values({
+              id: rowId,
+              attachmentId: input.attachmentId,
+              entityKind: input.scope,
+              entityId: input.entityId,
+              role: input.role ?? null,
+              seq: (next?.maxSeq ?? -1) + 1,
+            })
+            .run();
+          writeAuditLog(tx, ctx, {
+            entityTable: "attachment_link",
+            entityId: rowId,
+            action: "created",
+            summary: `Attached ${file.kind} to ${input.scope} ${input.entityId}`,
+          });
+        }
+        const check = input.check;
+        const progress = check ? savedProgress(tx, upsertProgress(tx, input.occurrenceId, session.user.id, ctx.clock.now(), {
+          ...check, itemKind: "checklist", attachmentId: file.id, state: "done",
+        })) : null;
+        return { linkId: rowId, progress, photo: { attachmentId: file.id, linkId: rowId, scope: input.scope,
+          originalFilename: file.originalFilename, caption: file.caption, mime: file.mime, hasWebCopy: file.hasWebCopy, width: file.width, height: file.height } };
       }),
     );
     revalidateMaintenance(input.occurrenceId);
-    return { linkId };
+    return result;
   },
 );
 
@@ -134,6 +147,12 @@ export const unlinkTaskPhoto = action(
           .where(eq(attachmentLink.id, input.linkId))
           .get();
         if (!row) throw new NotFoundError("attachment_link", input.linkId);
+        let owned = row.entityKind === "occurrence" && row.entityId === input.occurrenceId;
+        if (row.entityKind === "completion") {
+          owned = tx.select({ occurrenceId: completion.occurrenceId }).from(completion).where(eq(completion.id, row.entityId)).get()?.occurrenceId === input.occurrenceId;
+        }
+        if (!owned) throw new NotFoundError("attachment_link", input.linkId);
+        assertPhotoCanDetach(tx, row);
         tx.delete(attachmentLink).where(eq(attachmentLink.id, input.linkId)).run();
         writeAuditLog(tx, ctx, {
           entityTable: "attachment_link",

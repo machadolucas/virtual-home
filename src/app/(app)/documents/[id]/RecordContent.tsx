@@ -48,7 +48,7 @@ export default async function DocumentPage({ params, searchParams }: { params: P
   });
   const title = service ? readServiceRecordName(db, service.id) ?? "Service record" : file?.caption || file?.originalFilename || "Document";
   const instructions = file ? currentInstructionsUsingFile(db, file.id) : [];
-  return <PageScroll><DocumentBack /><PageHeader title={title} />
+  return <PageScroll><DocumentBack /><PageHeader title={title} focusTitle={Boolean(service)} />
     {galleryIndex>=0 && gallery.length>1 && <nav aria-label="Document gallery" className="flex gap-3">{galleryIndex>0 && <Link scroll={false} href={`/documents/${gallery[galleryIndex-1]}?gallery=${encodeURIComponent(gallery.join(","))}`}>Previous file</Link>}<span>{galleryIndex+1} / {gallery.length}</span>{galleryIndex<gallery.length-1 && <Link scroll={false} href={`/documents/${gallery[galleryIndex+1]}?gallery=${encodeURIComponent(gallery.join(","))}`}>Next file</Link>}</nav>}
     {file && <FileRecords key={`${session.user.id}:${id}:${file.id}`} fileId={file.id} recordId={id} accountId={session.user.id} original={!service}
       initial={{ schedules: readSourceSchedules(db, { fileId: file.id }), serviceRecords: service ? [] : serviceRecordsUsingFile(db, file.id) }}>

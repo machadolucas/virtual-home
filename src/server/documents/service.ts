@@ -7,6 +7,7 @@ import { ASSET_DOCUMENT_ROLES, ASSET_STATUS_LABEL } from "@/features/assets/labe
 import { equipmentDirectoryLocationId } from "@/server/queries/equipmentHouse";
 import { HOUSE_DOCUMENT_TYPES } from "@/domain/houseDocuments";
 import { newId } from "@/db/ids";
+import { assertPhotoCanDetach } from "@/server/operations/maintenance/taskPhotos";
 import { HttpError } from "@/server/api/handler";
 import { publish, EVENT_TOPICS } from "@/server/events/outbox";
 import { formatDate, formatInstant } from "@/features/maintenance/dueDate";
@@ -198,6 +199,7 @@ export function documentLinkTargets(db: Db, equipment = documentEquipmentTargets
 export function detachDocumentRecord(db:Db,userId:string,linkId:string){
   const link=db.select().from(attachmentLink).where(eq(attachmentLink.id,linkId)).get();
   if(!link)throw new HttpError(404,"document_link_not_found");
+  assertPhotoCanDetach(db,link);
   db.delete(attachmentLink).where(eq(attachmentLink.id,linkId)).run();
   auditDocument(db,userId,"attachment_link",linkId,"deleted");return {id:linkId};
 }

@@ -154,6 +154,7 @@ export interface TaskPhoto {
   role: string | null;
   caption: string | null;
   mime: string;
+  hasWebCopy: boolean;
   originalFilename: string;
   width: number | null;
   height: number | null;
@@ -482,6 +483,7 @@ export function loadTaskPhotos(
       seq: attachmentLink.seq,
       caption: attachment.caption,
       mime: attachment.mime,
+      hasWebCopy: attachment.hasWebCopy,
       originalFilename: attachment.originalFilename,
       width: attachment.width,
       height: attachment.height,
@@ -512,6 +514,7 @@ export function loadTaskPhotos(
     role: row.role,
     caption: row.caption,
     mime: row.mime,
+    hasWebCopy: row.hasWebCopy,
     originalFilename: row.originalFilename,
     width: row.width,
     height: row.height,

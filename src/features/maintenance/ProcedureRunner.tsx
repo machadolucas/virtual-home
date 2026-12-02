@@ -15,6 +15,8 @@ import { Badge, Button, Checkbox, Field, Input, Panel, ProgressBar, Spinner, cn 
 import { setChecklistProgress, setStepProgress } from "@/server/actions/maintenance/progress";
 import { useAction } from "./useAction";
 import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
+import { ChecklistPhoto } from "./ChecklistPhoto";
+import type { CheckProgress } from "./TaskPhotoCatalog";
 import { useTaskReadings } from "./TaskReadings";
 import { formatMinutes } from "./dueDate";
 import {
@@ -59,7 +61,7 @@ export interface ProcedureRunnerProps {
   readOnly: boolean;
 }
 
-type SavedProgress = ProgressLike & { id: string; changedAtMs: number };
+type SavedProgress = CheckProgress;
 
 export function ProcedureRunner({
   occurrenceId,
@@ -83,6 +85,7 @@ export function ProcedureRunner({
     }
     return [...rows.values()];
   }, [progress, updates]);
+  const byCheck = new Map(currentProgress.filter(row => row.itemKind === "checklist").map(row => [row.checklistItemId, row]));
   const index = indexProgress(currentProgress);
   const resumeAt = firstUnfinishedStepId(steps, currentProgress);
   const summary = summariseProgress(steps, looseChecklist, currentProgress);
@@ -278,7 +281,10 @@ export function ProcedureRunner({
 
                     {step.checklist.length > 0 ? (
                       <ul className="mt-3 flex flex-col gap-2">
-                        {step.checklist.map((item) => (
+                        {step.checklist.map((item) => item.requiresValue === "photo" ? (
+                          <ChecklistPhoto key={item.id} item={item} stepId={step.id} progress={byCheck.get(item.id)}
+                            onSaved={showSavedProgress} readOnly={readOnly} />
+                        ) : (
                           <ChecklistRow
                             key={item.id}
                             item={item}
@@ -332,7 +338,10 @@ export function ProcedureRunner({
           <section>
             <h3 className="text-sm font-semibold text-ink">Final checks</h3>
             <ul className="mt-2 flex flex-col gap-2">
-              {looseChecklist.map((item) => (
+              {looseChecklist.map((item) => item.requiresValue === "photo" ? (
+                <ChecklistPhoto key={item.id} item={item} stepId={null} progress={byCheck.get(item.id)}
+                  onSaved={showSavedProgress} readOnly={readOnly} />
+              ) : (
                 <ChecklistRow
                   key={item.id}
                   item={item}
@@ -443,9 +452,7 @@ function ChecklistRow({
         hint={
           item.requiresValue === null
             ? undefined
-            : item.requiresValue === "photo"
-              ? "Needs a photo — attach it below and tick this."
-              : `Record a ${item.requiresValue}${item.unit === null ? "" : ` in ${item.unit}`}.`
+            : `Record a ${item.requiresValue}${item.unit === null ? "" : ` in ${item.unit}`}.`
         }
       />
       {hasReading && !readOnly ? (

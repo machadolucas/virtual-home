@@ -12,21 +12,13 @@ import { DocumentLink } from "@/features/documents/DocumentViewer";
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { Camera, Trash2, Upload } from "lucide-react";
+import { Camera, FileText, Trash2, Upload } from "lucide-react";
 import { Button, IconButton, Panel, toast } from "@/ui";
 import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
 import { linkTaskPhoto, unlinkTaskPhoto } from "@/server/actions/maintenance/attachments";
+import { changedCheckPhoto, taskThumbnail, useTaskPhotos, type PhotoCheck, type CheckProgress } from "./TaskPhotoCatalog";
+import { useTaskReadings } from "./TaskReadings";
 import { messageFor, useAction } from "./useAction";
-
-export interface TaskPhotoView {
-  linkId: string;
-  attachmentId: string;
-  caption: string | null;
-  originalFilename: string;
-  width: number | null;
-  height: number | null;
-  scope: "occurrence" | "completion";
-}
 
 export interface PhotoUploaderProps {
   accountId: string;
@@ -34,25 +26,20 @@ export interface PhotoUploaderProps {
   /** Where new photos attach: the open task, or the completion that closed it. */
   scope: "occurrence" | "completion";
   entityId: string;
-  photos: readonly TaskPhotoView[];
   /** Closed tasks keep their photos but stop accepting new ones. */
   readOnly?: boolean;
 }
 
 const ACCEPT = "image/jpeg,image/png,image/webp";
 const ACCOUNT_CHANGED = "The signed-in account changed. Sign back into the original account to retry, or discard this photo draft.";
-type PhotoDraft =
-  | { stage: "upload"; file: File }
-  | { stage: "link"; attachmentId: string; name: string };
+type PhotoDraft = ({ stage: "upload"; file: File } | { stage: "link"; attachmentId: string; name: string; replacing?: boolean }) & { check?: PhotoCheck };
 
-export function PhotoUploader({
-  accountId,
-  occurrenceId,
-  scope,
-  entityId,
-  photos,
-  readOnly = false,
-}: PhotoUploaderProps) {
+export function TaskPhotoUpload({ accountId, occurrenceId, scope, entityId, check, label, onProgress }: PhotoUploaderProps & {
+  check?: PhotoCheck; label?: string; onProgress?: (row: CheckProgress) => void;
+}) {
+  const catalog = useTaskPhotos();
+  const { acquire, release, owner: readingOwner } = useTaskReadings();
+  const [token] = useState(() => Symbol());
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const draftScope = useRef<HTMLSpanElement>(null);
@@ -60,24 +47,25 @@ export function PhotoUploader({
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<PhotoDraft | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const unlink = useAction(unlinkTaskPhoto, { success: "Photo detached. The file itself is kept." });
 
   useEffect(() => {
     const owner = draftScope.current;
     return () => {
       attempt.current?.abort();
+      release(token);
       if (owner) clearEditorDirty(owner);
     };
-  }, []);
+  }, [release, token]);
 
   function clearDraft() {
+    release(token);
     setDraft(null);
     setError(null);
     if (draftScope.current) clearEditorDirty(draftScope.current);
   }
 
   async function retry(photo: PhotoDraft): Promise<void> {
-    if (attempt.current || readOnly) return;
+    if (attempt.current || (photo.check && !acquire(token, true))) return;
     const controller = new AbortController();
     attempt.current = controller;
     setBusy(true);
@@ -104,7 +92,7 @@ export function PhotoUploader({
           setError("The upload returned no confirmation. Retry with the same photo.");
           return;
         }
-        current = { stage: "link", attachmentId: payload.id, name: current.file.name };
+        current = { stage: "link", attachmentId: payload.id, name: current.file.name, check: current.check };
         setDraft(current);
       }
       const result = await linkTaskPhoto({
@@ -114,14 +102,25 @@ export function PhotoUploader({
         occurrenceId,
         role: null,
         expectedAccountId: accountId,
+        check: current.check,
       });
       if (controller.signal.aborted) return;
       if (!result.ok) {
+        if (result.error === "checklist_photo_changed" && current.check) {
+          const latest = changedCheckPhoto(result.details, current.check);
+          if (latest) {
+            if (latest.photo) catalog.added(latest.photo);
+            onProgress?.(latest.row);
+            setDraft({ ...current, replacing: true, check: { ...current.check, expectedPhotoRevision: latest.row.changedAtMs } });
+          }
+        }
         setError(result.error === "photo_account_changed" ? ACCOUNT_CHANGED : messageFor(result));
         return;
       }
+      catalog.added(result.data.photo);
+      if (result.data.progress) onProgress?.(result.data.progress);
       clearDraft();
-      toast({ title: "Photo attached.", tone: "success" });
+      toast({ title: current.check ? "Photo saved for this check." : "Photo attached.", tone: "success" });
       router.refresh();
     } catch {
       if (!controller.signal.aborted) {
@@ -136,27 +135,11 @@ export function PhotoUploader({
   }
 
   return (
-    <Panel
-      title="Photos"
-      subtitle={
-        readOnly
-          ? "Attached while the work was being done."
-          : "Before and after shots, a nameplate, a receipt. Location data is stripped when the file is stored."
-      }
-      actions={
-        readOnly ? null : (
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={draft !== null || busy}
-            icon={<Camera aria-hidden="true" />}
-            onClick={() => inputRef.current?.click()}
-          >
-            Add a photo
-          </Button>
-        )
-      }
-    >
+    <div>
+      <Button variant="secondary" size="sm" disabled={draft !== null || busy || Boolean(check && readingOwner)}
+        icon={<Camera aria-hidden="true" />} onClick={() => inputRef.current?.click()}>
+        {label ? `Add photo for ${label}` : "Add a photo"}
+      </Button>
       <span ref={draftScope} data-unsaved hidden />
       <input
         ref={inputRef}
@@ -164,20 +147,20 @@ export function PhotoUploader({
         accept={ACCEPT}
         capture="environment"
         className="sr-only"
-        aria-label="Take or choose a photo"
-        disabled={readOnly || draft !== null || busy}
+        aria-label={label ? `Take or choose a photo for ${label}` : "Take or choose a photo"}
+        disabled={draft !== null || busy || Boolean(check && readingOwner)}
         onChange={(event) => {
           const file = event.target.files?.[0];
           event.target.value = "";
-          if (!file || draft !== null || attempt.current || readOnly) return;
-          const next = { stage: "upload" as const, file };
+          if (!file || draft !== null || attempt.current) return;
+          const next = { stage: "upload" as const, file, check };
           if (draftScope.current) markEditorDirty(draftScope.current);
           setDraft(next);
           void retry(next);
         }}
       />
 
-      {draft && !readOnly && (
+      {draft && (
         <div className="mb-3 rounded-md border border-line p-3 text-sm">
           <p className="break-all font-medium">{draft.stage === "upload" ? draft.file.name : draft.name}</p>
           {busy ? (
@@ -188,7 +171,7 @@ export function PhotoUploader({
               {draft.stage === "link" && <p className="text-ink-2">The uploaded photo is in Documents.</p>}
               <div className="mt-2 flex flex-wrap gap-2">
                 <Button size="sm" onClick={() => void retry(draft)}>
-                  {draft.stage === "upload" ? "Retry upload" : "Retry attaching photo"}
+                  {draft.stage === "upload" ? "Retry upload" : draft.replacing ? "Use the uploaded photo instead" : "Retry attaching photo"}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={clearDraft}>Discard photo draft</Button>
               </div>
@@ -196,7 +179,20 @@ export function PhotoUploader({
           )}
         </div>
       )}
+    </div>
+  );
+}
 
+export function PhotoUploader(props: PhotoUploaderProps) {
+  const { readOnly, occurrenceId } = props;
+  const { photos, removed } = useTaskPhotos();
+  const unlink = useAction(unlinkTaskPhoto, { success: "Photo detached. The file itself is kept.", inlineErrors: true });
+  const usedBy = unlink.failure?.details as { message?: string } | undefined;
+  return (
+    <Panel title="Photos" subtitle={readOnly ? "Attached while the work was being done."
+      : "Before and after shots, a nameplate, a receipt. Location data is stripped when the file is stored."}
+      actions={readOnly ? undefined : <TaskPhotoUpload {...props} />}>
+      {unlink.failure && <p role="alert" className="mb-2 text-sm text-overdue">{unlink.failure.error === "photo_used_by_check" && usedBy?.message ? usedBy.message : messageFor(unlink.failure)}</p>}
       {photos.length === 0 ? (
         <p className="text-sm text-ink-3">
           {readOnly
@@ -210,14 +206,16 @@ export function PhotoUploader({
               <DocumentLink document={{id:photo.attachmentId}}
                 className="block overflow-hidden rounded-md border border-line bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
-                <Image
-                  src={`/api/attachments/${photo.attachmentId}`}
+                {photo.mime.startsWith("image/") ? <Image
+                  src={taskThumbnail(photo)}
                   alt={photo.caption ?? photo.originalFilename}
                   width={photo.width ?? 480}
                   height={photo.height ?? 360}
                   unoptimized
                   className="aspect-4/3 h-auto w-full object-cover"
-                />
+                /> : <span className="flex aspect-4/3 items-center justify-center">
+                  <FileText aria-hidden="true" /><span className="sr-only">{photo.caption || photo.originalFilename}</span>
+                </span>}
               </DocumentLink>
               <p className="mt-1 truncate text-xs text-ink-3">
                 {photo.caption ?? photo.originalFilename}
@@ -230,7 +228,7 @@ export function PhotoUploader({
                     variant="secondary"
                     loading={unlink.pending}
                     icon={<Trash2 aria-hidden="true" />}
-                    onClick={() => void unlink.run({ linkId: photo.linkId, occurrenceId })}
+                    onClick={async () => { if (await unlink.run({ linkId: photo.linkId, occurrenceId })) removed(photo.linkId); }}
                   />
                 </div>
               )}

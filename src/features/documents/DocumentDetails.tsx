@@ -299,7 +299,14 @@ function DocumentRelationships({ fileId, rows, onChange }: { fileId: string; row
       return current.map(link => link.id === sourceId ? { ...link, id: result.id, role: result.role } : link);
     });
   }
-  const remove = useAction(detachDocument, { successTitle: "Link removed. Document kept.",
+  const remove = useAction(async (input: { linkId: string }) => {
+    const result = await detachDocument(input);
+    if (!result.ok && result.error === "photo_used_by_check") {
+      const details = result.details as { message?: string } | undefined;
+      if (details?.message) return { ...result, error: details.message };
+    }
+    return result;
+  }, { successTitle: "Link removed. Document kept.",
     onSuccess: result => onChange(current => current.filter(link => link.id !== result.id)) });
   return (
     <ul className="divide-y divide-line">

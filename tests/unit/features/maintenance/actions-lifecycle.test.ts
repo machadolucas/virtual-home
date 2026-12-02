@@ -48,6 +48,10 @@ import {
   snoozeUntilTomorrow,
   unblockTask,
 } from "@/server/actions/maintenance/occurrence";
+import { attachment, attachmentLink } from "@/db/schema/attachments";
+import { detachDocumentRecord } from "@/server/documents/service";
+import { loadProgress } from "@/server/queries/maintenance/task";
+import { linkTaskPhoto, unlinkTaskPhoto } from "@/server/actions/maintenance/attachments";
 import { setChecklistProgress, setStepProgress } from "@/server/actions/maintenance/progress";
 import { closeConditionWithoutMaintenance } from "@/server/actions/maintenance/condition";
 import {
@@ -588,5 +592,89 @@ describe("closeConditionWithoutMaintenance", () => {
     expect(occ?.status).toBe("skipped");
     expect(occ?.closeReason).toBe("condition_recovered");
     expect(world.handle.db.select().from(completion).all()).toHaveLength(0);
+  });
+});
+
+describe("photo evidence for a frozen task checklist", () => {
+  it("binds two checks independently, replays a dropped reply, reviews a race and protects closed evidence", async () => {
+    const { db } = world.handle;
+    const { versionId } = makeProcedure(world, { requiresValue: "photo" });
+    const first = db.select().from(procedureChecklistItem).where(eq(procedureChecklistItem.versionId, versionId)).get()!;
+    const second = { ...first, id: newId(), seq: 1, text: "After cleaning" };
+    const task = makeOccurrence(world, { dueDate: "2026-09-08", status: "due", procedureVersionId: versionId });
+    const other = makeOccurrence(world, { dueDate: "2026-09-08", status: "due", procedureVersionId: versionId });
+    const photoA = newId(), photoB = newId(), foreign = newId(), document = newId();
+    const wrongStepId = newId();
+    writeTx(db, tx => {
+      tx.insert(procedureStep).values({ id: wrongStepId, versionId, seq: 0, title: "Another step" }).run();
+      tx.insert(procedureChecklistItem).values(second).run();
+      for (const id of [photoA, photoB, foreign, document]) tx.insert(attachment).values({
+        id, kind: id === document ? "pdf" : "photo", mime: id === document ? "application/pdf" : "image/png",
+        sha256: id, byteSize: 1, storagePath: id, originalFilename: id, createdAtMs: 1, updatedAtMs: 1,
+      }).run();
+    });
+    const target = { occurrenceId: task, stepId: null, checklistItemId: first.id, expectedAccountId: world.lucas.id };
+    const link = { scope: "occurrence", entityId: task, occurrenceId: task, expectedAccountId: world.lucas.id, attachmentId: photoA };
+    const capture = { ...link, check: { stepId: null, checklistItemId: first.id, expectedPhotoRevision: null } };
+    expect(expectFail(await setChecklistProgress({ ...target, state: "done" })).error).toBe("checklist_photo_required");
+    expect(expectFail(await linkTaskPhoto({ ...capture, attachmentId: document })).error).toBe("checklist_photo_required");
+    expect(expectFail(await linkTaskPhoto({ ...capture, check: { ...capture.check, stepId: wrongStepId } })).error).toBe("unknown_checklist_item");
+    expect(db.select().from(attachmentLink).all()).toHaveLength(0);
+    const saved = expectOk(await linkTaskPhoto(capture)); // successful commit, reply lost
+    expect(saved.progress).toMatchObject({ attachmentId: photoA, state: "done" });
+    expect(expectOk(await linkTaskPhoto(capture))).toEqual(saved);
+    expect(db.select().from(attachmentLink).all()).toHaveLength(1);
+    signIn(world.marja.id);
+    expect(expectFail(await linkTaskPhoto(capture)).error).toBe("photo_account_changed");
+    expect(expectFail(await setChecklistProgress({ ...target, state: "todo" })).error).toBe("photo_account_changed");
+    signIn(world.lucas.id);
+    expectOk(await linkTaskPhoto({ ...link, entityId: other, occurrenceId: other, attachmentId: foreign }));
+    expect(expectFail(await setChecklistProgress({ ...target, attachmentId: foreign, state: "done" })).error).toBe("checklist_photo_required");
+    const b = expectOk(await linkTaskPhoto({ ...link, attachmentId: photoB }));
+    const copyId = newId();
+    writeTx(db, tx => tx.insert(attachmentLink).values({ id: copyId, attachmentId: photoA, entityId: task, entityKind: "occurrence", role: "before" }).run());
+    expectOk(await unlinkTaskPhoto({ occurrenceId: task, linkId: copyId }));
+    const secondSaved = expectOk(await setChecklistProgress({ ...target, checklistItemId: second.id, attachmentId: photoB, state: "done", expectedPhotoRevision: null }));
+    expect(expectFail(await unlinkTaskPhoto({ occurrenceId: task, linkId: saved.linkId }))).toMatchObject({
+      error: "photo_used_by_check", details: { check: first.text, closed: false },
+    });
+    expect(() => writeTx(db, tx => detachDocumentRecord(tx, world.lucas.id, saved.linkId))).toThrow(/uses this photo/);
+    const replace = { ...target, state: "done", attachmentId: photoB, expectedPhotoRevision: saved.progress!.changedAtMs };
+    const replaced = expectOk(await setChecklistProgress(replace));
+    expect(expectOk(await setChecklistProgress(replace))).toEqual(replaced);
+    const stale = expectFail(await linkTaskPhoto(capture));
+    expect(stale).toMatchObject({ error: "checklist_photo_changed", details: { progress: { attachmentId: photoB }, photo: { attachmentId: photoB, linkId: b.linkId } } });
+    expectOk(await unlinkTaskPhoto({ occurrenceId: task, linkId: saved.linkId }));
+    const cleared = expectOk(await setChecklistProgress({ ...target, state: "todo", attachmentId: null, expectedPhotoRevision: replaced.changedAtMs }));
+    expect(cleared).toMatchObject({ state: "todo", attachmentId: null });
+    expect(expectFail(await unlinkTaskPhoto({ occurrenceId: task, linkId: b.linkId }))).toMatchObject({ details: { check: second.text } });
+    writeTx(db, tx => tx.update(maintenanceOccurrence).set({ status: "skipped", closedAtMs: world.clock.now() }).where(eq(maintenanceOccurrence.id, task)).run());
+    expect(expectFail(await setChecklistProgress({ ...target, checklistItemId: second.id, state: "todo", attachmentId: null,
+      expectedPhotoRevision: secondSaved.changedAtMs })).error).toBe("occurrence_not_open");
+    expect(expectFail(await unlinkTaskPhoto({ occurrenceId: task, linkId: b.linkId }))).toMatchObject({ details: { closed: true } });
+    expect(db.select().from(occurrenceProgressItem).where(eq(occurrenceProgressItem.id, secondSaved.id)).get()).toMatchObject({
+      state: "done", attachmentId: photoB,
+    });
+  });
+
+  it("preserves a legacy checked item until a member explicitly supplies its missing photo", async () => {
+    const { db } = world.handle;
+    const { versionId } = makeProcedure(world, { requiresValue: "photo" });
+    const check = db.select().from(procedureChecklistItem).where(eq(procedureChecklistItem.versionId, versionId)).get()!;
+    const task = makeOccurrence(world, { dueDate: "2026-09-08", status: "due", procedureVersionId: versionId });
+    const id = newId(), photo = newId(), revision = world.clock.now();
+    writeTx(db, tx => {
+      tx.insert(occurrenceProgressItem).values({ id, occurrenceId: task, checklistItemId: check.id, itemKind: "checklist",
+        state: "done", changedAtMs: revision, changedBy: world.lucas.id }).run();
+      tx.insert(attachment).values({ id: photo, kind: "photo", mime: "image/png", sha256: photo,
+        byteSize: 1, storagePath: photo, originalFilename: "Gauge.png", createdAtMs: 1, updatedAtMs: 1 }).run();
+    });
+    const { linkId } = expectOk(await linkTaskPhoto({ occurrenceId: task, attachmentId: photo, entityId: task, scope: "occurrence" }));
+    expect(loadProgress(db, task)).toMatchObject([{ id, state: "done", attachmentId: null }]);
+    // Uploading a file to this task alone does not establish evidence for the old check.
+    expectOk(await unlinkTaskPhoto({ occurrenceId: task, linkId }));
+    expectOk(await linkTaskPhoto({ occurrenceId: task, attachmentId: photo, entityId: task, scope: "occurrence",
+      expectedAccountId: world.lucas.id, check: { stepId: null, checklistItemId: check.id, expectedPhotoRevision: revision } }));
+    expect(loadProgress(db, task)).toMatchObject([{ id, state: "done", attachmentId: photo }]);
   });
 });

@@ -5,8 +5,9 @@ import { revalidatePath, type OperationActor } from "@/server/operations/core";
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
-import { asset, assetConsumable, assetHaLink, attachment, EQUIPMENT_FROM_FILE_RECEIPT_PREFIX, idempotencyKey, location, maintenancePlan, systemAsset } from "@/db/schema";
+import { asset, assetConsumable, assetHaLink, attachment, EQUIPMENT_CREATE_RECEIPT_PREFIX, EQUIPMENT_FROM_FILE_RECEIPT_PREFIX, idempotencyKey, location, maintenancePlan, systemAsset } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
+import { isActiveMember } from "@/domain/memberAccess";
 import { replaceAsset as replaceAssetDomain } from "@/domain/assets";
 import { writeAudit } from "@/domain/inventory";
 import { defineOperation as action } from "@/server/operations/core";
@@ -18,6 +19,8 @@ import { linkEquipmentAttachment } from "@/server/files/linkEquipmentAttachment"
 import { insertDeviceLink, insertEntityLink } from "@/server/actions/assets/linkWrites";
 import {
   createAssetInput,
+  equipmentDraftInput,
+  type EquipmentDraft,
   createEquipmentFromFileInput,
   type CreateAssetInput,
   replaceAssetInput,
@@ -150,6 +153,49 @@ export const createEquipment = action(createAssetInput, (input, session) => {
   revalidateEquipment(assetId);
   revalidatePath("/settings/home-assistant");
   return { assetId };
+});
+
+/** The upload route calls this inside attachment registration. No file or equipment is published if validation fails. */
+export function saveEquipmentDraft(tx: Db, session: OperationActor, draft: EquipmentDraft, file?: {
+  id: string; mime: string; role: "manual" | "nameplate"; filename: string;
+}) {
+  const { expectedAccountId, requestId, ...equipment } = draft;
+  const userId = session.user.id;
+  if (expectedAccountId !== userId) throw new HttpError(403, "equipment_account_changed");
+  // File processing can outlast the membership check at the start of the HTTP request.
+  if (!isActiveMember(tx, userId)) throw new HttpError(401, "unauthorized");
+  if (file && !file.mime.startsWith("image/") && !(file.role === "manual" && file.mime === "application/pdf")) {
+    throw new HttpError(415, "equipment_file_type_invalid");
+  }
+  const key = EQUIPMENT_CREATE_RECEIPT_PREFIX + createHash("sha256").update(JSON.stringify([userId, requestId])).digest("hex");
+  // The attachment ID already identifies the normalized bytes by content hash, including in an upload race.
+  const payloadHash = createHash("sha256").update(JSON.stringify([equipment, file ?? null])).digest("hex");
+  const receipt = tx.select({ response: idempotencyKey.responseJson }).from(idempotencyKey)
+    .where(and(eq(idempotencyKey.key, key), eq(idempotencyKey.userId, userId))).get();
+  if (receipt) {
+    const saved = JSON.parse(receipt.response) as { payloadHash: string; assetId: string; linkId: string | null };
+    if (saved.payloadHash !== payloadHash) throw new HttpError(409, "equipment_draft_changed", undefined, { assetId: saved.assetId });
+    return { assetId: saved.assetId, linkId: saved.linkId };
+  }
+  let assetId: string;
+  try {
+    assetId = mapDomainErrors(() => insertEquipment(tx, session, equipment));
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "SQLITE_CONSTRAINT_FOREIGNKEY") {
+      throw new HttpError(409, "equipment_details_unavailable", undefined, { fieldErrors: { parentAssetId: ["Review linked equipment, supplies and systems."] } });
+    }
+    throw error;
+  }
+  const linkId = file ? linkEquipmentAttachment(tx, session, { assetId, attachmentId: file.id, role: file.role }) : null;
+  tx.insert(idempotencyKey).values({ key, userId, createdAtMs: nowMs(), responseJson: JSON.stringify({ payloadHash, assetId, linkId }) }).run();
+  return { assetId, linkId };
+}
+
+export const createEquipmentDraft = action(equipmentDraftInput, (input, session) => {
+  const result = writeTx(getDb().db, tx => saveEquipmentDraft(tx, session, input));
+  revalidateEquipment(result.assetId);
+  revalidatePath("/settings/home-assistant");
+  return result;
 });
 
 export const createEquipmentFromFile = action(createEquipmentFromFileInput, (input, session) => {

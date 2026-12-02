@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
@@ -27,7 +28,8 @@ import { readPrice, readRowQuantity } from "@/features/inventory/units";
 import { useAction } from "@/features/settings/actionClient";
 import { confirmDiscardEdits, markEditorDirty } from "@/features/forms/unsaved";
 import { createdEquipmentHubHref, equipmentDirectoryHref } from "./new/links";
-import { createEquipment, updateEquipment } from "@/server/actions/assets/equipment";
+import { EquipmentDraftAttachment, submitNewEquipment, type EquipmentDraftFile, type EquipmentSubmission } from "@/features/assets/EquipmentDraftFile";
+import { updateEquipment } from "@/server/actions/assets/equipment";
 
 const NONE = "__none";
 
@@ -143,6 +145,7 @@ export function EquipmentForm({
   onSaved,
   directCreate = false,
   createLocationId,
+  createAccountId,
 }: {
   initial: EquipmentFormInitial;
   locations: readonly Option[];
@@ -152,6 +155,7 @@ export function EquipmentForm({
   mappedLocation?: { name: string; levelOnly: boolean } | null;
   directCreate?: boolean;
   createLocationId?: string;
+  createAccountId?: string;
   onDiscard?: () => void;
   onSaved?: (updatedAtMs: number) => void;
 }) {
@@ -199,10 +203,55 @@ export function EquipmentForm({
     return result;
   }, []);
 
-  const create = useAction(createEquipment, {
+  const [attachment, setAttachment] = useState<EquipmentDraftFile | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [conflictingSave, setConflictingSave] = useState<string | null>(null);
+  const [savedWhileAway, setSavedWhileAway] = useState<{ id: string; name: string } | null>(null);
+  const submitted = useRef<EquipmentSubmission | null>(null);
+  const inFlight = useRef(false);
+  const sendDraft = useCallback(async (input: EquipmentSubmission) => {
+    try {
+      const result = await submitNewEquipment(input);
+      if (!result.ok && result.error === "equipment_draft_changed" && result.details && typeof result.details === "object"
+          && "assetId" in result.details && typeof result.details.assetId === "string") setConflictingSave(result.details.assetId);
+      if (!result.ok && result.error === "internal") setConfirming(true);
+      else if (result.ok || !["unauthorized", "equipment_account_changed"].includes(result.error)) setConfirming(false);
+      return result;
+    } catch (error) {
+      setConfirming(true);
+      throw error;
+    } finally { inFlight.current = false; }
+  }, []);
+  const create = useAction(sendDraft, {
+    backgroundRequest: attachment !== null,
+    showErrorToast: false,
+    messages: {
+      equipment_account_changed: "Sign back into the account that started this equipment record.",
+      equipment_location_unavailable: "This location is no longer available. Choose where to keep the equipment.",
+      equipment_details_unavailable: "One of the selected equipment, supplies or systems is no longer available. Review Additional details before saving.",
+      equipment_file_type_invalid: "Choose an image for a nameplate photo, or a PDF or image for a manual.",
+      equipment_draft_changed: "This draft previously saved different equipment details.",
+      upload_too_large: "The attachment is too large. Choose a smaller file or remove the selection.",
+      equipment_save_failed: "Could not save this equipment. Review the selected file and try again.",
+    },
     onSuccess: (data) => {
+      const current = new URL(window.location.href);
+      const uploaded = Boolean(submitted.current?.attachment);
+      if (current.pathname !== "/equipment/new" || current.searchParams.get("location") !== (createLocationId ?? null)
+          || !formRef.current?.isConnected || formRef.current.closest("[inert],[hidden]")) {
+        // A slow upload may finish after Close parked this sheet. Leave the member on their chosen screen.
+        setSavedWhileAway({ id: data.assetId, name: submitted.current?.equipment.name ?? "Equipment" });
+        setAttachment(null);
+        setForm({ ...EMPTY_EQUIPMENT, locationId: createLocationId ?? "", expectedIdentifiers: { modelName: null, serialNumber: null }, identifierConflicts: {} });
+        setInstallation(startInstallationDate({ installedOn: null, installedOnPrecision: null }));
+        submitted.current = null;
+        if (uploaded && current.pathname === "/equipment") router.refresh();
+        return;
+      }
       if (directCreate) router.replace(createdEquipmentHubHref(data.assetId, createLocationId), { scroll: false });
       else router.push(`/equipment/${data.assetId}`);
+      // A Route Handler cannot invalidate the browser’s retained equipment directory.
+      if (uploaded) router.refresh();
     },
   });
   const update = useAction(updateWithConflicts, {
@@ -256,6 +305,12 @@ export function EquipmentForm({
   }, [notesConflict]);
 
   const submit = (): void => {
+    if (inFlight.current || conflictingSave) return;
+    if (!editing && confirming && submitted.current) {
+      inFlight.current = true;
+      create.run(submitted.current);
+      return;
+    }
     if (invalidAdditionalInput || installationDate.value === null) return;
     const base = {
       name: form.name,
@@ -290,14 +345,15 @@ export function EquipmentForm({
       });
       return;
     }
-    create.run({
+    if (!createAccountId) return;
+    const equipment = {
       ...base,
       modelName: form.modelName,
       serialNumber: form.serialNumber,
       ...installationDate.value,
       status: form.status,
       notes: form.notes,
-      idempotencyKey: create.idempotencyKey,
+      requestId: create.idempotencyKey, expectedAccountId: createAccountId,
       consumables: form.consumables.flatMap((line) => {
         const { qtyMilli } = readRowQuantity(line.qty);
         if (line.partId === "" || qtyMilli === null) return [];
@@ -305,7 +361,10 @@ export function EquipmentForm({
       }),
       systemIds: form.systemIds,
       haEntityLinks: [],
-    });
+    };
+    submitted.current = { equipment, attachment };
+    inFlight.current = true;
+    create.run(submitted.current);
   };
 
   const fieldError = (name: string): string | undefined => call.fieldErrors[name]?.[0];
@@ -389,15 +448,15 @@ export function EquipmentForm({
 
   const actions = (
     <>
-      <Button type="submit" variant="primary" loading={call.pending} disabled={invalidAdditionalInput}>
-        {editing ? "Save changes" : "Add the equipment"}
+      <Button type="submit" variant="primary" loading={call.pending} disabled={invalidAdditionalInput || Boolean(conflictingSave)}>
+        {editing ? "Save changes" : confirming ? "Confirm equipment save" : "Add the equipment"}
       </Button>
       <Button
         data-discard-editor={onDiscard ? undefined : true}
         type="button"
         variant="ghost"
         onClick={discard}
-        disabled={call.pending}
+        disabled={call.pending || confirming}
       >
         {editing ? "Discard changes" : "Cancel"}
       </Button>
@@ -900,6 +959,9 @@ export function EquipmentForm({
         submit();
       }}
     >
+      {savedWhileAway && <p role="status" className="text-sm">Equipment added · <Link href={`/equipment/${savedWhileAway.id}`}
+        className="text-accent-text underline">{savedWhileAway.name}</Link></p>}
+      <fieldset disabled={!editing && (create.pending || confirming)} className="contents">
       {editing ? (
         <div role="group" aria-label="Equipment form actions" className="sticky top-0 z-20 -mx-4 flex flex-wrap items-center gap-2 border-b border-line bg-surface/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6">
           {actions}
@@ -922,9 +984,15 @@ export function EquipmentForm({
         </details>
       )}
 
+      {!editing && <EquipmentDraftAttachment value={attachment} showError={Boolean(attachment && create.error && !confirming)} onChange={choice => {
+        setAttachment(choice);
+        if (formRef.current) markEditorDirty(formRef.current);
+      }} />}
+      </fieldset>
       {call.error === null ? null : (
         <p role="alert" className="text-sm font-medium text-overdue">
           {call.error}
+          {conflictingSave && <> <Link href={`/equipment/${conflictingSave}`} className="text-accent-text underline">Open previously saved equipment</Link></>}
         </p>
       )}
 
