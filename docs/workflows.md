@@ -68,6 +68,8 @@ On an equipment record, **Documents → New service record** starts a report lin
 Starting from **Documents → New service record** opens an invoice and lets you choose equipment,
 a booking or completed work. Both entry points offer all six record types. A file is optional.
 **More details** contains the provider, dates, cost and currency.
+Open the original PDF or photo to find **Service records using this file**. Choose a saved invoice
+or report to see its details. If the file covers a second visit, choose **Use in another service record**.
 
 `/history?completion=<id>` isolates a completion, including a voided entry belonging to a task
 that has since reopened. This avoids navigating to a newer completion on the same task. The

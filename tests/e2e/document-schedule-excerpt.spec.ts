@@ -112,6 +112,7 @@ test("offer the selected interval, keep each page's edits, and save only the rev
   await scheduleSelected(1, firstText);
   await expect(choice(1)).toHaveText("Use 3 weeks after each completion");
   await expect(every(1)).toBeEmpty();
+  await expect(draft(1).getByText("The interval must be a whole number of at least 1.", { exact: true })).toHaveCount(0);
   await expect(draft(1).getByRole("combobox", { name: /^Unit/ })).toHaveText("months");
   const fresh = await context.newPage();
   await fresh.goto(page.url());
@@ -130,6 +131,9 @@ test("offer the selected interval, keep each page's edits, and save only the rev
   await scheduleSelected(2, secondText);
   await expect(draft(2).getByRole("combobox", { name: /^Unit/ })).toHaveText("days");
   await expect(choice(2)).toHaveCount(0);
+  await every(2).fill("0");
+  await expect(every(2)).toHaveValue("0");
+  await expect(draft(2).getByText("The interval must be a whole number of at least 1.", { exact: true })).toBeVisible();
   await every(2).fill("4");
   await every(2).fill("");
   await source(2).press("Enter");

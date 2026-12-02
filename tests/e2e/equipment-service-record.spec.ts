@@ -107,3 +107,54 @@ test("file an invoice against the right unit when two equipment records have the
   await paperwork.click();
   await expect(saved.getByRole("link", { name, exact: true })).toHaveAttribute("href", selectedUnit);
 });
+
+test("return to an invoice PDF and reopen the exact paperwork filed against it", async ({ page, browser }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja", { next: "/documents" });
+  const filename = `Visit paperwork ${Date.now()}.pdf`;
+  await page.getByLabel("Choose document", { exact: true }).setInputFiles({
+    name: filename, mimeType: "application/pdf", buffer: syntheticPdf([filename]),
+  });
+  const reader = page.getByRole("dialog", { name: "Document", exact: true });
+  await expect(reader.getByRole("heading", { name: filename, exact: true })).toBeVisible();
+  const original = page.url();
+  await reader.getByRole("button", { name: "Edit document details", exact: true }).press("Enter");
+  const draftTitle = reader.getByLabel("Title", { exact: true });
+  await draftTitle.fill("House copy of visit paperwork");
+
+  const records = reader.getByRole("region", { name: "Service records using this file" });
+  const numbers = ["Fixture invoice A", "Fixture receipt B"];
+  const savedPaths: string[] = [];
+  for (const [i, number] of numbers.entries()) {
+    await reader.getByRole("button", { name: i === 0 ? "Use in a service record" : "Use in another service record", exact: true }).press("Enter");
+    await reader.getByRole("combobox", { name: /^Equipment, booking or completed work/ }).click();
+    await page.getByRole("searchbox", { name: "Search options" }).fill("Yard lamp");
+    await page.getByRole("option", { name: /^Yard lamp Equipment\b/ }).click();
+    await reader.getByLabel("Record type", { exact: true }).selectOption(i === 0 ? "invoice" : "receipt");
+    await reader.getByLabel("Document number", { exact: true }).fill(number);
+    await reader.getByRole("button", { name: "Save service record", exact: true }).press("Enter");
+    await expect(reader.getByRole("heading", { name: number, exact: true })).toBeVisible();
+    savedPaths.push(new URL(page.url()).pathname);
+    await expect(records).toHaveCount(0);
+    await page.goBack();
+    await expect(page).toHaveURL(original);
+    await expect(draftTitle).toHaveValue("House copy of visit paperwork");
+    await expect(records.getByRole("link")).toHaveCount(i + 1);
+    await expect(records.getByRole("link", { name: new RegExp(number) })).toHaveAttribute("href", savedPaths[i]!);
+  }
+  expect(savedPaths[0]).not.toBe(savedPaths[1]);
+  await records.getByRole("link", { name: /Fixture invoice A/ }).press("Enter");
+  await expect(reader.getByRole("heading", { name: "Fixture invoice A", exact: true })).toBeVisible();
+  await expect(reader.getByRole("button", { name: "Edit service record", exact: true })).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe(savedPaths[0]);
+  const guest = await browser.newContext({ baseURL: new URL(original).origin });
+  try {
+    for (const path of [new URL(original).pathname, savedPaths[0]!]) {
+      const response = await guest.request.get(path, { maxRedirects: 0, headers: { "sec-fetch-mode": "navigate", accept: "text/html" } });
+      expect([302, 303, 307, 308]).toContain(response.status());
+      expect(response.headers().location).toContain("/login");
+    }
+  } finally {
+    await guest.close();
+  }
+});

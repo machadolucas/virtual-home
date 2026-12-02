@@ -74,6 +74,7 @@ export function SchedulePicker({
       entry.kind === value.kind || entry.kind === "interval_from_completion" || entry.kind === "one_off"),
   );
   const ruleResult = useMemo(() => toRecurrenceRule(value), [value]);
+  const offeredInterval = value.kind === "interval_from_completion" ? intervalSuggestion : null;
   const [preview, setPreview] = useState<{
     ruleJson: string;
     anchorDate: string | null;
@@ -172,10 +173,10 @@ export function SchedulePicker({
                 min={1}
                 step={1}
                 inputMode="numeric"
-                value={recurringOnly && value.every === 0 ? "" : String(value.every)}
+                value={value.every ?? ""}
                 placeholder={recurringOnly ? "Enter a number" : undefined}
                 aria-describedby={describedBy}
-                onChange={(event) => patch({ every: Number(event.target.value) })}
+                onChange={(event) => patch({ every: event.target.value === "" ? null : Number(event.target.value) })}
               />
             )}
           </Field>
@@ -210,11 +211,11 @@ export function SchedulePicker({
         </div>
       ) : null}
 
-      {intervalSuggestion && value.kind === "interval_from_completion" && (
+      {offeredInterval && (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm text-ink-2">From the selected text</span>
-          <Button onClick={() => patch(intervalSuggestion)}>
-            Use {describeInterval(intervalSuggestion.every, intervalSuggestion.unit)} after each completion
+          <Button onClick={() => patch(offeredInterval)}>
+            Use {describeInterval(offeredInterval.every, offeredInterval.unit)} after each completion
           </Button>
         </div>
       )}
@@ -428,7 +429,9 @@ export function SchedulePicker({
         </div>
       ) : null}
 
-      {recurringOnly && !ruleResult.ok ? <p role="status" className="text-sm text-ink-2">{ruleResult.error}</p>
+      {recurringOnly && !ruleResult.ok ? (
+        (!offeredInterval || value.every !== null) && <p role="status" className="text-sm text-ink-2">{ruleResult.error}</p>
+      )
         : (!ruleResult.ok || previewVisible) && <section className="rounded-md border border-line bg-surface-2 px-3 py-3">
         <h4 className="flex items-center gap-2 text-sm font-semibold text-ink">
           <CalendarRange aria-hidden="true" className="size-4 text-ink-3" />

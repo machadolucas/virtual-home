@@ -497,8 +497,10 @@ names the latest target and keeps the draft while the editor decides which one t
 A published procedure opens as instructions. **Edit procedure** opens the editor, and a new
 procedure opens in its first draft. Saving requires at least one step and opens the published
 instructions. A manual reference with a starting page opens the attached PDF on that page.
-**Paste a list of steps** adds one step per nonblank line, in the order entered. The titles can
-then be edited and given detailed instructions or checks. **Choose a saved file** on a reference
+**Paste a list of steps** adds one step per nonblank line, in order. When numbered instructions
+copied from a manual wrap across lines, choose **Use 3 numbered steps** (with the detected count)
+to preview the joined lines. **Undo grouping** restores the original text. You can edit each step
+and add detailed instructions or checks. **Choose a saved file** on a reference
 searches by document or equipment name.
 Version history links to published versions via `?version=<id>`. Under **Record checks and readings**,
 open a task by its name, target and due date. The earliest open task appears first. The current reader

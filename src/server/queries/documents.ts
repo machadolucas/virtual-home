@@ -127,7 +127,7 @@ function readLibraryFiles(db: Db, query: string, filters: FileFilters) {
 
 // Every join is to one primary key, so a record linked in several places still appears once.
 export const serviceRecordIndex = sql`
-  SELECT id, createdAtMs, issuedOn, equipmentId, coalesce(documentNo, concat_ws(' · ', kind, subject)) AS name,
+  SELECT id, attachmentId, createdAtMs, issuedOn, equipmentId, coalesce(documentNo, concat_ws(' · ', kind, subject)) AS name,
     concat_ws(' · ', CASE WHEN documentNo IS NOT NULL THEN kind END,
       CASE WHEN documentNo IS NOT NULL OR equipment IS NOT subject THEN equipment END,
       nullif(concat_ws(' ', manufacturer, model), ''),
@@ -135,7 +135,7 @@ export const serviceRecordIndex = sql`
       visit, work, issuedOn, notes) AS info,
     concat_ws(' ', kind, equipment, manufacturer, model, provider, visit, work, filename, caption, issuedOn, notes) AS searchText
   FROM (
-    SELECT s.id, s.created_at_ms AS createdAtMs, nullif(s.document_no, '') AS documentNo,
+    SELECT s.id, s.attachment_id AS attachmentId, s.created_at_ms AS createdAtMs, nullif(s.document_no, '') AS documentNo,
       upper(substr(s.kind, 1, 1)) || substr(s.kind, 2) AS kind,
       coalesce(e.name, wt.title, vt.title, p.name, vp.name, wp.name, f.caption, f.original_filename) AS subject,
       e.id AS equipmentId, e.name AS equipment, e.manufacturer, e.model_name AS model, p.name AS provider,
@@ -158,6 +158,13 @@ export const serviceRecordIndex = sql`
 export function equipmentServicePaperwork(db: Db, equipmentId: string) {
   return db.all<{ id: string; name: string; info: string }>(sql`
     SELECT id, name, info FROM (${serviceRecordIndex}) WHERE equipmentId = ${equipmentId}
+    ORDER BY issuedOn DESC, createdAtMs DESC, id
+  `);
+}
+
+export function serviceRecordsUsingFile(db: Db, fileId: string) {
+  return db.all<{ id: string; name: string; info: string }>(sql`
+    SELECT id, name, info FROM (${serviceRecordIndex}) WHERE attachmentId = ${fileId}
     ORDER BY issuedOn DESC, createdAtMs DESC, id
   `);
 }

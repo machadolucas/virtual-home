@@ -150,7 +150,7 @@ export function formKindOf(rule: RecurrenceRule): ScheduleFormKind | null {
  */
 export interface ScheduleFormState {
   kind: ScheduleFormKind;
-  every: number;
+  every: number | null;
   unit: RecurrenceUnit;
   /** `fixed_monthly`: 1..12, at least one. */
   months: number[];
@@ -186,7 +186,7 @@ export const DEFAULT_SCHEDULE_FORM: ScheduleFormState = {
 /** Reading a file supplies a citation. Its calendar and interval are entered by the member. */
 export const FILE_SCHEDULE_FORM: ScheduleFormState = {
   ...DEFAULT_SCHEDULE_FORM,
-  every: 0,
+  every: null,
   months: [],
   dayOfMonth: null,
   yearlyMonth: null,
@@ -227,6 +227,7 @@ function draftRule(form: ScheduleFormState): RecurrenceRule | string {
     case "one_off":
       return { v: 1, kind: "one_off" };
     case "interval_from_completion":
+      if (form.every === null) return "Enter how often this repeats.";
       if (!Number.isInteger(form.every) || form.every < 1) return missingInterval;
       return { v: 1, kind: "interval_from_completion", every: form.every, unit: form.unit };
     case "fixed_monthly":
@@ -243,6 +244,7 @@ function draftRule(form: ScheduleFormState): RecurrenceRule | string {
       return { v: 1, kind: "fixed_yearly", month: form.yearlyMonth, day: form.yearlyDay };
     case "fixed_interval":
       if (form.anchorDate === "") return "Pick the date the interval is measured from.";
+      if (form.every === null) return "Enter how often this repeats.";
       if (!Number.isInteger(form.every) || form.every < 1) return missingInterval;
       return {
         v: 1,

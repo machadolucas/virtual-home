@@ -7,8 +7,8 @@ import type { DocumentTargets } from "./LibraryControls";
 import { ServiceDocumentForm } from "./ServiceDocumentForm";
 
 /** Fetch the household's choices only when someone actually starts a service record. */
-export function ServiceRecordCreator({ equipmentId, attachmentId, disabled, children }: {
-  equipmentId?: string; attachmentId?: string; disabled?: boolean; children?: ReactNode;
+export function ServiceRecordCreator({ equipmentId, attachmentId, hasServiceRecords, disabled, children }: {
+  equipmentId?: string; attachmentId?: string; hasServiceRecords?: boolean; disabled?: boolean; children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -61,11 +61,12 @@ export function ServiceRecordCreator({ equipmentId, attachmentId, disabled, chil
     requestAnimationFrame(() => trigger.current?.focus());
   }
 
+  const addLabel = hasServiceRecords ? "Use in another service record" : attachmentId ? "Use in a service record" : "New service record";
   return (
     <div ref={container} className={open ? "w-full space-y-3" : "contents"}>
       {!open && children}
-      {!choices && <Button ref={trigger} disabled={disabled} aria-expanded={open} aria-controls={open ? id : undefined}
-        onClick={() => open ? cancel() : setOpen(true)}>{open ? "Cancel service record" : attachmentId ? "Use in a service record" : "New service record"}</Button>}
+      {!choices && <Button ref={trigger} variant={hasServiceRecords ? "ghost" : "secondary"} disabled={disabled} aria-expanded={open} aria-controls={open ? id : undefined}
+        onClick={() => open ? cancel() : setOpen(true)}>{open ? "Cancel service record" : addLabel}</Button>}
       {open && <div ref={editor} id={id}>
         {choices ? <ServiceDocumentForm targets={choices} attachmentId={attachmentId} defaultEquipmentId={equipmentId} onSaved={close} onCancel={cancel} />
           : error ? <div className="space-y-2"><p role="alert" className="text-sm text-overdue">{error}</p>

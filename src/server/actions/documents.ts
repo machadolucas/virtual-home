@@ -13,10 +13,17 @@ import { documentText } from "@/db/schema/documentText";
 import { action, freshAction } from "@/server/api/action";
 import { changeHouseFiling, houseFilingInput } from "@/server/documents/service";
 import { equipmentFileTypeInput, changeEquipmentFileType, documentMetadataInput, documentLinkInput, serviceDocumentInput, updateDocumentMetadata, linkDocument, saveServiceDocument,detachDocumentRecord,removeServiceDocumentRecord } from "@/server/documents/service";
-export const readFileSchedules = action(z.strictObject({ fileId: z.string().min(1).max(64), expectedAccountId: z.string().min(1).max(64) }),
+import { serviceRecordsUsingFile } from "@/server/queries/documents";
+
+export const readFileRecords = action(z.strictObject({
+  fileId: z.string().min(1).max(64), expectedAccountId: z.string().min(1).max(64), includeServiceRecords: z.boolean(),
+}),
   (input, session) => {
     if (input.expectedAccountId !== session.user.id) throw new HttpError(403, "filing_account_changed");
-    return readTx(getDb().db, db => readSourceSchedules(db, { fileId: input.fileId }));
+    return readTx(getDb().db, db => ({
+      schedules: readSourceSchedules(db, { fileId: input.fileId }),
+      serviceRecords: input.includeServiceRecords ? serviceRecordsUsingFile(db, input.fileId) : [],
+    }));
   });
 
 export const editDocument = action(documentMetadataInput, (input, session) => {

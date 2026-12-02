@@ -135,3 +135,72 @@ test("save written instructions from a PDF page in one go and keep the full text
   await expect(file.getByText("Page 2 / 2", { exact: true })).toBeVisible();
   await expect(file.getByRole("region", { name: "Instructions using this file" }).getByRole("link", { name: title })).toBeVisible();
 });
+
+test("group wrapped instructions from a manual page and keep three runnable steps on the original task", async ({ page }, info) => {
+  test.setTimeout(120_000);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja", { next: "/documents?category=manuals" });
+  const title = `Clean the inlet ${info.project.name} ${Date.now()}`;
+  const filename = `${title}.pdf`;
+  const raw = "1. Open the filter\naccess cover.\n2. Add\n0.5 litres of water.\n3. Refit the cover.";
+  const grouped = "1. Open the filter access cover.\n2. Add 0.5 litres of water.\n3. Refit the cover.";
+  await page.getByLabel("Choose manual", { exact: true }).setInputFiles({
+    name: filename, mimeType: "application/pdf", buffer: syntheticPdf([title, raw]),
+  });
+  const file = page.getByRole("dialog", { name: "Document", exact: true });
+  await file.getByRole("button", { name: "Next", exact: true }).press("Enter");
+  await expect(file.getByText("Page 2 / 2", { exact: true })).toBeVisible();
+  const filePath = new URL(page.url()).pathname;
+  const from = "Create instructions from this page";
+  await file.getByRole("button", { name: from }).press("Enter");
+  const creator = page.getByRole("dialog", { name: from, exact: true });
+  await creator.getByLabel(/^Title/).fill(title);
+  await creator.getByText("Choose text from page 2", { exact: true }).press("Enter");
+  const passage = creator.getByRole("textbox", { name: "Text on page 2" });
+  await passage.press("ControlOrMeta+a");
+  await creator.getByRole("button", { name: "Add selected text to steps", exact: true }).press("Enter");
+  const steps = creator.getByRole("textbox", { name: "Steps", exact: true });
+  const original = await passage.inputValue();
+  expect(original.trim()).toBe(raw);
+  await expect(steps).toHaveValue(original);
+  const group = creator.getByRole("button", { name: "Use 3 numbered steps", exact: true });
+  await group.press("Enter");
+  await expect(steps).toHaveValue(grouped);
+  await expect(steps).toBeFocused();
+  await creator.getByRole("button", { name: "Undo grouping", exact: true }).press("Enter");
+  await expect(steps).toHaveValue(original);
+  await group.press("Enter");
+  await creator.getByRole("button", { name: "Save instructions", exact: true }).press("Enter");
+
+  const reader = page.getByRole("dialog", { name: "Procedure", exact: true });
+  const citation = { name: `Open file for ${filename}`, exact: true };
+  await expect(reader.getByRole("link", citation)).toHaveAttribute("href", `${filePath}?page=2`);
+  await reader.getByRole("link", { name: "Start a task with these instructions" }).press("Enter");
+  const draft = page.getByRole("dialog", { name: `Add work from ${title}`, exact: true });
+  await draft.getByRole("combobox", { name: /^What it is attached to/ }).click();
+  await page.getByRole("option", { name: /Yard lamp/ }).click();
+  await draft.getByRole("button", { name: "Create task", exact: true }).press("Enter");
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  await expect(task.getByText("0 of 3 steps", { exact: true })).toBeVisible();
+  await expect(task.getByRole("button", { name: /^Open the filter access cover\./ })).toBeVisible();
+  await task.getByRole("button", { name: "Step done", exact: true }).press("Enter");
+  await expect(task.getByText("1 of 3 steps", { exact: true })).toBeVisible();
+  const taskPath = new URL(page.url()).pathname;
+  await task.getByRole("link", citation).press("Enter");
+  await expect(file.getByText("Page 2 / 2", { exact: true })).toBeVisible();
+  await file.getByRole("region", { name: "Instructions using this file" }).getByRole("link", { name: title }).press("Enter");
+
+  await reader.getByRole("button", { name: "Edit procedure", exact: true }).press("Enter");
+  await reader.getByRole("button", { name: "Paste a list of steps", exact: true }).press("Enter");
+  await reader.getByRole("textbox", { name: "Paste your steps" }).fill("1) Inspect the drain\nscreen.\n2) Refit the screen.");
+  await reader.getByRole("button", { name: "Use 2 numbered steps", exact: true }).press("Enter");
+  await reader.getByRole("button", { name: "Add 2 steps", exact: true }).press("Enter");
+  await reader.getByRole("button", { name: "Save procedure", exact: true }).press("Enter");
+  await expect(reader.getByText("v2 · current version", { exact: true })).toBeVisible();
+  await expect(reader.getByText(/4\s*Inspect the drain screen\.$/)).toBeVisible();
+  await page.goto(taskPath);
+  await expect(task.getByText(/version 1 \(the version this task was created with\)/)).toBeVisible();
+  await expect(task.getByText("1 of 3 steps", { exact: true })).toBeVisible();
+  await expect(task.getByRole("button", { name: /^Add 0\.5 litres of water\./ })).toBeVisible();
+  await expect(task.getByRole("link", citation)).toHaveAttribute("href", `${filePath}?page=2`);
+});

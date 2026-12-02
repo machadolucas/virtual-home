@@ -21,6 +21,7 @@ import type { PartUnit } from "@/db/schema/inventory";
 import { saveProcedure } from "@/server/actions/maintenance/procedures";
 import { messageFor, useAction } from "./useAction";
 import { parseQty } from "./materials";
+import { NumberedStepGrouping } from "./NumberedStepGrouping";
 import { readWrittenSteps } from "./writtenSteps";
 import { procedureReferenceInput, type EditorReference } from "./procedureReferenceInput";
 import { ReferenceFilePicker } from "./ReferenceFilePicker";
@@ -273,6 +274,11 @@ export function ProcedureEditor({
                   onChange={event => { markActiveEditorDirty(); setStepList(event.target.value); }} />}
               </Field>
               <div className="flex flex-wrap gap-2">
+                <NumberedStepGrouping text={stepList} existingCount={values.steps.length} onChange={next => {
+                  markActiveEditorDirty();
+                  setStepList(next);
+                  listInput.current?.focus();
+                }} />
                 <Button size="sm" disabled={!pastedSteps.length || Boolean(listProblem)} onClick={() => {
                   patch({ steps: [...values.steps, ...pastedSteps.map(step => ({ ...EMPTY_STEP, title: step.title, bodyMd: step.bodyMd ?? "" }))] });
                   closeStepList();

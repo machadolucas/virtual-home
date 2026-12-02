@@ -421,7 +421,7 @@ export function PlanForm({
   }
   const receiveExcerpt = useEffectEvent(({ text: words, interval }: SelectedScheduleText) => {
     if (submitting.current || savedFilePlan.current || excerptLocked) return;
-    if (!frequencyTouched.current && schedule.kind === "interval_from_completion" && !schedule.every) {
+    if (!frequencyTouched.current && schedule.kind === "interval_from_completion" && schedule.every === null) {
       setSuggestedInterval(interval);
     }
     if (title === words) { setSuggestedTitle(null); return; }

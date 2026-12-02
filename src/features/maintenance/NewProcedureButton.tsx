@@ -9,6 +9,7 @@ import { Button, Dialog, Field, Input, Textarea } from "@/ui";
 import { RecognitionControl } from "@/features/documents/DocumentRecognition";
 import { SelectablePassage } from "@/features/documents/SelectablePassage";
 import { createProcedure } from "@/server/actions/maintenance/procedures";
+import { NumberedStepGrouping } from "./NumberedStepGrouping";
 import { readWrittenSteps, type WrittenStep } from "./writtenSteps";
 import { messageFor, useAction } from "./useAction";
 
@@ -168,6 +169,10 @@ export function NewProcedureButton({ source, fileDrafts, equipment, accountId, r
                 aria-describedby={describedBy} aria-invalid={invalid || undefined}
                 onChange={event => setLines(event.target.value)} />}
             </Field>
+            <NumberedStepGrouping text={lines} onChange={next => {
+              setLines(next);
+              stepsInput.current?.focus();
+            }} />
             {highlight && <Button size="sm" onClick={() => { appendPassage(highlight); setHighlight(""); }}>
               Add highlighted PDF text to steps
             </Button>}

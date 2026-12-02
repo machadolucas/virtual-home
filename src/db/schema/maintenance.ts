@@ -610,5 +610,6 @@ export const serviceDocument = sqliteTable(
     index("ix_service_document_provider").on(t.providerId),
     index("ix_service_document_completion").on(t.completionId),
     index("ix_service_document_asset").on(t.assetId),
+    index("ix_service_document_attachment").on(t.attachmentId).where(sql`attachment_id IS NOT NULL`),
   ],
 );

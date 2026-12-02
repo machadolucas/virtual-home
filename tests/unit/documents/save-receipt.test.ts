@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { setDbForTests, writeTx, type DbHandle } from "@/db/client";
-import { asset, auditLog, idempotencyKey, SERVICE_RECORD_RECEIPT_PREFIX, serviceDocument } from "@/db/schema";
+import { asset, attachment, auditLog, idempotencyKey, SERVICE_RECORD_RECEIPT_PREFIX, serviceDocument } from "@/db/schema";
 import { action, type ActionResult } from "@/server/api/action";
-import { editServiceDocument } from "@/server/actions/documents";
+import { editServiceDocument, readFileRecords, removeServiceDocument } from "@/server/actions/documents";
 import { IDEMPOTENCY_RETENTION_MS, runHousekeeping } from "@/worker/jobs/housekeeping";
 import { seedUser, testDb } from "../../helpers/db";
 import { fakeClock } from "../../helpers/clock";
@@ -85,4 +85,41 @@ it("rolls back the invoice and its audit when storing its receipt fails", async 
   handle.sqlite.exec("DROP TRIGGER fixture_receipt_failure");
   success(await editServiceDocument(request));
   expect(handle.db.select().from(serviceDocument).all()).toHaveLength(1);
+});
+
+it("reads the exact file’s current service records only for the account that opened it", async () => {
+  const account = mocks.userId;
+  writeTx(handle.db, db => {
+    for (const id of ["original", "replacement"]) {
+      db.insert(attachment).values({
+        id, kind: "pdf", mime: "application/pdf", byteSize: 100, sha256: id,
+        originalFilename: "Service paperwork.pdf", storagePath: `fixture/${id}.pdf`, createdAtMs: 1, updatedAtMs: 1,
+      }).run();
+    }
+  });
+  const read = (fileId: string, expectedAccountId = account) => readFileRecords({ fileId, expectedAccountId, includeServiceRecords: true });
+  const first = success(await editServiceDocument({ ...invoice, attachmentId: "original", documentNo: "INV-001" }));
+  const second = success(await editServiceDocument({ ...invoice, kind: "receipt", attachmentId: "original" }));
+  const records = (fileId: string) => read(fileId).then(result => success(result).serviceRecords);
+  expect(await records("original")).toHaveLength(2);
+  expect(await records("original")).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: first.id, name: "INV-001", info: expect.stringContaining("Fixture lamp") }),
+    expect.objectContaining({ id: second.id, name: "Receipt · Fixture lamp" }),
+  ]));
+  expect(await records("replacement")).toEqual([]);
+
+  mocks.userId = seedUser(handle, { name: "Second reader", username: "second" }).id;
+  expect(await read("original")).toMatchObject({ ok: false, error: "filing_account_changed" });
+  expect(success(await read("original", mocks.userId)).serviceRecords).toHaveLength(2);
+  mocks.userId = account;
+  const updated = success(await editServiceDocument({
+    ...invoice, id: first.id, expectedUpdatedAtMs: first.updatedAtMs, attachmentId: "replacement", documentNo: "INV-001",
+  }));
+  expect(await records("original")).toMatchObject([{ id: second.id }]);
+  expect(await records("replacement")).toMatchObject([{ id: first.id }]);
+  success(await editServiceDocument({ ...invoice, id: first.id, expectedUpdatedAtMs: updated.updatedAtMs, attachmentId: null }));
+  success(await removeServiceDocument({ id: second.id }));
+  expect(await records("original")).toEqual([]);
+  expect(await records("replacement")).toEqual([]);
+  expect(handle.db.select().from(attachment).all()).toHaveLength(2);
 });

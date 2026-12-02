@@ -1,0 +1,1 @@
+CREATE INDEX `ix_service_document_attachment` ON `service_document` (`attachment_id`) WHERE attachment_id IS NOT NULL;
