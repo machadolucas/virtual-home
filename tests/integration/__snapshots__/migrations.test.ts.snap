@@ -503,6 +503,11 @@ exports[`migrations > produces the expected schema 1`] = `
     "type": "index",
   },
   {
+    "name": "ix_procedure_reference_attachment",
+    "sql": "CREATE INDEX \`ix_procedure_reference_attachment\` ON \`procedure_reference\` (\`attachment_id\`,\`version_id\`) WHERE attachment_id IS NOT NULL",
+    "type": "index",
+  },
+  {
     "name": "ix_procedure_reference_version",
     "sql": "CREATE INDEX \`ix_procedure_reference_version\` ON \`procedure_reference\` (\`version_id\`)",
     "type": "index",

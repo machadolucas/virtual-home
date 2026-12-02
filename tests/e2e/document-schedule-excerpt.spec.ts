@@ -155,7 +155,7 @@ test("keyboard-selected PDF wording cannot change an unconfirmed schedule while 
   const draft = page.getByRole("dialog", { name: `Schedule from ${filename} · page 1` });
   const title = draft.getByLabel(/^What needs doing/);
   await expect(title).toHaveValue(phrase);
-  await draft.getByRole("combobox", { name: /^Equipment, system or room/ }).click();
+  await draft.getByRole("combobox", { name: /^Where the work applies/ }).click();
   await page.getByRole("option", { name: /^Room A(?:\s|$)/ }).click();
   await draft.getByRole("spinbutton", { name: /^Every/ }).fill("2");
   await draft.getByRole("radio", { name: /^Start today/ }).check();

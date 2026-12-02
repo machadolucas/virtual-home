@@ -56,6 +56,7 @@ import {
   maintenancePlan,
   locationMapping,
 } from "@/db/schema";
+import { PROPERTY_SLUG, wholeProperty } from "@/domain/wholeProperty";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { ringBBox, ringCentroid, ringSignedArea } from "@/house/model/geometry2d";
 import { buildManifestIndex, type ManifestIndex } from "@/house/model/manifestIndex";
@@ -378,7 +379,25 @@ export function syncLocations(tx: Db, revisionId: string, index: ManifestIndex, 
     return id;
   };
 
-  const propertyId = upsert({ slug: "property", kind: "property", parentId: null, name: index.manifest.name ?? index.modelId, sortOrder: 0, modelNodeId: null });
+  // An early maintenance entry may already own the property location, including a legacy root
+  // with a different slug. Preserve its ID so existing work and occurrence snapshots still point here.
+  const property = wholeProperty(all);
+  let rootSlug = PROPERTY_SLUG;
+  if (property === "ambiguous" && bySlug.has(PROPERTY_SLUG)) {
+    throw new ConflictError("whole_property_unavailable", "A different place occupies the property slug.");
+  }
+  if (typeof property === "object" && property.slug !== PROPERTY_SLUG) {
+    const slug = property.slug;
+    if (index.buildings.has(slug) || index.floors.has(slug) || index.rooms.has(slug) || OUTDOOR_ZONE_ELEMENTS.some(zone => zone.slug === slug)) {
+      // Only move a legacy slug if the model needs it for a child of this root.
+      tx.update(location).set({ slug: PROPERTY_SLUG }).where(eq(location.id, property.id)).run();
+      bySlug.delete(slug);
+      bySlug.set(PROPERTY_SLUG, property);
+    } else {
+      rootSlug = slug;
+    }
+  }
+  const propertyId = upsert({ slug: rootSlug, kind: "property", parentId: null, name: index.manifest.name ?? index.modelId, sortOrder: 0, modelNodeId: null });
   let b = 0;
   for (const building of index.buildings.values()) {
     const buildingId = upsert({ slug: building.id, kind: "building", parentId: propertyId, name: building.name, sortOrder: b++, modelNodeId: building.id });

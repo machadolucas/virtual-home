@@ -512,6 +512,9 @@ line, then **Save instructions** immediately. Numbered or bulleted steps keep th
 long lines retain their complete text. A title alone starts a draft for the detailed editor.
 Both drafts and published instructions appear on the original unit. Replacing the unit preserves
 that association. A manual or a general procedure can also start a set of instructions.
+**Instructions from linked files** on Equipment Overview opens published steps that cite a file
+kept with that unit. Two units sharing a manual can read the same instructions. The filename and
+cited page identify the source. Instructions written for a specific unit stay with that unit.
 
 **Schedule maintenance** on the current instructions carries the title and version into a
 recurring plan. If the instructions were written on an installed unit, that equipment is already

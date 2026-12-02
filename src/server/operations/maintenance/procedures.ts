@@ -32,6 +32,7 @@ import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { writeAuditLog } from "@/domain/occurrence";
 import { defineOperation as action, revalidatePath } from "@/server/operations/core";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
+import { equipmentWithFiledDocuments } from "@/server/queries/assets/fileInstructions";
 import {
   domainCall,
   id,
@@ -382,7 +383,9 @@ export const createProcedure = action(
         return { procedureId, versionId };
       }),
     );
-    if (input.writtenSteps && input.sourceFile) revalidatePath(`/documents/${input.sourceFile.id}`);
+    if (input.writtenSteps && input.sourceFile) {
+      refreshFileViews(handle.db, [input.sourceFile.id], !input.sourceAssetId);
+    }
     if (input.sourceAssetId) revalidatePath(`/equipment/${input.sourceAssetId}`);
     revalidatePath("/procedures");
     revalidateMaintenance();
@@ -464,11 +467,18 @@ export const saveProcedureDraft = action(
 );
 
 /** A publication may add or remove a document's link back to its current instructions. */
-function refreshReferencedFiles(db: Db, previousVersionId: string | null, versionId: string) {
+function refreshFileViews(db: Db, fileIds: string[], sharedInstructions: boolean) {
+  for (const id of fileIds) revalidatePath(`/documents/${id}`);
+  if (sharedInstructions) {
+    for (const unit of equipmentWithFiledDocuments(db, fileIds)) revalidatePath(`/equipment/${unit.id}`);
+  }
+}
+
+function refreshReferencedFiles(db: Db, previousVersionId: string | null, versionId: string, sharedInstructions: boolean) {
   const versions = previousVersionId ? [previousVersionId, versionId] : [versionId];
   const files = db.selectDistinct({ id: procedureReference.attachmentId }).from(procedureReference)
     .where(inArray(procedureReference.versionId, versions)).all();
-  for (const file of files) if (file.id) revalidatePath(`/documents/${file.id}`);
+  refreshFileViews(db, files.flatMap(file => file.id ? [file.id] : []), sharedInstructions);
 }
 
 /** Save the current procedure as one immutable version and put it in force atomically. */
@@ -570,7 +580,7 @@ export const saveProcedure = action(
           summary: `Saved "${input.content.title}" v${version.version}`,
         });
         if (row.sourceAssetId) revalidatePath(`/equipment/${row.sourceAssetId}`);
-        refreshReferencedFiles(tx, row.currentVersionId, version.id);
+        refreshReferencedFiles(tx, row.currentVersionId, version.id, !row.sourceAssetId);
         return { versionId: version.id, version: version.version };
       }),
     );
@@ -649,7 +659,7 @@ export const publishProcedureDraft = action(
           summary: `Published "${row.title}" v${draft.version}${input.changeNote ? ` — ${input.changeNote}` : ""}`,
         });
         if (row.sourceAssetId) revalidatePath(`/equipment/${row.sourceAssetId}`);
-        refreshReferencedFiles(tx, row.currentVersionId, draft.id);
+        refreshReferencedFiles(tx, row.currentVersionId, draft.id, !row.sourceAssetId);
         return { versionId: draft.id, version: draft.version };
       }),
     );

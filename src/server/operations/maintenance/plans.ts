@@ -12,7 +12,7 @@ import { isActiveMember } from "@/domain/memberAccess";
  * task and no history at all. `seedPlanSchedule` enforces that; nothing here works around it.
  */
 import { z } from "zod";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, or } from "drizzle-orm";
 import { writeTx, type Db } from "@/db/client";
 import { newId } from "@/db/ids";
 import { asset, system } from "@/db/schema/assets";
@@ -30,7 +30,9 @@ import {
   seedPlanSchedule,
   writeAuditLog,
   SEED_KINDS,
+  type DomainCtx,
 } from "@/domain/occurrence";
+import { NEW_PROPERTY_TARGET, PROPERTY_SLUG, WHOLE_PROPERTY_LABEL, wholeProperty } from "@/domain/wholeProperty";
 import { parseRecurrenceRule, recurrenceRuleSchema } from "@/domain/recurrence";
 import {
   SCHEDULE_FORM_KINDS,
@@ -64,7 +66,7 @@ const materialInput = z.object({
 });
 
 export const planFields = z.object({
-  /** `asset:<id>` | `system:<id>` | `location:<id>` — a plan targets exactly one. */
+  /** A saved target key, or the explicit whole-property choice before its first save. */
   target: z.string().min(3).max(80),
   title: z.string().trim().min(1).max(200),
   description: optionalNote.nullish(),
@@ -82,10 +84,23 @@ export const planFields = z.object({
   status: z.enum(["active", "paused"]),
 });
 
-function parseTarget(target: string): NonNullable<ReturnType<typeof parseTargetValue>> {
-  const ref = parseTargetValue(target);
-  if (ref === null) throw new ValidationError("invalid_target", `not a target: ${target}`);
-  return ref;
+/** Called only in the same write transaction as the plan, after any idempotency replay. */
+function resolvePlanTarget(tx: Db, ctx: DomainCtx, target: string): TargetRef {
+  if (target !== NEW_PROPERTY_TARGET) {
+    const ref = parseTargetValue(target);
+    if (!ref) throw new ValidationError("invalid_target", `not a target: ${target}`);
+    return ref;
+  }
+  const roots = tx.select({ id: location.id, slug: location.slug, kind: location.kind }).from(location)
+    .where(or(eq(location.kind, "property"), eq(location.slug, PROPERTY_SLUG))).all();
+  const property = wholeProperty(roots);
+  if (property === "ambiguous") throw new ConflictError("whole_property_unavailable", "Choose a specific place for this work.");
+  if (property !== "missing") return { assetId: null, systemId: null, locationId: property.id };
+  const id = newId();
+  const now = ctx.clock.now();
+  tx.insert(location).values({ id, kind: "property", name: WHOLE_PROPERTY_LABEL, slug: PROPERTY_SLUG,
+    createdAtMs: now, updatedAtMs: now, createdBy: ctx.actorUserId, updatedBy: ctx.actorUserId }).run();
+  return { assetId: null, systemId: null, locationId: id };
 }
 
 function assertProcedure(tx: Db, procedureId: string | null | undefined): string | null {
@@ -199,7 +214,7 @@ export const createPlan = action(
         if (plan.assignmentMode === "user" && (plan.assigneeUserId ?? null) === null) {
           throw new ValidationError("assignee_required", "pick who this plan is assigned to");
         }
-        const ref = parseTarget(plan.target);
+        const ref = resolvePlanTarget(tx, ctx, plan.target);
         if (sourceFile) {
           if (plan.scheduleFormKind === "one_off" || plan.scheduleFormKind !== plan.rule.kind) {
             throw new ValidationError("plan_file_requires_recurrence", "Choose a recurring schedule for this file.");
@@ -275,8 +290,8 @@ export const createPlan = action(
         return created;
       }),
     );
-    const { assetId } = parseTarget(plan.target);
-    if (assetId !== null) revalidatePath(`/equipment/${assetId}`);
+    const assetId = parseTargetValue(plan.target)?.assetId;
+    if (assetId) revalidatePath(`/equipment/${assetId}`);
     if (plan.procedureId) revalidatePath(`/procedures/${plan.procedureId}`);
     if (sourceFile) revalidatePath(`/documents/${sourceFile.id}`);
     revalidateMaintenance(undefined, result.planId);
@@ -284,12 +299,13 @@ export const createPlan = action(
   },
 );
 
-function editPlanTarget(tx: Db, existing: TargetRef, requested: string, expected: string | undefined, reviewed: boolean): TargetRef {
+function editPlanTarget(tx: Db, ctx: DomainCtx, existing: TargetRef, requested: string, expected: string | undefined, reviewed: boolean): TargetRef {
   const current = targetKey(existing);
   const conflicting = expected !== undefined && expected !== current;
   if (!reviewed && requested === expected) return existing;
   if (requested === current && !(reviewed && conflicting)) return existing;
-  const proposed = parseTarget(requested);
+  const proposed = resolvePlanTarget(tx, ctx, requested);
+  if (targetKey(proposed) === current && !(reviewed && conflicting)) return existing;
   const eligible = listPlanTargets(tx, proposed).length > 0;
   if (conflicting || !eligible) {
     const saved = targetOf(resolveTargets(tx, [existing]), existing);
@@ -330,7 +346,7 @@ export const updatePlan = action(
         if (existing.status === "cancelled") {
           throw new ConflictError("plan_cancelled", "a cancelled plan cannot be edited");
         }
-        const ref = editPlanTarget(tx, existing, plan.target, input.expectedTarget, input.targetReviewed);
+        const ref = editPlanTarget(tx, ctx, existing, plan.target, input.expectedTarget, input.targetReviewed);
         if (plan.assignmentMode === "user" && (!plan.assigneeUserId || !isActiveMember(tx, plan.assigneeUserId))) throw new ValidationError("inactive_assignee", "Choose an active member.");
         assertActiveProvider(tx,plan.defaultProviderId);
         const procedureId = assertProcedure(tx, plan.procedureId);

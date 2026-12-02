@@ -4,6 +4,7 @@ import { writeTx, type DbHandle } from "@/db/client";
 import { asset, attachment, attachmentLink, procedure, procedureReference, procedureVersion, project } from "@/db/schema";
 import { loadProcedureOptions } from "@/server/queries/maintenance/plans";
 import { readProcedureStart } from "@/server/queries/maintenance/procedureStart";
+import { instructionsFromEquipmentFiles } from "@/server/queries/assets/fileInstructions";
 import { testDb } from "../../../helpers/db";
 
 vi.mock("server-only", () => ({}));
@@ -102,4 +103,32 @@ it("offers no linked targets for an archived procedure", () => {
   expect(readProcedureStart(handle.db, "current")).toMatchObject({ current: null, opened: { id: "current" } });
   expect(readProcedureStart(handle.db, "current")?.opened.linkedEquipmentIds).toBeUndefined();
   expect(loadProcedureOptions(handle.db, { includeLinkedEquipment: true })).toEqual([]);
+});
+
+it("lists shared instructions once per unit from actual current citations and live document filings", () => {
+  const entries = (unit: string) => instructionsFromEquipmentFiles(handle.db, unit);
+  const shared = [{ id: "care", title: "Clean filter", fileId: "new-file", fileName: "Ventilation.pdf",
+    pageFrom: 1, pageTo: 3, additionalReferences: 1 }];
+  writeTx(handle.db, db => {
+    db.update(procedureReference).set({ pageTo: 3 }).where(eq(procedureReference.id, "page-one")).run();
+    db.insert(procedureReference).values([
+      { id: "duplicate", versionId: "current", kind: "manual", label: "Same pages", attachmentId: "new-file", pageFrom: 1, pageTo: 3 },
+      { id: "unpublished", versionId: "draft", kind: "manual", label: "Another file", attachmentId: "old-file" },
+    ]).run();
+  });
+  expect(entries("south")).toEqual(shared);
+  expect(entries("retired")).toEqual(shared); // A retired unit can still be read.
+  expect(entries("unfiled")).toEqual([]); // Only a close-up and an unrelated project of the same ID.
+  expect(entries("north")).toEqual([]); // An identically named file from a superseded/draft version.
+  writeTx(handle.db, db => db.insert(attachmentLink).values({
+    id: "shared-on-north", attachmentId: "new-file", entityKind: "asset", entityId: "north", role: null,
+  }).run());
+  expect(entries("north")).toEqual(shared);
+  writeTx(handle.db, db => db.delete(attachmentLink).where(eq(attachmentLink.id, "shared-on-north")).run());
+  expect(entries("north")).toEqual([]);
+  expect(entries("south")).toEqual(shared);
+  writeTx(handle.db, db => db.update(procedure).set({ sourceAssetId: "north" }).where(eq(procedure.id, "care")).run());
+  expect(entries("south")).toEqual([]);
+  writeTx(handle.db, db => db.update(procedure).set({ sourceAssetId: null, archivedAtMs: 2 }).where(eq(procedure.id, "care")).run());
+  expect(entries("south")).toEqual([]);
 });

@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { DbHandle } from "@/db/client";
+import { type DbHandle, writeTx } from "@/db/client";
 import { location } from "@/db/schema";
 import type { CurrentPackage } from "@/server/house-model/package";
 import { registerRevision } from "@/server/house-model/revision";
@@ -36,6 +36,22 @@ describe("location sync on import", () => {
     expect(floor.kind).toBe("floor");
     expect(room.modelNodeId).toBe(room.slug);
     expect(new Set(rows.map((r) => r.slug)).size).toBe(rows.length);
+  });
+
+  it.each([
+    { oldSlug: "older-estate", nextSlug: "older-estate" },
+    { oldSlug: base.buildings[0]!.id, nextSlug: "property" },
+  ])("retains a sole existing property ID and name when importing over $oldSlug", ({ oldSlug, nextSlug }) => {
+    writeTx(handle.db, tx => tx.insert(location).values({ id: "original-root", name: "Our grounds", slug: oldSlug,
+      kind: "property", createdAtMs: 1, updatedAtMs: 1 }).run());
+    const registered = registerRevision(handle, pkgOf("fp-root"), actor);
+    const rows = handle.db.select().from(location).all();
+    expect(rows.filter(row => row.kind === "property")).toMatchObject([
+      { id: "original-root", name: "Our grounds", slug: nextSlug, modelRevisionId: registered.revisionId },
+    ]);
+    const buildings = rows.filter(row => row.kind === "building");
+    expect(buildings).toHaveLength(base.buildings.length);
+    expect(buildings.every(building => building.parentId === "original-root")).toBe(true);
   });
 
   it("re-imports update in place and keep user-edited names", () => {

@@ -31,7 +31,7 @@ test("New plan requires a target and a starting point, retaining advanced detail
   const today = localDateOf(Date.now(), "Europe/Helsinki");
 
   await expect(editor.getByRole("heading", { level: 1 })).toHaveText("New maintenance plan");
-  await expect(target).toContainText("Choose equipment, a system or a room");
+  await expect(target).toContainText("Choose equipment, system or place");
   await expect(schedule.getByRole("radio")).toHaveCount(2);
   await expect(starting.getByRole("radio", { checked: true })).toHaveCount(0);
   await expect(note).toBeHidden();

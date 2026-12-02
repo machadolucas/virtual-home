@@ -48,7 +48,7 @@ test("keep two page-specific schedule drafts and save the third page’s recurri
   await start.press("Enter");
   await expect(title(3)).toBeEmpty();
   await expect(every(3)).toBeEmpty();
-  const target = draft(3).getByRole("combobox", { name: /^Equipment, system or room/ });
+  const target = draft(3).getByRole("combobox", { name: /^Where the work applies/ });
   await expect(target).toContainText("Choose equipment");
   const save = draft(3).getByRole("button", { name: "Create schedule", exact: true });
   await title(3).fill("Clean the inlet filter");
@@ -166,7 +166,7 @@ test("schedule a manual's May inspection without adding other months", async ({ 
   await file.getByRole("link", { name: "Schedule maintenance from this page" }).press("Enter");
   const draft = page.getByRole("dialog", { name: `Schedule from ${filename} · page 1`, exact: true });
   await draft.getByLabel(/^What needs doing/).fill("Spring inspection");
-  await draft.getByRole("combobox", { name: /^Equipment, system or room/ }).click();
+  await draft.getByRole("combobox", { name: /^Where the work applies/ }).click();
   await page.getByRole("option", { name: /^Room A(?:\s|$)/ }).click();
   await draft.getByRole("radio", { name: /^Start today/ }).check();
   await draft.getByRole("button", { name: "Calendar and seasonal schedules" }).press("Enter");
@@ -191,4 +191,40 @@ test("schedule a manual's May inspection without adding other months", async ({ 
   await save.press("Enter");
   const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
   await expect(plan.locator("dd").filter({ hasText: /^Every May on the last day$/ })).toBeVisible();
+});
+
+test("schedule work for the whole property from an unlinked house drawing and return to the cited page", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja", { next: "/documents?category=house" });
+  const filename = `Drainage diagram ${info.project.name} ${Date.now()}.pdf`;
+  await page.getByLabel("Choose house document", { exact: true }).setInputFiles({
+    name: filename, mimeType: "application/pdf", buffer: syntheticPdf([filename, "Annual drainage inspection"]),
+  });
+  const reader = page.getByRole("dialog", { name: "Document", exact: true });
+  await expect(reader.getByRole("heading", { name: filename, exact: true })).toBeVisible();
+  const file = new URL(page.url()).pathname;
+  await reader.getByRole("button", { name: "Next", exact: true }).press("Enter");
+  await expect(reader.getByText("Page 2 / 2", { exact: true })).toBeVisible();
+  await reader.getByRole("link", { name: "Schedule maintenance from this page", exact: true }).press("Enter");
+  const draft = page.getByRole("dialog", { name: `Schedule from ${filename} · page 2`, exact: true });
+  const target = draft.getByRole("combobox", { name: /^Where the work applies/ });
+  await expect(target).toContainText("Choose equipment");
+  await draft.getByLabel(/^What needs doing/).fill("Inspect the property drains");
+  await target.press("Enter");
+  const search = page.getByRole("searchbox", { name: "Search options" });
+  await search.fill("whole property");
+  await expect(page.getByRole("option", { name: /^Whole property\b/ })).toBeVisible();
+  await search.press("Enter");
+  await expect(target).toHaveText("Whole property");
+  await draft.getByRole("spinbutton", { name: /^Every/ }).fill("12");
+  await draft.getByRole("radio", { name: /^Start today/ }).check();
+  await draft.getByRole("button", { name: "Create schedule", exact: true }).press("Enter");
+  const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
+  await expect(plan.getByRole("heading", { name: "Inspect the property drains", exact: true })).toBeVisible();
+  await plan.locator('a[href^="/tasks/"]:visible').first().press("Enter");
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  await expect(task.getByText("Whole property", { exact: true }).first()).toBeVisible();
+  await task.locator(`a[href="${file}?page=2"]`).press("Enter");
+  await expect(reader.getByText("Page 2 / 2", { exact: true })).toBeVisible();
+  await expect(reader.getByRole("region", { name: "Schedules using this file" }).getByRole("link", { name: /Inspect the property drains/ })).toContainText("Whole property");
 });

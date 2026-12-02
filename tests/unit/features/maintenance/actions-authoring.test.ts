@@ -43,6 +43,8 @@ import { readPlanFileCitation, readScheduleFileStart } from "@/server/queries/ma
 import { procedureReferenceEditorValue, procedureReferenceInput } from "@/features/maintenance/procedureReferenceInput";
 import { asset, system } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
+import { registerRevision } from "@/server/house-model/revision";
+import { FIXTURE_DIR, loadManifest } from "../../house/glb";
 import { part } from "@/db/schema/inventory";
 import { listPlanTargets } from "@/server/queries/maintenance/targets";
 import { readAssetDetail } from "@/server/queries/assets/detail";
@@ -182,10 +184,10 @@ it("keeps every eligible room, system and supply searchable in a large household
     tx.update(part).set({ archivedAtMs: world.clock.now() }).where(eq(part.id, "0")).run();
   });
   const targets = listPlanTargets(db).map(option => option.value);
-  expect(targets).toHaveLength(216);
+  expect(targets).toHaveLength(217);
   expect(targets).toEqual(expect.arrayContaining(["asset:99", "location:zone-a", "system:system-a"]));
   expect(targets).not.toContain("asset:0");
-  expect(targets).not.toContain("location:property-a");
+  expect(listPlanTargets(db).filter(option => option.label === "Whole property").map(option => option.value)).toEqual(["location:property-a"]);
   const materials = listMaterialOptions(db).map(option => option.value);
   expect(materials).toHaveLength(214);
   expect(materials).toContain("99");
@@ -229,6 +231,65 @@ describe("recurring schedules from a file", () => {
       sourceFile: { id: fileId, page, expectedAccountId: world.lucas.id, requestId: "fixture-file-plan" },
     };
   }
+
+  it("saves the first whole-property schedule atomically and keeps its target through a later model import", async () => {
+    const { db } = world.handle;
+    const manual = file();
+    const [option] = listPlanTargets(db);
+    expect(listPlanTargets(db)).toEqual([expect.objectContaining({ label: "Whole property", value: option!.value })]);
+    expect(db.select().from(location).all()).toEqual([]);
+    const plan = planFields("", { target: option!.value });
+    const request = { ...input("", manual.id, 2), plan };
+    signIn(world.marja.id);
+    expect(expectFail(await createPlan(request)).error).toBe("plan_file_account_changed");
+    signIn(world.lucas.id);
+    expect(expectFail(await createPlan({ ...request, sourceFile: { ...request.sourceFile, id: "missing-drawing" } })).error).toBe("plan_file_unavailable");
+    expect(db.select().from(location).all()).toEqual([]);
+
+    const created = expectOk(await createPlan(request));
+    const [root] = db.select().from(location).all();
+    expect(root).toMatchObject({ kind: "property", parentId: null, modelRevisionId: null, createdBy: world.lucas.id });
+    const manifest = loadManifest(FIXTURE_DIR);
+    const registered = registerRevision(world.handle, {
+      modelId: manifest.modelId, fingerprint: "whole-property-fixture", dir: FIXTURE_DIR,
+      manifest, diagnostics: [], assetFiles: new Map(), lock: null,
+    }, world.lucas.id);
+    expect(db.select().from(location).where(eq(location.kind, "property")).all()).toMatchObject([
+      { id: root!.id, modelRevisionId: registered.revisionId },
+    ]);
+    const buildings = db.select().from(location).where(eq(location.kind, "building")).all();
+    expect(buildings).toHaveLength(manifest.buildings.length);
+    expect(buildings.every(building => building.parentId === root!.id)).toBe(true);
+    expect(listPlanTargets(db).filter(target => target.wholeProperty).map(target => target.value)).toEqual([`location:${root!.id}`]);
+    expect(expectOk(await createPlan(request))).toEqual(created);
+    const snapshot = { locationId: root!.id, assetId: null, systemId: null };
+    expect(db.select().from(maintenancePlan).all()).toMatchObject([{ id: created.planId, ...snapshot }]);
+    expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([{ id: created.firstOccurrenceId, ...snapshot }]);
+    expect(readPlanFileCitation(db, created.planId)).toMatchObject({ fileId: manual.id, page: 2 });
+    expect(readSourceSchedules(db, { fileId: manual.id })).toMatchObject([{ target: "Whole property", page: 2 }]);
+
+    // Another member selected the same option before a persistent root existed.
+    signIn(world.marja.id);
+    const other = expectOk(await createPlan({ plan: { ...plan, title: "Check outdoor drains", scheduleFormKind: "one_off", rule: { v: 1, kind: "one_off" } },
+      seed: { kind: "user_chosen", date: "2026-09-10" } }));
+    expect(db.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.id, other.firstOccurrenceId!)).get()).toMatchObject(snapshot);
+    expect(db.select().from(location).where(eq(location.kind, "property")).all()).toHaveLength(1);
+    expect(db.select().from(completion).all()).toEqual([]);
+  });
+
+  it("refuses a parked whole-property choice after competing legacy roots appear", async () => {
+    const { db } = world.handle;
+    const option = listPlanTargets(db)[0]!;
+    const timestamps = { createdAtMs: clock.now(), updatedAtMs: clock.now() };
+    writeTx(db, tx => tx.insert(location).values([
+      { id: "one", kind: "property", name: "First property", slug: "one", ...timestamps },
+      { id: "two", kind: "property", name: "Second property", slug: "two", ...timestamps },
+    ]).run());
+    expect(listPlanTargets(db).filter(target => target.wholeProperty)).toEqual([]);
+    expect(expectFail(await createPlan({ plan: planFields("", { target: option.value }), seed: { kind: "start_now" } })).error).toBe("whole_property_unavailable");
+    expect(db.select().from(maintenancePlan).all()).toEqual([]);
+    expect(db.select().from(location).all()).toHaveLength(2);
+  });
 
   it("uses only the exact file's distinct installed equipment filings, without making the suggested unit the author or target", async () => {
     const { db } = world.handle;
@@ -637,12 +698,13 @@ describe("updatePlan", () => {
     expect(stored()).toMatchObject({ assetId: third, description: "Parked note" });
   });
 
-  it("refuses newly chosen retired, missing and property targets without applying the other fields", async () => {
+  it("refuses newly chosen retired, missing and non-household targets without applying the other fields", async () => {
     const original = makeAsset(world, { name: "Current pump" });
     const retired = makeAsset(world);
     const { planId } = expectOk(await createPlan({ plan: planFields(original), seed: { kind: "start_now" } }));
     writeTx(world.handle.db, tx => {
       tx.update(asset).set({ status: "retired" }).where(eq(asset.id, retired)).run();
+      tx.insert(location).values({ id: "site", slug: "property", name: "Site", kind: "property", createdAtMs: world.clock.now(), updatedAtMs: world.clock.now() }).run();
       tx.insert(location).values({ id: "home", slug: "home", name: "Home", kind: "property", createdAtMs: world.clock.now(), updatedAtMs: world.clock.now() }).run();
     });
     for (const target of [`asset:${retired}`, "system:absent", "location:home"]) {

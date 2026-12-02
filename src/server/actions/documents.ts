@@ -7,6 +7,7 @@ import { getDb, readTx, writeTx } from "@/db/client";
 import { attachment, attachmentLink, idempotencyKey, serviceDocument, SERVICE_RECORD_RECEIPT_PREFIX } from "@/db/schema";
 import { HttpError } from "@/server/api/handler";
 import { readSourceSchedules } from "@/server/queries/maintenance/sourceSchedules";
+import { equipmentWithFiledDocuments } from "@/server/queries/assets/fileInstructions";
 import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
 import { documentText } from "@/db/schema/documentText";
 import { action, freshAction } from "@/server/api/action";
@@ -19,7 +20,9 @@ export const readFileSchedules = action(z.strictObject({ fileId: z.string().min(
   });
 
 export const editDocument = action(documentMetadataInput, (input, session) => {
-  const result = writeTx(getDb().db, db => updateDocumentMetadata(db, session.user.id, input));
+  const { db } = getDb();
+  const result = writeTx(db, tx => updateDocumentMetadata(tx, session.user.id, input));
+  for (const unit of equipmentWithFiledDocuments(db, [input.id])) revalidatePath(`/equipment/${unit.id}`);
   revalidatePath("/documents", "layout"); revalidatePath(`/documents/${input.id}`); return result;
 });
 export const fileHouseDocument = action(houseFilingInput, (input, session) => {
@@ -98,7 +101,14 @@ export const editServiceDocument = action(serviceFormInput, ({ values, requestId
   return result;
 });
 export const detachDocument = freshAction(z.object({ linkId: z.string().min(1) }), (input, session) => {
-  const result=writeTx(getDb().db, db => detachDocumentRecord(db,session.user.id,input.linkId)); revalidatePath("/documents", "layout"); return result;
+  const { result, unit } = writeTx(getDb().db, db => {
+    const unit = db.select({ id: attachmentLink.entityId }).from(attachmentLink)
+      .where(and(eq(attachmentLink.id, input.linkId), eq(attachmentLink.entityKind, "asset"))).get();
+    return { result: detachDocumentRecord(db, session.user.id, input.linkId), unit };
+  });
+  revalidatePath("/documents", "layout");
+  if (unit) revalidatePath(`/equipment/${unit.id}`);
+  return result;
 });
 export const removeServiceDocument = freshAction(z.object({ id: z.string().min(1) }), (input, session) => {
   const result = writeTx(getDb().db, db => removeServiceDocumentRecord(db, session.user.id, input.id));

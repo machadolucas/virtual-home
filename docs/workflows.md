@@ -143,7 +143,7 @@ to see that scope across the work filters. The optional guide below the queue an
 explains how the records fit together and remembers whether it was open on this device.
 
 **Add work** opens a one-time task with today's household date and shared, normal priority.
-Enter a name, choose equipment, a system or a location, and adjust the due date if needed.
+Enter a name, choose equipment, a system, a location or **Whole property**, and adjust the due date if needed. Whole property works before a house model or equipment has been added.
 On installed equipment, **Add work** on Overview or Maintenance starts with that unit selected.
 You can change the target in the form. Each equipment record keeps its own unfinished task.
 **Create task** opens the resulting task. **Repeat or add details** keeps those entries while

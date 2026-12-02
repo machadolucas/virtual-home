@@ -14,6 +14,7 @@
 import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
 import type { ProcedureStart, PublishedVersion } from "@/server/queries/maintenance/procedureStart";
 import { changedTaskInstructions, ProcedureStartDetails } from "./ProcedureStartDetails";
+import { NEW_PROPERTY_TARGET } from "@/domain/wholeProperty";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { SCHEDULE_TITLE_LIMIT, useScheduleExcerpt } from "./ScheduleExcerpt";
 import { ScheduleFileLink } from "./ScheduleFileLink";
@@ -101,7 +102,7 @@ export interface PlanFormProps {
   savedTargetName?: string;
   savedRule?: RecurrenceRule;
   initial?: Partial<PlanFormValues>;
-  targets: readonly (PickerOption & Partial<StoredInstallationDate>)[];
+  targets: readonly (PickerOption & Partial<StoredInstallationDate> & { wholeProperty?: true })[];
   procedures: readonly (PickerOption & { published?: PublishedVersion | null })[];
   parts: readonly (PickerOption & { unit: PartUnit })[];
   providers: readonly PickerOption[];
@@ -183,7 +184,8 @@ export function PlanForm({
   const [chosenTarget, setTarget] = useState(initial?.target ?? "");
   const [unavailableTargets, setUnavailableTargets] = useState<string[]>([]);
   const eligibleTargets = unavailableTargets.length ? targets.filter(option => !unavailableTargets.includes(option.value)) : targets;
-  const selectedTarget = eligibleTargets.find(option => option.value === chosenTarget);
+  const selectedTarget = eligibleTargets.find(option => option.value === chosenTarget ||
+    (chosenTarget === NEW_PROPERTY_TARGET && option.wholeProperty));
   // A parked setup must submit the exact target and rule it showed when it opened.
   const [openedSetup] = useState(() => setupOnly && initial?.target && savedRule ? {
     target: initial.target, rule: savedRule, name: savedTargetName ?? selectedTarget?.label,
@@ -428,7 +430,7 @@ export function PlanForm({
     typeof conflictDetails.planId === "string" ? conflictDetails.planId : null;
 
   function chooseTarget(value: string) {
-    if (create.failure?.error === "equipment_unavailable" || create.failure?.error === "plan_target_unavailable") create.clearFailure();
+    if (create.failure?.error === "equipment_unavailable" || create.failure?.error === "plan_target_unavailable" || create.failure?.error === "whole_property_unavailable") create.clearFailure();
     if (review) {
       setSavedTarget({ value: review.value, label: review.label, hint: review.hint, reviewed: true });
       update.clearFailure();
@@ -466,7 +468,7 @@ export function PlanForm({
   let disabledHint: string | undefined;
   if (creating && !canSave) {
     if (eligibleTargets.length === 0) disabledHint = "Add equipment or a room before creating work.";
-    else if (!target) disabledHint = "Choose equipment, a system or a room.";
+    else if (!target) disabledHint = "Choose equipment, system or place.";
     else if (reviewInstructions) disabledHint = taskEntry ? "Review the task instructions before creating work." : "Review the instructions before creating the plan.";
     else if (!title.trim()) disabledHint = "Enter what needs doing.";
     else if (dateError) disabledHint = dateError;
@@ -669,7 +671,7 @@ export function PlanForm({
 
 
           <Field
-            label={fileStart ? "Equipment, system or room" : "What it is attached to"}
+            label={fileStart ? "Where the work applies" : "What it is attached to"}
             id={`${optionsId}-target`}
             required
             help={!target && (unavailableEquipment || chosenTarget)
@@ -679,7 +681,7 @@ export function PlanForm({
               : !target && linkedTargets.length > 1
                 ? fileStart ? `${linkedTargets.length} units are linked to this file. They appear first in the list.`
                   : `${linkedTargets.length} units share a file with these instructions. They appear first in the list.`
-                : selectedTarget?.hint || (creating ? undefined : "Choose the equipment, system or room this plan is for.")}
+                : selectedTarget?.hint || (creating ? undefined : "Choose the equipment, system or place this plan is for.")}
           >
             {({ id, describedBy }) =>
               targetOptions.length === 0 && !taskEntry ? (
@@ -691,10 +693,10 @@ export function PlanForm({
                 <Select
                   id={id}
                   describedBy={describedBy}
-                  value={target}
+                  value={selectedTarget?.value ?? target}
                   required
                   disabled={eligibleTargets.length === 0}
-                  placeholder={eligibleTargets.length === 0 ? "No equipment, systems or rooms yet" : "Choose equipment, a system or a room"}
+                  placeholder={eligibleTargets.length === 0 ? "No equipment, systems or rooms yet" : "Choose equipment, system or place"}
                   onValueChange={chooseTarget}
                   options={review?.unavailable ? orderedTargetOptions.map(option =>
                     option.value === review.unavailable ? { ...option, disabled: true } : option) : orderedTargetOptions}

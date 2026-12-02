@@ -19,7 +19,7 @@ test("start work from instructions, review a changed version and keep the task d
   const target = draft.getByRole("combobox", { name: /^What it is attached to/ });
   const save = draft.getByRole("button", { name: "Create task", exact: true });
   await expect(name).toHaveValue(title);
-  await expect(target).toContainText("Choose equipment, a system or a room");
+  await expect(target).toContainText("Choose equipment, system or place");
   await expect(save).toBeDisabled();
   await expect(draft.getByRole("region", { name: "Task instructions" })).toContainText("v1");
   await name.fill(`Measure pressure · ${title}`);
@@ -66,7 +66,7 @@ test("start work from instructions, review a changed version and keep the task d
   const another = reader.getByRole("link", { name: "Start another task", exact: true });
   await another.press("Enter");
   await expect(name).toHaveValue(title);
-  await expect(target).toContainText("Choose equipment, a system or a room");
+  await expect(target).toContainText("Choose equipment, system or place");
   await expect(save).toBeDisabled();
   await page.goBack();
   await expect(open).toHaveAttribute("href", taskPath);

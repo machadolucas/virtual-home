@@ -86,3 +86,19 @@ test("a direct Add work link can cancel to Today or save a recurring plan for la
   await expect(plan.getByRole("heading", { name: title, exact: true })).toBeVisible();
   await expect(plan.getByText("None — the plan is waiting for a starting point.", { exact: true })).toBeVisible();
 });
+
+test("add one-time work for the whole property from Today", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/today" });
+  await page.getByRole("link", { name: "Add work", exact: true }).press("Enter");
+  const editor = page.getByRole("dialog", { name: "Add work", exact: true });
+  const title = `Inspect perimeter ${info.project.name} ${Date.now()}`;
+  await editor.getByLabel(/^What needs doing/).fill(title);
+  await editor.getByRole("combobox", { name: /^What it is attached to/ }).press("Enter");
+  await page.getByRole("option", { name: /^Whole property\b/ }).click();
+  await editor.getByLabel(/^Due date/).fill(addDaysLocal(localDateOf(Date.now(), "Europe/Helsinki"), 2));
+  await editor.getByRole("button", { name: "Create task", exact: true }).press("Enter");
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  await expect(task.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  await expect(task.getByText("Whole property", { exact: true }).first()).toBeVisible();
+});

@@ -189,6 +189,7 @@ export const procedureReference = sqliteTable(
       sql`page_to IS NULL OR (page_from IS NOT NULL AND page_to >= page_from)`,
     ),
     index("ix_procedure_reference_version").on(t.versionId),
+    index("ix_procedure_reference_attachment").on(t.attachmentId, t.versionId).where(sql`attachment_id IS NOT NULL`),
   ],
 );
 

@@ -89,6 +89,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   no_draft: "There is no draft to work with.",
   version_changed: "This procedure changed after you opened it. Reload to get the latest version.",
   no_steps: "Add at least one step before saving.",
+  whole_property_unavailable: "The whole property could not be identified. Choose a specific place for this work.",
   plan_cancelled: "This plan has been cancelled.",
   no_install_date: "An exact installation day is not recorded for this equipment. Choose another starting point.",
   install_date_changed: "The recorded installation day changed. Reopen the plan to use the saved date or choose another starting point.",

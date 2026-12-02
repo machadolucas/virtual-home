@@ -1,0 +1,1 @@
+CREATE INDEX `ix_procedure_reference_attachment` ON `procedure_reference` (`attachment_id`,`version_id`) WHERE attachment_id IS NOT NULL;

@@ -271,7 +271,7 @@ export default async function EquipmentDetailPage({
               </ul>
             </Panel>
           )}
-          {(isActiveUnit || manuals.length === 0 || detail.instructions.length > 0) && (
+          {(isActiveUnit || manuals.length === 0 || detail.instructions.length > 0 || detail.fileInstructions.length > 0) && (
             <Panel title="Equipment paperwork and tasks">
               {detail.instructions.length > 0 && (
                 <div className="mb-3">
@@ -284,6 +284,26 @@ export default async function EquipmentDetailPage({
                           {instruction.title}
                         </Link>
                         <span className="text-xs text-ink-3">{instruction.publishedVersion === null ? "Draft" : `Published · v${instruction.publishedVersion}`}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {detail.fileInstructions.length > 0 && (
+                <div className="mb-3">
+                  <h3 id={`equipment-file-instructions-${asset.id}`} className="text-sm font-medium">Instructions from linked files</h3>
+                  <ul aria-labelledby={`equipment-file-instructions-${asset.id}`}>
+                    {detail.fileInstructions.map(item => (
+                      <li key={item.id} className="flex flex-wrap items-baseline gap-x-2">
+                        <Link href={`/procedures/${item.id}`} scroll={false} prefetch={false}
+                          className="inline-flex min-h-11 max-w-full items-center text-sm font-medium text-accent-text underline underline-offset-2 [overflow-wrap:anywhere] md:min-h-8">
+                          {item.title}
+                        </Link>
+                        <span className="max-w-full text-xs text-ink-2 [overflow-wrap:anywhere]">
+                          {item.fileName}{item.pageFrom !== null && (item.pageTo !== null && item.pageTo > item.pageFrom
+                            ? ` · pages ${item.pageFrom}–${item.pageTo}` : ` · page ${item.pageFrom}`)}
+                          {item.additionalReferences > 0 && ` · ${item.additionalReferences} more ${item.additionalReferences === 1 ? "reference" : "references"}`}
+                        </span>
                       </li>
                     ))}
                   </ul>

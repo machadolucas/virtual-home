@@ -36,6 +36,7 @@ import {
 import type { LocalDate } from "@/domain/time";
 import { describeStoredRule } from "@/domain/recurrence";
 import { plansWaitingForStart } from "../maintenance/planSetup";
+import { instructionsFromEquipmentFiles } from "./fileInstructions";
 import { equipmentServicePaperwork } from "../documents";
 import { loadClosedOneTimeTasks, type ClosedOneTimeTask } from "../maintenance/plans";
 import { recordedWho } from "@/features/maintenance/recordedWork";
@@ -156,6 +157,7 @@ export interface AssetDetail {
   relinkSuggestions: RelinkSuggestion[];
   plans: PlanEntry[];
   instructions: { id: string; title: string; publishedVersion: number | null }[];
+  fileInstructions: ReturnType<typeof instructionsFromEquipmentFiles>;
   pastOneTimeWork: ClosedOneTimeTask[];
   openTasks: TaskEntry[];
   history: AssetHistory;
@@ -428,6 +430,7 @@ export function readAssetDetail(
       .leftJoin(procedureVersion, eq(procedureVersion.id, procedure.currentVersionId))
       .where(and(eq(procedure.sourceAssetId, assetId), isNull(procedure.archivedAtMs)))
       .orderBy(asc(procedure.title), asc(procedure.id)).all(),
+    fileInstructions: allDocuments.length ? instructionsFromEquipmentFiles(tx, assetId) : [],
     pastOneTimeWork: [...pastWork.values()].filter(task => task.assetId === assetId),
     openTasks,
     history,

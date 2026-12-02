@@ -1,5 +1,6 @@
 import "server-only";
 import { and, asc, eq, inArray } from "drizzle-orm";
+import { NEW_PROPERTY_TARGET, WHOLE_PROPERTY_LABEL, wholeProperty } from "@/domain/wholeProperty";
 import type { Db } from "@/db/client";
 import { asset, system, type DatePrecision } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
@@ -109,6 +110,7 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
       id: location.id,
       name: location.name,
       kind: location.kind,
+      slug: location.slug,
       parentId: location.parentId,
       modelNodeId: location.modelNodeId,
     })
@@ -148,17 +150,19 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
     });
   }
 
+  const property = wholeProperty(locations);
   for (const id of locationIds) {
     const row = locationById.get(id);
     if (!row) continue;
     const trail = locationTrail(locationById, id);
     const place = targetPlaces.get(id);
+    const isWhole = typeof property === "object" && property.id === id;
     out.set(`location:${id}`, {
       active: true,
       kind: "location",
       id,
-      name: row.name,
-      context: trail.slice(1).join(" · ") || null,
+      name: isWhole ? WHOLE_PROPERTY_LABEL : row.name,
+      context: isWhole && row.name !== WHOLE_PROPERTY_LABEL ? row.name : trail.slice(1).join(" · ") || null,
       locateHref: place?.href ?? "/house",
       locatable: place !== undefined,
     });
@@ -193,6 +197,7 @@ export interface TargetOption {
   hint: string;
   installedOn?: string | null;
   installedOnPrecision?: DatePrecision | null;
+  wholeProperty?: true;
 }
 
 /**
@@ -227,6 +232,7 @@ export function listPlanTargets(db: Db, only?: TargetRef): TargetOption[] {
       id: location.id,
       name: location.name,
       kind: location.kind,
+      slug: location.slug,
       parentId: location.parentId,
       modelNodeId: location.modelNodeId,
     })
@@ -235,6 +241,14 @@ export function listPlanTargets(db: Db, only?: TargetRef): TargetOption[] {
   const locationById = new Map<string, LocationRow>(locations.map((row) => [row.id, row]));
 
   const out: TargetOption[] = [];
+  const property = wholeProperty(locations);
+  if (property !== "ambiguous" && (!only || (property !== "missing" && only.locationId === property.id))) {
+    out.push({
+      value: property === "missing" ? NEW_PROPERTY_TARGET : `location:${property.id}`,
+      label: WHOLE_PROPERTY_LABEL, wholeProperty: true,
+      hint: property !== "missing" && property.name !== WHOLE_PROPERTY_LABEL ? `Whole home and grounds · ${property.name}` : "Whole home and grounds",
+    });
+  }
   for (const row of assets) {
     out.push({
       value: `asset:${row.id}`,

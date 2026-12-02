@@ -36,7 +36,9 @@ test("offer the existing unit while naming equipment and carry its chosen file t
   const filename = `Retrofit parts ${info.project.name} ${Date.now()}.pdf`;
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/documents?category=manuals" });
-  await page.getByLabel("Choose manual", { exact: true }).setInputFiles({
+  const fileChooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Upload manual", exact: true }).press("Enter");
+  await (await fileChooser).setFiles({
     name: filename, mimeType: "application/pdf", buffer: syntheticPdf([filename]),
   });
   const reader = page.getByRole("dialog", { name: "Document", exact: true });
