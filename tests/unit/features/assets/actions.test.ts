@@ -59,6 +59,7 @@ import {
 } from "@/db/schema";
 import { defaultEquipmentEntityRole } from "@/features/assets/equipmentEntityRole";
 import { listLinkableEntities } from "@/server/queries/ha/registry";
+import { missingRepairSource, readRepairChoices } from "@/server/queries/assets/repair";
 import { listTrashEquipment } from "@/server/queries/assets/trash";
 import { listPlanTargets } from "@/server/queries/maintenance/targets";
 import { replacementChain } from "@/domain/assets";
@@ -72,6 +73,7 @@ import {
   updateEquipment,
 } from "@/server/actions/assets/equipment";
 import {
+  linkHaDevice,
   linkHaEntity,
   relinkHa,
   setHaLinkState,
@@ -714,7 +716,7 @@ describe("Home Assistant links", () => {
       await linkHaEntity({ assetId, registryId: first.registryId, role: "primary" }),
     );
     expect(
-      expectRefusal(await relinkHa({ assetId, linkId, registryId: second.registryId })),
+      expectRefusal(await relinkHa({ assetId, linkId, registryId: second.registryId, expectedAccountId: world.user.id, reviewKey: "0".repeat(64) })),
     ).toBe("link_not_missing");
   });
 
@@ -733,14 +735,66 @@ describe("Home Assistant links", () => {
         .run();
     });
 
-    unwrap(await relinkHa({ assetId, linkId, registryId: second.registryId }));
-    const row = world.handle.db
-      .select()
-      .from(assetHaLink)
-      .where(eq(assetHaLink.id, linkId))
-      .get();
-    expect(row?.linkState).toBe("active");
-    expect(row?.haEntityRegistryId).toBe(second.registryId);
+    const source = missingRepairSource(world.handle.db, assetId, linkId)!;
+    const option = readRepairChoices(world.handle.db, source, { query: second.entityId }).options[0]!;
+    const input = { assetId, linkId, registryId: second.registryId, expectedAccountId: world.user.id, reviewKey: option.reviewKey };
+    expect(expectRefusal(await relinkHa({ ...input, expectedAccountId: "another-account" }))).toBe("ha_link_account_changed");
+    const otherId = seedAsset(world, {name: "Guest thermostat"});
+    unwrap(await linkHaEntity({ assetId: otherId, registryId: second.registryId, role: "status" }));
+    expect(expectRefusal(await relinkHa(input))).toBe("ha_repair_changed");
+    const reviewed = readRepairChoices(world.handle.db, source, { selectedId: second.registryId }).options[0]!;
+    expect(reviewed.otherEquipment).toEqual(["Guest thermostat"]);
+    unwrap(await relinkHa({ ...input, reviewKey: reviewed.reviewKey }));
+    const row = world.handle.db.select().from(assetHaLink).where(eq(assetHaLink.id, linkId)).get();
+    expect(row).toMatchObject({ linkState: "active", haEntityRegistryId: second.registryId, role: "primary" });
+    const previousReview = { accountId: world.user.id, state: "missing", targetId: first.registryId, changedAtMs: source.changedAt };
+    expect(expectRefusal(await unlinkHa({ assetId, linkId, expected: previousReview }))).toBe("ha_repair_changed");
+    expect(expectRefusal(await setHaLinkState({ assetId, linkId, linkState: "retired", expected: previousReview }))).toBe("ha_repair_changed");
+    expect(missingRepairSource(world.handle.db, assetId, linkId)).toBeUndefined();
+  });
+
+  it("lets the member review a whole-device identifier match and resolves only its exact warning", async () => {
+    const previous = seedHaDevice();
+    const next = seedHaDevice();
+    const unrelated = seedHaDevice(); // Same friendly name and model.
+    const assetId = seedAsset(world, { name: "Fixture heat exchanger" });
+    const { linkId } = unwrap(await linkHaDevice({ assetId, deviceId: previous.deviceId, role: "primary", notes: "Wall unit" }));
+    writeTx(world.handle.db, tx => {
+      tx.update(haDevice).set({ identifiersJson: JSON.stringify([["fixture", "hardware-1"]]) }).where(inArray(haDevice.deviceId, [previous.deviceId,next.deviceId])).run();
+      tx.update(haDevice).set({ removedAtMs: 42 }).where(eq(haDevice.deviceId, previous.deviceId)).run();
+      tx.update(assetHaLink).set({ linkState: "missing" }).where(eq(assetHaLink.id, linkId)).run();
+      for (const id of [linkId,"different-link"]) tx.insert(appAlert).values({ id: newId(), kind: "ha_link_missing", severity: "warning", title: "Missing",
+        entityTable: "asset_ha_link", entityId: id, dedupeKey: `ha_link_missing:${id}`, firstSeenAtMs: 42,lastSeenAtMs: 42 }).run();
+    });
+    const source = missingRepairSource(world.handle.db, assetId, linkId)!;
+    const choices = readRepairChoices(world.handle.db, source);
+    expect(choices.options).toEqual([expect.objectContaining({ id: next.deviceId, evidence: "identifier" })]);
+    expect(choices.options.map(entry => entry.id)).not.toContain(unrelated.deviceId);
+    unwrap(await relinkHa({ assetId, linkId, registryId: next.deviceId, expectedAccountId: world.user.id, reviewKey: choices.options[0]!.reviewKey }));
+    expect(world.handle.db.select().from(assetHaLink).where(eq(assetHaLink.id, linkId)).get()).toMatchObject({ haDeviceId: next.deviceId,
+      haEntityRegistryId: null, role: "primary", notes: "Wall unit", linkKind: "device", linkState: "active" });
+    const warnings = world.handle.db.select().from(appAlert).all();
+    expect(warnings.find(row => row.entityId===linkId)?.resolvedAtMs).toEqual(expect.any(Number));
+    expect(warnings.find(row => row.entityId==="different-link")?.resolvedAtMs).toBeNull();
+  });
+
+  it.each(["retire", "remove"])("resolves the warning when the member chooses to %s a missing connection", async operation => {
+    const { registryId } = seedHaDevice();
+    const assetId = seedAsset(world);
+    const { linkId } = unwrap(await linkHaEntity({ assetId, registryId, role: "status" }));
+    writeTx(world.handle.db, tx => {
+      tx.update(haEntity).set({ removedAtMs: 42 }).where(eq(haEntity.registryId, registryId)).run();
+      tx.update(assetHaLink).set({ linkState: "missing" }).where(eq(assetHaLink.id, linkId)).run();
+      tx.insert(appAlert).values({ id: newId(), kind: "ha_link_missing", severity: "warning", title: "Missing", entityTable: "asset_ha_link",
+        entityId: linkId, dedupeKey: `ha_link_missing:${linkId}`, firstSeenAtMs: 42,lastSeenAtMs: 42 }).run();
+    });
+    if (operation === "remove") unwrap(await unlinkHa({assetId,linkId}));
+    else unwrap(await setHaLinkState({assetId,linkId,linkState: "retired"}));
+    expect(world.handle.db.select().from(appAlert).where(eq(appAlert.entityId,linkId)).get()?.resolvedAtMs).toEqual(expect.any(Number));
+    if (operation === "retire") {
+      unwrap(await setHaLinkState({ assetId, linkId, linkState: "active" }));
+      expect(missingRepairSource(world.handle.db,assetId,linkId)?.previousId).toBe(registryId);
+    }
   });
 
   it("refuses to mark a missing link active by hand", async () => {

@@ -20,9 +20,9 @@ import { haNotifyCommand, notificationRecipientState, reminderSlot } from "@/db/
 import { userNotifyDevice } from "@/db/schema/household";
 import { appAlert, stockTransaction } from "@/db/schema/inventory";
 import { CLAIM_TTL_MS } from "@/domain/notify/tick";
-import { BACKOFF_MS, SUPERSEDED_COMMAND } from "@/domain/notify/outbox";
+import { BACKOFF_MS, MAX_ATTEMPTS, SUPERSEDED_COMMAND } from "@/domain/notify/outbox";
 import { DEFAULT_LEASE_TTL_MS, LEASE_OUTBOX_DRAIN, acquireLease } from "@/domain/notify/lease";
-import { digestTagFor, ensureRecipientStates, tagFor } from "@/domain/notify/recipients";
+import { digestTagFor, enqueueClearCommands, ensureRecipientStates, tagFor } from "@/domain/notify/recipients";
 import { loadOccurrence, markCompleted, postpone, snooze } from "@/domain/occurrence";
 import { instantOf, localTimeOf } from "@/domain/time";
 import type { RecurrenceRule } from "@/domain/recurrence";
@@ -684,6 +684,108 @@ describe("two workers", () => {
 });
 
 describe("the transport outbox", () => {
+  function lastAttempt(w: TestWorld, commandId: string) {
+    writeTx(w.handle.db, tx => tx.update(haNotifyCommand).set({ attemptCount: MAX_ATTEMPTS - 1 })
+      .where(eq(haNotifyCommand.id, commandId)).run());
+  }
+
+  it("retires a failed reminder after completion but keeps an unconfirmed clear actionable on its phone", async () => {
+    const w = open("2027-01-04T07:00:00Z");
+    const { occId } = soloTask(w);
+    tick(w);
+    const sender = fakeHaSender();
+    sender.connected = false;
+    const reminder = notifyCommands(w)[0]!;
+    lastAttempt(w, reminder.id);
+    expect((await drain(w, sender)).abandoned).toBe(1);
+    tick(w);
+    expect(alerts(w).find(row => row.entityId === reminder.id)?.resolvedAtMs).toBeNull();
+
+    w.clock.advance(MINUTE_MS);
+    complete(w, occId);
+    const clear = clearCommands(w)[0]!;
+    lastAttempt(w, clear.id);
+    expect((await drain(w, sender)).abandoned).toBe(1);
+    const failure = () => alerts(w).find(row => row.entityId === clear.id)!;
+    expect(failure().body).toContain("lucas-solo-phone");
+    const seen = w.clock.now();
+    // Both incidents already existed under the old wording. A new worker revisits them.
+    writeTx(w.handle.db, tx => tx.update(appAlert).set({
+      title: "Notification could not be delivered", body: "Gave up", acknowledgedAtMs: seen,
+    }).where(eq(appAlert.id, failure().id)).run());
+    w.clock.advance(DEFAULT_LEASE_TTL_MS + 1);
+    expect(tick(w, "new-worker").ran).toBe(true);
+    expect(alerts(w).find(row => row.entityId === reminder.id)?.resolvedAtMs).toBe(w.clock.now());
+    expect(failure()).toMatchObject({
+      title: "An old task reminder may still be visible", body: expect.stringContaining("dismiss it on the phone"),
+      acknowledgedAtMs: seen, resolvedAtMs: null,
+    });
+    expect(failure().body).toContain("mark this alert seen");
+    expect(commands(w).every(row => row.state === "abandoned" && row.sentAtMs === null)).toBe(true);
+    expect(attemptsOf(w, clear.id).map(row => row.outcome)).toEqual(["ha_unavailable"]);
+
+    // Only an accepted newer clear for this service and tag retires the cleanup warning.
+    // An acceptance for the wrong service, tag, operation or an older clear is insufficient.
+    for (const [i, patch] of [
+      { notifyService: "notify.mobile_app_another" }, { tag: "vh:occ:another:recipient" },
+      { kind: "notify" as const }, { createdAtMs: clear.createdAtMs - 1 },
+    ].entries()) {
+      writeTx(w.handle.db, tx => tx.insert(haNotifyCommand).values({
+        ...clear, id: newId(), createdAtMs: w.clock.now(), sentAtMs: w.clock.now(), state: "sent",
+        dedupeKey: `other-acceptance-${i}`, ...patch,
+      }).run());
+    }
+    w.clock.advance(DEFAULT_LEASE_TTL_MS + 1);
+    tick(w, "another-worker");
+    expect(failure().resolvedAtMs).toBeNull();
+    const recipient = stateOf(w, occId, w.lucas.id);
+    writeTx(w.handle.db, tx => enqueueClearCommands(tx, w.ctx, recipient));
+    sender.connected = true;
+    expect((await drain(w, sender)).sent).toBe(1);
+    expect(failure()).toMatchObject({ resolvedAtMs: w.clock.now(), acknowledgedAtMs: seen });
+    expect(clearCommands(w).find(row => row.id === clear.id)).toMatchObject({
+      state: "abandoned", sentAtMs: null, lastError: "ha_unavailable",
+    });
+  });
+
+  it.each(["scoped", "legacy"])("keeps a failed %s digest actionable only while its recipient still needs it", async format => {
+    const w = open("2027-01-01T10:00:00Z");
+    makeDevice(w, w.lucas.id);
+    const addTask = (title: string) => makeOccurrence(w, {
+      title, dueDate: "2027-01-04", assignmentMode: "user", assigneeUserId: w.lucas.id,
+    });
+    const one = addTask("First visit");
+    const two = addTask("Second visit");
+    tick(w);
+    w.clock.set(at("2027-01-05T10:00:00Z"));
+    tick(w, "w1", { catchupDigestThreshold: 1 });
+    const digest = notifyCommands(w)[0]!;
+    expect(digest.tag).toBe(digestTagFor(w.lucas.id));
+    if (format === "legacy") {
+      const { digestSlotIds, ...payload } = JSON.parse(digest.payloadJson);
+      expect(digestSlotIds).toHaveLength(2);
+      writeTx(w.handle.db, tx => tx.update(haNotifyCommand).set({ payloadJson: JSON.stringify(payload) })
+        .where(eq(haNotifyCommand.id, digest.id)).run());
+    }
+    lastAttempt(w, digest.id);
+    const sender = fakeHaSender();
+    sender.connected = false;
+    await drain(w, sender);
+    const failure = () => alerts(w).find(row => row.entityId === digest.id)!;
+    expect(failure().title).toBe("Overdue task summary could not be confirmed");
+    complete(w, one, "2027-01-05");
+    tick(w);
+    expect(failure().resolvedAtMs).toBeNull();
+    const unrelated = addTask("Later task for this member");
+    complete(w, two, "2027-01-05");
+    tick(w);
+    expect(failure().resolvedAtMs).toBe(format === "scoped" ? w.clock.now() : null);
+    complete(w, unrelated, "2027-01-05");
+    tick(w);
+    expect(failure().resolvedAtMs).toBe(w.clock.now());
+    expect(attemptsOf(w, digest.id).map(attempt => attempt.outcome)).toEqual(["ha_unavailable"]);
+  });
+
   // 60
   it("backs off while HA is unreachable and sends once on reconnect", async () => {
     const w = open("2027-01-04T07:00:00Z");

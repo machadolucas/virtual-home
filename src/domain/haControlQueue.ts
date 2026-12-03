@@ -67,7 +67,7 @@ export function claimHaControlCommand(
           deviceDisabledBy: haDevice.disabledBy,
         })
         .from(haEntity)
-        .leftJoin(haEntityState, eq(haEntityState.registryId, haEntity.registryId))
+        .leftJoin(haEntityState, and(eq(haEntityState.registryId, haEntity.registryId), eq(haEntityState.entityId, haEntity.entityId)))
         .leftJoin(haDevice, eq(haDevice.deviceId, haEntity.deviceId))
         .where(and(eq(haEntity.registryId, row.entityRegistryId), isNull(haEntity.removedAtMs)))
         .get();

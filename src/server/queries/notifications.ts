@@ -8,7 +8,7 @@ import { openAlertFilter, readAlerts } from "./settings/system";
 import { loadMaintenanceHealth } from "./maintenance/status";
 
 export function alertHref(alert: { kind: string; entityTable?: string | null; entityId?: string | null; linkedAssetId?: string | null }): string {
-  if (alert.kind === "ha_link_missing" && alert.linkedAssetId) return `/equipment/${encodeURIComponent(alert.linkedAssetId)}?tab=connections`;
+  if (alert.kind === "ha_link_missing" && alert.linkedAssetId) return `/equipment/${encodeURIComponent(alert.linkedAssetId)}?tab=connections${alert.entityTable === "asset_ha_link" && alert.entityId ? `&link=${encodeURIComponent(alert.entityId)}` : ""}`;
   const routes: Record<string, string> = { asset: "/equipment/", part: "/supplies/", maintenance_occurrence: "/tasks/", maintenance_plan: "/plans/", project: "/projects/" };
   if (alert.entityTable && alert.entityId && routes[alert.entityTable]) return routes[alert.entityTable] + encodeURIComponent(alert.entityId);
   if (alert.kind === "integrity") return "/settings/system/integrity";

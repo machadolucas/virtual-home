@@ -45,7 +45,6 @@ import { assetHistory, type AssetHistory } from "@/domain/assets";
 import { batteryDisplay, type BatteryDisplay } from "@/features/assets/battery";
 import { equipmentMappedLocationId } from "../equipmentHouse";
 import { loadBookings, type TaskBooking } from "../maintenance/today";
-import { suggestRelinks, type CandidateEntity, type RelinkSuggestion } from "@/features/assets/haLink";
 
 export type AssetRow = typeof asset.$inferSelect;
 
@@ -156,7 +155,6 @@ export interface AssetDetail {
   consumables: ConsumableEntry[];
   systems: { id: string; name: string; kind: string; role: string | null }[];
   haLinks: HaLinkEntry[];
-  relinkSuggestions: RelinkSuggestion[];
   plans: PlanEntry[];
   instructions: { id: string; title: string; publishedVersion: number | null }[];
   fileInstructions: ReturnType<typeof instructionsFromEquipmentFiles>;
@@ -425,7 +423,6 @@ export function readAssetDetail(
     consumables,
     systems,
     haLinks,
-    relinkSuggestions: relinkSuggestionsFor(tx, assetId, row.name, haLinks),
     plans,
     instructions: tx.select({ id: procedure.id, title: procedure.title, publishedVersion: procedureVersion.version })
       .from(procedure)
@@ -497,80 +494,6 @@ export function readHaLinks(tx: Db, assetId: string): HaLinkEntry[] {
       stateLastUpdatedMs: row.stateLastUpdatedMs,
       notes: row.notes,
     }));
-}
-
-/**
- * Relink candidates for this asset's broken links: live registry entries that share the snapshot's
- * `(platform, unique_id)`, or the snapshot's entity id.
- *
- * Only the plausible candidates are loaded rather than the whole registry — the household instance
- * has thousands of entities and this runs on a page render.
- */
-function relinkSuggestionsFor(
-  tx: Db,
-  assetId: string,
-  assetName: string,
-  links: readonly HaLinkEntry[],
-): RelinkSuggestion[] {
-  const broken = links.filter((link) => link.linkState === "missing");
-  if (broken.length === 0) return [];
-
-  const uniqueIds = broken
-    .map((link) => link.uniqueIdSnapshot)
-    .filter((value): value is string => value !== null);
-  const entityIds = broken
-    .map((link) => link.entityIdSnapshot)
-    .filter((value): value is string => value !== null);
-
-  const conditions = [];
-  if (uniqueIds.length > 0) conditions.push(inArray(haEntity.uniqueId, uniqueIds));
-  if (entityIds.length > 0) conditions.push(inArray(haEntity.entityId, entityIds));
-  if (conditions.length === 0) return [];
-
-  const registryIds = broken
-    .map((link) => link.haEntityRegistryId)
-    .filter((value): value is string => value !== null);
-
-  const candidates: CandidateEntity[] = tx
-    .select({
-      registryId: haEntity.registryId,
-      entityId: haEntity.entityId,
-      platform: haEntity.platform,
-      uniqueId: haEntity.uniqueId,
-      deviceId: haEntity.deviceId,
-      name: haEntity.name,
-    })
-    .from(haEntity)
-    .where(
-      and(
-        isNull(haEntity.removedAtMs),
-        conditions.length === 1 ? conditions[0] : or(...conditions),
-        registryIds.length === 0 ? undefined : notInRegistryIds(registryIds),
-      ),
-    )
-    .all();
-
-  return suggestRelinks(
-    broken.map((link) => ({
-      linkId: link.id,
-      assetId,
-      assetName,
-      role: link.role,
-      haEntityRegistryId: link.haEntityRegistryId,
-      haDeviceId: link.haDeviceId,
-      platformSnapshot: link.platformSnapshot,
-      uniqueIdSnapshot: link.uniqueIdSnapshot,
-      entityIdSnapshot: link.entityIdSnapshot,
-    })),
-    candidates,
-  );
-}
-
-/** "Not one of the registry ids we already point at" — a repoint to itself is not a repair. */
-function notInRegistryIds(ids: readonly string[]) {
-  return ids.length === 1
-    ? ne(haEntity.registryId, ids[0]!)
-    : and(...ids.map((id) => ne(haEntity.registryId, id)));
 }
 
 /** Attachments linked to this asset (manuals, nameplate photos, close-ups). */

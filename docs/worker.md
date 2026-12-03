@@ -153,7 +153,12 @@ Work down this list; each step distinguishes a different box.
 6. **Is there a command?** `ha_notify_command` for the slot, one per active device. `state`:
    - `queued` with `next_attempt_at_ms` in the future → backing off; read `last_error`.
    - `queued` and never attempted → look at `delivery_attempt` (there should be a row per attempt).
-   - `abandoned` → 200 attempts failed; there is a `worker_outage` alert.
+   - `abandoned` with `last_error='superseded'` means the reminder was no longer applicable.
+     When retries are exhausted, the command and its attempts remain in System history. The
+     worker closes the reminder alert when the original work or recipient no longer needs it.
+     A failed clear can still leave an old banner on the phone after the task is completed.
+     Dismiss the banner on the phone if present, then mark the alert seen. A later clear accepted
+     by HA for the same phone service and tag resolves the alert automatically.
    - `sent` → **HA accepted the call.** We record `sent`, never `delivered`: HA → APNs → phone is
      not observable to us. From here the problem is HA or the phone.
 7. **Is HA reachable?** `integration_status.state` should be `subscribed`. `auth_failed` means the

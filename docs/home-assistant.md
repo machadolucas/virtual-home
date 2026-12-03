@@ -189,6 +189,13 @@ legitimately emit no change for days.
 - **`removed`** means "present before, absent now". Callers **soft-delete** (`removed_at_ms`) and
   never hard-delete: links point at these rows.
 
+A returning registry ID restores its missing links and refreshes their address and integration snapshots.
+A return known only by an entity address needs review because HA can reuse the address. Open the warning to
+see the affected equipment connection. **Review replacements** lists eligible entries sharing an integration ID,
+a previous address, a device and reading type, or a device identifier. Search is available for other replacements.
+The member chooses an entry and checks the role, registry IDs, and other equipment using it before saving.
+Repairing or retiring the connection resolves its own warning. Entity-specific rules stay on their original registry ID.
+
 ## Battery dedupe
 
 HA typically exposes several related entities per battery device:

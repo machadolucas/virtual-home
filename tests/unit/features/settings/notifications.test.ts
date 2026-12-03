@@ -51,7 +51,7 @@ describe("notification paging and filtering", () => {
     });
     for (const includeAcknowledged of [true, false]) {
       const result = notificationSnapshot({ includeAcknowledged });
-      expect(result.alerts[0]?.href).toBe("/equipment/fixture-unit?tab=connections");
+      expect(result.alerts[0]?.href).toBe("/equipment/fixture-unit?tab=connections&link=missing-link");
       expect(result.alerts.map(alert => alert.id)).toEqual(["missing","review"]);
       expect([result.total, result.unseen, countOpenAlerts(handle.db)]).toEqual([2, 2, 2]);
     }

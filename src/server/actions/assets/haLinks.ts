@@ -4,13 +4,14 @@ import { revalidatePath } from "next/cache";
 import { and, eq } from "drizzle-orm";
 import { getDb, writeTx } from "@/db/client";
 import { nowMs } from "@/db/ids";
-import { assetHaLink, haDevice, haEntity } from "@/db/schema";
+import { asset, assetHaLink, haDevice, haEntity } from "@/db/schema";
 import { NotFoundError, ValidationError } from "@/domain/errors";
-import { resolveAlert, writeAudit } from "@/domain/inventory";
+import { raiseAlert, resolveAlert, writeAudit } from "@/domain/inventory";
 import { action } from "@/server/api/action";
 import { HttpError } from "@/server/api/handler";
 import { userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
+import { missingRepairSource, readRepairChoices } from "@/server/queries/assets/repair";
 import { insertDeviceLink, insertEntityLink } from "./linkWrites";
 import { linkHaDeviceInput, linkHaEntityInput, relinkHaInput, setLinkStateInput, unlinkHaInput } from "./schemas";
 
@@ -19,9 +20,18 @@ import { linkHaDeviceInput, linkHaEntityInput, relinkHaInput, setLinkStateInput,
  *
  * The rule these actions exist to keep (§7.2): **relinking is never automatic.** Repointing a link
  * asserts that a new registry entry is physically the same device as the old one, and only the
- * household can make that claim. So `relinkHa` is a button, `suggestRelinks` is a suggestion, and
- * nothing in the worker does either.
+ * household can make that claim. The worker restores a verified existing identity. `relinkHa` instead requires a
+ * member to review the current candidate before moving the link.
  */
+
+function checkReviewedLink(link: typeof assetHaLink.$inferSelect, accountId: string, expected?: {
+  accountId: string; targetId: string | null; state: string; changedAtMs: number | null;
+}): void {
+  if (!expected) return;
+  if (expected.accountId !== accountId) throw new HttpError(403, "ha_link_account_changed");
+  if ((link.haEntityRegistryId ?? link.haDeviceId) !== expected.targetId || link.linkState !== expected.state ||
+      link.linkStateChangedAtMs !== expected.changedAtMs) throw new ValidationError("ha_repair_changed", "Review the updated equipment connection.");
+}
 
 function revalidateLinks(assetId: string): void {
   revalidatePath(`/equipment/${assetId}`);
@@ -91,6 +101,7 @@ export const linkHaDevice = action(linkHaDeviceInput, async (input, session) => 
  * "the thing I linked came back with a new id".
  */
 export const relinkHa = action(relinkHaInput, async (input, session) => {
+  if (input.expectedAccountId !== session.user.id) throw new HttpError(403, "ha_link_account_changed");
   const { db } = getDb();
   mapDomainErrors(() =>
     writeTx(db, (tx) => {
@@ -107,26 +118,20 @@ export const relinkHa = action(relinkHaInput, async (input, session) => {
           { linkState: link.linkState },
         );
       }
-      const entity = tx
-        .select()
-        .from(haEntity)
-        .where(eq(haEntity.registryId, input.registryId))
-        .get();
-      if (!entity) throw new NotFoundError("ha_entity", input.registryId);
-      if (entity.removedAtMs !== null) {
-        throw new ValidationError(
-          "entity_removed",
-          "that registry entry is itself gone from Home Assistant",
-        );
+      const source = missingRepairSource(tx, input.assetId, input.linkId);
+      if (!source) throw new ValidationError("ha_repair_changed", "Review the current equipment link.");
+      const reviewed = readRepairChoices(tx, source, { selectedId: input.registryId }).options[0];
+      if (!reviewed || reviewed.reviewKey !== input.reviewKey) {
+        throw new ValidationError("ha_repair_changed", "The replacement or its equipment links changed. Review the current options.");
       }
-
+      const entity = link.linkKind === "entity" ? tx.select().from(haEntity)
+        .where(eq(haEntity.registryId, input.registryId)).get() : undefined;
+      const target = entity ? { haEntityRegistryId: entity.registryId, entityIdSnapshot: entity.entityId,
+        uniqueIdSnapshot: entity.uniqueId, platformSnapshot: entity.platform } : { haDeviceId: input.registryId };
       const at = nowMs();
       tx.update(assetHaLink)
         .set({
-          haEntityRegistryId: entity.registryId,
-          entityIdSnapshot: entity.entityId,
-          uniqueIdSnapshot: entity.uniqueId,
-          platformSnapshot: entity.platform,
+          ...target,
           linkState: "active",
           linkStateChangedAtMs: at,
           updatedAtMs: at,
@@ -139,12 +144,13 @@ export const relinkHa = action(relinkHaInput, async (input, session) => {
         entityTable: "asset_ha_link",
         entityId: input.linkId,
         action: "ha_link_repaired",
-        summary: `repointed to ${entity.entityId}`,
+        summary: `repointed to ${reviewed.address}`,
         changes: {
-          ha_entity_registry_id: [link.haEntityRegistryId, entity.registryId],
+          [entity ? "ha_entity_registry_id" : "ha_device_id"]: [source.previousId, input.registryId],
           link_state: [link.linkState, "active"],
         },
       });
+      resolveAlert(tx, ctx, `ha_link_missing:${link.id}`);
       resolveAlert(tx, ctx, `ha_link_missing:asset:${input.assetId}`);
     }),
   );
@@ -166,6 +172,7 @@ export const setHaLinkState = action(setLinkStateInput, async (input, session) =
       const ctx = userContext(session, tx);
       const link = tx.select().from(assetHaLink).where(eq(assetHaLink.id, input.linkId)).get();
       if (!link) throw new NotFoundError("asset_ha_link", input.linkId);
+      checkReviewedLink(link, session.user.id, input.expected);
       if (link.assetId !== input.assetId) {
         throw new ValidationError("link_asset_mismatch", "that link belongs to another unit");
       }
@@ -175,22 +182,36 @@ export const setHaLinkState = action(setLinkStateInput, async (input, session) =
           "the Home Assistant entry is gone — repoint the link instead of marking it active",
         );
       }
+      let nextState: "active" | "retired" | "missing" = input.linkState;
+      if (input.linkState === "active") {
+        const equipment = tx.select().from(asset).where(eq(asset.id, input.assetId)).get();
+        if (!equipment || !["installed", "planned"].includes(equipment.status)) throw new ValidationError("ha_repair_changed", "This equipment is no longer active.");
+        const target = link.linkKind === "device" ? tx.select().from(haDevice).where(eq(haDevice.deviceId, link.haDeviceId!)).get()
+          : tx.select().from(haEntity).where(eq(haEntity.registryId, link.haEntityRegistryId ?? "")).get();
+        if (!target || target.removedAtMs !== null || ("entityId" in target && target.registryId === target.entityId)) {
+          nextState = "missing";
+          raiseAlert(tx, ctx, { kind: "ha_link_missing", severity: "warning", entityTable: "asset_ha_link", entityId: link.id,
+            dedupeKey: `ha_link_missing:${link.id}`, title: `Review the Home Assistant link for ${equipment.name}`,
+            body: "The previous registry identity could not be verified. Review replacements in Connections." });
+        }
+      }
       const at = nowMs();
       tx.update(assetHaLink)
         .set({
-          linkState: input.linkState,
+          linkState: nextState,
           linkStateChangedAtMs: at,
           updatedAtMs: at,
           updatedBy: ctx.actorUserId,
         })
         .where(eq(assetHaLink.id, input.linkId))
         .run();
+      if (input.linkState === "retired") resolveAlert(tx, ctx, `ha_link_missing:${link.id}`);
       writeAudit(tx, ctx, {
         entityTable: "asset_ha_link",
         entityId: input.linkId,
         action: "updated",
-        summary: `link ${input.linkState}`,
-        changes: { link_state: [link.linkState, input.linkState] },
+        summary: `link ${nextState}`,
+        changes: { link_state: [link.linkState, nextState] },
       });
     }),
   );
@@ -212,10 +233,12 @@ export const unlinkHa = action(unlinkHaInput, async (input, session) => {
       const ctx = userContext(session, tx);
       const link = tx.select().from(assetHaLink).where(eq(assetHaLink.id, input.linkId)).get();
       if (!link) throw new NotFoundError("asset_ha_link", input.linkId);
+      checkReviewedLink(link, session.user.id, input.expected);
       if (link.assetId !== input.assetId) {
         throw new ValidationError("link_asset_mismatch", "that link belongs to another unit");
       }
       tx.delete(assetHaLink).where(eq(assetHaLink.id, input.linkId)).run();
+      resolveAlert(tx, ctx, `ha_link_missing:${link.id}`);
       writeAudit(tx, ctx, {
         entityTable: "asset",
         entityId: input.assetId,

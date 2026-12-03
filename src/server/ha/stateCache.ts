@@ -159,7 +159,7 @@ function environmentalEntityIds(tx: Db): string[] {
   return tx
     .select({ entityId: haEntity.entityId })
     .from(haEntity)
-    .leftJoin(haEntityState, eq(haEntityState.registryId, haEntity.registryId))
+    .leftJoin(haEntityState, and(eq(haEntityState.registryId, haEntity.registryId), eq(haEntityState.entityId, haEntity.entityId)))
     .leftJoin(haDevice, eq(haDevice.deviceId, haEntity.deviceId))
     .where(
       and(
@@ -478,7 +478,7 @@ export function readCanonicalBatteryStates(tx: Db): CanonicalBatteryState[] {
     })
     .from(haDevice)
     .innerJoin(haEntity, eq(haEntity.registryId, haDevice.canonicalBatteryEntityId))
-    .leftJoin(haEntityState, eq(haEntityState.entityId, haEntity.entityId))
+    .leftJoin(haEntityState, and(eq(haEntityState.registryId, haEntity.registryId), eq(haEntityState.entityId, haEntity.entityId)))
     .where(
       and(
         isNotNull(haDevice.canonicalBatteryEntityId),

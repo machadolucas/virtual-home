@@ -39,6 +39,7 @@ import {
 } from "../occurrence";
 import { instantOf, localDateOf, type Clock } from "../time";
 import { raiseAppAlert, resolveMissingNotifyDeviceAlerts } from "./alerts";
+import { reconcileAbandonedNotificationAlerts } from "./outbox";
 import { DEFAULT_LEASE_TTL_MS, LEASE_NOTIFICATION_TICK, acquireLease } from "./lease";
 import {
   allowQuickDone,
@@ -228,6 +229,7 @@ export function runNotificationTick(input: RunTickInput): TickResult {
   result.slotsReclaimed = reclaimExpiredSlots(handle, now);
 
   writeTx(db, (tx) => {
+    if (heartbeat?.workerId !== workerId) reconcileAbandonedNotificationAlerts(tx, now, "startup");
     tx.insert(workerHeartbeat)
       .values({
         name: LEASE_NOTIFICATION_TICK,
@@ -483,6 +485,7 @@ export function runNotificationTick(input: RunTickInput): TickResult {
   const finishedAt = clock.now();
   writeTx(db, (tx) => {
     resolveMissingNotifyDeviceAlerts(tx, ctx);
+    reconcileAbandonedNotificationAlerts(tx, finishedAt);
     tx.update(workerHeartbeat)
       .set({
         lastTickFinishedMs: finishedAt,

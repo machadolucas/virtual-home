@@ -93,7 +93,7 @@ export function readEquipmentHaControls(tx: Db, assetId: string): EquipmentHaCon
       ),
     )
     .leftJoin(haDevice, eq(haDevice.deviceId, haEntity.deviceId))
-    .leftJoin(haEntityState, eq(haEntityState.registryId, haEntity.registryId))
+    .leftJoin(haEntityState, and(eq(haEntityState.registryId, haEntity.registryId), eq(haEntityState.entityId, haEntity.entityId)))
     .where(
       and(
         eq(assetHaLink.assetId, assetId),

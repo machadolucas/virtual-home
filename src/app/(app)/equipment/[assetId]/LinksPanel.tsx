@@ -3,14 +3,13 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { AddLinkDialog } from "./AddLinkDialog";
-import { Link2, Link2Off, Wand2 } from "lucide-react";
+import { RepairLinkDialog } from "./RepairLinkDialog";
+import { Link2, Link2Off } from "lucide-react";
 import type { HaLinkRole } from "@/db/schema";
 import { Badge, Button, Dialog, IconButton } from "@/ui";
 import { HA_LINK_ROLE_LABEL, LINK_STATE_META } from "@/features/assets/labels";
-import type { RelinkSuggestion } from "@/features/assets/haLink";
 import { useAction } from "@/features/settings/actionClient";
 import {
-  relinkHa,
   setHaLinkState,
   unlinkHa,
 } from "@/server/actions/assets/haLinks";
@@ -20,6 +19,8 @@ export interface LinkRow {
   linkKind: "device" | "entity";
   role: HaLinkRole;
   linkState: keyof typeof LINK_STATE_META;
+  haDeviceId: string | null;
+  linkStateChangedAtMs: number | null;
   entityId: string | null;
   entityName: string | null;
   entityIdSnapshot: string | null;
@@ -29,6 +30,10 @@ export interface LinkRow {
   unitOfMeasurement: string | null;
   notes: string | null;
 }
+
+type ReviewedLink = { accountId: string; state: LinkRow["linkState"]; targetId: string | null; changedAtMs: number | null };
+const changedMessages = { ha_repair_changed: "This connection changed. Review it again before continuing.",
+  ha_link_account_changed: "Sign back into the account that opened this equipment." };
 
 /**
  * The Home Assistant links of one unit, with the buttons that repair them.
@@ -41,14 +46,15 @@ export interface LinkRow {
 export function LinksPanel({
   assetId,
   links,
-  suggestions,
+  focusedLinkId,
   accountId,
 }: {
   assetId: string;
   links: readonly LinkRow[];
-  suggestions: readonly RelinkSuggestion[];
+  focusedLinkId?: string;
   accountId: string;
 }) {
+  const ordered = focusedLinkId ? [...links.filter(link => link.id === focusedLinkId), ...links.filter(link => link.id !== focusedLinkId)] : links;
   return (
     <div className="flex flex-col gap-4">
       {links.length === 0 ? (
@@ -57,23 +63,26 @@ export function LinksPanel({
         </p>
       ) : (
         <ul className="flex list-none flex-col divide-y divide-line">
-          {links.map((link) => {
+          {ordered.map((link) => {
             const meta = LINK_STATE_META[link.linkState];
+            const expected = { accountId, state: link.linkState, targetId: link.haEntityRegistryId ?? link.haDeviceId, changedAtMs: link.linkStateChangedAtMs };
             // Every row's buttons otherwise read as the same three names to a screen reader, so a
             // links list is an undifferentiated "Retire this link, Remove this link, Retire this
             // link…". The entity id is what tells them apart on screen too.
-            const subject =
-              link.entityId ?? link.entityIdSnapshot ?? link.haDeviceName ?? "this link";
-            const suggestion = suggestions.find((entry) => entry.linkId === link.id);
+            const subject = (link.linkState === "missing" ? link.entityIdSnapshot : link.entityId) ??
+              link.entityIdSnapshot ?? link.haDeviceName ?? "this link";
             return (
-              <li key={link.id} className="flex flex-col gap-1.5 py-3 first:pt-0 last:pb-0">
+              <li key={link.id} tabIndex={link.id === focusedLinkId ? -1 : undefined}
+                data-record-initial-focus={link.id === focusedLinkId ? "" : undefined}
+                className="flex flex-col gap-1.5 py-3 first:pt-0 last:pb-0">
+                {link.id === focusedLinkId && <p className="text-xs font-medium text-ink-2">Connection from this alert</p>}
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge tone="neutral" size="sm">
                     {HA_LINK_ROLE_LABEL[link.role]}
                   </Badge>
-                  {link.entityName && link.entityName !== subject && <span className="text-sm font-medium [overflow-wrap:anywhere]">{link.entityName}</span>}
+                  {link.linkState !== "missing" && link.entityName && link.entityName !== subject && <span className="text-sm font-medium [overflow-wrap:anywhere]">{link.entityName}</span>}
                   <span className="font-mono text-sm text-ink [overflow-wrap:anywhere]">
-                    {link.entityId ?? link.entityIdSnapshot ?? link.haDeviceName ?? "—"}
+                    {subject}
                   </span>
                   {link.linkKind === "device" ? (
                     <Badge tone="neutral" size="sm">
@@ -83,7 +92,7 @@ export function LinksPanel({
                   <Badge tone={meta.tone} size="sm">
                     {meta.label}
                   </Badge>
-                  {link.state === null ? (
+                  {link.linkState === "missing" ? null : link.state === null ? (
                     <span className="text-xs text-ink-3">no reading cached</span>
                   ) : (
                     <span className="vh-tnum text-xs text-ink-2">
@@ -92,22 +101,22 @@ export function LinksPanel({
                     </span>
                   )}
                   <span className="ml-auto flex items-center gap-1">
-                    {link.linkState === "active" ? (
+                    {link.linkState === "active" || link.linkState === "missing" ? (
                       <SetStateButton
                         assetId={assetId}
-                        linkId={link.id}
+                        linkId={link.id} expected={expected}
                         linkState="retired"
                         label={`Retire ${subject}`}
                       />
                     ) : link.linkState === "retired" ? (
                       <SetStateButton
                         assetId={assetId}
-                        linkId={link.id}
+                        linkId={link.id} expected={expected}
                         linkState="active"
                         label={`Bring ${subject} back`}
                       />
                     ) : null}
-                    <UnlinkButton assetId={assetId} linkId={link.id} subject={subject} />
+                    <UnlinkButton assetId={assetId} linkId={link.id} subject={subject} expected={expected} />
                   </span>
                 </div>
 
@@ -122,9 +131,8 @@ export function LinksPanel({
                   </p>
                 ) : null}
 
-                {suggestion === undefined ? null : (
-                  <RelinkRow assetId={assetId} suggestion={suggestion} />
-                )}
+                {link.linkState === "missing" && <div><RepairLinkDialog key={accountId + ":" + link.id}
+                  assetId={assetId} accountId={accountId} linkId={link.id} subject={subject} device={link.linkKind === "device"} /></div>}
 
                 {link.notes === null ? null : (
                   <p className="text-xs leading-5 text-ink-3">{link.notes}</p>
@@ -142,69 +150,22 @@ export function LinksPanel({
   );
 }
 
-function RelinkRow({
-  assetId,
-  suggestion,
-}: {
-  assetId: string;
-  suggestion: RelinkSuggestion;
-}) {
-  const router = useRouter();
-  const call = useAction(relinkHa, {
-    successTitle: "Link repaired",
-    onSuccess: () => router.refresh(),
-  });
-
-  return (
-    <div className="flex flex-col gap-1.5 rounded-md border border-line bg-surface-2 p-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <Wand2 aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
-        <span className="text-sm font-medium text-ink">
-          Repoint at <span className="font-mono">{suggestion.entityId}</span>
-        </span>
-        <Badge tone={suggestion.confidence === "exact" ? "ok" : "neutral"} size="sm">
-          {suggestion.confidence === "exact" ? "Almost certainly the same" : "Worth checking"}
-        </Badge>
-        <span className="ml-auto">
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={call.pending}
-            onClick={() =>
-              call.run({ assetId, linkId: suggestion.linkId, registryId: suggestion.registryId })
-            }
-          >
-            Repoint
-          </Button>
-        </span>
-      </div>
-      <p className="max-w-prose text-xs leading-5 text-ink-2">{suggestion.reason}</p>
-      <p className="max-w-prose text-xs leading-5 text-ink-3">
-        Nothing does this automatically: repointing claims two registry entries are the same
-        physical device, and only you can say that.
-      </p>
-      {call.error === null ? null : (
-        <p role="alert" className="text-xs font-medium text-overdue">
-          {call.error}
-        </p>
-      )}
-    </div>
-  );
-}
-
 function SetStateButton({
   assetId,
-  linkId,
+  linkId, expected,
   linkState,
   label,
 }: {
   assetId: string;
-  linkId: string;
+  linkId: string; expected: ReviewedLink;
   linkState: "active" | "retired";
   label: string;
 }) {
   const router = useRouter();
-  const call = useAction(setHaLinkState, { onSuccess: () => router.refresh() });
+  const call = useAction(setHaLinkState, { messages: changedMessages, onError: () => router.refresh(), onSuccess: () => {
+    window.dispatchEvent(new Event("vh:notifications"));
+    router.refresh();
+  } });
   return (
     <IconButton
       label={label}
@@ -218,35 +179,36 @@ function SetStateButton({
           <Link2 aria-hidden="true" />
         )
       }
-      onClick={() => call.run({ assetId, linkId, linkState })}
+      onClick={() => call.run({ assetId, linkId, linkState, expected })}
     />
   );
 }
 
 function UnlinkButton({
   assetId,
-  linkId,
+  linkId, expected,
   subject,
 }: {
   assetId: string;
-  linkId: string;
+  linkId: string; expected: ReviewedLink;
   /** The entity this link points at, so one row's Remove is distinguishable from the next. */
   subject: string;
 }) {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const [review, setReview] = useState<{ expected: ReviewedLink; subject: string } | null>(null);
   const call = useAction(unlinkHa, {
-    successTitle: "Link removed",
+    successTitle: "Link removed", messages: changedMessages, onError: () => router.refresh(),
     onSuccess: () => {
-      setOpen(false);
+      setReview(null);
+      window.dispatchEvent(new Event("vh:notifications"));
       router.refresh();
     },
   });
 
   return (
     <Dialog
-      open={open}
-      onOpenChange={setOpen}
+      open={review !== null}
+      onOpenChange={open => { if (!call.pending) { call.reset(); setReview(open ? {expected, subject} : null); } }}
       trigger={
         <IconButton
           label={`Remove the link to ${subject}`}
@@ -259,13 +221,13 @@ function UnlinkButton({
       description="Use this for a link created by mistake. To stop using a link that was once right, retire it instead — that keeps the record of what was connected."
       footer={
         <>
-          <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>
+          <Button variant="ghost" onClick={() => setReview(null)} disabled={call.pending}>
             Cancel
           </Button>
           <Button
             variant="danger"
             loading={call.pending}
-            onClick={() => call.run({ assetId, linkId })}
+            onClick={() => review && call.run({ assetId, linkId, expected: review.expected })}
           >
             Remove it
           </Button>
@@ -273,6 +235,7 @@ function UnlinkButton({
       }
     >
       <p className="text-sm leading-6 text-ink-2">
+        <strong className="block [overflow-wrap:anywhere]">{review?.subject}</strong>
         The removal itself is recorded in the audit trail, so the fact that a link once existed is
         not lost — only the link.
       </p>

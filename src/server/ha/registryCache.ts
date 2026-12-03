@@ -317,11 +317,15 @@ function markLinksMissing(
   }
 }
 
-function reactivateLinks(tx: Db, links: readonly LinkRow[], nowMs: number): void {
+function entitySnapshots(record: EntityRecord) {
+  return { entityIdSnapshot: record.entityId, platformSnapshot: record.platform, uniqueIdSnapshot: record.uniqueId };
+}
+
+function reactivateLinks(tx: Db, links: readonly LinkRow[], nowMs: number, entity?: EntityRecord): void {
   for (const link of links) {
     if (link.linkState !== "missing") continue;
     tx.update(assetHaLink)
-      .set({ linkState: "active", linkStateChangedAtMs: nowMs, updatedAtMs: nowMs })
+      .set({ ...(entity && entitySnapshots(entity)), linkState: "active", linkStateChangedAtMs: nowMs, updatedAtMs: nowMs })
       .where(eq(assetHaLink.id, link.id))
       .run();
     resolveAlert(tx, linkMissingDedupeKey(link.id), nowMs);
@@ -640,10 +644,10 @@ function toEntityRecord(
   };
 }
 
-function readEntityRecords(tx: Db): { live: EntityRecord[]; removed: Set<string> } {
+function readEntityRecords(tx: Db): { live: EntityRecord[]; removed: Map<string, EntityRecord> } {
   const rows = tx.select().from(haEntity).all();
   const live: EntityRecord[] = [];
-  const removed = new Set<string>();
+  const removed = new Map<string, EntityRecord>();
   for (const row of rows) {
     const record: EntityRecord = {
       identityKey: row.registryId,
@@ -665,7 +669,7 @@ function readEntityRecords(tx: Db): { live: EntityRecord[]; removed: Set<string>
       disabledBy: row.disabledBy,
       hiddenBy: row.hiddenBy,
     };
-    if (row.removedAtMs !== null) removed.add(row.registryId);
+    if (row.removedAtMs !== null) removed.set(row.registryId, record);
     else live.push(record);
   }
   return { live, removed };
@@ -793,9 +797,14 @@ function syncEntities(
       .values({ ...values, firstSeenMs: nowMs })
       .onConflictDoUpdate({ target: haEntity.registryId, set: values })
       .run();
-    if (removed.has(record.registryId)) {
+    const previous = removed.get(record.registryId);
+    if (previous) {
       counters.resurrectionsDetected += 1;
-      reactivateLinks(tx, linksForEntity(tx, record.registryId), nowMs);
+      // An address-only fallback may now designate different hardware. Its owner must review it.
+      if (record.identitySource === previous.identitySource && (record.identitySource === "registry_id" ||
+          (record.identitySource === "platform_unique_id" && record.domain === previous.domain))) {
+        reactivateLinks(tx, linksForEntity(tx, record.registryId), nowMs, record);
+      }
     }
   }
 
@@ -821,7 +830,7 @@ function syncEntities(
         continue;
       }
       tx.update(assetHaLink)
-        .set({ entityIdSnapshot: rename.to, linkState: "active", updatedAtMs: nowMs })
+        .set({ ...entitySnapshots(rename.next), linkState: "active", updatedAtMs: nowMs })
         .where(eq(assetHaLink.id, link.id))
         .run();
     }
@@ -1073,6 +1082,12 @@ function applyAll(
       syncAreas(tx, lists.areas, nowMs, counters);
       syncDevices(tx, lists.devices, nowMs, counters);
       syncEntities(tx, lists.entities, nowMs, counters, states);
+      // Older repairs, removals and equipment retirements could leave a warning behind. Resolve
+      // only registry-link warnings whose exact link no longer needs attention (never a rule alert).
+      tx.run(sql`UPDATE app_alert SET resolved_at_ms=${nowMs} WHERE resolved_at_ms IS NULL
+        AND kind='ha_link_missing' AND entity_table='asset_ha_link' AND dedupe_key='ha_link_missing:' || entity_id
+        AND NOT EXISTS (SELECT 1 FROM asset_ha_link l JOIN asset a ON a.id=l.asset_id
+          WHERE l.id=app_alert.entity_id AND l.link_state='missing' AND a.status IN ('planned','installed'))`);
       recomputeCanonicalBatteries(tx, nowMs, counters, states);
       const syncRunId = writeSyncRun(tx, counters, startedAtMs, nowMs);
       return { ...counters, syncRunId };

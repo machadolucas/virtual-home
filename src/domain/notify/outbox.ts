@@ -8,10 +8,12 @@
  * `sent` means HA accepted the service call. It is never "delivered" (§4.9) — HA → APNs → phone is
  * not observable to us, and nothing in the scheduling logic depends on it.
  */
-import { and, asc, eq, inArray, isNull, lte, notExists, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lt, lte, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { writeTx, type Db, type DbHandle } from "@/db/client";
 import { newId } from "@/db/ids";
+import { userNotifyDevice } from "@/db/schema/household";
+import { appAlert } from "@/db/schema/inventory";
 import { maintenanceOccurrence } from "@/db/schema/maintenance";
 import {
   SLOT_OPEN_STATES,
@@ -127,7 +129,7 @@ function dueReminderRecipient(tx: Db, command: NotifyCommandRow): string | null 
  * retry can reflect the work that still belongs to this recipient. Older commands carry only a
  * link and a count, so they can be sent with generic copy while overdue work exists.
  */
-function currentDigestPayload(tx: Db, command: NotifyCommandRow): string | null {
+function currentDigestPayload(tx: Db, command: NotifyCommandRow): string | null | undefined {
   const prefix = "vh:digest:";
   const userId = command.tag.slice(prefix.length);
   if (!activeDevices(tx, userId).some((device) => device.notifyService === command.notifyService)) return null;
@@ -154,7 +156,9 @@ function currentDigestPayload(tx: Db, command: NotifyCommandRow): string | null 
       .get();
     return due ? JSON.stringify({ ...payload, message: "Review your overdue maintenance tasks" }) : null;
   }
-  if (!Array.isArray(digestSlotIds) || !digestSlotIds.every((id) => typeof id === "string")) return null;
+  // Invalid scope cannot be sent, but is also not evidence that a past service failure is obsolete.
+  if (!Array.isArray(digestSlotIds) || !digestSlotIds.length ||
+      !digestSlotIds.every((id) => typeof id === "string" && id.length > 0)) return undefined;
   const count = tx.select({ id: reminderSlot.id }).from(reminderSlot)
     .innerJoin(notificationRecipientState, eq(notificationRecipientState.id, reminderSlot.recipientStateId))
     .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, notificationRecipientState.occurrenceId))
@@ -173,11 +177,84 @@ function currentDigestPayload(tx: Db, command: NotifyCommandRow): string | null 
 function currentPayload(tx: Db, command: NotifyCommandRow, recipient: string | null): string | null {
   if (command.kind === "clear") return command.payloadJson;
   if (command.slotId === null && command.tag.startsWith("vh:digest:")) {
-    return currentDigestPayload(tx, command);
+    return currentDigestPayload(tx, command) ?? null;
   }
   return recipient !== null && activeDevices(tx, recipient).some((device) =>
     device.notifyService === command.notifyService,
   ) ? command.payloadJson : null;
+}
+
+function abandonedAlertText(tx: Db, command: NotifyCommandRow) {
+  const phone = tx.select({ label: userNotifyDevice.label }).from(userNotifyDevice)
+    .where(eq(userNotifyDevice.notifyService, command.notifyService)).get()?.label || command.notifyService;
+  if (command.kind === "clear") return {
+    title: "An old task reminder may still be visible",
+    body: `Home Assistant did not confirm clearing the reminder on ${phone}. If it is still there, dismiss it on the phone. You can mark this alert seen here.`,
+  };
+  const subject = command.tag.startsWith("vh:digest:") ? "Overdue task summary" : "Task reminder";
+  return {
+    title: `${subject} could not be confirmed`,
+    body: `Home Assistant did not confirm the notification to ${phone} after ${command.attemptCount} attempts. Check the phone’s notification service in System settings.`,
+  };
+}
+
+function reminderIsObsolete(tx: Db, command: NotifyCommandRow): boolean {
+  if (command.kind === "clear") return false;
+  if (command.lastError === SUPERSEDED_COMMAND || command.lastError === "member_deactivated") return true;
+  if (command.slotId === null && command.tag.startsWith("vh:digest:")) {
+    return currentDigestPayload(tx, command) === null;
+  }
+  const recipient = tx.select({
+    id: notificationRecipientState.id, userId: notificationRecipientState.recipientUserId,
+    state: notificationRecipientState.state, task: maintenanceOccurrence.status,
+  }).from(notificationRecipientState)
+    .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, notificationRecipientState.occurrenceId))
+    .where(eq(notificationRecipientState.tag, command.tag)).get();
+  if (!recipient || (command.recipientStateId !== null && command.recipientStateId !== recipient.id)) return false;
+  if (recipient.task === "completed" || recipient.task === "skipped" || recipient.task === "cancelled" ||
+      recipient.state === "cleared" || recipient.state === "suppressed") return true;
+  if (!activeDevices(tx, recipient.userId).some(device => device.notifyService === command.notifyService)) return true;
+  if (command.slotId === null) return false;
+  const slot = tx.select({ state: reminderSlot.state }).from(reminderSlot)
+    .where(and(eq(reminderSlot.id, command.slotId), eq(reminderSlot.recipientStateId, recipient.id))).get();
+  return slot?.state === "snoozed" || slot?.state === "cancelled" || slot?.state === "superseded";
+}
+
+/** Revisit just the open command alerts. The ledger, attempts and acknowledged state are history. */
+export function reconcileAbandonedNotificationAlerts(
+  tx: Db, now: number, evidence?: "startup" | NotifyCommandRow,
+): void {
+  const accepted = typeof evidence === "object" ? evidence : undefined;
+  const failures = tx.select({ alert: appAlert, command: haNotifyCommand }).from(appAlert)
+    .innerJoin(haNotifyCommand, eq(haNotifyCommand.id, appAlert.entityId))
+    .where(and(
+      eq(appAlert.kind, "worker_outage"), isNull(appAlert.resolvedAtMs), eq(appAlert.entityTable, "ha_notify_command"),
+      eq(appAlert.dedupeKey, sql`'notify_abandoned:' || ${haNotifyCommand.id}`),
+      accepted && and(
+        eq(haNotifyCommand.notifyService, accepted.notifyService), eq(haNotifyCommand.tag, accepted.tag),
+        eq(haNotifyCommand.kind, accepted.kind), lt(appAlert.lastSeenAtMs, now),
+        or(eq(haNotifyCommand.id, accepted.id), lt(haNotifyCommand.createdAtMs, accepted.createdAtMs)),
+      ),
+    )).all();
+  for (const { alert, command } of failures) {
+    // At startup only, check for a replacement accepted before this version was installed.
+    // During normal operation the fenced send transaction passes its exact accepted command.
+    const later = evidence === "startup" && tx.select({ id: haNotifyCommand.id }).from(haNotifyCommand)
+      .where(and(
+        eq(haNotifyCommand.kind, command.kind), eq(haNotifyCommand.notifyService, command.notifyService),
+        eq(haNotifyCommand.tag, command.tag), eq(haNotifyCommand.state, "sent"),
+        gt(haNotifyCommand.sentAtMs, alert.lastSeenAtMs), lte(haNotifyCommand.sentAtMs, now),
+        or(eq(haNotifyCommand.id, command.id), gt(haNotifyCommand.createdAtMs, command.createdAtMs)),
+      )).get();
+    if (accepted || later || (command.state === "abandoned" && reminderIsObsolete(tx, command))) {
+      tx.update(appAlert).set({ resolvedAtMs: now }).where(eq(appAlert.id, alert.id)).run();
+    } else if (evidence === "startup" && command.state === "abandoned") {
+      const copy = abandonedAlertText(tx, command);
+      if (alert.title !== copy.title || alert.body !== copy.body) {
+        tx.update(appAlert).set(copy).where(eq(appAlert.id, alert.id)).run();
+      }
+    }
+  }
 }
 
 function settleSlot(tx: Db, ctx: DomainCtx, settings: HouseholdSettings, slotId: string): boolean {
@@ -343,8 +420,7 @@ export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxR
           raiseAppAlert(tx, ctx, {
             kind: "worker_outage",
             severity: "error",
-            title: "Notification could not be delivered",
-            body: `Gave up on ${command.kind} command after ${attemptNo} attempts (${outcome})`,
+            ...abandonedAlertText(tx, command),
             dedupeKey: `notify_abandoned:${command.id}`,
             entityTable: "ha_notify_command",
             entityId: command.id,
@@ -369,6 +445,7 @@ export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxR
         .run();
       if (changed.changes !== 1) return;
       result.sent += 1;
+      reconcileAbandonedNotificationAlerts(tx, finishedAt, command);
 
       if (command.kind === "notify" && command.slotId !== null && settleSlot(tx, ctx, settings, command.slotId)) {
         result.slotsSent += 1;

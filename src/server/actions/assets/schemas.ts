@@ -7,6 +7,7 @@ import {
   CONSUMABLE_ROLES,
   DATE_PRECISIONS,
   HA_LINK_ROLES,
+  HA_LINK_STATES,
   REPLACEMENT_REASONS,
   SYSTEM_KINDS,
   SYSTEM_STATUSES,
@@ -202,7 +203,11 @@ export const linkHaDeviceInput = z.object({
   notes: optionalText,
 });
 
+const reviewedLink = z.object({ accountId: z.string().min(1), targetId: z.string().nullable(),
+  state: z.enum(HA_LINK_STATES), changedAtMs: z.number().int().nullable() });
+
 export const unlinkHaInput = z.object({
+  expected: reviewedLink.optional(),
   assetId: z.string().min(1),
   linkId: z.string().min(1),
 });
@@ -210,11 +215,15 @@ export const unlinkHaInput = z.object({
 export const relinkHaInput = z.object({
   assetId: z.string().min(1),
   linkId: z.string().min(1),
-  /** The live registry entry to repoint at. */
+  /** Stable entity registry ID or HA device ID, according to the existing link kind. */
   registryId: z.string().min(1),
+  expectedAccountId: z.string().min(1),
+  reviewKey: z.string().regex(/^[0-9a-f]{64}$/),
+  idempotencyKey: z.string().min(8).max(200).optional(),
 });
 
 export const setLinkStateInput = z.object({
+  expected: reviewedLink.optional(),
   assetId: z.string().min(1),
   linkId: z.string().min(1),
   linkState: z.enum(["active", "retired"]),

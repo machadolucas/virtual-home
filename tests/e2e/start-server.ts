@@ -211,6 +211,7 @@ async function seed(env: NodeJS.ProcessEnv): Promise<void> {
     }
     await seedHaImportDevices(handle);
     await seedHaNameHistory(handle);
+    await seedMissingEquipmentLinks(handle);
   } finally {
     setDbForTests(null);
     handle.close();
@@ -306,6 +307,32 @@ async function seedPlaceableEquipment(handle: DbHandle): Promise<void> {
 }
 
 /** Synthetic registry rows only; no worker or real HA connection is used. */
+async function seedMissingEquipmentLinks(handle: DbHandle): Promise<void> {
+  const { asset, assetHaLink, appAlert, haDevice, haEntity } = await import("@/db/schema");
+  const { writeTx } = await import("@/db/client");
+  const at = Date.now();
+  writeTx(handle.db, tx => {
+    for (const viewport of E2E_HA_FIXTURE_KEYS) {
+      const id = `fixture-repair-${viewport}`;
+      tx.insert(asset).values({ id, name: `Fixture ${viewport} energy meter`, status: "installed", category: "other", createdAtMs: at, updatedAtMs: at }).run();
+      tx.insert(haDevice).values({ deviceId: id, name: `Fixture ${viewport} meter device`, firstSeenMs: at, lastSeenMs: at }).run();
+      for (const key of ["old", "another_old", "house", "charger"]) {
+        const missing = key.includes("old");
+        const registryId = `${id}-${key}`;
+        const entityId = `sensor.fixture_${viewport}_${key}_power`;
+        tx.insert(haEntity).values({ registryId, deviceId: id, entityId, domain: "sensor", deviceClass: "power", unitOfMeasurement: "W",
+          name: `${key} power`, removedAtMs: missing ? at : null, firstSeenMs: at, lastSeenMs: at }).run();
+        if (!missing) continue;
+        const linkId = `${registryId}-link`;
+        tx.insert(assetHaLink).values({ id: linkId, assetId: id, linkKind: "entity", haEntityRegistryId: registryId, role: "power",
+          entityIdSnapshot: entityId, notes: "Reading for the panel", linkState: "missing", linkStateChangedAtMs: at, createdAtMs: at, updatedAtMs: at }).run();
+        tx.insert(appAlert).values({ id: `${linkId}-alert`, kind: "ha_link_missing", severity: "warning", entityTable: "asset_ha_link",
+          entityId: linkId, title: `Fixture ${viewport} ${key} power link missing`, firstSeenAtMs: at, lastSeenAtMs: at, dedupeKey: `ha_link_missing:${linkId}` }).run();
+      }
+    }
+  });
+}
+
 async function seedHaImportDevices(handle: DbHandle): Promise<void> {
   const { haDevice, haEntity, haEntityState } = await import("@/db/schema");
   const { writeTx } = await import("@/db/client");

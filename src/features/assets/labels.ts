@@ -106,7 +106,7 @@ export const LINK_STATE_META: Record<HaLinkState, LinkStateMeta> = {
     label: "Missing in HA",
     tone: "overdue",
     explanation:
-      "The registry entry is gone from Home Assistant. Condition rules on it stopped evaluating; relink it or remove the link.",
+      "Home Assistant lost the previous connection. Review a replacement or retire the link to keep it as history.",
   },
   replaced: {
     label: "Replaced",

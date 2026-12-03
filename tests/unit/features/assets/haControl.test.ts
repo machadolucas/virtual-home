@@ -30,6 +30,7 @@ import {
   capabilitiesForEntity,
   serviceCallForCommand,
 } from "@/domain/haControl";
+import { claimHaControlCommand } from "@/domain/haControlQueue";
 import { drainOneHaControlCommand } from "@/worker/haControls";
 import { GET, POST } from "@/app/api/equipment/[assetId]/controls/route";
 import { makeWorld, seedAsset, teardown, type World } from "../inventory/actionSetup";
@@ -271,6 +272,21 @@ describe("HA equipment control", () => {
       { params: Promise.resolve({ assetId }) },
     );
     expect(unavailableResponse.status).toBe(409);
+  });
+
+  it("withholds a returned control when only its abandoned address has a reading", async () => {
+    const registryId = seedLight();
+    const queued = await POST(new Request("http://example.test", {method: "POST", body: JSON.stringify({
+      requestId: REQUEST_ID, registryId, command: {type: "turn_off"} })}), {params: Promise.resolve({ assetId })});
+    expect(queued.ok).toBe(true);
+    writeTx(world.handle.db, tx => {
+      tx.update(haEntity).set({entityId: "light.returned"}).where(eq(haEntity.registryId, registryId)).run();
+      tx.insert(haEntity).values({registryId: "another-light", entityId: "light.garage", domain: "light", firstSeenMs: T0, lastSeenMs: T0}).run();
+    });
+    const read = await GET(new Request("http://example.test"), {params: Promise.resolve({ assetId })});
+    expect((await read.json()).entities).toMatchObject([{registryId, entityId: "light.returned", available: false, state: "unavailable"}]);
+    expect(claimHaControlCommand(world.handle, Date.now())).toBeNull();
+    expect(world.handle.db.select().from(haControlCommand).where(eq(haControlCommand.requestId, REQUEST_ID)).get()?.lastError).toBe("entity_unavailable");
   });
 
   it("enqueues idempotently, follows a registry rename, and sends once", async () => {

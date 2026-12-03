@@ -524,10 +524,13 @@ export default async function EquipmentDetailPage({
           <Panel title="Home Assistant">
             <EquipmentHaControls key={asset.id} assetId={asset.id} />
             <LinksPanel
+              focusedLinkId={firstValue(query["tab"]) === "connections" ? firstValue(query["link"]) : undefined}
               assetId={asset.id}
               links={detail.haLinks.map((link) => ({
                 id: link.id,
                 linkKind: link.linkKind,
+                haDeviceId: link.haDeviceId,
+                linkStateChangedAtMs: link.linkStateChangedAtMs,
                 role: link.role,
                 linkState: link.linkState,
                 entityId: link.entityId,
@@ -539,7 +542,6 @@ export default async function EquipmentDetailPage({
                 unitOfMeasurement: link.unitOfMeasurement,
                 notes: link.notes,
               }))}
-              suggestions={detail.relinkSuggestions}
               accountId={session.user.id}
             />
           </Panel>

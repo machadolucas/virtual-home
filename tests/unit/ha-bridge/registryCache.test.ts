@@ -382,6 +382,37 @@ describe("registry cache", () => {
     ).toBe(T0 + 10_000);
   });
 
+  it("restores a returning registry identity at its new address and keeps a reused address separate", () => {
+    const original = fixtureEntity("fixture-stable-id", "sensor.fixture_old_address");
+    const returned = { ...original, entity_id: "sensor.fixture_new_address", unique_id: "new-integration-identifier", platform: "integration-v2" };
+    const occupant = fixtureEntity("different-entry", original.entity_id);
+    applyRegistryList(handle, "entity", [original], T0);
+    const assetId = seedAsset(handle, { name: "Fixture meter" });
+    const linkId = linkEntity(handle, { assetId, registryId: original.id, entityIdSnapshot: original.entity_id });
+    applyRegistryList(handle, "entity", [occupant], T0 + 1);
+    applyRegistryList(handle, "entity", [occupant, returned], T0 + 2);
+    expect(one(handle, `SELECT l.link_state,l.entity_id_snapshot,l.unique_id_snapshot,l.platform_snapshot,e.entity_id
+      FROM asset_ha_link l JOIN ha_entity e ON e.registry_id=l.ha_entity_registry_id WHERE l.id=?`, linkId)).toEqual({ link_state: "active",
+      entity_id_snapshot: returned.entity_id, unique_id_snapshot: returned.unique_id, platform_snapshot: returned.platform, entity_id: returned.entity_id });
+    expect(one(handle, `SELECT resolved_at_ms FROM app_alert WHERE entity_id=?`, linkId)).toEqual({ resolved_at_ms: T0 + 2 });
+    applyRegistryList(handle, "entity", [occupant], T0 + 3);
+    expect(one(handle, `SELECT link_state,entity_id_snapshot FROM asset_ha_link WHERE id=?`, linkId)).toEqual({ link_state: "missing", entity_id_snapshot: returned.entity_id });
+  });
+
+  it("leaves a returning address-only identity for review and reconciles stale warnings without dismissing a real missing link", () => {
+    const entry = { entity_id: "sensor.address_only" };
+    applyRegistryList(handle, "entity", [entry], T0);
+    const assetId = seedAsset(handle, { name: "Fixture panel" });
+    const linkId = linkEntity(handle, { assetId, registryId: entry.entity_id, entityIdSnapshot: entry.entity_id });
+    applyRegistryList(handle, "entity", [], T0 + 1);
+    applyRegistryList(handle, "entity", [entry], T0 + 2);
+    expect(one(handle, `SELECT link_state FROM asset_ha_link WHERE id=?`, linkId)).toEqual({ link_state: "missing" });
+    expect(one(handle, `SELECT resolved_at_ms FROM app_alert WHERE entity_id=?`, linkId)).toEqual({ resolved_at_ms: null });
+    writeTx(handle.db, () => { handle.sqlite.prepare('DELETE FROM asset_ha_link WHERE id=?').run(linkId); });
+    applyRegistryLists(handle, { entities: [entry],devices: [],areas: [],floors: [] }, T0 + 3);
+    expect(one(handle, `SELECT resolved_at_ms FROM app_alert WHERE entity_id=?`, linkId)).toEqual({ resolved_at_ms: T0 + 3 });
+  });
+
   it("flags device links missing when the device disappears", () => {
     applySnapshot(handle, snapshotOf(registry), T0);
     const assetId = seedAsset(handle, { name: "House ventilation" });
