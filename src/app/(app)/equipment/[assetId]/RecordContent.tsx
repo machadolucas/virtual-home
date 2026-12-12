@@ -8,6 +8,7 @@ import Link from "next/link";
 import { ArrowLeft, MapPin } from "lucide-react";
 import { bookingDateText, BOOKING_STATUS_PREFIX } from "@/features/maintenance/bookingSummary";
 import { formatDate } from "@/features/maintenance/dueDate";
+import { EquipmentManualCare } from "@/features/assets/EquipmentManualCare";
 import { DocumentLink } from "@/features/documents/DocumentViewer";
 import { recordedOutcome, recordedWhen } from "@/features/maintenance/recordedWork";
 import { requireSessionPage } from "@/server/auth/session";
@@ -237,12 +238,14 @@ export default async function EquipmentDetailPage({
                 {singleManual && (
                   <li className="flex flex-wrap items-baseline gap-x-3">
                     <span className="text-xs font-medium text-ink-3">Manual</span>
-                    <DocumentLink document={singleManual} className="inline-flex min-h-11 min-w-0 max-w-full items-center text-sm font-medium text-accent-text underline underline-offset-2 [overflow-wrap:anywhere] md:min-h-8" />
+                    <DocumentLink document={singleManual} equipmentId={asset.id} className="inline-flex min-h-11 min-w-0 max-w-full items-center text-sm font-medium text-accent-text underline underline-offset-2 [overflow-wrap:anywhere] md:min-h-8" />
                   </li>
                 )}
                 {manuals.length > 1 && (
                   <li><EquipmentTabShortcut tab="documents">View manuals ({manuals.length})</EquipmentTabShortcut></li>
                 )}
+                {manuals.some(file => file.mime === "application/pdf") && asset.status === "installed" &&
+                  <EquipmentManualCare db={db} accountId={session.user.id} unitId={asset.id} />}
                 {hasHomeAssistant && (
                   <li><EquipmentTabShortcut tab="connections">Home Assistant</EquipmentTabShortcut></li>
                 )}

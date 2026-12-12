@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useMemo, useRef, useSyncExternalStore } from "react";
 import { intervalForExcerpt, manualReminders, type ManualReminder } from "@/features/maintenance/excerptInterval";
 import { CalendarClock } from "lucide-react";
@@ -21,7 +22,7 @@ export function FileScheduleAction({ source, readSelection, passage, pageText }:
   const native = useSyncExternalStore(readSelection ? watchSelection : noSubscription, readSelection ?? empty, empty);
   const selected = excerptTitle(passage ?? native);
   const tooLong = selected.length > SCHEDULE_TITLE_LIMIT;
-  const href = fileScheduleHref(source.fileId, source.page);
+  const href = fileScheduleHref(source.fileId, source.page, useSearchParams().getAll("fromEquipment"));
   const pressed = useRef<string | null>(null);
   const activated = useRef("");
   const hint = <span className="text-sm text-ink-2">Select up to {SCHEDULE_TITLE_LIMIT} characters for the schedule title.</span>;
@@ -78,10 +79,13 @@ export function PageReminders({ source, nativeText, recognizedText }: {
   );
 }
 
-export function ReminderReview({ source, reminder }: { source: ScheduleExcerptSource; reminder: ManualReminder }) {
+export function ReminderReview({ source, reminder, equipmentId }: {
+  source: ScheduleExcerptSource; reminder: ManualReminder; equipmentId?: string;
+}) {
   const pending = useScheduleExcerpt();
+  const params = useSearchParams();
+  const href = fileScheduleHref(source.fileId, source.page, equipmentId ? [equipmentId] : params.getAll("fromEquipment"));
   if (!pending) return null;
-  const href = fileScheduleHref(source.fileId, source.page);
   const { text, interval, instruction, choices } = reminder;
   const offer = (choice: typeof interval) => pending.offer({ ...source, text, interval: choice, reminder: true,
     origin: location.pathname + location.search, destination: href });

@@ -384,6 +384,38 @@ describe("recurring schedules from a file", () => {
     expect(db.select().from(location).all()).toHaveLength(2);
   });
 
+  it("uses the originating unit on a shared manual, checks it at save, and never swaps it on retry", async () => {
+    const { db } = world.handle;
+    const manual = file();
+    const a = makeAsset(world, { name: "Pump" });
+    const b = makeAsset(world, { name: "Pump" });
+    const link = (entityId: string) => writeTx(db, tx => tx.insert(attachmentLink).values({
+      id: entityId, attachmentId: manual.id, entityKind: "asset", entityId, role: "manual",
+    }).run());
+    link(a);
+    link(b);
+    const start = input(b, manual.id, 4);
+    const request = { ...start, expectedLinkedEquipmentId: b, sourceFile: { ...start.sourceFile, fromEquipmentId: b } };
+    expect(expectFail(await createPlan({ ...request, plan: planFields(a) })).error).toBe("invalid_request");
+    expect(expectFail(await createPlan({ ...request, expectedLinkedEquipmentId: undefined })).error).toBe("invalid_request");
+    expect(expectFail(await createPlan({ ...request, sourceFile: { ...request.sourceFile, fromEquipmentId: a } })).error).toBe("invalid_request");
+    signIn(world.marja.id);
+    expect(expectFail(await createPlan(request)).error).toBe("plan_file_account_changed");
+    signIn(world.lucas.id);
+    writeTx(db, tx => tx.delete(attachmentLink).where(eq(attachmentLink.id, b)).run());
+    expect(expectFail(await createPlan(request))).toMatchObject({
+      error: "plan_linked_equipment_changed", details: { linkedEquipmentIds: [a] },
+    });
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(0);
+    link(b);
+    const saved = expectOk(await createPlan(request));
+    writeTx(db, tx => tx.delete(attachmentLink).where(eq(attachmentLink.id, b)).run());
+    expect(expectOk(await createPlan(request))).toEqual(saved);
+    expect(expectFail(await createPlan({ ...request, sourceFile: start.sourceFile })).error).toBe("plan_file_request_conflict");
+    expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([{ assetId: b }]);
+    expect(db.select().from(completion).all()).toHaveLength(0);
+  });
+
   it("rechecks the sole equipment link on save, with replay preceding any later change of filing", async () => {
     const { db } = world.handle;
     const manual = file();

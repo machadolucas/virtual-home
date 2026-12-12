@@ -29,7 +29,7 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
   const equipment = search?.equipment ?? null;
   const instructions = search?.instructions ?? null;
   const filePage = search?.filePage ?? null;
-  if (filePage !== null && (Array.isArray(filePage) || filePage.length > 72 || equipment !== null || instructions !== null)) {
+  if (filePage !== null && (Array.isArray(filePage) || filePage.length > 135 || equipment !== null || instructions !== null)) {
     redirect(`${href}?filePage=`);
   }
   const citation = filePage && !taskEntry ? parseFilePage(filePage) : null;
@@ -63,7 +63,7 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
         taskEntry={taskEntry}
         targets={targets}
         procedureStart={source ?? undefined}
-        fileStart={file ? { ...file, expectedAccountId: session.user.id } : undefined}
+        fileStart={file ? { ...file, fromEquipmentId: citation?.fromEquipmentId, expectedAccountId: session.user.id } : undefined}
         initial={{ title: source?.title, procedureId: source?.procedureId, target: selected?.value }}
         unavailableEquipment={sourceUnitId !== null && !selected}
         procedures={loadProcedureOptions(db, { includeLinkedEquipment: Boolean(source) })}
@@ -84,7 +84,7 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
     ? source ? `Add work from ${source.title}` : selected ? `Add work for ${selected.label}` : "Add work"
     : file ? `Schedule from ${file.name}${file.page === null ? "" : ` · page ${file.page}`}` : source ? `Schedule maintenance from ${source.title}` : selected ? `Schedule maintenance for ${selected.label}` : "New maintenance plan";
   return (
-    <RecordSurface href={href} hub={file ? citedFileHref(file.fileId, file.page) : source ? `/procedures/${source.procedureId}` : taskEntry ? "/today" : "/plans"} title={title}
+    <RecordSurface href={href} hub={file ? citedFileHref(file.fileId, file.page, citation?.fromEquipmentId) : source ? `/procedures/${source.procedureId}` : taskEntry ? "/today" : "/plans"} title={title}
       queryView={filePage !== null ? { name: "filePage", value: filePage, exclude: ["equipment", "instructions"] }
         : instructions !== null ? { name: "instructions", value: instructions, exclude: ["equipment", "filePage"] }
         : { name: "equipment", value: equipment, exclude: ["instructions", "filePage"] }} compact intercepted={intercepted}>

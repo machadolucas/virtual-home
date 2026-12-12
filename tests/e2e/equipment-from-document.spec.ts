@@ -122,6 +122,6 @@ test("start with a manual and create its equipment once, even after losing the s
   await linked.click();
   const unit = observer.getByRole("dialog", { name: "Equipment", exact: true });
   const overview = unit.getByRole("tabpanel", { name: "Overview" });
-  await expect(overview.getByRole("link", { name: filename, exact: true })).toHaveAttribute("href", filePath);
+  await expect(overview.getByRole("link", { name: filename, exact: true })).toHaveAttribute("href", `${filePath}?fromEquipment=${unitHref.split("/").at(-1)}`);
   await expect(overview.getByRole("link", { name: "Schedule maintenance", exact: true })).toBeVisible();
 });

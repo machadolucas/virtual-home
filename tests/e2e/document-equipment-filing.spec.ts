@@ -113,5 +113,5 @@ test("reuse an equipment-filed manual on the right same-name unit and keep an un
   await expect(linked.getByRole("combobox", { name: `File type for ${name}`, exact: true })).toHaveText("Manual");
   await expect(title).toHaveValue("Unfinished household title");
   await unit.click();
-  await expect(equipment.getByRole("tabpanel", { name: "Overview" }).getByRole("link", { name: filename, exact: true })).toHaveAttribute("href", filePath);
+  await expect(equipment.getByRole("tabpanel", { name: "Overview" }).getByRole("link", { name: filename, exact: true })).toHaveAttribute("href", `${filePath}?fromEquipment=${livePath.split("/").at(-1)}`);
 });

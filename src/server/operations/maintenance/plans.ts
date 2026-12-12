@@ -180,6 +180,7 @@ const planSourceFile = z.strictObject({
   page: z.number().int().min(1).max(10_000).nullable(),
   expectedAccountId: id,
   requestId: idempotencyKey,
+  fromEquipmentId: id.optional(),
   reviewedDuplicate: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 
@@ -233,6 +234,8 @@ export const createPlan = action(
     idempotencyKey: idempotencyKey.optional(),
   }).refine(input => !(input.sourceFile && input.idempotencyKey), {
     message: "A schedule from a file uses its own confirmation key.",
+  }).refine(input => !input.sourceFile?.fromEquipmentId || input.sourceFile.fromEquipmentId === input.expectedLinkedEquipmentId, {
+    message: "The equipment that opened this file must be the linked target.",
   }).refine(input => !input.expectedLinkedEquipmentId ||
     (Boolean(input.sourceFile) !== Boolean(input.expectedProcedureVersionId) &&
       input.plan.target === `asset:${input.expectedLinkedEquipmentId}`), {
@@ -253,6 +256,7 @@ export const createPlan = action(
       payloadHash: digest([sourceFile.id, sourceFile.page, plan, seed, input.expectedEquipmentStatus, input.expectedProcedureVersionId,
         ...(input.expectedMaterialUnits?.length ? [input.expectedMaterialUnits] : []),
         ...(input.expectedLinkedEquipmentId ? [input.expectedLinkedEquipmentId] : []),
+        ...(sourceFile.fromEquipmentId ? [{ fromEquipmentId: sourceFile.fromEquipmentId }] : []),
         ...(sourceFile.reviewedDuplicate ? [{ reviewedDuplicate: sourceFile.reviewedDuplicate }] : [])]),
     } : null;
 
@@ -300,10 +304,11 @@ export const createPlan = action(
           linkedEquipmentIds = source.current.linkedEquipmentIds;
         }
         // A filing can change independently of the instructions and the equipment's status.
-        // Reconfirm the sole inferred identity, never constrain an explicit target choice.
+        // Opening a shared file from a specific unit identifies the intended link.
+        // Without this context a single matching link must still be the only one.
         if (input.expectedLinkedEquipmentId) {
           const ids = sourceFile ? linkedFileEquipmentIds(tx, sourceFile.id) : linkedEquipmentIds ?? [];
-          if (ids.length !== 1 || ids[0] !== input.expectedLinkedEquipmentId) {
+          if (!ids.includes(input.expectedLinkedEquipmentId) || (!sourceFile?.fromEquipmentId && ids.length !== 1)) {
             throw new ConflictError("plan_linked_equipment_changed", "Check which equipment this work applies to.", {
               linkedEquipmentIds: ids,
             });

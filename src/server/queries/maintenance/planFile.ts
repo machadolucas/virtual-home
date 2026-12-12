@@ -50,7 +50,7 @@ export function linkedFileEquipmentIds(db: Db, fileId: string): string[] {
   const links = db.selectDistinct({ id: asset.id }).from(attachmentLink)
     .innerJoin(asset, eq(asset.id, attachmentLink.entityId))
     .where(and(eq(attachmentLink.attachmentId, fileId), eq(attachmentLink.entityKind, "asset"),
-      eq(asset.status, "installed"), or(isNull(attachmentLink.role), inArray(attachmentLink.role, ASSET_DOCUMENT_ROLES))))
+      eq(asset.status, "installed"), isNull(asset.replacedByAssetId), or(isNull(attachmentLink.role), inArray(attachmentLink.role, ASSET_DOCUMENT_ROLES))))
     .orderBy(asc(asset.id)).all();
   return links.map(link => link.id);
 }

@@ -72,7 +72,7 @@ export function AssetDocuments({
           {documents.map((doc) => (
             <li key={doc.linkId} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
               <FileText aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
-              <DocumentLink document={doc} gallery={[...documents]}
+              <DocumentLink document={doc} equipmentId={assetId} gallery={[...documents]}
                 className="text-sm font-medium text-accent-text underline decoration-line-strong underline-offset-2 hover:decoration-current"
               >
                 <span className="mb-2 block w-40"><DocumentThumbnail document={doc} /></span>

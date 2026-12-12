@@ -290,9 +290,26 @@ function SourceTextActions({ file, page, scheduleSource, nativeText, selectedPas
   </div>;
 }
 
-export function DocumentLink({ document, children, className, gallery, page }: { document: PreviewDocument; children?: ReactNode; className?: string; gallery?: PreviewDocument[]; page?: number | null }) {
+/** Use the active URL even if a parked file edit still owns the original server tree. */
+export function DocumentGallery({ id }: { id: string }) {
+  const params = useSearchParams();
+  const galleries = params.getAll("gallery");
+  const files = galleries.length === 1 ? galleries[0]!.split(",").slice(0, 100) : [];
+  const index = files.indexOf(id);
+  if (index < 0 || files.length < 2 || files.some(value => !/^[a-zA-Z0-9_-]{1,64}$/.test(value))) return null;
+  const query = new URLSearchParams({ gallery: files.join(",") });
+  for (const unit of params.getAll("fromEquipment")) query.append("fromEquipment", unit);
+  return <nav aria-label="Document gallery" className="flex flex-wrap gap-3">
+    {index > 0 && <Link scroll={false} href={`/documents/${files[index - 1]}?${query}`}>Previous file</Link>}
+    <span>{index + 1} / {files.length}</span>
+    {index < files.length - 1 && <Link scroll={false} href={`/documents/${files[index + 1]}?${query}`}>Next file</Link>}
+  </nav>;
+}
+
+export function DocumentLink({ document, children, className, gallery, page, equipmentId }: { document: PreviewDocument; equipmentId?: string; children?: ReactNode; className?: string; gallery?: PreviewDocument[]; page?: number | null }) {
   const ids = gallery && [...new Set(gallery.map(item => item.id))].slice(0, 100);
   const params = new URLSearchParams();
+  if (equipmentId) params.set("fromEquipment", equipmentId);
   if (ids && ids.length > 1) params.set("gallery", ids.join(","));
   if (page != null && Number.isSafeInteger(page) && page > 0) params.set("page", String(page));
   const suffix = params.size ? `?${params}` : "";

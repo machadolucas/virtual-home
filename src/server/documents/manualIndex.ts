@@ -1,9 +1,14 @@
 import "server-only";
+import { z } from "zod";
 import { and, eq, exists, or } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { attachment, attachmentLink, documentText } from "@/db/schema";
 import { manualReminders, type ManualReminder } from "@/features/maintenance/excerptInterval";
 import { EXTRACTOR_VERSION, MAX_PDF_PAGES, MAX_PDF_TEXT, type ExtractedPage } from "./text";
+
+export function manualTaskKey(text: string) {
+  return text.trim().normalize("NFC").toLowerCase().replace(/\s+/gu, " ").replace(/ (?:the|your) /, " ");
+}
 
 type Suggestion = {
   pages: number[];
@@ -37,7 +42,13 @@ export function readManualIndex(db: Db, fileId: string): ManualIndex {
   if (!row.status || !row.pages) return { status: "pending" };
   if (row.status !== "ready" && row.status !== "truncated") return { status: row.status };
 
-  const pages = JSON.parse(row.pages) as ExtractedPage[];
+  let pages: ExtractedPage[];
+  try {
+    pages = z.array(z.object({ page: z.number().int().min(1).max(10_000), text: z.string() })).parse(JSON.parse(row.pages));
+  } catch {
+    // A corrupt search cache must not take down the equipment record or the original reader.
+    return { status: "failed" };
+  }
   const suggestions = new Map<string, Suggestion>();
   let partial = row.status === "truncated" || pages.length > MAX_PDF_PAGES;
   let remaining = MAX_PDF_TEXT;
@@ -52,7 +63,7 @@ export function readManualIndex(db: Db, fileId: string): ManualIndex {
     const adjacent = { previous: edge(pages[index - 1]?.text ?? "", false), next: edge(pages[index + 1]?.text ?? "", true) };
     for (const reminder of manualReminders(text, adjacent)) {
       if (reminder.instruction.length > 400) { partial = true; continue; }
-      const key = reminder.text.toLowerCase().replace(/ (?:the|your) /, " ");
+      const key = manualTaskKey(reminder.text);
       const prior = suggestions.get(key);
       if (!prior) {
         if (suggestions.size >= MAX_SUGGESTIONS) { partial = true; continue; }

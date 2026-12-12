@@ -26,7 +26,7 @@ test("review matching units by room, then confirm a shared manual once without l
   }
   const filename = "Guide " + suffix + ".pdf";
   await equipment.getByLabel("Choose a manual for this equipment").setInputFiles({
-    name: filename, mimeType: "application/pdf", buffer: syntheticPdf([filename]),
+    name: filename, mimeType: "application/pdf", buffer: syntheticPdf([filename, "Clean the filter every three weeks."]),
   });
   await equipment.getByRole("link", { name: filename, exact: true }).press("Enter");
   const file = page.getByRole("dialog", { name: "Document", exact: true });
@@ -81,6 +81,38 @@ test("review matching units by room, then confirm a shared manual once without l
   await expect(title).toHaveValue("Unfinished title");
   expect(requests).toHaveLength(3);
   expect(new Set(requests).size).toBe(1);
-  await linked.getByRole("link", { name, exact: true }).first().press("Enter");
-  await expect(equipment.getByRole("tabpanel", { name: "Overview" }).getByRole("link", { name: filename, exact: true })).toHaveAttribute("href", filePath);
+  const draft = page.getByRole("dialog", { name: `Schedule from ${filename} · page 2`, exact: true });
+  const task = draft.getByLabel(/^What needs doing/);
+  const target = draft.getByRole("combobox", { name: /^Where the work applies/ });
+  const source = draft.getByRole("link", { name: `${filename} · page 2` });
+  async function fromUnit(room: string) {
+    const unit = linked.getByRole("listitem").filter({ hasText: room }).getByRole("link", { name, exact: true });
+    const unitId = (await unit.getAttribute("href"))!.split("/").at(-1)!;
+    await unit.press("Enter");
+    const open = equipment.getByRole("tabpanel", { name: "Overview" }).getByRole("link", { name: filename, exact: true });
+    await expect(open).toHaveAttribute("href", `${filePath}?fromEquipment=${unitId}`);
+    await open.press("Enter");
+    await expect(title).toHaveValue("Unfinished title");
+    await expect(file.getByText(/^Page [12] \/ 2$/)).toBeVisible();
+    if (await file.getByText("Page 1 / 2", { exact: true }).isVisible()) {
+      await file.getByRole("button", { name: "Next", exact: true }).press("Enter");
+    }
+    await expect(file.getByText("Page 2 / 2", { exact: true })).toBeVisible();
+    const schedule = file.getByRole("link", { name: "Schedule maintenance from this page" });
+    const dest = new URLSearchParams({ filePage: `${filePath.split("/").at(-1)}:2:${unitId}` });
+    await expect(schedule).toHaveAttribute("href", `/plans/new?${dest}`);
+    await schedule.press("Enter");
+    await expect(target).toContainText(name);
+    await expect(target).toHaveAccessibleDescription(new RegExp(room));
+    await expect(source).toHaveAttribute("href", new RegExp("fromEquipment=" + unitId));
+  }
+  await fromUnit("Room A");
+  await task.fill("Clean the first filter");
+  await source.press("Enter");
+  await fromUnit("Room B");
+  await expect(task).toBeEmpty();
+  await task.fill("Inspect the second filter");
+  await source.press("Enter");
+  await fromUnit("Room A");
+  await expect(task).toHaveValue("Clean the first filter");
 });

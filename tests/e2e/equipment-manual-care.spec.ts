@@ -1,0 +1,46 @@
+import { expect, test } from "@playwright/test";
+import { login, nextClientIp } from "./fixtures";
+
+test("review suggested maintenance from the unit, compare conflicting sources and recognize its saved schedule", async ({ page }, info) => {
+  const name = `Filter rig ${info.project.name} ${Date.now()}`;
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/documents?category=manuals&q=Indexed" });
+  await page.getByRole("link", { name: /Indexed care guide\.pdf/ }).click();
+  const file = page.getByRole("dialog", { name: "Document", exact: true });
+  const toggle = file.getByText("Link to equipment or project", { exact: true });
+  await expect(toggle).toBeVisible();
+  if (!await toggle.evaluate(summary => summary.closest("details")?.open)) await toggle.press("Enter");
+  await file.getByRole("button", { name: "Add new equipment", exact: true }).press("Enter");
+  const form = file.getByRole("form", { name: "New equipment for this file" });
+  await form.getByLabel(/^Equipment name/).fill(name);
+  await form.getByRole("button", { name: "Add equipment and link file" }).press("Enter");
+  await file.getByRole("region", { name: "Linked records" }).getByRole("link", { name, exact: true }).press("Enter");
+
+  const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
+  const summary = unit.getByText("3 maintenance suggestions", { exact: true });
+  const card = unit.locator("details").filter({ has: page.getByText("3 maintenance suggestions", { exact: true }) });
+  await summary.press("Enter");
+  const path = new URL(page.url()).pathname;
+  const unitId = path.split("/").at(-1)!;
+  const compare = card.getByRole("listitem").filter({ hasText: "Instructions differ" });
+  await expect(compare).toContainText("Inspect the vent");
+  await expect(compare.getByRole("link", { name: /Review/ })).toHaveCount(0);
+  await expect(compare.getByRole("link")).toHaveCount(2);
+  const review = card.getByRole("link", { name: /Clean the filter every three weeks.*Review schedule/ });
+  await expect(review).toHaveCount(1);
+  await review.press("Enter");
+  const draft = page.getByRole("dialog", { name: "Schedule from Indexed care guide.pdf · page 4" });
+  await expect(draft.getByLabel(/^What needs doing/)).toHaveValue("Clean the filter");
+  await expect(draft.getByRole("combobox", { name: /^Where the work applies/ })).toHaveText(name);
+  await expect(draft.getByRole("spinbutton", { name: /^Every/ })).toHaveValue("3");
+  await expect(draft.getByRole("link", { name: /Indexed care guide.pdf/ })).toHaveAttribute("href", new RegExp("page=4&fromEquipment=" + unitId));
+  await draft.getByRole("radio", { name: /^Start today/ }).check();
+  await draft.getByRole("button", { name: "Create schedule", exact: true }).press("Enter");
+  const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
+  await expect(plan.getByRole("heading", { name: "Clean the filter", exact: true })).toBeVisible();
+  const saved = new URL(page.url()).pathname;
+  await page.goto(path);
+  await summary.press("Enter");
+  await expect(card.getByRole("link", { name: /^Existing schedule/ })).toHaveAttribute("href", saved);
+  await expect(review).toHaveCount(0);
+});

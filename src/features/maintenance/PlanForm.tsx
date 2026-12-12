@@ -105,7 +105,7 @@ export interface PlanFormProps {
   mode: "create" | "edit";
   taskEntry?: boolean;
   procedureStart?: ProcedureStart;
-  fileStart?: { fileId: string; page: number | null; name: string; linkedEquipmentIds: string[]; expectedAccountId: string };
+  fileStart?: { fileId: string; fromEquipmentId?: string; page: number | null; name: string; linkedEquipmentIds: string[]; expectedAccountId: string };
   unavailableEquipment?: boolean;
   planId?: string;
   savedTargetName?: string;
@@ -209,6 +209,14 @@ export function PlanForm({
   const showOptions = !taskEntry || optionsOpen;
   const [choice, setChoice] = useState<TargetChoice>(() => {
     if (!creating || initial?.target || unavailableEquipment) return { value: initial?.target ?? "" };
+    if (fileStart?.fromEquipmentId) {
+      // Only the unit whose document was opened can carry over. Even one
+      // remaining link could be a different unit after an edit.
+      const id = fileStart.fromEquipmentId;
+      return fileStart.linkedEquipmentIds.includes(id) && targets.some(option => option.value === `asset:${id}`)
+        ? { value: `asset:${id}`, inferredId: id }
+        : { value: "", reviewIds: fileStart.linkedEquipmentIds };
+    }
     const instructions = procedureStart && procedureStart.opened.id === procedureStart.current?.id
       ? procedureStart.opened : null;
     return linkedChoice(fileStart?.linkedEquipmentIds ?? instructions?.linkedEquipmentIds, targets);
@@ -481,7 +489,8 @@ export function PlanForm({
           expectedEquipmentStatus: target.startsWith("asset:") ? "installed" : undefined,
           expectedProcedureVersionId: procedureStart && procedureId !== NO_PROCEDURE ? instructionVersion?.id : undefined,
           ...(fileStart ? { sourceFile: { id: fileStart.fileId, page: fileStart.page,
-            expectedAccountId: fileStart.expectedAccountId, requestId: create.requestKey, reviewedDuplicate } } : { idempotencyKey: create.requestKey }),
+            expectedAccountId: fileStart.expectedAccountId, requestId: create.requestKey, reviewedDuplicate,
+            fromEquipmentId: choice.inferredId ? fileStart.fromEquipmentId : undefined } } : { idempotencyKey: create.requestKey }),
         };
         const result = await create.run(input);
         if (result === null && taskEntry) {
@@ -837,7 +846,8 @@ export function PlanForm({
             className="min-w-0 [overflow-wrap:anywhere]"
             required
             help={choice.inferredId && target
-              ? [fileStart ? "Selected from this file" : "Selected from the files cited in these instructions", selectedTarget?.hint].filter(Boolean).join(" · ")
+              ? [fileStart?.fromEquipmentId ? "Selected from equipment" : fileStart ? "Selected from this file"
+                : "Selected from the files cited in these instructions", selectedTarget?.hint].filter(Boolean).join(" · ")
               : !target && (unavailableEquipment || chosenTarget)
               ? procedureStart?.sourceEquipment && (!chosenTarget || chosenTarget === `asset:${procedureStart.sourceEquipment.id}`)
                 ? `${procedureStart.sourceEquipment.name} is unavailable for new work. Choose another target.`

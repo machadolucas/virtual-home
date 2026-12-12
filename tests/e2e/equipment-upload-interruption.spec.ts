@@ -36,7 +36,7 @@ test("equipment keeps the filed manual when its upload reply is lost, and retrie
     await observer.goto(unitPath);
     const other = observer.getByRole("dialog", { name: "Equipment", exact: true });
     await expect(other.getByRole("tabpanel", { name: "Overview" }).getByRole("link", { name: file.name, exact: true }))
-      .toHaveAttribute("href", `/documents/${response.id}`);
+      .toHaveAttribute("href", `/documents/${response.id}?fromEquipment=${unitPath.split("/").at(-1)}`);
     const closing = page.close();
     release();
     await closing;

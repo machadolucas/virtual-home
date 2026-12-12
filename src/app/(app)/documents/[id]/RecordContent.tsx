@@ -1,5 +1,4 @@
 import { locationRecordLinks } from "@/server/queries/houseLocations";
-import Link from "next/link";
 import { eq } from "drizzle-orm";
 import { manualMatches } from "@/server/documents/manualSharing";
 import { getDb, readTx } from "@/db/client";
@@ -12,21 +11,18 @@ import { readServiceRecordName, serviceRecordsUsingFile } from "@/server/queries
 import { readSourceSchedules } from "@/server/queries/maintenance/sourceSchedules";
 import { FileRecords, FileSchedules } from "@/features/documents/FileRecords";
 import { currentInstructionsUsingFile } from "@/server/queries/maintenance/procedures";
-import { DocumentRecordPreview } from "@/features/documents/DocumentViewer";
+import { DocumentGallery, DocumentRecordPreview } from "@/features/documents/DocumentViewer";
 import { DocumentBack } from "@/features/documents/DocumentBack";
 import { DocumentFileBody } from "@/features/documents/DocumentDetails";
 import { ServiceDocumentDetails } from "@/features/documents/ServiceDocumentForm";
 import { PageHeader, PageScroll } from "@/ui/shell";
-export default async function DocumentPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams?: Promise<{gallery?:string}> }) {
+export default async function DocumentPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await requireSessionPage("/documents");
   const { id } = await params; const db = getDb().db;
   const service = db.select().from(serviceDocument).where(eq(serviceDocument.id, id)).get();
   const fileId = service?.attachmentId ?? id;
   const file = db.select().from(attachment).where(eq(attachment.id, fileId)).get();
   if (!file && !service) return <PageScroll><DocumentBack /><p role="status">This record is unavailable. It may have been removed.</p></PageScroll>;
-  const query=await searchParams;
-  const gallery=(query?.gallery??"").split(",").filter(Boolean).slice(0,100);
-  const galleryIndex=gallery.indexOf(id);
   const serviceTargets = service ? { ...serviceRecordTargets(db), accountId: session.user.id } : null;
   const targets = documentLinkTargets(db, serviceTargets?.equipment);
   const links = file ? db.select().from(attachmentLink).where(eq(attachmentLink.attachmentId,file.id)).all() : [];
@@ -52,7 +48,7 @@ export default async function DocumentPage({ params, searchParams }: { params: P
   const title = service ? readServiceRecordName(db, service.id) ?? "Service record" : file?.caption || file?.originalFilename || "Document";
   const instructions = file ? currentInstructionsUsingFile(db, file.id) : [];
   return <PageScroll><DocumentBack /><PageHeader title={title} focusTitle={Boolean(service)} />
-    {galleryIndex>=0 && gallery.length>1 && <nav aria-label="Document gallery" className="flex gap-3">{galleryIndex>0 && <Link scroll={false} href={`/documents/${gallery[galleryIndex-1]}?gallery=${encodeURIComponent(gallery.join(","))}`}>Previous file</Link>}<span>{galleryIndex+1} / {gallery.length}</span>{galleryIndex<gallery.length-1 && <Link scroll={false} href={`/documents/${gallery[galleryIndex+1]}?gallery=${encodeURIComponent(gallery.join(","))}`}>Next file</Link>}</nav>}
+    <DocumentGallery id={id} />
     {file && <FileRecords key={`${session.user.id}:${id}:${file.id}`} fileId={file.id} recordId={id} accountId={session.user.id} original={!service}
       initial={{ instructions, schedules: readSourceSchedules(db, { fileId: file.id }), serviceRecords: service ? [] : serviceRecordsUsingFile(db, file.id) }}>
       <DocumentFileBody file={file} accountId={session.user.id} sameModel={sameModel}

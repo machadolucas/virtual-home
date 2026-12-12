@@ -76,7 +76,7 @@ test("file a saved manual on equipment, keeping the choice and confirming a lost
   const row = unit.getByRole("listitem").filter({ has: page.getByRole("link", { name: filename, exact: true }) });
   await expect(row).toHaveCount(1);
   await expect(row.getByText("Manual", { exact: true })).toBeVisible();
-  await expect(row.getByRole("link")).toHaveAttribute("href", filePath);
+  await expect(row.getByRole("link")).toHaveAttribute("href", `${filePath}?fromEquipment=${equipmentPath.split("/").at(-1)}`);
   await expect(upload).toBeVisible();
   await expect(page).toHaveURL(url => url.pathname === equipmentPath && url.searchParams.get("tab") === "documents");
   await disclosure.press("Enter");

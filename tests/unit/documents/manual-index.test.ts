@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { setDbForTests, writeTx, type DbHandle } from "@/db/client";
-import { attachment, attachmentLink, documentText, maintenancePlan } from "@/db/schema";
+import { asset, attachment, attachmentLink, documentText, maintenancePlan } from "@/db/schema";
 import { readManualMaintenance } from "@/server/actions/documents";
+import { equipmentCare } from "@/server/documents/equipmentCare";
 import { readManualIndex } from "@/server/documents/manualIndex";
 import { documentTextStatus, EXTRACTOR_VERSION } from "@/server/documents/text";
 import { seedUser, testDb } from "../../helpers/db";
@@ -94,4 +95,35 @@ it("honors equipment filing, pending and stale caches, scans and extraction fail
     expect(read()).toEqual({ status: "pending" });
     expect(documentTextStatus(db, file)).toBe("pending");
   }
+});
+
+it("collects just this unit’s indexed manuals, combining repeated tasks and flagging conflicts across files", () => {
+  const { db } = handle;
+  index(["Clean the filter every three weeks.", "Check the seal every month."]);
+  writeTx(db, tx => {
+    tx.insert(asset).values({ id: "pump", name: "Pump", category: "other", status: "installed", createdAtMs: 1, updatedAtMs: 1 }).run();
+    const guide = tx.select().from(attachment).get()!;
+    tx.insert(attachment).values({ ...guide, id: "more", sha256: "more", storagePath: "more.pdf", originalFilename: "Second.pdf" }).run();
+    tx.insert(documentText).values({
+      attachmentId: "more", sha256: "more", extractorVersion: EXTRACTOR_VERSION, status: "ready", updatedAtMs: 1,
+      pagesJson: JSON.stringify([{ page: 1, text: "Clean your filter every three weeks. Check the seal every year." }]),
+    }).run();
+    for (const id of ["guide", "more"]) tx.insert(attachmentLink).values({
+      id, attachmentId: id, entityKind: "asset", entityId: "pump", role: "manual",
+    }).run();
+  });
+  const result = () => equipmentCare(db, "pump");
+  expect(result()).toMatchObject({ partial: false, items: [
+    { conflict: false, reminder: { text: "Clean the filter" }, sources: [{ id: "guide" }, { id: "more" }] },
+    { conflict: true, reminder: { text: "Check the seal" }, sources: [{ page: 2 }, { page: 1 }] },
+  ] });
+  expect(equipmentCare(db, "other").items).toEqual([]);
+  writeTx(db, tx => tx.update(documentText).set({ pagesJson: "x".repeat(501_000) }).where(eq(documentText.attachmentId, "more")).run());
+  expect(result()).toMatchObject({ partial: true, items: [{ sources: [{ id: "guide" }] }, { conflict: false }] });
+  writeTx(db, tx => tx.update(documentText).set({ pagesJson: "null" }).where(eq(documentText.attachmentId, "more")).run());
+  expect(readManualIndex(db, "more")).toEqual({ status: "failed" });
+  expect(result().items).toHaveLength(2);
+  writeTx(db, tx => tx.update(asset).set({ status: "planned" }).run());
+  expect(result().items).toHaveLength(0);
+  expect(db.select().from(maintenancePlan).all()).toEqual([]);
 });

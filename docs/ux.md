@@ -1092,7 +1092,10 @@ On an equipment overview, **Add manual** attaches a file directly to that unit. 
 maintenance** opens the recurring schedule with that equipment selected. From a manual, **Schedule
 maintenance** starts a schedule that links back to the page you are reading. A photo
 can be the source too. When only one installed unit is linked, the schedule selects it for you.
-Shared files put the linked units first in the list. You can choose other equipment, a system,
+Opening a shared manual from equipment keeps that unit selected when you schedule from the file,
+a page, selected text or a reminder. Each unit keeps a separate draft for that page. Unlinking the unit
+asks for a new choice, even if only one other unit remains. Starting in the document library puts
+the linked units first in the list. You can choose other equipment, a system,
 a place or the whole property. If a link changes before you save, the form keeps your work and
 asks you to check the automatic choice. An explicit choice stays yours. Set the interval and
 starting point. Each resulting task opens the source. The reader lists existing schedules
@@ -1100,6 +1103,12 @@ alongside the pages they use.
 
 For work that needs its own checklist, **Create instructions** carries the open PDF
 page into a draft. The reader also links to current published instructions citing the document.
+
+Equipment Overview shows **maintenance suggestions** when indexed PDFs suggest recurring work.
+It combines repeated instructions across the unit’s manuals and links to the original pages.
+Conflicts require comparing sources. Matching active and paused schedules on that unit remain
+visible. Review opens a draft for that equipment and leaves the starting date to you.
+The overview checks up to eight indexed manuals and 500 KB of extracted text, with up to 16 tasks.
 
 Open **Maintenance in this manual** on any page of a manual PDF to find recurring work in the
 locally indexed pages. Matching instructions share a suggestion. Different intervals for the same
