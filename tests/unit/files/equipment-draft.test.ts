@@ -101,3 +101,23 @@ it("rechecks membership before publishing the equipment and its attachment", asy
   expect(handle.db.select().from(attachmentLink).all()).toHaveLength(0);
   expect(handle.db.select().from(idempotencyKey).all()).toHaveLength(0);
 });
+
+it("protects a picked document batch across account changes and reuses the saved title on a manual retry", async () => {
+  const accountId = session.userId;
+  const upload = () => {
+    const body = new FormData();
+    body.set("file", new Blob([new Uint8Array(syntheticPdf(["Shared library instructions"]))], { type: "application/pdf" }), "Instructions.pdf");
+    body.set("kind", "manual");
+    return POST(new Request("http://fixture.test/api/upload", { method: "POST", headers: { "x-vh-document-account": accountId }, body }), undefined);
+  };
+  session.userId = seedUser(handle, { username: "other-reader", name: "Other reader" }).id;
+  expect((await upload()).status).toBe(403);
+  expect(handle.db.select().from(attachment).all()).toHaveLength(0);
+  session.userId = accountId;
+  const first = await upload();
+  expect(first.status).toBe(201);
+  const { id } = await first.json();
+  writeTx(handle.db, tx => tx.update(attachment).set({ caption: "Saved guide" }).where(eq(attachment.id, id)).run());
+  expect(await (await upload()).json()).toMatchObject({ id, title: "Saved guide", kind: "manual", deduped: true });
+  expect(handle.db.select().from(attachment).all()).toHaveLength(1);
+});

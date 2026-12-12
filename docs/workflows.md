@@ -210,3 +210,16 @@ while it is still open.
 If a supplier save loses its response, the dialog keeps the original details for confirmation.
 A confirmed creation replays the original result even after the usual 24-hour retry window or
 after the supplier has been removed. Supplier edits retain the ordinary 24-hour replay window.
+
+## Filing a set of files
+
+In **Documents**, choose **Manuals** for instructions, **House documents** for plans and
+drawings, or **All documents** to store files without classifying them yet. Choose multiple files
+in the picker or drop PDFs and photos on the upload button. Select a drawing type first to file
+a whole set there. A single upload opens the file. A batch shows each result and a link to read it.
+Identical files reuse the saved copy.
+
+**Pause after this file** lets the current upload finish. Keep the tab on the same category
+and use **Resume uploads** when ready. After a connection failure, **Retry remaining files**
+skips confirmed uploads and keeps the original filing choice. If the account changes, sign back
+into the selecting account before retrying. Discarding the rest keeps the saved files.

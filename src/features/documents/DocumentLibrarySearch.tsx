@@ -50,7 +50,7 @@ export function DocumentLibrarySearch({ query, category, drawing }: { query: str
       }}>
       {category !== "all" && <input type="hidden" name="category" value={category} />}
       <input name="q" aria-label="Search documents" value={draft} onChange={event => setDraft(event.target.value)}
-        maxLength={200} placeholder={category === "house" ? "Search title, drawing type or PDF text" : category === "service" ? "Equipment, provider or record number" : "Search title, equipment or PDF text"}
+        maxLength={200} placeholder={category === "house" ? "Title, type or PDF text" : category === "service" ? "Equipment or provider" : "Title, equipment or PDF text"}
         className={`min-h-11 min-w-0 flex-1 rounded-md border border-line bg-surface px-3${category === "house" ? " basis-44" : ""}`} />
       {category === "house" && <label className="flex items-center gap-2 text-sm text-ink-2">
         Drawing type

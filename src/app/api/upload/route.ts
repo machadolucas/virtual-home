@@ -55,6 +55,10 @@ export const POST = authed(async (session, req) => {
   if (equipmentAccount !== null && equipmentAccount !== session.user.id) {
     throw explained(403, "equipment_account_changed", "Sign back into the account that selected this equipment.");
   }
+  const documentAccount = req.headers.get("x-vh-document-account");
+  if (documentAccount !== null && documentAccount !== session.user.id) {
+    throw explained(403, "document_account_changed", "Sign back into the account that selected these documents.");
+  }
   const houseDocumentAccount = req.headers.get("x-vh-house-document-account");
   if (houseDocumentAccount !== null && houseDocumentAccount !== session.user.id) {
     throw explained(403, "house_document_account_changed", "Sign back into the account that selected these documents.");
@@ -162,7 +166,8 @@ export const POST = authed(async (session, req) => {
         height: row.height,
         hasWebCopy: row.hasWebCopy,
         originalFilename: row.originalFilename,
-        ...(parsed.filing === "house" && { title: row.caption || row.originalFilename, houseDocumentType: row.houseDocumentType }),
+        ...((documentAccount || parsed.filing === "house") && { title: row.caption || row.originalFilename }),
+        ...(parsed.filing === "house" && { houseDocumentType: row.houseDocumentType }),
         deduped: stored.deduped,
         ...(parsed.equipment && { equipmentFiling: equipmentMissing ? "equipment_missing" : "linked" }),
         /** True when the stored original may still carry EXIF the UI should warn about. */

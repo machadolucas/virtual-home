@@ -124,7 +124,8 @@ test("the documents library unloads offscreen PDF thumbnails and recreates them 
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/documents" });
   const prefix = `Viewport manual ${Date.now()}`;
-  for (let index = 1; index <= 10; index++) {
+  // Populate more than one desktop viewport even at the compact library row height.
+  for (let index = 1; index <= 18; index++) {
     const response = await page.request.post("/api/upload", {
       multipart: {
         file: { name: `${prefix} ${index}.pdf`, mimeType: "application/pdf", buffer: syntheticPdf([`${prefix} ${index}`]) },
@@ -132,8 +133,14 @@ test("the documents library unloads offscreen PDF thumbnails and recreates them 
     });
     expect(response.ok()).toBe(true);
   }
+  let workers = 0, peak = 0;
+  page.on("worker", worker => {
+    if (!worker.url().includes("/api/pdf-worker")) return;
+    peak = Math.max(peak, ++workers);
+    worker.once("close", () => { workers--; });
+  });
   await page.goto(`/documents?q=${encodeURIComponent(prefix)}`);
-  const top = page.getByRole("link", { name: `${prefix} 10.pdf PDF`, exact: true });
+  const top = page.getByRole("link", { name: `${prefix} 18.pdf PDF`, exact: true });
   const bottom = page.getByRole("link", { name: `${prefix} 1.pdf PDF`, exact: true });
   const topCanvas = top.locator("canvas");
   const bottomCanvas = bottom.locator("canvas");
@@ -146,6 +153,10 @@ test("the documents library unloads offscreen PDF thumbnails and recreates them 
   await top.scrollIntoViewIfNeeded();
   await expect(topCanvas).toHaveAttribute("width", /^\d+$/);
   await expect(bottomCanvas).toHaveCount(0);
+  await expect(topCanvas).toBeVisible();
+  await expect.poll(() => workers).toBe(0);
+  expect(peak).toBeGreaterThan(0);
+  expect(peak).toBeLessThanOrEqual(2);
 });
 
 test("equipment documents link back to a fileless service record", async ({ page }) => {

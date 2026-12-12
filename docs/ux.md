@@ -1152,7 +1152,14 @@ upload a file or choose Link an existing file to reuse a saved PDF or image. A s
 defaults to Manual. A close-up photo can also be filed as a nameplate and removed from either
 list independently. The reader’s Back button returns to the preceding view with its query or tab;
 the Close button returns to the start of the record chain. Linking an existing library file
-to equipment offers the same choices. Under Linked records, the file type next to each unit can be changed independently. A service record must
+to equipment offers the same choices. Under Linked records, the file type next to each unit can be changed independently.
+
+After filing a manual on one installed unit, the reader offers **Same model** when other installed
+units share its manufacturer and exact model. Review the names and rooms, select any or all, then
+link the manual once. Nothing is selected automatically. Existing filings are skipped. The units
+share the file and keep separate identifiers, instructions, service history and reminders.
+
+A service record must
 reference equipment, a booking or completed work. Each record type uses the same searchable related-record
 picker and can retain one of each relationship. A file, number and notes are optional. More details contains
 the provider, dates, amount and currency, and opens when editing an existing record.
@@ -1161,8 +1168,8 @@ and projects. Unlinking retains the original. Service-record deletion removes it
 requires a fresh session and explicit confirmation, and never deletes the attachment itself.
 
 PDF.js and its worker are installed locally. `/api/pdf-worker` serves the installed worker bytes
-behind session authentication; no CDN is contacted. Thumbnails release their renderers when they
-leave the viewport's nearby area. The full viewer renders the current page with a selectable text layer, page search,
+behind session authentication; no CDN is contacted. At most two PDF previews render at a time. Each preview releases its worker after painting,
+and the library unloads its canvas when it moves off screen. The full viewer renders the current page with a selectable text layer, page search,
 zoom, rotation and fit-to-width. **Find** opens search. **View** groups zoom, rotation and download. Images support zoom and drag-to-pan. The viewer uses the shared
 fullscreen surface and overlay scope so dialogs stay usable inside native or fallback fullscreen.
 The original file is a secondary download action. Encrypted/invalid PDFs retain a download fallback.

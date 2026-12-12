@@ -49,6 +49,7 @@ test("paste steps in order, keep the draft, and publish the written instructions
   const editor = page.getByRole("dialog", { name: "Procedure", exact: true });
   await editor.getByRole("button", { name: "Paste a list of steps" }).press("Enter");
   const list = editor.getByRole("textbox", { name: "Paste your steps" });
+  await expect(list).toBeFocused();
   await list.fill("a".repeat(4001));
   await expect(editor.getByText("One step is longer than 4,000 characters. Split it across two lines.")).toBeVisible();
   await list.fill("Check the fixture label\n\nRead the gauge");

@@ -28,6 +28,7 @@ test("an unlinked library manual opens with filing above its preview, ready for 
   await expect(file.getByRole("combobox", { name: "File type", exact: true })).toHaveText("Manual");
   await add.press("Enter");
   const sibling = file.getByRole("form", { name: "New equipment for this file" }).getByLabel(/^Equipment name/);
+  await expect(sibling).toBeFocused();
   await sibling.fill("Another intended unit");
   await file.getByRole("button", { name: "Link file", exact: true }).press("Enter");
   await expect(file.getByRole("region", { name: "Linked records" }).getByRole("link", { name: "Yard lamp" })).toBeVisible();

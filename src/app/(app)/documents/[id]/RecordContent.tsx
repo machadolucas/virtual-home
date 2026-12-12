@@ -1,7 +1,8 @@
 import { locationRecordLinks } from "@/server/queries/houseLocations";
 import Link from "next/link";
 import { eq } from "drizzle-orm";
-import { getDb } from "@/db/client";
+import { manualMatches } from "@/server/documents/manualSharing";
+import { getDb, readTx } from "@/db/client";
 import { attachment, attachmentLink, serviceDocument } from "@/db/schema";
 import { requireSessionPage } from "@/server/auth/session";
 import { documentLinkTargets, serviceRecordTargets } from "@/server/documents/service";
@@ -29,6 +30,8 @@ export default async function DocumentPage({ params, searchParams }: { params: P
   const serviceTargets = service ? { ...serviceRecordTargets(db), accountId: session.user.id } : null;
   const targets = documentLinkTargets(db, serviceTargets?.equipment);
   const links = file ? db.select().from(attachmentLink).where(eq(attachmentLink.attachmentId,file.id)).all() : [];
+  const sameModel = file && !service && links.some(link => link.entityKind === "asset" && link.role === "manual")
+    ? readTx(db, tx => manualMatches(tx, file.id)) : [];
   const equipment = new Map(targets.equipment.map(item => [item.id, item]));
   const projects = new Map(targets.projects.map(item => [item.id, item]));
   const places = locationRecordLinks(db, links.filter(link => link.entityKind === "location").map(link => link.entityId));
@@ -52,7 +55,7 @@ export default async function DocumentPage({ params, searchParams }: { params: P
     {galleryIndex>=0 && gallery.length>1 && <nav aria-label="Document gallery" className="flex gap-3">{galleryIndex>0 && <Link scroll={false} href={`/documents/${gallery[galleryIndex-1]}?gallery=${encodeURIComponent(gallery.join(","))}`}>Previous file</Link>}<span>{galleryIndex+1} / {gallery.length}</span>{galleryIndex<gallery.length-1 && <Link scroll={false} href={`/documents/${gallery[galleryIndex+1]}?gallery=${encodeURIComponent(gallery.join(","))}`}>Next file</Link>}</nav>}
     {file && <FileRecords key={`${session.user.id}:${id}:${file.id}`} fileId={file.id} recordId={id} accountId={session.user.id} original={!service}
       initial={{ instructions, schedules: readSourceSchedules(db, { fileId: file.id }), serviceRecords: service ? [] : serviceRecordsUsingFile(db, file.id) }}>
-      <DocumentFileBody file={file} accountId={session.user.id}
+      <DocumentFileBody file={file} accountId={session.user.id} sameModel={sameModel}
         targets={targets} links={relationships} serviceRecord={Boolean(service)} textStatus={documentTextStatus(db, file)}>
         <DocumentRecordPreview document={file} recognitionAccountId={hasLocalRecognition() ? session.user.id : undefined}
           manual={file.kind === "manual" || links.some(link => link.entityKind === "asset" && link.role === "manual")}

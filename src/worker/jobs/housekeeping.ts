@@ -23,7 +23,7 @@ import { alignmentAttempt } from "@/db/schema/alignmentAttempts";
 import { ALIGNMENT_ATTEMPT_RETENTION_MS } from "@/server/alignment-attempts/retention";
 import { writeTx, type DbHandle } from "@/db/client";
 import { haControlCommand } from "@/db/schema/ha";
-import { idempotencyKey, PART_CREATE_RECEIPT_PREFIX, ENDPOINT_CREATE_RECEIPT_PREFIX, EQUIPMENT_CREATE_RECEIPT_PREFIX, EQUIPMENT_FROM_FILE_RECEIPT_PREFIX, PLAN_FROM_FILE_RECEIPT_PREFIX, SERVICE_RECORD_RECEIPT_PREFIX, PURCHASE_RECEIPT_PREFIX, SHOPPING_REQUEST_RECEIPT_PREFIX, SUPPLIER_CREATE_RECEIPT_PREFIX } from "@/db/schema/system";
+import { idempotencyKey, PART_CREATE_RECEIPT_PREFIX, ENDPOINT_CREATE_RECEIPT_PREFIX, EQUIPMENT_CREATE_RECEIPT_PREFIX, EQUIPMENT_FROM_FILE_RECEIPT_PREFIX, PLAN_FROM_FILE_RECEIPT_PREFIX, MANUAL_SHARE_RECEIPT_PREFIX, SERVICE_RECORD_RECEIPT_PREFIX, PURCHASE_RECEIPT_PREFIX, SHOPPING_REQUEST_RECEIPT_PREFIX, SUPPLIER_CREATE_RECEIPT_PREFIX } from "@/db/schema/system";
 import type { Clock } from "@/domain/time";
 import { deleteExpiredSessions, deleteExpiredVerifications } from "@/server/auth/expiry";
 import { pruneOutbox } from "@/server/events/outbox";
@@ -84,6 +84,7 @@ export function runHousekeeping(input: HousekeepingInput): HousekeepingResult {
         notLike(idempotencyKey.key, `${SUPPLIER_CREATE_RECEIPT_PREFIX}%`),
         notLike(idempotencyKey.key, `${PURCHASE_RECEIPT_PREFIX}%`),
         notLike(idempotencyKey.key, `${SHOPPING_REQUEST_RECEIPT_PREFIX}%`),
+        notLike(idempotencyKey.key, `${MANUAL_SHARE_RECEIPT_PREFIX}%`),
         notLike(idempotencyKey.key, `${SERVICE_RECORD_RECEIPT_PREFIX}%`),
       ))
       .run();

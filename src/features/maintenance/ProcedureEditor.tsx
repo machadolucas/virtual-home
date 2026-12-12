@@ -4,7 +4,7 @@ import { editorScope, markActiveEditorDirty, markEditorDirty } from "@/features/
  * The current procedure editor. Each save publishes a new immutable version in one transaction,
  * while older versions stay frozen for historical tasks.
  */
-import { useId, useRef, useState, type RefCallback } from "react";
+import { useId, useLayoutEffect, useRef, useState, type RefCallback } from "react";
 import { ChevronDown, ChevronUp, Plus, Save, Trash2 } from "lucide-react";
 import {
   Badge,
@@ -118,10 +118,19 @@ export function ProcedureEditor({
     setValues((current) => ({ ...current, ...next }));
   }
 
+  // Move focus with the list toggle, before a second key can activate
+  // a different control. Leave focus alone on the initial render.
+  const wasOpen = useRef(listOpen);
+  useLayoutEffect(() => {
+    if (wasOpen.current === listOpen) return;
+    wasOpen.current = listOpen;
+    if (listOpen) listInput.current?.focus();
+    else listButton.current?.focus();
+  }, [listOpen]);
+
   function closeStepList() {
     setStepList("");
     setListOpen(false);
-    requestAnimationFrame(() => listButton.current?.focus());
   }
 
   function payload() {
@@ -290,7 +299,6 @@ export function ProcedureEditor({
             </div>
           ) : <Button ref={listButton} size="sm" variant="secondary" onClick={() => {
             setListOpen(true);
-            requestAnimationFrame(() => listInput.current?.focus());
           }}>Paste a list of steps</Button>}
         </div>
         {values.steps.length === 0 ? (

@@ -31,16 +31,16 @@ export default async function DocumentsPage({ searchParams }: {
 
   return (
     <PageScroll>
-      <PageHeader title="Documents" description="House drawings, manuals, photos and service records." />
+      <PageHeader title="Documents" description="Plans, manuals and service records." />
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
-          <nav aria-label="Document categories" className="mr-auto flex max-w-full flex-wrap gap-1 rounded-lg bg-surface-2 p-1 text-sm">
+          <nav aria-label="Document categories" className="mr-auto grid w-full grid-cols-2 gap-1 rounded-lg bg-surface-2 p-1 text-center text-sm sm:flex sm:w-auto sm:flex-wrap">
             {(Object.keys(libraryCategories) as LibraryCategory[]).map(item => (
               <Link key={item} href={libraryHref(query, item, 1, drawing)}
                 aria-current={category === item ? "page" : undefined}
                 className={category === item
-                  ? "rounded-md bg-surface px-2.5 py-2 font-semibold text-ink shadow-sm ring-1 ring-line"
-                  : "rounded-md px-2.5 py-2 text-ink-2 hover:bg-surface hover:text-ink"}>
+                  ? "flex min-h-11 items-center justify-center rounded-md bg-surface px-2 py-1 md:min-h-9 font-semibold text-ink shadow-sm ring-1 ring-line"
+                  : "flex min-h-11 items-center justify-center rounded-md px-2 py-1 text-ink-2 md:min-h-9 hover:bg-surface hover:text-ink"}>
                 {libraryCategories[item]}
               </Link>
             ))}
@@ -57,14 +57,16 @@ export default async function DocumentsPage({ searchParams }: {
         <ul className="divide-y divide-line rounded-lg border border-line">
           {rows.map((row) => (
             <li key={row.id}>
-              <Link href={documentHitHref(row.id, row.matchPage ?? null, query)} className="group flex items-center gap-3 p-3 hover:bg-surface-2">
+              <Link href={documentHitHref(row.id, row.matchPage ?? null, query)} className="group flex items-center gap-3 px-3 py-2.5 hover:bg-surface-2">
                 {row.file
-                  ? <div className="w-24 shrink-0"><DocumentThumbnail document={row.file} page={row.matchPage} /></div>
+                  ? <div className="w-12 shrink-0 md:w-14"><DocumentThumbnail list document={row.file} page={row.matchPage} /></div>
                   : <FileText aria-hidden="true" className="size-5 shrink-0 text-ink-3" />}
                 <div className="min-w-0 flex-1">
-                  <span className="font-medium [overflow-wrap:anywhere] group-hover:underline">{row.name}</span>
-                  {row.manual && <Badge tone="neutral" size="sm" className="ml-2">Manual</Badge>}
-                  {row.info && <p className="line-clamp-2 break-words text-sm text-ink-3">{row.info}{row.matchPage ? ` · Match on page ${row.matchPage}` : ""}</p>}
+                  <span className="block text-sm font-medium leading-5 [overflow-wrap:anywhere] group-hover:underline md:text-base">{row.name}</span>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    {row.manual && <Badge tone="neutral" size="sm">Manual</Badge>}
+                    {row.info && <span className="break-words text-xs text-ink-3 md:text-sm">{row.info}{row.matchPage ? ` · Match on page ${row.matchPage}` : ""}</span>}
+                  </div>
                   {row.equipmentNames?.length ? <p className="break-words text-sm text-ink-3">Equipment: {row.equipmentNames.join(", ")}</p> : null}
                 </div>
                 <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-ink-3" />

@@ -14,6 +14,8 @@ import type { documentLinkTargets, EquipmentFileTypeChange } from "@/server/docu
 import type { attachment } from "@/db/schema/attachments";
 import { NewEquipmentFromFile } from "./NewEquipmentFromFile";
 import { NameplateReview } from "./NameplateReview";
+import type { ManualMatchGroup } from "@/server/documents/manualSharing";
+import { ManualSharing } from "./ManualSharing";
 
 type LinkTargets = ReturnType<typeof documentLinkTargets>;
 type DocumentRelationship = {
@@ -39,6 +41,12 @@ function DocumentLinkForm({ accountId, fileId, defaultRole, targets, linkedCandi
   const [selected, setSelected] = useState("");
   const [chosenRole, setChosenRole] = useState<AssetDocumentRole | null>(null);
   const submitButton = useRef<HTMLButtonElement>(null);
+  const focusChoice = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusChoice.current) return;
+    focusChoice.current = false;
+    submitButton.current?.focus();
+  }, [selected]);
   const role = chosenRole ?? defaultRole;
   const options = [
     ...targets.equipment.map(item => {
@@ -117,7 +125,8 @@ function DocumentLinkForm({ accountId, fileId, defaultRole, targets, linkedCandi
             setSelected(`asset:${id}`);
             setChosenRole(selectedRole);
             if (submitButton.current?.form) markEditorDirty(submitButton.current.form);
-            requestAnimationFrame(() => submitButton.current?.focus());
+            if (selected === `asset:${id}`) submitButton.current?.focus();
+            else focusChoice.current = true;
           }} />
       </fieldset>}
     </details>
@@ -242,9 +251,9 @@ function LinkedEquipmentFileType({ fileId, equipmentId, linkId, name, role, onSa
   );
 }
 
-export function DocumentFileBody({ file, accountId, targets, links, textStatus, serviceRecord, children }: {
+export function DocumentFileBody({ file, accountId, targets, links, sameModel, textStatus, serviceRecord, children }: {
   file: typeof attachment.$inferSelect; accountId: string; targets: LinkTargets; links: DocumentRelationship[];
-  textStatus: string; serviceRecord: boolean; children: ReactNode;
+  sameModel: ManualMatchGroup[]; textStatus: string; serviceRecord: boolean; children: ReactNode;
 }) {
   const router = useRouter();
   // A parked title draft retains its server tree. Confirmed actions update the latest rows
@@ -253,6 +262,9 @@ export function DocumentFileBody({ file, accountId, targets, links, textStatus, 
   if (relationships.serverRows !== links) setRelationships({ serverRows: links, rows: links });
   const [createdUnits, setCreatedUnits] = useState<LinkTargets["equipment"]>([]);
   const equipment = new Map(targets.equipment.map(unit => [unit.id, unit]));
+  // The reader's quick creation only asks for a name. A newly created unit
+  // cannot have model matches until equipment details have been added.
+  const possibleSources = relationships.rows.filter(row => row.entityKind === "asset" && equipment.has(row.entityId));
   for (const unit of createdUnits) if (!equipment.has(unit.id)) equipment.set(unit.id, unit);
   const rows = relationships.rows;
   function changeLinks(change: (current: DocumentRelationship[]) => DocumentRelationship[]) {
@@ -273,6 +285,12 @@ export function DocumentFileBody({ file, accountId, targets, links, textStatus, 
     changeLinks(current => current.some(link => link.id === row.id) ? current : [...current, row]);
   }
   const filing = <div key="filing" className="space-y-3">
+    {!serviceRecord && (file.mime === "application/pdf" || file.mime.startsWith("image/")) &&
+      <ManualSharing accountId={accountId} fileId={file.id} filings={possibleSources}
+        initialGroups={rows === links ? sameModel : undefined}
+        onFiled={({ ids, links: updated }) => changeLinks(current => [
+          ...current.filter(row => row.entityKind !== "asset" || !ids.includes(row.entityId)), ...updated,
+        ])} />}
     {rows.length > 0 && <section aria-label="Linked records"><h2 className="font-medium">Linked records</h2>
       <DocumentRelationships fileId={file.id} rows={rows} onChange={changeLinks} /></section>}
     <DocumentLinkForm accountId={accountId} fileId={file.id} defaultRole={manual ? "manual" : "document"}
@@ -309,14 +327,14 @@ function DocumentRelationships({ fileId, rows, onChange }: { fileId: string; row
   }, { successTitle: "Link removed. Document kept.",
     onSuccess: result => onChange(current => current.filter(link => link.id !== result.id)) });
   return (
-    <ul className="divide-y divide-line">
+    <ul className={rows.length > 4 ? "max-h-80 divide-y divide-line overflow-y-auto px-1" : "divide-y divide-line"}>
       {rows.map(link => {
         const role = ASSET_DOCUMENT_ROLES.find(value => value === link.role);
         const editableEquipment = link.entityKind === "asset" && (role || link.role === null) ? link.entityId : null;
         const detailId = link.detail || link.statusLabel ? `${listId}-${encodeURIComponent(link.id)}` : undefined;
         return (
           <li key={link.id} className="flex flex-wrap items-center gap-2 py-2">
-            <span className="min-w-0 flex-1">
+            <span className="min-w-0 grow basis-48 [overflow-wrap:anywhere]">
               {link.href ? <Link href={link.href as Route} aria-describedby={detailId} className="inline-flex min-h-11 items-center text-accent-text underline md:min-h-8">{link.name}</Link> : link.name}
               {detailId && <span id={detailId} className="block text-xs text-ink-2">{[link.detail, link.statusLabel].filter(Boolean).join(" · ")}</span>}
               {!editableEquipment && link.role && <span className="ml-2 text-xs text-ink-3">{link.role}</span>}

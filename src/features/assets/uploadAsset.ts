@@ -6,6 +6,7 @@ export interface UploadedFile {
   originalFilename: string;
   title: string;
   houseDocumentType?: HouseDocumentType;
+  deduped?: boolean;
   byteSize: number;
   width: number | null;
   height: number | null;
@@ -15,6 +16,7 @@ interface UploadOptions {
   kind?: "photo" | "pdf" | "manual" | "video" | "other";
   equipment?: { assetId: string; role: AssetDocumentRole; accountId: string };
   houseFiling?: { accountId: string; type: HouseDocumentType };
+  documentAccountId?: string;
   signal?: AbortSignal;
 }
 
@@ -22,11 +24,12 @@ type UploadResult =
   | { ok: true; file: UploadedFile; equipmentMissing: boolean }
   | { ok: false; status: number; unconfirmed: boolean; message: string };
 
-export async function uploadAsset(file: File, { kind, equipment, houseFiling, signal }: UploadOptions): Promise<UploadResult> {
+export async function uploadAsset(file: File, { kind, equipment, houseFiling, documentAccountId, signal }: UploadOptions): Promise<UploadResult> {
   const body = new FormData();
   const headers = new Headers();
   body.set("file", file);
   if (kind) body.set("kind", kind);
+  if (documentAccountId) headers.set("x-vh-document-account", documentAccountId);
   if (houseFiling) {
     body.set("filing", "house");
     body.set("houseDocumentType", houseFiling.type);
@@ -71,6 +74,7 @@ function readUploadedFile(payload: unknown): UploadedFile | null {
   const originalFilename = typeof row.originalFilename === "string" ? row.originalFilename : "file";
   return {
     id: row.id,
+    ...(row.deduped === true ? { deduped: true } : {}),
     originalFilename,
     houseDocumentType: HOUSE_DOCUMENT_TYPES.find(type => type === row.houseDocumentType),
     title: typeof row.title === "string" && row.title ? row.title : originalFilename,

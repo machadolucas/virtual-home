@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { EquipmentFileType } from "@/features/assets/EquipmentFileType";
 import { ASSET_ATTACHMENT_ROLE_LABEL, ASSET_STATUS_LABEL, type AssetDocumentRole } from "@/features/assets/labels";
 import { clearEditorDirty, confirmDiscardEdits } from "@/features/forms/unsaved";
@@ -32,6 +32,14 @@ export function NewEquipmentFromFile({ fileId, accountId, defaultRole, candidate
   const [confirming, setConfirming] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const form = useRef<HTMLFormElement>(null);
+  const returnToTrigger = useRef(false);
+  // A deferred focus can steal Enter from the adjacent existing-unit form.
+  // Move focus at the commit that opens or cancels this editor.
+  useLayoutEffect(() => {
+    if (open) form.current?.querySelector("input")?.focus();
+    else if (returnToTrigger.current) trigger.current?.focus();
+    returnToTrigger.current = false;
+  }, [open]);
   const save = useAction(async (input: Request) => {
     try {
       const result = await createEquipmentFromFile(input);
@@ -70,7 +78,6 @@ export function NewEquipmentFromFile({ fileId, accountId, defaultRole, candidate
     <Button ref={trigger} size="sm" onClick={() => {
       setName(""); setStatus("installed"); setRole(defaultRole); setSavedName("");
       save.reset(); setOpen(true);
-      requestAnimationFrame(() => form.current?.querySelector("input")?.focus());
     }}>Add new equipment</Button>
   </div>;
 
@@ -125,8 +132,8 @@ export function NewEquipmentFromFile({ fileId, accountId, defaultRole, candidate
       </Button>
       <Button variant="ghost" disabled={locked} onClick={() => {
         if (form.current && !confirmDiscardEdits(form.current)) return;
+        returnToTrigger.current = true;
         setOpen(false);
-        requestAnimationFrame(() => trigger.current?.focus());
       }}>Cancel</Button>
     </div>
   </form>;

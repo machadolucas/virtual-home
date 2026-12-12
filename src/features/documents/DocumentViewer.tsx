@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, useTransition, type PointerEvent, type ReactNode } from "react";
 import { RecognitionControl, useDocumentRecognition } from "./DocumentRecognition";
 import { useNameplateReview } from "./NameplateContext";
+import { PdfThumbnail } from "./PdfThumbnail";
 import { PdfSearchMarks } from "./PdfSearchMarks";
 import { SelectablePassage } from "./SelectablePassage";
 import { FileScheduleAction, PageReminders } from "./FileScheduleAction";
@@ -299,7 +300,7 @@ export function DocumentLink({ document, children, className, gallery, page }: {
 }
 
 /** Keep thumbnail renderers and their PDF workers close to the visible scroll area. */
-export function DocumentThumbnail({ document, page }: { document: PreviewDocument; page?: number }) {
+export function DocumentThumbnail({ document, page, list = false }: { document: PreviewDocument; page?: number; list?: boolean }) {
   const root = useRef<HTMLDivElement>(null);
   const [nearViewport, setNearViewport] = useState(false);
   useEffect(() => {
@@ -311,5 +312,9 @@ export function DocumentThumbnail({ document, page }: { document: PreviewDocumen
     observer.observe(root.current);
     return () => observer.disconnect();
   }, []);
-  return <div ref={root} className="h-36 w-full overflow-hidden rounded border border-line bg-surface-2" aria-hidden="true">{nearViewport ? <DocumentPreview document={document} compact initialPage={page} /> : <span className="block p-3 text-xs text-ink-3">Preview</span>}</div>;
+  return <div ref={root} className={`w-full overflow-hidden rounded border border-line bg-surface-2 ${list ? "h-16 md:h-[4.5rem]" : "h-36"}`} aria-hidden="true">
+    {nearViewport && (document.mime === "application/pdf"
+      ? <PdfThumbnail key={JSON.stringify([document.id, page])} fileId={document.id} page={page ?? 1} />
+      : <DocumentPreview document={document} compact initialPage={page} />)}
+  </div>;
 }
