@@ -32,6 +32,8 @@ import { installationDateLabel } from "@/features/assets/installationDate";
 import { formatQuantity } from "@/features/inventory/units";
 import { AssetCloseUpPhotos } from "@/features/assets/AssetCloseUpPhotos";
 import { EquipmentManualUpload } from "@/features/assets/EquipmentManualUpload";
+import { SavedManuals, SavedManualsProvider } from "@/features/assets/SavedManuals";
+import { manualsForModel } from "@/server/documents/manualSharing";
 import { NewProcedureButton } from "@/features/maintenance/NewProcedureButton";
 import { AssetDocuments } from "@/features/assets/AssetDocuments";
 import { ServiceRecordCreator } from "@/features/documents/ServiceRecordCreator";
@@ -115,6 +117,8 @@ export default async function EquipmentDetailPage({
   );
   const isActiveUnit = asset.status === "installed" || asset.status === "planned";
   const canReplace = asset.replacedByAssetId === null;
+  const savedManuals = asset.status === "installed" && canReplace && asset.manufacturer && asset.modelName
+    ? manualsForModel(db, asset.id) : [];
   const hasKnownDetails = asset.installedOn !== null || asset.installedOnPrecision === "unknown" ||
     asset.removedOn !== null || asset.warrantyUntil !== null || asset.expectedLifeYears !== null ||
     asset.purchasePriceCents !== null || asset.serialNumber !== null;
@@ -197,6 +201,8 @@ export default async function EquipmentDetailPage({
       </PageHeader>
 
       <EquipmentEditContent form={editForm}>
+        <SavedManualsProvider key={JSON.stringify([assetId, session.user.id])} accountId={session.user.id}
+          assetId={assetId} manuals={savedManuals}>
         <EquipmentTabs key={assetId} assetId={assetId}>
           <TabsPanel value="overview" className="flex flex-col gap-4 pt-4">
           {detail.replacedBy === null ? null : (
@@ -255,6 +261,7 @@ export default async function EquipmentDetailPage({
           )}
           {(isActiveUnit || manuals.length === 0 || detail.instructions.length > 0 || detail.fileInstructions.length > 0) && (
             <Panel title="Equipment paperwork and tasks">
+              <SavedManuals />
               {detail.instructions.length > 0 && (
                 <div className="mb-3">
                   <h3 className="text-sm font-medium">Instructions for this equipment</h3>
@@ -493,6 +500,7 @@ export default async function EquipmentDetailPage({
             title="Manuals & documents"
             subtitle="Read manuals, view photos and keep service paperwork with this equipment."
           >
+            <SavedManuals />
             <AssetDocuments
               assetId={asset.id}
               accountId={session.user.id}
@@ -663,6 +671,7 @@ export default async function EquipmentDetailPage({
 
           </TabsPanel>
         </EquipmentTabs>
+        </SavedManualsProvider>
       </EquipmentEditContent>
     </PageScroll>
     </EquipmentEditMode>

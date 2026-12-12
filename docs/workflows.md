@@ -220,6 +220,11 @@ to attach them. Instructions written for the selected equipment appear first. If
 before you save, review them again or remove the link. You can also choose other instructions
 under **More plan details**.
 
+You only need to upload a manual once. On equipment with the same manufacturer and model,
+**Already saved for this model** shows the file and where it came from. Open the title to
+preview it or choose **Use this manual** in Overview or Documents. That links the saved copy.
+It leaves reminders and work history alone.
+
 On equipment with indexed manuals, open **Maintenance suggestions** and **Choose reminders**.
 Select any combination of tasks to see their first due dates together. A range lets you choose
 one interval. The first interval starts today and later ones start when you record the work.
@@ -227,6 +232,16 @@ The tasks are assigned to you unless you select the household. Each saved schedu
 its manual page. Existing schedules and conflicting instructions stay in the individual list.
 Use **Review schedule** there for a different starting date, materials or other details.
 Retrying after a connection problem checks the original save.
+
+To schedule several matching units together, choose tasks from one manual. Under **Also schedule
+for matching equipment**, select the other units you want. Check the names, rooms, new manual links
+and total number of schedules before saving. Each unit gets its own reminders. You can finish one
+without completing the others. **Assign to the whole household** changes who receives the work.
+
+Only installed units with an exact manufacturer and model match can join. Units with another
+manual, another filing for this file, or an active or paused schedule for any selected task need
+individual review. You can start up to 32 schedules at once. If a reviewed unit changes before
+you save, refresh the suggestions and check the selection again.
 
 When following instructions, **Step done** saves the readings you entered on that step and
 moves to the next one. **Save reading** saves just one value. Checkboxes keep their own state.

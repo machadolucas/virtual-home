@@ -37,7 +37,7 @@ import { documentText } from "@/db/schema/documentText";
 import { auditLog } from "@/db/schema/household";
 import { idempotencyKey } from "@/db/schema/system";
 import { runHousekeeping } from "@/worker/jobs/housekeeping";
-import { equipmentCare, manualScheduleOptions } from "@/server/documents/equipmentCare";
+import { equipmentCare, manualScheduleOptions, matchingScheduleUnits } from "@/server/documents/equipmentCare";
 import { EXTRACTOR_VERSION } from "@/server/documents/text";
 import { readSourceSchedules } from "@/server/queries/maintenance/sourceSchedules";
 import { readPlanFileCitation, readScheduleFileStart } from "@/server/queries/maintenance/planFile";
@@ -247,6 +247,115 @@ describe("recurring schedules from a file", () => {
     const choices = suggestions().slice(0, 2).map(item => item.choices[0]!.key);
     return { db, unitId, suggestions, request: { unitId, expectedAccountId: world.lucas.id, requestId: "several-plans", shared: false, choices } };
   }
+
+  function familySetup() {
+    const source = careSetup();
+    const { db, unitId, request, suggestions } = source;
+    const fresh = makeAsset(world, { name: "Twin" });
+    const linked = makeAsset(world, { name: "Twin" });
+    const variant = makeAsset(world);
+    writeTx(db, tx => {
+      for (const id of [unitId, fresh, linked, variant]) {
+        tx.update(asset).set({ manufacturer: id === fresh ? " acme" : "Acme", modelName: id === variant ? "DX-2" : "DX-1" })
+          .where(eq(asset.id, id)).run();
+      }
+      tx.insert(attachmentLink).values({ id: "sibling", entityId: linked, entityKind: "asset", role: "manual", attachmentId: "manual" }).run();
+    });
+    const matches = () => matchingScheduleUnits(db, unitId, suggestions());
+    const batch = { ...request, alsoApply: matches().map(unit => unit.review) };
+    return { ...source, matches, fresh, linked, variant, batch };
+  }
+
+  it("starts reviewed reminders on matching units, links the manual once and never recreates removed links on retry", async () => {
+    const { db, matches, batch, fresh, linked, unitId, variant } = familySetup();
+    expect(matches()).toHaveLength(2);
+    expect(matches()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: fresh, needsManual: true }), expect.objectContaining({ id: linked, needsManual: false }),
+    ]));
+    expect(new Set(batch.alsoApply).size).toBe(2);
+    const result = expectOk(await startManualSchedules(batch));
+    expect(result).toHaveLength(6);
+    for (const id of [unitId, fresh, linked]) {
+      const tasks = db.select().from(maintenancePlan).where(eq(maintenancePlan.assetId, id)).all();
+      expect(tasks.map(plan => plan.title).sort()).toEqual(["Check the seal", "Clean the filter"]);
+      expect(tasks.every(task => task.assigneeUserId === world.lucas.id && task.scheduleAnchorSource === "user_chosen")).toBe(true);
+      expect(db.select().from(attachmentLink).where(eq(attachmentLink.entityId, id)).all()).toMatchObject([{ role: "manual", attachmentId: "manual" }]);
+    }
+    expect(db.select().from(attachmentLink).where(eq(attachmentLink.entityId, variant)).all()).toEqual([]);
+    expect(db.select().from(planFileCitation).all().map(row => row.page).sort()).toEqual([1, 1, 1, 2, 2, 2]);
+    expect(db.select().from(maintenanceOccurrence).all()).toHaveLength(6);
+    expect(db.select().from(completion).all()).toEqual([]);
+    writeTx(db, tx => tx.delete(attachmentLink).where(eq(attachmentLink.entityId, fresh)).run());
+    expect(expectOk(await startManualSchedules(batch))).toEqual(result);
+    expect(expectFail(await startManualSchedules({ ...batch, alsoApply: batch.alsoApply.slice(1) })).error).toBe("plan_file_request_conflict");
+    expect(db.select().from(attachmentLink).where(eq(attachmentLink.entityId, fresh)).all()).toHaveLength(0);
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(6);
+  });
+
+  it("can prepare a full set without duplicate tasks or sharing a completion", async () => {
+    const { db, request, matches } = familySetup();
+    for (let i = 0; i < 13; i++) {
+      const id = makeAsset(world);
+      writeTx(db, tx => tx.update(asset).set({ manufacturer: "Acme", modelName: "DX-1" }).where(eq(asset.id, id)).run());
+    }
+    const reviewed = matches();
+    expect(reviewed).toHaveLength(15);
+    const input = { ...request, alsoApply: reviewed.map(unit => unit.review) };
+    const plans = expectOk(await startManualSchedules(input));
+    expect(new Set(plans.map(plan => plan.planId)).size).toBe(32);
+    expect(new Set(plans.map(plan => plan.firstOccurrenceId)).size).toBe(32);
+    expect(db.select().from(attachmentLink).all()).toHaveLength(16);
+    expect(db.select().from(completion).all()).toHaveLength(0);
+    expect(expectOk(await startManualSchedules(input))).toEqual(plans);
+  });
+
+  it("does not extend a match for one guide to instructions from a second guide", async () => {
+    const { db, batch, unitId, suggestions, matches } = familySetup();
+    const extra = file("second");
+    writeTx(db, tx => {
+      tx.insert(attachmentLink).values({ id: "extra", attachmentId: extra.id, entityKind: "asset", entityId: unitId, role: "manual" }).run();
+      tx.insert(documentText).values({ attachmentId: extra.id, sha256: extra.sha256, extractorVersion: EXTRACTOR_VERSION,
+        status: "ready", pagesJson: JSON.stringify([{ page: 1, text: "Clean the grille every month." }]), updatedAtMs: clock.now() }).run();
+    });
+    const extraKey = suggestions().find(item => item.source.id === extra.id)!.choices[0]!.key;
+    expect(matches().filter(row => row.fileId === extra.id)).toHaveLength(1);
+    expect(expectFail(await startManualSchedules({ ...batch, choices: [batch.choices[0]!, extraKey] })).error).toBe("manual_schedules_changed");
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(0);
+  });
+
+  it.each(["model", "manual", "name", "origin", "archived", "duplicate", "tampered", "refiled", "other role", "oversize"])(
+    "rejects a changed or invalid matching unit before starting any schedule (%s)", async reason => {
+      const { db, batch, linked, unitId, fresh } = familySetup();
+      const different = file("new-guide");
+      writeTx(db, tx => {
+        if (reason === "model") tx.update(asset).set({ modelName: "DX-1X" }).where(eq(asset.id, linked)).run();
+        if (reason === "name") tx.update(asset).set({ name: "Changed" }).where(eq(asset.id, fresh)).run();
+        if (reason === "origin") tx.update(asset).set({ manufacturer: "unknown" }).where(eq(asset.id, unitId)).run();
+        if (reason === "archived") tx.update(asset).set({ status: "retired" }).where(eq(asset.id, linked)).run();
+        if (reason === "manual") tx.insert(attachmentLink).values({
+          id: "other", entityId: linked, entityKind: "asset", role: "manual", attachmentId: different.id }).run();
+        if (reason === "refiled") tx.delete(attachmentLink).where(eq(attachmentLink.id, "sibling")).run();
+        if (reason === "other role") tx.update(attachmentLink).set({ role: "document" }).where(eq(attachmentLink.id, "sibling")).run();
+      });
+      if (reason === "duplicate") batch.alsoApply.push(batch.alsoApply[0]!);
+      if (reason === "tampered") batch.alsoApply[0] = "d".repeat(64);
+      if (reason === "oversize") batch.alsoApply = Array(16).fill(batch.alsoApply[0]);
+      expectFail(await startManualSchedules(batch));
+      expect(db.select().from(maintenancePlan).all()).toEqual([]);
+      expect(db.select().from(attachmentLink).where(eq(attachmentLink.entityId, fresh)).all()).toEqual([]);
+    });
+
+  it("leaves paused work alone, permits another task and applies assignment independently of the unit count", async () => {
+    const { db, batch, matches, linked } = familySetup();
+    makePlan(world, { assetId: linked, title: "Check seal", status: "paused", rule: SIX_MONTHS });
+    expect(matches().find(row => row.id === linked)!.keys).not.toContain(batch.choices[0]);
+    expect(expectFail(await startManualSchedules(batch)).error).toBe("manual_schedules_changed");
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(1);
+    const created = expectOk(await startManualSchedules({ ...batch, shared: true, choices: batch.choices.slice(1) }));
+    expect(created).toHaveLength(3);
+    const plans = db.select().from(maintenancePlan).where(eq(maintenancePlan.status, "active")).all();
+    expect(plans.every(p => p.title === "Clean the filter" && p.assignmentMode === "shared" && !p.assigneeUserId)).toBe(true);
+  });
 
   it("starts exactly the chosen work with its cited pages, calendar due dates and no invented history", async () => {
     const { db, request, suggestions, unitId } = careSetup();

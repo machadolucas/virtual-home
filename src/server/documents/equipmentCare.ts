@@ -1,11 +1,13 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset, attachment, attachmentLink, documentText, maintenancePlan } from "@/db/schema";
 import { computeNextDue, describeStoredRule, parseRecurrenceRule } from "@/domain/recurrence";
 import type { ManualReminder } from "@/features/maintenance/excerptInterval";
 import { manualTaskKey, readManualIndex } from "./manualIndex";
+import { productKey } from "./manualSharing";
+import { documentEquipmentTargets } from "./service";
 import { EXTRACTOR_VERSION } from "./text";
 
 interface CareItem {
@@ -99,5 +101,61 @@ export function manualScheduleOptions(items: CareItem[], unitId: string, today: 
       title: reminder.text, instruction: reminder.instruction, approximate: reminder.choices?.length === 1,
       source: sources[0]!, choices,
     }];
+  });
+}
+
+export const MAX_MANUAL_PLANS = 32;
+type Offers = ReturnType<typeof manualScheduleOptions>;
+
+/** Only apply the same page of one manual. A different manual on another unit
+ * could contradict it, so leave that unit to its own review. Query the family
+ * together without parsing a copy of the PDF index for each target. */
+export function matchingScheduleUnits(db: Db, unitId: string, offers: Offers) {
+  if (!offers.length) return [];
+  const units = db.select({ id: asset.id, make: asset.manufacturer, model: asset.modelName, location: asset.locationId })
+    .from(asset).where(and(eq(asset.status, "installed"), isNull(asset.replacedByAssetId))).all();
+  const origin = units.find(unit => unit.id === unitId);
+  const product = origin && productKey(origin.make, origin.model);
+  if (!product) return [];
+  const family = units.filter(unit => productKey(unit.make, unit.model) === product);
+  if (family.length < 2) return [];
+  const byId = new Map(family.map(unit => [unit.id, unit]));
+  const ids = [...byId.keys()];
+  const fileIds = [...new Set(offers.map(offer => offer.source.id))];
+  const files = db.select({ id: attachmentLink.id, file: attachmentLink.attachmentId, unit: attachmentLink.entityId,
+    role: attachmentLink.role, hash: attachment.sha256 })
+    .from(attachmentLink).innerJoin(attachment, eq(attachmentLink.attachmentId, attachment.id))
+    .where(and(eq(attachmentLink.entityKind, "asset"), inArray(attachmentLink.entityId, ids),
+      or(eq(attachmentLink.role, "manual"), inArray(attachmentLink.attachmentId, fileIds))))
+    .orderBy(asc(attachmentLink.id)).all();
+  const filings = new Map<string, typeof files>();
+  for (const row of files) {
+    const rows = filings.get(row.unit) ?? [];
+    rows.push(row);
+    filings.set(row.unit, rows);
+  }
+  const plans = db.select({ unit: maintenancePlan.assetId, title: maintenancePlan.title }).from(maintenancePlan)
+    .where(and(inArray(maintenancePlan.assetId, ids), inArray(maintenancePlan.status, ["active", "paused"]),
+      inArray(maintenancePlan.scheduleKind, ["fixed_calendar", "seasonal_window", "interval_from_completion"]))).all();
+  const blocked = new Set(plans.map(plan => JSON.stringify([plan.unit, manualTaskKey(plan.title)])));
+  const details = documentEquipmentTargets(db, ids);
+  const from = details.find(row => row.id === unitId);
+  return fileIds.flatMap(fileId => {
+    const source = filings.get(unitId)?.find(row => row.file === fileId && row.role === "manual");
+    if (!source || !from) return [];
+    const fileOffers = offers.filter(offer => offer.source.id === fileId);
+    return details.flatMap(unit => {
+      if (unit.id === unitId) return [];
+      const links = filings.get(unit.id) ?? [];
+      if (links.some(row => row.role === "manual" ? row.file !== fileId : row.file === fileId)) return [];
+      const current = links.find(row => row.file === fileId);
+      const keys = fileOffers.filter(offer => !blocked.has(JSON.stringify([unit.id, manualTaskKey(offer.title)])))
+        .flatMap(offer => offer.choices.map(choice => choice.key));
+      if (!keys.length) return [];
+      const review = createHash("sha256").update(JSON.stringify([
+        product, origin, from, source, byId.get(unit.id), unit, current,
+      ])).digest("hex");
+      return [{ id: unit.id, name: unit.name, detail: unit.detail, review, keys, fileId, needsManual: !current }];
+    });
   });
 }

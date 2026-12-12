@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, notInArray } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
 import { asset, attachment, attachmentLink, idempotencyKey, MANUAL_SHARE_RECEIPT_PREFIX } from "@/db/schema";
@@ -31,9 +31,60 @@ function identifier(value: string | null) {
   return /^(unknown|unknownmodel|unknownmanufacturer|none|nil|null|undefined|na|notapplicable|notavailable|unspecified|other|generic|default|model|manufacturer|tbd|tuntematon|eitietoa|0+)$/.test(label) ? null : text;
 }
 
+export function productKey(make: string | null, model: string | null): string | null {
+  const maker = identifier(make);
+  const variant = identifier(model);
+  return maker && variant ? JSON.stringify([maker, variant]) : null;
+}
+
+type Unit = ReturnType<typeof documentEquipmentTargets>[number];
+const fileInfo = { id: attachment.id, sha256: attachment.sha256, mime: attachment.mime,
+  caption: attachment.caption, originalFilename: attachment.originalFilename, byteSize: attachment.byteSize };
+function reviewHash(file: Pick<typeof attachment.$inferSelect, keyof typeof fileInfo>, sourceLinkId: string,
+  source: Unit, product: string, target: Unit) {
+  return hash([file.id, file.sha256, file.caption, file.originalFilename, sourceLinkId, source, product, target]);
+}
+
+/** Look from an installed unit back to manuals already filed on this model. Fetch all
+ * source labels together, and keep the first eligible source per file just like manualMatches. */
+export function manualsForModel(db: Db, unitId: string) {
+  const active = and(eq(asset.status, "installed"), isNull(asset.replacedByAssetId));
+  const target = db.select({ make: asset.manufacturer, model: asset.modelName }).from(asset)
+    .where(and(active, eq(asset.id, unitId))).get();
+  const product = target && productKey(target.make, target.model);
+  if (!product) return [];
+  const filed = db.select({ id: attachmentLink.attachmentId }).from(attachmentLink)
+    .where(and(eq(attachmentLink.entityKind, "asset"), eq(attachmentLink.entityId, unitId)));
+  const rows = db.select({ ...fileInfo, sourceLinkId: attachmentLink.id, sourceId: asset.id,
+    make: asset.manufacturer, model: asset.modelName }).from(attachmentLink)
+    .innerJoin(asset, eq(asset.id, attachmentLink.entityId))
+    .innerJoin(attachment, eq(attachment.id, attachmentLink.attachmentId))
+    .where(and(active, eq(attachmentLink.entityKind, "asset"), eq(attachmentLink.role, "manual"),
+      notInArray(attachment.id, filed)))
+    .orderBy(asc(attachmentLink.id)).all();
+  const manuals = new Map<string, typeof rows[number]>();
+  for (const row of rows) {
+    if (!manuals.has(row.id) && (row.mime === "application/pdf" || row.mime.startsWith("image/")) &&
+        productKey(row.make, row.model) === product) manuals.set(row.id, row);
+  }
+  if (!manuals.size) return [];
+  const sources = [...manuals.values()];
+  const ids = [...new Set([unitId, ...sources.map(row => row.sourceId)])];
+  const units = new Map(documentEquipmentTargets(db, ids).map(unit => [unit.id, unit]));
+  const unit = units.get(unitId);
+  if (!unit) return [];
+  return sources.flatMap(file => {
+    const source = units.get(file.sourceId);
+    if (!source) return [];
+    return [{ id: file.id, caption: file.caption, originalFilename: file.originalFilename, byteSize: file.byteSize,
+      sourceLinkId: file.sourceLinkId, sourceName: source.name, sourceDetail: source.detail,
+      reviewHash: reviewHash(file, file.sourceLinkId, source, product, unit) }];
+  }).sort((a, b) => (a.caption || a.originalFilename).localeCompare(b.caption || b.originalFilename));
+}
+
 /** Rebuild the same evidence for a read and for a save. Only the reviewed source and targets matter on save. */
 export function manualMatches(db: Db, fileId: string, selection?: Pick<ShareManualInput, "sourceLinkId" | "targets">) {
-  const file = db.select({ mime: attachment.mime, sha256: attachment.sha256 }).from(attachment)
+  const file = db.select(fileInfo).from(attachment)
     .where(eq(attachment.id, fileId)).get();
   if (!file || (file.mime !== "application/pdf" && !file.mime.startsWith("image/"))) return [];
   const links = db.select({ id: attachmentLink.id, assetId: attachmentLink.entityId, role: attachmentLink.role })
@@ -49,9 +100,8 @@ export function manualMatches(db: Db, fileId: string, selection?: Pick<ShareManu
   const groups = new Map<string, ManualMatchGroup & { sourceId: string }>();
   const products = new Map<string, string>();
   for (const unit of units) {
-    const make = identifier(unit.make);
-    const model = identifier(unit.model);
-    if (make && model) products.set(unit.id, JSON.stringify([make, model]));
+    const product = productKey(unit.make, unit.model);
+    if (product) products.set(unit.id, product);
   }
   for (const link of sources) {
     const key = products.get(link.assetId);
@@ -64,12 +114,18 @@ export function manualMatches(db: Db, fileId: string, selection?: Pick<ShareManu
   }
   const candidates = units.filter(unit => !linked.has(unit.id) && groups.has(products.get(unit.id) ?? ""));
   if (!candidates.length) return [];
-  for (const unit of documentEquipmentTargets(db, candidates.map(row => row.id))) {
+  const ids = candidates.map(row => row.id);
+  for (const group of groups.values()) ids.push(group.sourceId);
+  const equipment = new Map(documentEquipmentTargets(db, ids).map(unit => [unit.id, unit]));
+  for (const unit of equipment.values()) {
+    if (linked.has(unit.id)) continue;
     const product = products.get(unit.id);
-    const group = product && groups.get(product);
+    if (!product) continue;
+    const group = groups.get(product);
     if (!group) continue;
-    const reviewHash = hash([fileId, file.sha256, group.sourceLinkId, group.sourceId, group.sourceName, product, unit]);
-    group.units.push({ assetId: unit.id, name: unit.name, detail: unit.detail, reviewHash });
+    const source = equipment.get(group.sourceId);
+    if (source) group.units.push({ assetId: unit.id, name: unit.name, detail: unit.detail,
+      reviewHash: reviewHash(file, group.sourceLinkId, source, product, unit) });
   }
   return [...groups.values()].filter(group => group.units.length);
 }

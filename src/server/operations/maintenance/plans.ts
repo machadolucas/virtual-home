@@ -42,7 +42,8 @@ import {
 import { defineOperation as action, revalidatePath } from "@/server/operations/core";
 import { HttpError } from "@/server/api/handler";
 import { linkedFileEquipmentIds, readPageInstructions, resolveScheduleFile } from "@/server/queries/maintenance/planFile";
-import { equipmentCare, manualScheduleOptions } from "@/server/documents/equipmentCare";
+import { linkDocument } from "@/server/documents/service";
+import { equipmentCare, manualScheduleOptions, matchingScheduleUnits, MAX_MANUAL_PLANS } from "@/server/documents/equipmentCare";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
 import { plansWaitingForStart } from "@/server/queries/maintenance/planSetup";
 import { readProcedureStart } from "@/server/queries/maintenance/procedureStart";
@@ -264,7 +265,7 @@ function insertScheduledPlan(
 
 interface ManualScheduleReceipt {
   payloadHash: string;
-  plans: (CreatedPlan & { title: string; fileId: string })[];
+  plans: (CreatedPlan & { title: string; fileId: string; assetId?: string })[];
 }
 
 export const startManualSchedules = action(
@@ -274,7 +275,8 @@ export const startManualSchedules = action(
     requestId: idempotencyKey,
     shared: z.boolean(),
     choices: z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(16),
-  }),
+    alsoApply: z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(MAX_MANUAL_PLANS - 1).optional(),
+  }).refine(input => input.choices.length * (1 + (input.alsoApply?.length ?? 0)) <= MAX_MANUAL_PLANS),
   (input, session) => {
     const userId = session.user.id;
     if (input.expectedAccountId !== userId) throw new HttpError(403, "plan_file_account_changed");
@@ -291,7 +293,7 @@ export const startManualSchedules = action(
       }
       const { unitId, shared } = input;
       if (!isActiveMember(tx, userId)) throw new ValidationError("inactive_assignee", "Sign in again.");
-      const { items } = equipmentCare(tx, unitId);
+      const { items, partial } = equipmentCare(tx, unitId);
       const offers = manualScheduleOptions(items, unitId, today, nowMs, tz);
       const selected = offers.flatMap(offer => {
         const choice = offer.choices.find(option => input.choices.includes(option.key));
@@ -299,11 +301,27 @@ export const startManualSchedules = action(
       });
       // One choice per task. Never partially apply a stale batch.
       if (selected.length !== input.choices.length) throw new ConflictError("manual_schedules_changed", "Check the latest suggestions.");
-      const ref: TargetRef = { assetId: unitId, systemId: null, locationId: null };
-      const plans = selected.map(({ offer: { title, source }, choice }) => {
+      const requested = input.alsoApply ?? [];
+      const others = requested.length && !partial
+        ? matchingScheduleUnits(tx, unitId, offers).filter(unit => requested.includes(unit.review)
+            && input.choices.every(key => unit.keys.includes(key)))
+        : [];
+      if (others.length !== requested.length) {
+        throw new ConflictError("manual_schedules_changed", "Check the selected equipment and manuals.");
+      }
+      for (const { offer: { source } } of selected) {
         if ("error" in resolveScheduleFile(tx, source.id, source.page)) {
           throw new ConflictError("manual_schedules_changed", "Reopen the source manual.");
         }
+      }
+      // The exact filing state was reviewed. Link once per new unit, independently of task count.
+      for (const unit of others) {
+        if (unit.needsManual) linkDocument(tx, userId, {
+          attachmentId: unit.fileId, entityKind: "asset", entityId: unit.id, role: "manual",
+        });
+      }
+      const plans = [unitId, ...others.map(unit => unit.id)].flatMap(assetId => selected.map(({ offer: { title, source }, choice }) => {
+        const ref: TargetRef = { assetId, systemId: null, locationId: null };
         const plan = planFields.parse({
           title, target: targetKey(ref), rule: choice.rule, scheduleFormKind: choice.rule.kind, status: "active",
           priority: "normal", assignmentMode: shared ? "shared" : "user", assigneeUserId: shared ? null : userId,
@@ -312,15 +330,16 @@ export const startManualSchedules = action(
         const created = insertScheduledPlan(tx, ctx, plan, ref, null, { kind: "start_now" });
         if (created.firstDueDate !== choice.due) throw new ConflictError("manual_schedules_changed", "Check the first due date.");
         tx.insert(planFileCitation).values({ planId: created.planId, attachmentId: source.id, page: source.page }).run();
-        return { ...created, title, fileId: source.id };
-      });
+        return { ...created, title, fileId: source.id, assetId };
+      }));
       tx.insert(receiptTable).values({ key, userId, createdAtMs: ctx.clock.now(),
         responseJson: JSON.stringify({ payloadHash, plans } satisfies ManualScheduleReceipt) }).run();
       return plans;
     }));
     revalidateMaintenance();
-    revalidatePath(`/equipment/${input.unitId}`);
-    for (const plan of result) revalidatePath(`/documents/${plan.fileId}`);
+    for (const id of new Set(result.map(plan => plan.assetId ?? input.unitId))) revalidatePath(`/equipment/${id}`);
+    for (const id of new Set(result.map(plan => plan.fileId))) revalidatePath(`/documents/${id}`);
+    if (input.alsoApply) revalidatePath("/documents");
     return result;
   },
 );

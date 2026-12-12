@@ -5,6 +5,7 @@ import { setDbForTests, writeTx, type DbHandle } from "@/db/client";
 import { asset, attachment, attachmentLink, auditLog, idempotencyKey, MANUAL_SHARE_RECEIPT_PREFIX } from "@/db/schema";
 import { action, type ActionResult } from "@/server/api/action";
 import { fileSharedManual, readManualMatches } from "@/server/actions/manualSharing";
+import { manualsForModel } from "@/server/documents/manualSharing";
 import { linkDocument } from "@/server/documents/service";
 import { IDEMPOTENCY_RETENTION_MS, runHousekeeping } from "@/worker/jobs/housekeeping";
 import { fakeClock } from "../../helpers/clock";
@@ -74,6 +75,8 @@ it("offers only installed exact products with no other filing and links only the
   expect(success(await readManualMatches(scope()))).toMatchObject([
     { sourceName: equipment.name, product: "Demo X-25", units: [{ assetId: "first" }, { assetId: "second" }] },
   ]);
+  for (const id of ["planned", "retired", "variant", "suffix", "other", "filed", "source", "missing",
+    "to0", "to1", "to2", "to3", "to4", "to5"]) expect(manualsForModel(handle.db, id)).toEqual([]);
   const input = await review();
   expect(success(await fileSharedManual({ ...input, targets: input.targets.slice(0, 1) })).links)
     .toMatchObject([{ entityId: "first", role: "manual" }]);
@@ -82,6 +85,53 @@ it("offers only installed exact products with no other filing and links only the
   expect(handle.db.select().from(asset).where(eq(asset.id, "first")).get()).toMatchObject({ notes: null, serialNumber: null });
   expect(handle.db.select().from(attachment).all()).toMatchObject([{ kind: "pdf", houseDocumentType: "general" }]);
   expect(success(await readManualMatches(scope()))).toMatchObject([{ units: [{ assetId: "second" }] }]);
+});
+
+it("offers the same saved manual once on a later unit and files the reviewed copy without transferring history", async () => {
+  const { db } = handle;
+  writeTx(db, tx => {
+    linkDocument(tx, mocks.userId, { attachmentId: "file", entityKind: "asset", entityId: "second", role: "manual" });
+    tx.insert(asset).values({ ...equipment, name: "B", id: "later" }).run();
+  });
+  const suggestions = manualsForModel(db, "later");
+  expect(suggestions).toMatchObject([{ id: "file", originalFilename: "Guide.pdf", sourceDetail: "Demo X-25" }]);
+  expect(suggestions[0]).not.toHaveProperty("sha256");
+  expect(JSON.stringify(suggestions)).not.toContain("Only this unit");
+  const { sourceLinkId, reviewHash } = suggestions[0]!;
+  const fromReader = await review();
+  expect(fromReader.sourceLinkId).toBe(sourceLinkId);
+  expect(fromReader.targets).toContainEqual({ assetId: "later", reviewHash });
+  const request = { ...scope(), requestId: "from-equipment", sourceLinkId, targets: [{ assetId: "later", reviewHash }] };
+  expect(rows()).toHaveLength(2);
+  expect(success(await fileSharedManual(request)).links).toMatchObject([{ entityId: "later", role: "manual" }]);
+  expect(manualsForModel(db, "later")).toEqual([]);
+  expect(success(await fileSharedManual(request)).links).toHaveLength(1);
+  expect(rows()).toHaveLength(3);
+  expect(db.select().from(attachment).all()).toHaveLength(1);
+  expect(db.select().from(asset).where(eq(asset.id, "later")).get()).toMatchObject({ name: "B", serialNumber: null, notes: null });
+});
+
+it("distinguishes manuals with the same title and rejects a renamed or retired source before filing", async () => {
+  const { db } = handle;
+  writeTx(db, tx => {
+    const guide = tx.select().from(attachment).get()!;
+    tx.insert(attachment).values({ ...guide, id: "image", sha256: "def", storagePath: "fixture/cover.png",
+      originalFilename: "cover.png", mime: "image/png", caption: "Guide.pdf" }).run();
+    linkDocument(tx, mocks.userId, { attachmentId: "image", entityKind: "asset", entityId: "source", role: "manual" });
+  });
+  const choices = manualsForModel(db, "first");
+  expect(choices.map(item => item.originalFilename).sort()).toEqual(["Guide.pdf", "cover.png"]);
+  const { sourceLinkId, reviewHash } = choices.find(item => item.id === "file")!;
+  const request = { ...scope(), requestId: "changed-manual", sourceLinkId, targets: [{ assetId: "first", reviewHash }] };
+  writeTx(db, tx => tx.update(attachment).set({ caption: "Different manual" }).where(eq(attachment.id, "file")).run());
+  expect(await fileSharedManual(request)).toMatchObject({ error: "manual_matches_changed" });
+  writeTx(db, tx => {
+    tx.update(attachment).set({ caption: null }).where(eq(attachment.id, "file")).run();
+    tx.update(asset).set({ status: "retired", removedOn: "2026-03-02" }).where(eq(asset.id, "source")).run();
+  });
+  expect(manualsForModel(db, "first")).toEqual([]);
+  expect(await fileSharedManual(request)).toMatchObject({ error: "manual_matches_changed" });
+  expect(rows()).toHaveLength(2);
 });
 
 it("validates the account and checks every target and the original source again before writing", async () => {
