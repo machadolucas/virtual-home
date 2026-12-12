@@ -12,6 +12,7 @@ import {
 } from "@/house/modelFixTypes";
 import { badRequest, conflict, notFound } from "@/server/api/handler";
 import { surveyObservationDto } from "@/server/room-surveys/registry";
+import { fixSubjects } from "./subjects";
 import { prepareScreenshot, registerScreenshot, removeScreenshotFile } from "./screenshotFiles";
 
 type FixRow = typeof modelFix.$inferSelect;
@@ -78,7 +79,12 @@ export function listModelFixes(db: Db, input: ListInput) {
     lt(modelFix.createdAtMs, cursor.createdAtMs),
     and(eq(modelFix.createdAtMs, cursor.createdAtMs), lt(modelFix.id, cursor.id)),
   ))).orderBy(desc(modelFix.createdAtMs), desc(modelFix.id)).limit(input.limit + 1).all();
-  const items = rows.slice(0, input.limit).map((row) => summary({ ...row, description: row.description.slice(0, 480) }));
+  const page = rows.slice(0, input.limit);
+  const subjects = fixSubjects(db, page.map(row => row.id));
+  const items = page.map(row => ({
+    ...summary({ ...row, description: row.description.slice(0, 480) }),
+    subject: subjects.get(row.id),
+  }));
   return { items, nextCursor: rows.length > input.limit ? items.at(-1)?.id ?? null : null };
 }
 

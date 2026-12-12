@@ -998,6 +998,12 @@ exiting immersive mode. The toolbar also offers a download of the captured image
 page open until the upload finishes. Screenshots and descriptions belong to the
 household's private installation. The public repository only contains synthetic fixtures.
 
+The model fixes list keeps the subject alongside editable notes. A new vent binding supersedes
+the earlier unlisted mark. Otherwise the first model view supplies the subject. Camera stills
+and Quest system screenshots never replace it. Room names come from the captured model revision,
+while routes and equipment use their stable IDs to retrieve labels from the same model.
+The headset can search those names even after you rewrite a description.
+
 When a saved description changes while you have a draft, compare both notes before saving
 or updating the status. **Keep both** puts the saved text first and your draft below it.
 Review the result and choose **Save description**. Reopening an immersive capture clears

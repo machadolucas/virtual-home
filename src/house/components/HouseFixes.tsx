@@ -39,6 +39,15 @@ const questAttachments = new WeakMap<HouseRuntime, Map<string, PendingAttachment
 
 const source = { desktop: "Desktop", vr: "Virtual reality", mr: "Mixed reality overlay only" } as const;
 
+function fixContext(item: ModelFixSummary, fingerprint: string | null) {
+  const subject = item.subject;
+  if (!subject) return null;
+  const type = { fitting: "Vent fitting", unlistedVent: "Unlisted vent", measurement: "Route measurement",
+    route: "Route", room: "Room", equipment: "Equipment" }[subject.kind];
+  const label = subject.routeName ?? subject.equipmentName;
+  return [fingerprint && subject.fingerprint !== fingerprint && "Earlier model", type, subject.roomName, label].filter(Boolean).join(" · ");
+}
+
 function distanceCm(a: [number, number, number], b: [number, number, number]) {
   return (100 * Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])).toFixed(1);
 }
@@ -539,7 +548,8 @@ export function HouseFixes({ onFollowRoute, onNavigationPendingChange }: {
                   <li key={item.id}>
                     <button type="button" disabled={busy} onClick={() => void viewFix(item.id)}
                       className="grid w-full gap-1 rounded-md border border-line bg-surface px-3 py-2 text-left hover:bg-surface-3">
-                      <span className="line-clamp-2 font-medium text-ink">{item.description || "Description needed"}</span>
+                      {item.subject && <span className="line-clamp-2 text-xs font-medium text-accent-text [overflow-wrap:anywhere]">{fixContext(item, fingerprint)}</span>}
+                      <span className="line-clamp-2 font-medium text-ink [overflow-wrap:anywhere]">{item.description || "Description needed"}</span>
                       <span className="text-xs text-ink-3">{source[item.mode]} · {new Date(item.createdAtMs).toLocaleString()}</span>
                     </button>
                   </li>

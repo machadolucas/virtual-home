@@ -9,7 +9,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import sharp from "sharp";
 import { setDbForTests, writeTx, type DbHandle } from "@/db/client";
 import { newId } from "@/db/ids";
-import { attachment, infraRoute, infraRoutePoint, modelFix, modelFixScreenshot, modelNode, modelRevision } from "@/db/schema";
+import { asset, assetPlacement, attachment, infraRoute, infraRoutePoint, modelFix, modelFixScreenshot, modelNode, modelRevision } from "@/db/schema";
 import type { ModelFix, ModelFixResolution } from "@/house/modelFixTypes";
 import { createConnection } from "@/server/mcp/auth";
 import { deleteAttachment } from "@/server/files/store";
@@ -182,10 +182,53 @@ describe("private model fixes", () => {
     const unlistedVent = {roomId: room, floorId: floor, position: [3, 2.1, 1], method: "two_aims"};
     const unlisted = { ...viewpoint, unlistedVent, view: { selection: { kind: "room", id: room } } };
     const savedUnlisted = await CREATE(captureRequest({ viewpoint: unlisted }), context);
-    expect(await savedUnlisted.json()).toMatchObject({ description: "Unlisted vent in Workshop.", screenshots: [{ viewpoint: { unlistedVent } }] });
+    const pending = await savedUnlisted.json() as ModelFix;
+    expect(pending).toMatchObject({ description: "Unlisted vent in Workshop.", screenshots: [{ viewpoint: { unlistedVent } }] });
+    const list = async () => {
+      const result = await LIST(new Request(`${endpoint}?status=pending`), context);
+      expect(result.headers.get("cache-control")).toContain("no-store");
+      return (await result.json() as { items: ModelFix[] }).items;
+    };
+    expect((await list()).find(row => row.id === pending.id)?.subject).toEqual({ kind: "unlistedVent", fingerprint,
+      roomId: room, roomName: "Workshop" });
+    expect((await list()).find(row => row.id === fix.id)?.subject).toMatchObject({ kind: "measurement", routeName: "Supply duct" });
+    const binding = { ...unchecked, fittingObservation: { ...identified, method: unlistedVent.method, position: unlistedVent.position } };
+    expect((await ADD_SCREENSHOT(captureRequest({ viewpoint: binding }), detailContext(pending.id))).status).toBe(200);
+    const photo = { ...viewpoint, overlay: undefined, context: { roomId: "different" }, imageSource: "quest_camera" };
+    expect((await ADD_SCREENSHOT(captureRequest({ viewpoint: photo }), detailContext(pending.id))).status).toBe(200);
+    const updated = await (await ATTACH_QUEST(questRequest(), detailContext(pending.id))).json() as ModelFix;
+    expect((await PATCH(patchRequest(updated, { description: "Check this again" }), detailContext(pending.id))).status).toBe(200);
+    const item = (await list()).find(row => row.id === pending.id);
+    expect(item?.description).toBe("Check this again");
+    expect(item?.subject).toEqual({ kind: "fitting", fingerprint, roomId: room, roomName: "Workshop",
+      routeId: route, routeName: "Supply duct", pointId: identified.targetPointId });
+    expect(JSON.stringify(item)).not.toMatch(/screenshots|camera|position|attachment|viewpoint/i);
     expect((await CREATE(captureRequest({ viewpoint: { ...unlisted, view: {} } }), context)).status).toBe(400);
     expect(handle.db.select().from(modelFix).all()).toHaveLength(4);
   });
+  it("returns equipment context for the original captured placement, keeping labels scoped to its model", async () => {
+    const current = handle.db.select().from(modelRevision).get()!;
+    writeTx(handle.db, tx => {
+      tx.insert(modelNode).values({ id: newId(), revisionId: current.id, nodeId: "r-fixture",
+        kind: "room", parentNodeId: "f-ground", name: "Study" }).run();
+      tx.insert(asset).values({ id: "meter", name: "Room meter", status: "installed", category: "other", createdAtMs: 1, updatedAtMs: 1 }).run();
+      tx.insert(assetPlacement).values({ id: "place", modelRevisionId: current.id, assetId: "meter",
+        modelNodeId: "r-fixture", createdAtMs: 1, updatedAtMs: 1 }).run();
+    });
+    const view = { ...viewpoint, view: { selection: { kind: "equipment", id: "place" } } };
+    const first = await (await CREATE(captureRequest({ viewpoint: view }), context)).json() as ModelFix;
+    expect((await ADD_SCREENSHOT(captureRequest(), detailContext(first.id))).status).toBe(200);
+    const second = await capture();
+    const response = await LIST(new Request(`${endpoint}?limit=1`), context);
+    const page = await response.json() as { items: ModelFix[]; nextCursor: string };
+    const rest = await (await LIST(new Request(`${endpoint}?cursor=${page.nextCursor}`), context)).json() as { items: ModelFix[] };
+    expect(page.items).toHaveLength(1);
+    const all = [...page.items, ...rest.items];
+    expect(all.find(row => row.id === first.id)?.subject).toEqual({ kind: "equipment", fingerprint, placementId: "place",
+      equipmentName: "Room meter", roomId: "r-fixture", roomName: "Study" });
+    expect(all.find(row => row.id === second.id)?.subject).toEqual({ kind: "room", fingerprint, roomId: "r-fixture", roomName: "Study" });
+  });
+
   it("captures once across concurrent retries and preserves viewpoint and screenshot context", async () => {
     const id = randomUUID();
     const requests = await Promise.all([CREATE(captureRequest({ id }), context), CREATE(captureRequest({ id }), context)]);
@@ -279,6 +322,7 @@ describe("private model fixes", () => {
     vi.mocked(requireSession).mockRejectedValue(new UnauthorizedError());
     expect((await IMAGE(imageReq, imageCtx)).status).toBe(401);
     expect((await DETAIL(new Request(endpoint), detailContext(fix.id))).status).toBe(401);
+    expect((await LIST(new Request(endpoint), context)).status).toBe(401);
     expect((await CREATE(captureRequest(), context)).status).toBe(401);
     const { token } = createConnection(handle.db, actor, { name: "Fixture reader", scopes: ["read"] });
 

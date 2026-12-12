@@ -125,7 +125,20 @@ export type ModelFixStatus = z.infer<typeof modelFixStatus>;
 export type ModelFixMode = z.infer<typeof modelFixMode>;
 export type ModelFixResolution = z.infer<typeof modelFixResolution>;
 
+export interface ModelFixSubject {
+  kind: "fitting" | "unlistedVent" | "measurement" | "route" | "equipment" | "room";
+  fingerprint: string;
+  roomId?: string;
+  roomName?: string;
+  routeId?: string;
+  routeName?: string;
+  pointId?: string;
+  placementId?: string;
+  equipmentName?: string;
+}
+
 export interface ModelFixSummary {
+  subject?: ModelFixSubject;
   id: string;
   modelId: string;
   description: string;
