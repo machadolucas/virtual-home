@@ -184,6 +184,34 @@ function NotificationList({ data, error, refreshing, retry, includeAcknowledged,
         )}
       </div>
     </li>;
+  const renderGroup = (group: typeof alerts) => {
+    const first = group[0]!;
+    if (group.length === 1 && (first.connectionUnits ?? 0) <= 1) return renderAlert(first);
+    const assetId = first.linkedAssetId;
+    const alertIds = group.filter(alert => alert.acknowledgedAtMs === null).map(alert => alert.id);
+    const groupKey = `equipment:${assetId}`;
+    return <li key={first.linkedAssetId} className="py-2">
+      <details>
+        <summary className="cursor-pointer rounded-md py-2 font-medium [overflow-wrap:anywhere]">
+          {first.linkedAssetName}
+          <span className="mt-1 block pl-4 text-sm font-normal text-due">{first.groupSize === 1 ? first.title.replace(`${first.linkedAssetName} · `, "") : `${first.groupSize} missing Home Assistant connections`}</span>
+        </summary>
+        {assetId && alertIds.length > 1 && (
+          <div className="ml-4 mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <Button variant="secondary" size="sm" loading={pending === groupKey} disabled={pending !== null}
+              onClick={() => void markSeen(groupKey, { assetId, alertIds })}>Mark {alertIds.length} as seen</Button>
+            <span className="text-xs text-ink-3">Only the warnings shown here. You can still review them in All open alerts.</span>
+          </div>
+        )}
+        <ul className="divide-y divide-line border-l-2 border-line pl-3">{group.map(renderAlert)}</ul>
+        {first.groupSize > group.length && <Link href="/notifications?includeAcknowledged=1" onClick={onNavigate} className="text-sm underline">See all connections in Notifications</Link>}
+      </details>
+    </li>;
+  };
+  const repairs = groups.filter(group => (group[0]?.connectionUnits ?? 0) > 1);
+  const individual = groups.filter(group => (group[0]?.connectionUnits ?? 0) <= 1);
+  const repairCount = repairs[0]?.[0]?.connectionUnits ?? 0;
+  const cards = individual.length + (repairCount ? 1 : 0);
   return <div className="space-y-3">
     {error ? <div className="flex flex-wrap items-center gap-2">
       <p role="status" className={refreshing ? "text-ink-2" : "text-overdue"}>{refreshing ? "Retrying notifications…" : data ? "Could not refresh notifications. Showing the last available information." : "Could not load notifications."}</p>
@@ -200,35 +228,20 @@ function NotificationList({ data, error, refreshing, retry, includeAcknowledged,
     {data && !alerts.length ? <p className="text-sm text-ink-3">{includeAcknowledged ? "No recorded alerts are open." : compact
       ? "No unseen alerts. Open the full list for previously seen alerts and background sensor reports."
       : "No unseen alerts. Choose “All open alerts” for previously seen alerts and background sensor reports."}</p> : null}
-    <ul className="divide-y divide-line">{groups.map(group => {
-      const first = group[0]!;
-      if (group.length === 1) return renderAlert(first);
-      const assetId = first.linkedAssetId;
-      const alertIds = group.filter(alert => alert.acknowledgedAtMs === null).map(alert => alert.id);
-      const groupKey = `equipment:${assetId}`;
-      return <li key={first.linkedAssetId} className="py-2">
-        <details>
-          <summary className="cursor-pointer rounded-md py-2 font-medium [overflow-wrap:anywhere]">
-            {first.linkedAssetName}
-            <span className="mt-1 block pl-4 text-sm font-normal text-due">{first.groupSize} missing Home Assistant connections</span>
-          </summary>
-          {assetId && alertIds.length > 1 && (
-            <div className="ml-4 mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-              <Button variant="secondary" size="sm" loading={pending === groupKey} disabled={pending !== null}
-                onClick={() => void markSeen(groupKey, { assetId, alertIds })}>Mark {alertIds.length} as seen</Button>
-              <span className="text-xs text-ink-3">Only the warnings shown here. You can still review them in All open alerts.</span>
-            </div>
-          )}
-          <ul className="divide-y divide-line border-l-2 border-line pl-3">{group.map(renderAlert)}</ul>
-          {first.groupSize > group.length && <Link href="/notifications?includeAcknowledged=1" onClick={onNavigate} className="text-sm underline">See all connections in Notifications</Link>}
-        </details>
-      </li>;
-    })}</ul>
+    <ul className="divide-y divide-line">{individual.map(renderGroup)}</ul>
+    {repairCount > 1 && (
+      <section aria-label="Home Assistant connections" className="rounded-lg border border-line p-3">
+        <h3 className="font-semibold">Check connections on {repairCount} devices</h3>
+        <p className="mt-1 text-sm text-ink-2">Renames update automatically. These connections went missing. Choose a device to review it.</p>
+        <ul className="mt-2 divide-y divide-line">{repairs.map(renderGroup)}</ul>
+        {repairCount > repairs.length && <Link href={includeAcknowledged ? "/notifications?includeAcknowledged=1" : "/notifications"} onClick={onNavigate} className="mt-2 block text-sm underline">Show all {repairCount} devices in Notifications</Link>}
+      </section>
+    )}
     {data && !compact && onPageChange && (data.hasPrevious || data.hasNext) ? <nav aria-label="Notification pages" className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
       <Button variant="secondary" size="sm" disabled={!data.hasPrevious} onClick={() => onPageChange(data.page - 1)}>Previous</Button>
       <span className="text-xs text-ink-3" aria-live="polite">{(data.page - 1) * data.limit + 1}–{Math.min(data.page * data.limit, data.total)} of {data.total} alerts</span>
       <Button variant="secondary" size="sm" disabled={!data.hasNext} onClick={() => onPageChange(data.page + 1)}>Next</Button>
     </nav> : null}
-    {data?.hasNext && compact ? <p className="text-xs text-ink-3">{data.total - groups.length} more in all notifications.</p> : null}
+    {data?.hasNext && compact ? <p className="text-xs text-ink-3">{data.total - cards} more in all notifications.</p> : null}
   </div>;
 }

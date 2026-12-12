@@ -105,6 +105,32 @@ describe("notification paging and filtering", () => {
     expect(notificationSnapshot({ includeAcknowledged: true }).alerts).toHaveLength(12);
   });
 
+  it("counts routine connection reviews once, prioritises broken controls and rules, and bounds the review", () => {
+    writeTx(handle.db, tx => {
+      for (let i = 0; i < 13; i++) {
+        const id = "link" + i;
+        tx.insert(asset).values({ id, name: "Pump", category: "other", status: "installed", createdAtMs: now, updatedAtMs: now }).run();
+        tx.insert(haEntity).values({ registryId: id, entityId: "sensor." + id, domain: "sensor", firstSeenMs: now, lastSeenMs: now, removedAtMs: now }).run();
+        tx.insert(assetHaLink).values({ id, assetId: id, linkKind: "entity", role: i === 0 ? "control" : i === 1 ? "battery_level" : "power",
+          haEntityRegistryId: id, linkState: "missing", createdAtMs: now, updatedAtMs: now }).run();
+        tx.insert(appAlert).values({ id, kind: "ha_link_missing", severity: "warning", entityTable: "asset_ha_link", entityId: id,
+          title: "Home Assistant link missing for Pump", dedupeKey: "ha_link_missing:" + id, firstSeenAtMs: now, lastSeenAtMs: now + i }).run();
+      }
+      tx.insert(conditionRule).values({ id: "rule", kind: "low_battery", scope: "entity", haEntityRegistryId: "link2",
+        titleTemplate: "Check", name: "Rule", createdAtMs: now, updatedAtMs: now }).run();
+    });
+    const first = notificationSnapshot({ bell: true, limit: 3 });
+    expect(first).toMatchObject({ total: 4, unseen: 4, hasNext: true });
+    expect(first.alerts.map(a => a.id)).toEqual(["link2", "link1", "link0"]);
+    const second = notificationSnapshot({ bell: true, limit: 3, page: 2 });
+    expect(second.alerts).toHaveLength(8);
+    expect(second.alerts.every(a => a.connectionUnits === 10 && a.groupSize === 1)).toBe(true);
+    expect(second.alerts[0]?.href).toBe("/equipment/link12?tab=connections&link=link12");
+    expect(notificationSnapshot()).toMatchObject({ total: 13, unseen: 13 });
+    writeTx(handle.db, tx => tx.update(conditionRule).set({ enabled: false }).run());
+    expect(notificationSnapshot({ bell: true })).toMatchObject({ total: 3, unseen: 3 });
+  });
+
   it("keeps background battery diagnostics in All open and promotes them when the home relies on that device", () => {
     writeTx(handle.db, tx => {
       tx.insert(haDevice).values({ deviceId: "detector", firstSeenMs: now, lastSeenMs: now }).run();

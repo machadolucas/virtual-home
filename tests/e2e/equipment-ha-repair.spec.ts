@@ -10,6 +10,9 @@ test("review two possible readings from the exact missing-link warning and leave
   await login(page, "lucas", { next: "/notifications" });
   await page.getByRole("button", { name: /^Notifications,/ }).click();
   const bell = page.getByRole("dialog", { name: "Notifications", exact: true });
+  const connections = bell.getByRole("region", { name: "Home Assistant connections" });
+  await expect(connections.getByRole("heading", { name: /Check connections on \d+ devices/ })).toBeVisible();
+  await expect(connections).toContainText("Renames update automatically");
   const unit = bell.locator("details").filter({ hasText: name });
   await expect(unit.locator("summary")).toContainText("2 missing Home Assistant connections");
   await expect(unit.getByRole("link")).toHaveCount(0);

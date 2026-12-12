@@ -124,6 +124,8 @@ export interface AlertRow {
   linkedAssetId: string | null;
   linkedAssetName: string | null;
   groupSize: number;
+  /** Number of units in the bell's connection review. Zero outside the summary. */
+  connectionUnits?: number;
   firstSeenAtMs: number;
   lastSeenAtMs: number;
   seenCount: number;
@@ -286,19 +288,37 @@ const severityRank = sql`CASE ${appAlert.severity} WHEN 'error' THEN 0 WHEN 'war
 const bellKey = sql<string>`CASE WHEN ${appAlert.kind}='ha_link_missing' AND ${appAlert.severity}='warning'
   AND ${assetHaLink.assetId} IS NOT NULL THEN 'equipment:' || ${assetHaLink.assetId} ELSE 'alert:' || ${appAlert.id} END`;
 
+// A single review for disconnected equipment. Keep the whole device separate if any
+// of its warnings affects a control, battery, active rule or open condition episode.
+// Unknown or manually raised warnings keep their normal place in the bell.
+function bellGroups(tx: Db, unseenOnly: boolean) {
+  const ordinary = sql`CASE WHEN ${appAlert.kind}='ha_link_missing' AND ${appAlert.severity}='warning'
+    AND ${appAlert.dedupeKey}='ha_link_missing:' || ${assetHaLink.id}
+    AND ${assetHaLink.linkState}='missing' AND ${assetHaLink.role} IN ('status','primary','power','diagnostic')
+    AND NOT EXISTS (SELECT 1 FROM condition_rule r WHERE r.enabled=1 AND
+      (r.asset_id=${assetHaLink.assetId} OR r.ha_entity_registry_id=${assetHaLink.haEntityRegistryId}
+        OR (r.scope='all_batteries' AND EXISTS (SELECT 1 FROM ha_device d
+          WHERE d.canonical_battery_entity_id IS NOT NULL AND
+          (d.device_id=${assetHaLink.haDeviceId} OR d.canonical_battery_entity_id=${assetHaLink.haEntityRegistryId})))))
+    AND NOT EXISTS (SELECT 1 FROM condition_episode ep WHERE ep.closed_at_ms IS NULL AND
+      (ep.asset_id=${assetHaLink.assetId} OR ep.ha_entity_registry_id=${assetHaLink.haEntityRegistryId}))
+    THEN 1 ELSE 0 END`;
+  return tx.select({
+    key: bellKey.as("group_key"),
+    bucket: sql<string>`CASE WHEN min(${ordinary})=1 THEN 'connections' ELSE ${bellKey} END`.as("bucket"),
+    latest: sql<number>`max(${appAlert.lastSeenAtMs})`.as("latest"),
+    priority: sql<number>`min(${severityRank})`.as("priority"),
+  }).from(appAlert).leftJoin(assetHaLink, linkJoin).where(openAlertFilter(unseenOnly))
+    .groupBy(bellKey).as("bell_groups");
+}
+
 export function countBellGroups(tx: Db, unseenOnly: boolean) {
-  return tx.select({ n: countDistinct(bellKey) }).from(appAlert).leftJoin(assetHaLink, linkJoin)
-    .where(openAlertFilter(unseenOnly)).get()?.n ?? 0;
+  const groups = bellGroups(tx, unseenOnly);
+  return tx.select({ n: countDistinct(groups.bucket) }).from(groups).get()?.n ?? 0;
 }
 
 export function readAlerts(tx: Db, limit = 25, options: { offset?: number; unseenOnly?: boolean; bell?: boolean } = {}): AlertRow[] {
   const filter = openAlertFilter(options.unseenOnly);
-  // Limit groups before reading their members so a unit with many broken links cannot crowd out
-  // other equipment. Fetch at most eight details per group, with the full list on Notifications.
-  const groups = tx.select({ key: bellKey.as("group_key"), latest: sql<number>`max(${appAlert.lastSeenAtMs})`.as("latest") })
-    .from(appAlert).leftJoin(assetHaLink, linkJoin).where(filter).groupBy(bellKey)
-    .orderBy(severityRank, desc(sql`max(${appAlert.lastSeenAtMs})`), bellKey)
-    .limit(limit).offset(options.offset ?? 0).as("bell_groups");
   const fields = {
     id: appAlert.id,
     kind: appAlert.kind,
@@ -326,7 +346,7 @@ export function readAlerts(tx: Db, limit = 25, options: { offset?: number; unsee
     acknowledgedAtMs: appAlert.acknowledgedAtMs,
     acknowledgedByName: user.name,
   };
-  const rows = (groupSize: SQL<number>) => tx.select({ ...fields, groupSize })
+  const rows = (groupSize: SQL<number>, connectionUnits = sql<number>`0`) => tx.select({ ...fields, groupSize, connectionUnits })
     .from(appAlert)
     .leftJoin(user, eq(user.id, appAlert.acknowledgedBy))
     .leftJoin(assetHaLink, linkJoin)
@@ -335,15 +355,27 @@ export function readAlerts(tx: Db, limit = 25, options: { offset?: number; unsee
     .orderBy(severityRank, desc(appAlert.lastSeenAtMs), asc(appAlert.id))
     .limit(limit).offset(options.offset ?? 0).all();
 
+  // Page whole cards. Within the connection summary show up to eight units,
+  // then up to eight individual warnings per unit, preserving exact repair links.
+  const groups = bellGroups(tx, !!options.unseenOnly);
+  const review = sql`${groups.bucket}='connections'`;
+  const cards = tx.select({
+    key: groups.key,
+    units: sql<number>`CASE WHEN ${review} THEN count(*) over (partition by ${groups.bucket}) ELSE 0 END`.as("units"),
+    member: sql<number>`row_number() over (partition by ${groups.bucket} order by ${groups.latest} desc, ${groups.key})`.as("member"),
+    card: sql<number>`dense_rank() over (order by ${groups.priority}, ${review},
+      CASE WHEN ${review} THEN 0 ELSE ${groups.latest} END desc, ${groups.bucket})`.as("card"),
+  }).from(groups).as("cards");
+  const offset = options.offset ?? 0;
   const ranked = tx.select({
     alertId: appAlert.id,
     position: sql<number>`row_number() over (partition by ${bellKey} order by ${appAlert.lastSeenAtMs} desc, ${appAlert.id})`.as("position"),
     size: sql<number>`count(*) over (partition by ${bellKey})`.as("size"),
-    latest: groups.latest,
-    key: groups.key,
-  }).from(appAlert).leftJoin(assetHaLink, linkJoin).innerJoin(groups, eq(bellKey, groups.key)).where(filter).as("ranked");
-  return rows(sql<number>`${ranked.size}`).innerJoin(ranked, eq(ranked.alertId, appAlert.id)).where(sql`${ranked.position} <= 8`)
-    .orderBy(severityRank, desc(ranked.latest), asc(ranked.key), asc(ranked.position)).all();
+    units: cards.units, card: cards.card, member: cards.member,
+  }).from(appAlert).leftJoin(assetHaLink, linkJoin).innerJoin(cards, eq(bellKey, cards.key))
+    .where(and(filter, sql`${cards.member} <= 8 AND ${cards.card} > ${offset} AND ${cards.card} <= ${offset + limit}`)).as("ranked");
+  return rows(sql<number>`${ranked.size}`,sql<number>`${ranked.units}`).innerJoin(ranked, eq(ranked.alertId, appAlert.id))
+    .where(sql`${ranked.position} <= 8`).orderBy(asc(ranked.card), asc(ranked.member), asc(ranked.position)).all();
 }
 
 /** Convenience for pages that only need the health block. */

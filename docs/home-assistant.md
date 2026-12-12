@@ -214,6 +214,12 @@ the next full sync. Open missing-connection warnings use the current equipment n
 bell, Notifications and System. Renaming equipment preserves the original warning, its seen state
 and its link to the affected connection.
 
+The bell collects routine missing connections into a single review with a row per device.
+A missing control, battery reading, link used by a condition rule or open episode, and
+any unrecognised warning retain separate attention. Expand a device to inspect each
+connection or mark the displayed warnings seen. The full Notifications page retains
+each alert. Grouping changes neither its status nor which registry entry is linked.
+
 ## Battery dedupe
 
 HA typically exposes several related entities per battery device:
