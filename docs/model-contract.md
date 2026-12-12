@@ -92,6 +92,7 @@ household files that are never in `public/`.
 | `GET`/`PATCH /labels` | `private, no-store` | Household room/floor display names and label visibility; automatic names follow confirmed HA mappings |
 | `GET`/`PUT /placements`, `DELETE /placements/<id>` | `private, no-store` | Equipment placements, **including the mount** (§3.1) |
 | `GET`/`PUT`/`DELETE /furnishings` | `private, no-store` | Lightweight model-only furniture; `DELETE ?id=<furnishingId>` |
+| `GET /infrastructure` | `private, no-store` | Native view of installed active pipes, ducts and their endpoint catalog in one read transaction. The workspace poll carries only its account and package scoped revision. |
 | `GET`/`PUT /routes`, `DELETE /routes/<id>` | `private, no-store` | Infrastructure runs with their polyline. `DELETE` is **soft** (§3.4); `?hard=1` erases a wrongly drawn line. `GET ?options=projects` serves the inspector's project picker |
 | `GET`/`PUT`/`DELETE /endpoints` | `private, no-store` | Manifolds, shutoffs, meters, panels, patch ports. `DELETE ?id=<endpointId>` |
 | `GET`/`PUT`/`DELETE /annotations` | `private, no-store` | Pins: notes, measurements, warnings, to-dos, photo viewpoints. `DELETE ?id=<annotationId>` |

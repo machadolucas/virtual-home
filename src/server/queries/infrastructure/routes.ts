@@ -65,20 +65,16 @@ export function photoIdsByEntity(
  * draw a glyph on; anything else is a free point. The workspace's third variant (a surface plus
  * uv) has no column, which is why `endpoints` is listed in `ROUTE_PARTIAL_FIELDS`.
  */
-function endpointDescriptor(
-  db: Db,
-  endpointId: string | null,
-  placementByAsset: Map<string, string>,
-): RouteEndpoint | null {
-  if (!endpointId) return null;
-  const row = db
-    .select({ id: infraEndpoint.id, assetId: infraEndpoint.assetId })
-    .from(infraEndpoint)
-    .where(eq(infraEndpoint.id, endpointId))
-    .get();
-  if (!row) return null;
-  const placementId = row.assetId ? placementByAsset.get(row.assetId) : undefined;
-  return placementId ? { kind: "equipment", placementId } : { kind: "free" };
+function endpointDescriptors(db: Db, ids: string[], placements: Map<string, string>) {
+  const descriptors = new Map<string, RouteEndpoint>();
+  if (ids.length) {
+    for (const row of db.select({ id: infraEndpoint.id, assetId: infraEndpoint.assetId }).from(infraEndpoint)
+      .where(inArray(infraEndpoint.id, ids)).all()) {
+      const placementId = row.assetId ? placements.get(row.assetId) : undefined;
+      descriptors.set(row.id, placementId ? { kind: "equipment", placementId } : { kind: "free" });
+    }
+  }
+  return descriptors;
 }
 
 export function listRoutes(db: Db, modelId: string, index: ManifestIndex): RouteListResult {
@@ -121,6 +117,12 @@ export function listRoutes(db: Db, modelId: string, index: ManifestIndex): Route
     .all())
     placementByAsset.set(row.assetId, row.id);
 
+  const endpointIds = new Set<string>();
+  for (const row of rows) {
+    if (row.fromEndpointId) endpointIds.add(row.fromEndpointId);
+    if (row.toEndpointId) endpointIds.add(row.toEndpointId);
+  }
+  const descriptors = endpointDescriptors(db, [...endpointIds], placementByAsset);
   const photos = photoIdsByEntity(db, "infra_route", routeIds);
 
   const routes: RouteDto[] = [];
@@ -170,7 +172,7 @@ export function listRoutes(db: Db, modelId: string, index: ManifestIndex): Route
     const size = parseNominalSize(row.nominalSize);
     const endpoints: RouteEndpoint[] = [];
     for (const id of [row.fromEndpointId, row.toEndpointId]) {
-      const descriptor = endpointDescriptor(db, id, placementByAsset);
+      const descriptor = id ? descriptors.get(id) : undefined;
       if (descriptor) endpoints.push(descriptor);
     }
 

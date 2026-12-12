@@ -5,6 +5,7 @@ import { isHaConnected } from "@/server/ha/control";
 import { readSnapshot } from "@/server/ha/stateCache";
 import { readVentilationFeedback, ventilationEntities } from "@/server/ha/ventilationFeedback";
 import { getCurrentPackage } from "@/server/house-model/package";
+import { infrastructureSnapshot } from "@/server/queries/infrastructure/snapshot";
 import { placementSnapshot } from "@/server/queries/placementSnapshot";
 
 export const dynamic = "force-dynamic";
@@ -34,6 +35,7 @@ export const GET = authed(async (session) => {
     accountLabel: session.user.name,
     modelId: pkg?.modelId ?? null,
     fingerprint: pkg?.fingerprint ?? null,
+    infrastructureRevision: pkg ? infrastructureSnapshot(db, pkg, session.user.id).infrastructureRevision : null,
     placementsRevision: pkg ? placementSnapshot(db, pkg, session.user.id).placementsRevision : null,
     fans: { supply: channel("supply"), extract: channel("extract") },
   }, { headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } });

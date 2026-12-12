@@ -24,6 +24,11 @@ vi.mock("@/server/auth/session", () => ({
 }));
 
 import { eq } from "drizzle-orm";
+import { GET as poll } from "@/app/api/house-model/workspace/route";
+import { GET as infrastructure } from "@/app/api/house-model/[modelId]/infrastructure/route";
+import { PUT as saveEndpoint } from "@/app/api/house-model/[modelId]/endpoints/route";
+import { getCurrentPackage } from "@/server/house-model/package";
+import { infrastructureSnapshot } from "@/server/queries/infrastructure/snapshot";
 import { infraRoute, infraRoutePoint, modelRevision } from "@/db/schema";
 import { GET, PUT } from "@/app/api/house-model/[modelId]/routes/route";
 import { DELETE } from "@/app/api/house-model/[modelId]/routes/[routeId]/route";
@@ -75,6 +80,53 @@ const put = (body: unknown) =>
 
 const list = () =>
   GET(jsonRequest(`/api/house-model/${h.modelId}/routes`, "GET"), ctx({ modelId: h.modelId }));
+
+describe("native infrastructure", () => {
+  it("binds the active runs and endpoint catalog to a session, detects corrections and excludes household notes", async () => {
+    const read = async () => {
+      const result = await infrastructure(jsonRequest("/infrastructure", "GET"), ctx({ modelId: h.modelId }));
+      expect(result.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(result.headers.get("Vary")).toBe("Cookie");
+      const data = await bodyOf<ReturnType<typeof infrastructureSnapshot>>(result);
+      const workspace = await bodyOf<{ infrastructureRevision: string }>(await poll(jsonRequest("/workspace", "GET"), {}));
+      expect(data.infrastructureRevision).toMatch(/^[a-f0-9]{64}$/);
+      expect(data.infrastructureRevision).toBe(workspace.infrastructureRevision);
+      expect(data).toMatchObject({ accountId: SESSION_USER_ID, modelId: h.modelId, fingerprint: h.fingerprint });
+      return data;
+    };
+    const endpoint = async (name: string, id?: string) => {
+      const res = await saveEndpoint(jsonRequest("/endpoints", "PUT", { fingerprint: h.fingerprint, viewMode: "normal",
+        endpoint: { name, id, kind: "terminal", position: [1, 0.4, 1], notes: "private comment" },
+      }), ctx({ modelId: h.modelId }));
+      return (await bodyOf<{ endpoint: { id: string } }>(res)).endpoint.id;
+    };
+    const id = await endpoint("Fixture A");
+    const flow = { flowState: "active", fromEndpointId: id, notes: "private comment" };
+    const { route } = await bodyOf<{ route: RouteDto }>(await put(routeBody(flow)));
+    const first = await read();
+    expect(first.routes).toHaveLength(1);
+    expect(first.routes[0]).toMatchObject({ id: route.id, pointIds: route.pointIds, fromEndpointId: id, endpoints: [{ kind: "free" }] });
+    expect(first.endpoints[0]?.name).toBe("Fixture A");
+    expect(JSON.stringify(first)).not.toContain("private comment");
+    await put(routeBody({ flowState: "inactive" }));
+    expect(await read()).toEqual(first);
+    await endpoint("Fixture B", id);
+    const renamed = await read();
+    expect(renamed.infrastructureRevision).not.toBe(first.infrastructureRevision);
+    expect(renamed.endpoints[0]?.name).toBe("Fixture B");
+    const points = routeWrite(route).points as {id: string; position: number[]}[];
+    points[0]!.position = [1.01, 0.4, 1];
+    expect((await put(routeBody({ ...flow, id: route.id, points }))).status).toBe(200);
+    const moved = await read();
+    expect(moved.infrastructureRevision).not.toBe(renamed.infrastructureRevision);
+    expect(moved.routes[0]?.pointIds).toEqual(route.pointIds);
+    const pkg = (await getCurrentPackage())!;
+    expect(infrastructureSnapshot(h.handle.db, pkg, "other").infrastructureRevision).not.toBe(moved.infrastructureRevision);
+    expect(infrastructureSnapshot(h.handle.db, { ...pkg, fingerprint: "new" }, SESSION_USER_ID).infrastructureRevision).not.toBe(moved.infrastructureRevision);
+    expect((await put(routeBody({ ...flow, id: route.id, points, flowState: "inactive" }))).status).toBe(200);
+    expect((await read()).routes).toEqual([]);
+  });
+});
 
 describe("PUT routes", () => {
   it("retains a selected outlet identity across insertion and movement, rejecting another route's point", async () => {

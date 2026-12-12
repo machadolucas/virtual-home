@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UnauthorizedError, requireSession } from "@/server/auth/session";
+import { GET as infrastructure } from "@/app/api/house-model/[modelId]/infrastructure/route";
 import { GET } from "@/app/api/house-model/workspace/route";
 import { readSnapshot } from "@/server/ha/stateCache";
 import { getCurrentPackage } from "@/server/house-model/package";
 vi.mock("server-only", () => ({}));
 vi.mock("@/server/auth/session", () => ({ UnauthorizedError: class extends Error {}, requireSession: vi.fn() }));
 vi.mock("@/server/house-model/package", () => ({ getCurrentPackage: vi.fn() }));
+vi.mock("@/server/queries/infrastructure/snapshot", () => ({ infrastructureSnapshot: () => ({ infrastructureRevision: "routes-fixture", routes: [{ name: "private" }] }) }));
 vi.mock("@/server/queries/placementSnapshot", () => ({ placementSnapshot: () => ({ placementsRevision: "snapshot-fixture", placements: [{ name: "private" }] }) }));
 vi.mock("@/db/client", () => ({ getDb: () => ({ db: {} }) }));
 vi.mock("@/server/ha/control", () => ({ isHaConnected: () => true }));
@@ -21,6 +23,12 @@ const request = () => GET(new Request("https://house.example/api/house-model/wor
 describe("native house discovery", () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => vi.restoreAllMocks());
+  it("requires a session for the combined private infrastructure snapshot", async () => {
+    vi.mocked(requireSession).mockRejectedValueOnce(new UnauthorizedError());
+    const res = await infrastructure(new Request("https://house.example/infrastructure"), { params: Promise.resolve({ modelId: "fixture" }) });
+    expect(res.status).toBe(401);
+    expect(getCurrentPackage).not.toHaveBeenCalled();
+  });
   it("requires a session before reading the private package", async () => {
     vi.mocked(requireSession).mockRejectedValueOnce(new UnauthorizedError());
     expect((await request()).status).toBe(401);
@@ -32,7 +40,7 @@ describe("native house discovery", () => {
     vi.mocked(getCurrentPackage).mockResolvedValueOnce({ modelId: "fixture", fingerprint: "0123456789abcdef" } as NonNullable<Awaited<ReturnType<typeof getCurrentPackage>>>);
     const res = await request();
     expect(res.headers.get("Cache-Control")).toContain("no-store");
-    expect(await res.json()).toEqual({ placementsRevision: "snapshot-fixture", accountId: "fixture-member", accountLabel: "Fixture Member", modelId: "fixture", fingerprint: "0123456789abcdef",
+    expect(await res.json()).toEqual({ infrastructureRevision: "routes-fixture", placementsRevision: "snapshot-fixture", accountId: "fixture-member", accountLabel: "Fixture Member", modelId: "fixture", fingerprint: "0123456789abcdef",
       fans: { supply: { status: "stopped", percentage: 0, readingAgeMs: 5000 },
         extract: { status: "live", percentage: 73, readingAgeMs: 0 } } });
   });
