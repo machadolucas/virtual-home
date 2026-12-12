@@ -168,6 +168,31 @@ describe("immersive walkthrough", () => {
     previous.dispose();
   });
 
+  it("shows actual device readings before diagnostics and never displays configuration as a reading", async () => {
+    const base = { source: "device", role: "primary", deviceClass: null, unit: null };
+    const placement = { id:"p",equipmentId:"device",entityId:"binary_sensor.office",name:"Office",linkedEntities:[
+      { ...base, entityId:"binary_sensor.office",registryId:"contact",name:"Window",deviceClass:"window" },
+      { ...base, entityId:"text.secret",name:"Configuration" },
+      { ...base, entityId:"sensor.signal",name:"Radio strength",entityCategory:"diagnostic",unit:"dBm" },
+    ] } as unknown as Placement;
+    vi.stubGlobal("fetch", () => Promise.resolve(Response.json({ connected:true, entities:[] })));
+    const store = haStore.getState();
+    store.setConnection("open"); store.setHaConnected(true);
+    store.applyBatch([
+      { key:"registry:contact",reading:{entityId:"binary_sensor.relabelled",registryId:"contact",state:"off",lastUpdated:Date.now()} },
+      { key:"sensor.signal",reading:{entityId:"sensor.signal",state:"0",lastUpdated:Date.now()} },
+    ]);
+    const controller = new HeadsetEquipment(placement, new HeadsetEquipmentCommands());
+    await controller.refresh();
+    const rows = controller.menu().rows;
+    expect(rows.map(r => [r.label,r.detail])).toEqual([["Window","Closed"],["Show diagnostics (1)",undefined]]);
+    rows[1]!.act!(0);
+    expect(controller.menu().rows.at(-1)).toMatchObject({label:"Radio strength",detail:"0 dBm"});
+    store.setHaConnected(false);
+    expect(controller.menu().rows.at(-1)?.detail).toBe("Disconnected");
+    controller.dispose();
+  });
+
   it("routes headset actions through the equipment API and keeps its reported state after acknowledgement", async () => {
     const item = {id:"fixture-placement",equipmentId:"fixture-device",entityId:"switch.fixture",name:"Fixture",linkedEntities:[]} as unknown as Placement;
     const entity = {registryId:"stable",name:"Fixture switch",entityId:"switch.fixture",available:true,state:"off",

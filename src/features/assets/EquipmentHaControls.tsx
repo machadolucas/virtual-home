@@ -6,28 +6,23 @@ import type { EquipmentHaControlsResponse, HaControlEntity, HaControlCommand } f
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { Button, Switch } from "@/ui";
 
+import { readableEntityName } from "@/domain/haReadings";
 import type { LinkedReading } from "@/server/queries/ha/equipmentDevices";
 import { request, sendEquipmentCommand } from "./equipmentControlClient";
 
 type Command = HaControlCommand;
 type EquipmentResponse = EquipmentHaControlsResponse & { readings?: LinkedReading[] };
 
-function readingTitle({ name, address }: LinkedReading) {
-  if (name && name !== address) return name;
-  const words = address.slice(address.indexOf(".") + 1).replace(/_+/g, " ").trim();
-  return words ? words.charAt(0).toUpperCase() + words.slice(1) : address;
-}
-
 function Readings({ rows }: { rows: LinkedReading[] }) {
   const names = new Set<string>();
   const repeated = new Set<string>();
   for (const row of rows) {
-    const name = readingTitle(row);
+    const name = readableEntityName(row.name, row.address);
     if (names.has(name)) repeated.add(name);
     names.add(name);
   }
   function reading(row: LinkedReading) {
-    const name = readingTitle(row);
+    const name = readableEntityName(row.name, row.address);
     const unavailable = !row.state || row.state === "unknown" || row.state === "unavailable";
     return <div key={row.registryId} className="flex items-start justify-between gap-3 py-1 text-sm [overflow-wrap:anywhere]">
       <dt className="min-w-0" title={row.address}>{name}

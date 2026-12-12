@@ -16,7 +16,14 @@ test("review two possible readings from the exact missing-link warning and leave
   await unit.locator("summary").click();
   await expect(unit.getByRole("link")).toHaveCount(2);
   await expect(unit.getByRole("button", { name: "Mark seen" })).toHaveCount(2);
+  await unit.getByRole("button", { name: "Mark 2 as seen" }).press("Enter");
+  await expect(unit).toHaveCount(0);
+  await bell.getByLabel("Show all open alerts").check();
+  await unit.locator("summary").click();
+  await expect(unit.getByText(/^Seen by /)).toHaveCount(2);
+  await expect(unit.getByRole("button")).toHaveCount(0);
   await bell.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("navigation", { name: "Alert view" }).getByText("All open alerts").click();
   const warning = page.getByRole("link", { name: title, exact: true });
   await expect(warning).toHaveAttribute("href", `/equipment/fixture-repair-${key}?tab=connections&link=fixture-repair-${key}-old-link`);
   await warning.click();
@@ -43,7 +50,7 @@ test("review two possible readings from the exact missing-link warning and leave
   await expect(row).toContainText("Reading for the panel");
   await expect(row.getByText("42 W", { exact: true })).toBeVisible();
   await page.getByRole("dialog", { name: "Equipment", exact: true }).getByRole("button", { name: "Close", exact: true }).click();
-  await expect(page).toHaveURL(/\/notifications$/);
+  await expect(page).toHaveURL(/\/notifications\?includeAcknowledged=1$/);
   await expect(page.getByRole("link", { name: `Fixture ${key} another_old power link missing`, exact: true })).toBeVisible();
   await expect(warning).toHaveCount(0);
   await page.getByRole("link", { name: `Fixture ${key} another_old power link missing`, exact: true }).click();

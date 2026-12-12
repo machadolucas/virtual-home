@@ -645,6 +645,38 @@ describe("the HA entity link on a placement", () => {
     expect(listed.placements[0]?.entityId).toBe("sensor.meter_battery");
   });
 
+  it("uses useful device states and measurement metadata without importing settings or a previous owner's label", async () => {
+    const sqlite = h.handle.sqlite;
+    writeTx(h.handle.db, () => {
+      sqlite.prepare(`INSERT INTO ha_device(device_id,name,first_seen_ms,last_seen_ms) VALUES ('meter','Meter',1,1)`).run();
+      sqlite.prepare(`INSERT INTO asset_ha_link(id,asset_id,link_kind,ha_device_id,role,link_state,created_at_ms,updated_at_ms)
+        VALUES ('meter-link',?,'device','meter','primary','active',1,1)`).run(equipmentId);
+      const add = sqlite.prepare(`INSERT INTO ha_entity(registry_id,entity_id,device_id,domain,entity_category,first_seen_ms,last_seen_ms)
+        VALUES (?,?, 'meter',?,?,1,1)`);
+      for (const [id, domain, category] of [["aaa", "binary_sensor","diagnostic"], ["temperature","sensor",null],
+        ["restart","button",null], ["limit","number","config"], ["pin","text","config"], ["update","update",null],
+        ["calibration","sensor","config"], ["disabled","switch","config"], ["ignored","sensor",null]] as const) {
+        add.run(id, domain+"."+id, domain, category);
+      }
+      sqlite.prepare(`INSERT INTO ha_review(kind,registry_id,ignored,updated_at_ms,updated_by)
+        VALUES ('entity','ignored',1,1,?)`).run(SESSION_USER_ID);
+      const sample = sqlite.prepare(`INSERT INTO ha_entity_state(entity_id,registry_id,state,attributes_json,last_changed_ms,last_updated_ms,observed_at_ms)
+        VALUES (?,?,'0',?,1,1,1)`);
+      sample.run("sensor.temperature","temperature", JSON.stringify({ friendly_name:"Room temperature",device_class:"temperature",unit_of_measurement:"°C" }));
+      sample.run("binary_sensor.aaa","restart", JSON.stringify({ friendly_name:"Wrong registry owner" }));
+      sample.run("binary_sensor.old","aaa", JSON.stringify({ friendly_name:"Old address" }));
+    });
+    const saved = await bodyOf<{ placement: PersistedPlacement }>(await put({ position: [1,1,1] }));
+    const listed = await bodyOf<{ placements: PersistedPlacement[] }>(await list());
+    for (const result of [saved.placement, listed.placements[0]]) {
+      expect(result?.entityId).toBe("sensor.temperature");
+      expect(result?.linkedEntities).toEqual([
+        expect.objectContaining({ registryId:"temperature", name:"Room temperature", deviceClass:"temperature", unit:"°C" }),
+        expect.objectContaining({ registryId:"aaa", name:null, entityCategory:"diagnostic" }),
+      ]);
+    }
+  });
+
   it("stays null for equipment with no link, rather than inventing one", async () => {
     await put({ position: [1.5, 0.4, 1.5] });
     const listed = await bodyOf<{ placements: PersistedPlacement[] }>(await list());

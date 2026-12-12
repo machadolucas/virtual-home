@@ -5,7 +5,8 @@ import { useStore } from "zustand";
 import { EquipmentHaControls } from "@/features/assets/EquipmentHaControls";
 import { Focus, Move3d } from "lucide-react";
 import { displayNameForNode } from "@/house/model/labelPreferences";
-import { explicitUsefulLinks, formatEquipmentReading } from "@/house/model/equipmentLabel";
+import { readableEntityName } from "@/domain/haReadings";
+import { diagnosticMeasurement, visibleMeasurement, formatEquipmentReading } from "@/house/model/equipmentLabel";
 import type { PlacementId, PlacementLinkedEntity } from "@/house/model/types";
 import {
   classifyBattery,
@@ -40,7 +41,10 @@ export function EquipmentInspector({ placementId }: { placementId: PlacementId }
   if (!index || !placement) return null;
   const links = placement.linkedEntities ?? [];
   const primary = links.find(link => link.entityId === placement.entityId);
-  const readings = explicitUsefulLinks(links).filter(link => link !== primary);
+  const additional = links.filter(link => link !== primary && visibleMeasurement(link));
+  const readings = additional.filter(link => !diagnosticMeasurement(link));
+  const diagnostics = additional.filter(diagnosticMeasurement);
+  const showPrimary = placement.entityId && (!primary || visibleMeasurement(primary));
   const room = placement.roomId ? index.rooms.get(placement.roomId) : undefined;
   const floor = index.floors.get(placement.floorId);
   const buildingIssues = room?.buildingId ? index.issuesByAffected.get(room.buildingId) ?? [] : [];
@@ -56,20 +60,29 @@ export function EquipmentInspector({ placementId }: { placementId: PlacementId }
       </header>
 
       <EquipmentHaControls key={placement.equipmentId} assetId={placement.equipmentId} />
-      {placement.entityId ? (
+      {showPrimary ? (
         <HaState entity={entity} link={primary} connection={connection}
-          separateBattery={primary?.role === "battery_level" || primary?.deviceClass === "battery" || readings.some(link => link.role === "battery_level" || link.deviceClass === "battery")} />
+          separateBattery={primary?.role === "battery_level" || primary?.deviceClass === "battery" || additional.some(link => link.role === "battery_level" || (link.deviceClass === "battery" && link.unit === "%"))} />
       ) : links.length === 0 && (
         <p className="rounded-md border border-line bg-surface-2 p-2 text-xs text-ink-2">No Home Assistant link.</p>
       )}
       {readings.length > 0 ? (
         <section aria-label="Sensor readings" className="rounded-md border border-line p-2">
           <h3 className="mb-2 text-xs font-medium text-ink-2">Sensor readings</h3>
-          <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 text-xs">
-            {readings.map((link) => <LinkedReading key={link.registryId ?? link.entityId} link={link} connection={connection} />)}
-          </dl>
+          <Readings links={readings.slice(0, 4)} connection={connection} />
+          {readings.length > 4 && <details>
+            <summary className="cursor-pointer pt-2 text-xs font-medium text-accent-text">
+              Show {readings.length - 4} more {readings.length === 5 ? "reading" : "readings"}
+            </summary>
+            <Readings links={readings.slice(4)} connection={connection} />
+          </details>}
         </section>
       ) : null}
+
+      {diagnostics.length > 0 && <details className="rounded-md border border-line px-3 py-2">
+        <summary className="cursor-pointer text-xs font-medium text-ink">Device diagnostics ({diagnostics.length})</summary>
+        <Readings links={diagnostics} connection={connection} />
+      </details>}
 
       <details className="rounded-md border border-line px-3 py-2">
         <summary className="cursor-pointer text-xs font-medium text-ink">Placement measurements</summary>
@@ -185,7 +198,7 @@ function HaState({ entity, link, connection, separateBattery }: {
   return (
     <section aria-label="Home Assistant state" className="rounded-md border border-line bg-surface-2 p-3">
       <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-        <Row label={link?.name?.trim() || "State"} value={inspectorValue(entity, link, connection, freshness)} />
+        <Row label={link ? readableEntityName(link.name, link.entityId) : "State"} value={inspectorValue(entity, link, connection, freshness)} />
         {!separateBattery && (entity?.battery != null || entity?.batteryType) && <Row label="Battery" value={batteryLabel} />}
         {entity && <Row label="Last update" value={new Date(entity.lastUpdated).toLocaleString()} />}
       </dl>
@@ -212,14 +225,20 @@ function mountLabel(mount: { kind: string; surfaceId?: string }): string {
   }
 }
 
+function Readings({ links, connection }: { links: PlacementLinkedEntity[]; connection: ConnectionState }) {
+  return <dl className="mt-2 grid grid-cols-[minmax(0,1fr)_minmax(0,auto)] gap-x-3 gap-y-2 text-xs">
+    {links.map(link => <LinkedReading key={link.registryId ?? link.entityId} link={link} connection={connection} />)}
+  </dl>;
+}
+
 function LinkedReading({ link, connection }: { link: PlacementLinkedEntity; connection: ConnectionState }) {
   const entity = useStore(haStore, (state) => readEntityState(state.entities, link));
   const now = useNow();
   const freshness = classifyState(entity, connection, now, link?.deviceClass);
   return (
     <>
-      <dt className="min-w-0 break-words text-ink-3">{link.name ?? link.entityId}</dt>
-      <dd className="m-0 font-medium text-ink">{inspectorValue(entity, link, connection, freshness)}</dd>
+      <dt className="min-w-0 break-words text-ink-3">{readableEntityName(link.name, link.entityId)}</dt>
+      <dd className="m-0 text-right font-medium text-ink [overflow-wrap:anywhere]">{inspectorValue(entity, link, connection, freshness)}</dd>
     </>
   );
 }

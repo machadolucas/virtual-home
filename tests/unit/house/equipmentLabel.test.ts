@@ -74,6 +74,29 @@ describe("equipment label readings", () => {
     });
   });
 
+  it("expands a bounded set of device measurements without promoting controls, diagnostics or invalid battery values", () => {
+    const group: PlacementLinkedEntity[] = [
+      { ...links[0]!, source: "device", registryId: "stable" },
+      { ...links[1]!, source: "device", entityCategory: "diagnostic" },
+      { ...links[0]!, source: "device", entityId: "text.pin", name: "PIN" },
+      { ...links[0]!, source: "device", entityId: "sensor.calibration", entityCategory: "config" },
+      { ...links[0]!, source: "device", entityId: "sensor.diagnostic", entityCategory: "diagnostic" },
+      ...Array.from({ length: 10 }, (_, i) => ({ ...links[0]!, source: "device" as const, entityId: "sensor.water_" + i, name: null })),
+    ];
+    const readings = { ...entities, "registry:stable": { ...entities["sensor.temp"]!, entityId: "sensor.new", state: "0" } };
+    expect(equipmentLabelReading("sensor.temp", group, readings, "open", 1000, true)).toMatchObject({
+      text:"0 °C", batteryPercent:68, expandable:true, details:[
+        {label:"Temperature",value:"0 °C"},{label:"Water 0"},{label:"Water 1"},{label:"Water 2"},
+      ],
+    });
+    expect(equipmentLabelReading("text.pin", group, readings, "open", 1000, false)).toBeNull();
+    for (const [unit, state] of [["V","3"], ["%", "115"], ["%", "-1"], ["%", "unavailable"]] as const) {
+      expect(equipmentLabelReading("sensor.temp", group, { ...readings,
+        "sensor.battery": { ...entities["sensor.battery"]!, state, unit },
+      }, "open", 1000, false)).not.toHaveProperty("batteryPercent");
+    }
+  });
+
   it("shows only directly linked useful readings in the expanded card", () => {
     const allLinks: PlacementLinkedEntity[] = [
       ...links,

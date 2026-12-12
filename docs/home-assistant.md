@@ -172,8 +172,13 @@ Never link by display name.
 
 The latest-state cache keeps only attributes used by the UI: name, unit, device class, battery
 metadata, and light appearance (`brightness`, RGB, hue/saturation, Kelvin, and legacy mired color
-temperature). Placed equipment resolves every active direct or device link by registry identity;
-the primary role supplies the compact label, and clicking that label expands all linked readings.
+temperature). Placed equipment resolves active links by registry identity. When the registry lacks
+the unit, measurement class or label, the state must match both the registry ID and the current
+address. A whole-device link supplies readings automatically. Configuration fields, ignored
+readings and buttons are excluded from that expansion. Explicit links retain their roles.
+The compact label keeps explicitly chosen readings and fills up to four slots with ordinary
+measurements from the device. Open the equipment inspector for the rest and for diagnostics.
+The 3D viewer and browser headset display the same live values and unavailable states.
 Battery readings use a proportionally filled icon and never turn `unknown` or `unavailable` into
 0%. A connected event stream is authoritative for `light.*` on/off state, since a steady lamp can
 legitimately emit no change for days.

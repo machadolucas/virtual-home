@@ -100,7 +100,11 @@ export const installPackageInput = z.object({
   idempotencyKey: z.string().min(8).max(200).optional(),
 });
 
-export const acknowledgeAlertInput = z.object({ alertId: z.string().min(1) });
+export const acknowledgeAlertInput = z.union([
+  z.strictObject({ alertId: z.string().min(1) }),
+  // Only the warnings visible in one expanded equipment group in the bell.
+  z.strictObject({ assetId: z.string().min(1), alertIds: z.array(z.string().min(1)).min(2).max(8) }),
+]);
 
 /**
  * The 3D view's background.

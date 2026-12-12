@@ -1,7 +1,9 @@
 import { assertSupportedCommand, type EquipmentHaControlsResponse, type HaControlCommand, type HaControlEntity, type HaRgbColor } from "@/domain/haControl";
 import { request, sendEquipmentCommand } from "@/features/assets/equipmentControlClient";
 import { classifyState, haStore, readEntityState, readingConnection } from "../store/haStore";
-import type { Placement } from "../model/types";
+import { readableEntityName } from "@/domain/haReadings";
+import { diagnosticMeasurement, visibleMeasurement, formatEquipmentReading } from "../model/equipmentLabel";
+import type { Placement, PlacementLinkedEntity } from "../model/types";
 import type { PanelPage, PanelRow } from "./panel";
 
 type Receipt = { name: string; pending: boolean; message: string };
@@ -59,6 +61,7 @@ export class HeadsetEquipment {
   private data: EquipmentHaControlsResponse | null = null;
   private readonly base: string;
   private entityId: string | null = null;
+  private diagnosticsOpen = false;
   private alive = true;
   private reading: AbortController | null = null;
   private readError = "";
@@ -166,14 +169,28 @@ export class HeadsetEquipment {
     }
     const links = this.placement.linkedEntities ?? [];
     const primaryId = this.placement.entityId;
-    const readings = primaryId && !links.some((link) => link.entityId === primaryId)
-      ? [...links, { entityId: primaryId, name: null }]
-      : links;
+    const readings: PlacementLinkedEntity[] = links.filter(visibleMeasurement);
+    if (primaryId && !links.some(link => link.entityId === primaryId)) {
+      const legacy: PlacementLinkedEntity = { entityId: primaryId, name: null, deviceClass: null, role: "primary", unit: null };
+      if (visibleMeasurement(legacy)) readings.push(legacy);
+    }
+    const connection = readingConnection(ha);
+    const now = Date.now();
+    const diagnostics: PanelRow[] = [];
     for (const link of readings) {
-      const name = link.name ?? link.entityId;
       const reading = readEntityState(ha.entities, link);
-      const status = classifyState(reading, readingConnection(ha), Date.now());
-      rows.push({ label: `${name} · ${status === "live" ? [reading?.state, reading?.unit].filter(Boolean).join(" ") : status}` });
+      const status = classifyState(reading, connection, now, link.deviceClass);
+      const destination = diagnosticMeasurement(link) && link.entityId !== primaryId ? diagnostics : rows;
+      const value = connection !== "open" ? "Disconnected"
+        : !reading ? "No reading yet" : status === "unknown" ? "Unknown"
+        : formatEquipmentReading(reading, link) + (status === "stale" ? " (stale)" : "");
+      destination.push({ id: "reading/" + (link.registryId ?? link.entityId),
+        label: readableEntityName(link.name, link.entityId), detail: value });
+    }
+    if (diagnostics.length) {
+      rows.push({ id: "equipment-diagnostics", label: `${this.diagnosticsOpen ? "Hide" : "Show"} diagnostics (${diagnostics.length})`,
+        act: () => { if (this.alive) this.diagnosticsOpen = !this.diagnosticsOpen; } });
+      if (this.diagnosticsOpen) rows.push(...diagnostics);
     }
     const entities = this.data?.entities ?? [];
     const controls = entities.map(e => ({ id: "control/" + e.registryId, label: `Control · ${e.name}`,

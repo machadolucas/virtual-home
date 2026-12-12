@@ -103,6 +103,8 @@ export interface PlacementLinkedEntity {
   role: PlacementEntityRole;
   /** Whether this was linked directly or merely discovered through a whole-device link. */
   source?: "entity" | "device";
+  /** Absent on ordinary readings and older placement responses. */
+  entityCategory?: string;
   name: string | null;
   deviceClass: string | null;
   unit: string | null;

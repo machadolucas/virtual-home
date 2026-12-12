@@ -157,11 +157,31 @@ function NotificationList({ data, error, refreshing, retry, includeAcknowledged,
     else grouped.set(key, [alert]);
   }
   const groups = [...grouped.values()];
+  async function markSeen(key: string, input: { alertId: string } | { assetId: string; alertIds: string[] }) {
+    if (pending !== null) return;
+    setPending(key);
+    setFailure(null);
+    try {
+      const result = await acknowledgeAlert(input);
+      if (result.ok) window.dispatchEvent(new Event("vh:notifications"));
+      else if (result.error === "alert_group_changed") {
+        setFailure("These connections changed. Review the refreshed list.");
+        retry();
+      } else setFailure("Could not mark as seen. Try again.");
+    } catch {
+      setFailure("Could not mark as seen. Try again.");
+    } finally {
+      setPending(null);
+    }
+  }
   const renderAlert = (alert: NotificationSnapshot["alerts"][number]) => <li key={alert.id} className="space-y-2 py-3">
       <div className="flex items-start gap-2"><Badge tone={alert.severity === "error" ? "overdue" : alert.severity === "warning" ? "due" : "neutral"}>{alert.severity}</Badge><Link href={(alert.href) as Route} onClick={onNavigate} className="min-w-0 font-medium text-ink [overflow-wrap:anywhere] underline decoration-line underline-offset-4">{alert.title}</Link></div>
       {alert.body ? <p className="whitespace-pre-wrap break-words text-sm text-ink-2">{alert.body}</p> : null}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3"><time dateTime={new Date(alert.lastSeenAtMs).toISOString()}>Last observed {formatInstant(alert.lastSeenAtMs, data!.timezone)}</time>
-        {alert.acknowledgedAtMs !== null ? <span>Seen by {alert.acknowledgedByName ?? "a household member"}</span> : <Button variant="secondary" size="sm" loading={pending === alert.id} onClick={async () => { setPending(alert.id); setFailure(null); try { const result = await acknowledgeAlert({ alertId: alert.id }); if (!result.ok) setFailure(result.error); else window.dispatchEvent(new Event("vh:notifications")); } catch { setFailure("Could not acknowledge this alert. Try again."); } finally { setPending(null); } }}>Mark seen</Button>}
+        {alert.acknowledgedAtMs !== null ? <span>Seen by {alert.acknowledgedByName ?? "a household member"}</span> : (
+          <Button variant="secondary" size="sm" disabled={pending !== null} loading={pending === alert.id}
+            onClick={() => void markSeen(alert.id, { alertId: alert.id })}>Mark seen</Button>
+        )}
       </div>
     </li>;
   return <div className="space-y-3">
@@ -183,12 +203,22 @@ function NotificationList({ data, error, refreshing, retry, includeAcknowledged,
     <ul className="divide-y divide-line">{groups.map(group => {
       const first = group[0]!;
       if (group.length === 1) return renderAlert(first);
+      const assetId = first.linkedAssetId;
+      const alertIds = group.filter(alert => alert.acknowledgedAtMs === null).map(alert => alert.id);
+      const groupKey = `equipment:${assetId}`;
       return <li key={first.linkedAssetId} className="py-2">
         <details>
           <summary className="cursor-pointer rounded-md py-2 font-medium [overflow-wrap:anywhere]">
             {first.linkedAssetName}
             <span className="mt-1 block pl-4 text-sm font-normal text-due">{first.groupSize} missing Home Assistant connections</span>
           </summary>
+          {assetId && alertIds.length > 1 && (
+            <div className="ml-4 mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <Button variant="secondary" size="sm" loading={pending === groupKey} disabled={pending !== null}
+                onClick={() => void markSeen(groupKey, { assetId, alertIds })}>Mark {alertIds.length} as seen</Button>
+              <span className="text-xs text-ink-3">Only the warnings shown here. You can still review them in All open alerts.</span>
+            </div>
+          )}
           <ul className="divide-y divide-line border-l-2 border-line pl-3">{group.map(renderAlert)}</ul>
           {first.groupSize > group.length && <Link href="/notifications?includeAcknowledged=1" onClick={onNavigate} className="text-sm underline">See all connections in Notifications</Link>}
         </details>

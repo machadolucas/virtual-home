@@ -1,12 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { getDb, writeTx } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
 import {
   HOUSEHOLD_SETTING_ID,
   appAlert,
+  assetHaLink,
   householdSetting,
   user,
   userNotifyDevice,
@@ -278,18 +279,30 @@ export const acknowledgeAlert = action(acknowledgeAlertInput, async (input, sess
   mapDomainErrors(() =>
     writeTx(db, (tx) => {
       const ctx = userContext(session, tx);
-      const row = tx.select().from(appAlert).where(eq(appAlert.id, input.alertId)).get();
-      if (!row) throw new NotFoundError("app_alert", input.alertId);
-      tx.update(appAlert)
-        .set({ acknowledgedAtMs: nowMs(), acknowledgedBy: ctx.actorUserId })
-        .where(eq(appAlert.id, input.alertId))
-        .run();
-      writeAudit(tx, ctx, {
-        entityTable: "app_alert",
-        entityId: input.alertId,
-        action: "acknowledged",
-        summary: `alert acknowledged: ${row.title}`,
-      });
+      const ids = "alertId" in input ? [input.alertId] : input.alertIds;
+      const rows = tx.select({ alert: appAlert, assetId: assetHaLink.assetId }).from(appAlert)
+        .leftJoin(assetHaLink, eq(assetHaLink.id, appAlert.entityId)).where(inArray(appAlert.id, ids)).all();
+      if ("alertId" in input && !rows.length) throw new NotFoundError("app_alert", input.alertId);
+      if ("assetId" in input && (rows.length !== ids.length || rows.some(({ alert, assetId }) =>
+        assetId !== input.assetId || alert.kind !== "ha_link_missing" ||
+        alert.severity !== "warning" || alert.entityTable !== "asset_ha_link"
+      ))) throw new ValidationError("alert_group_changed");
+
+      // Do not swallow a new warning on the same unit or reassign another reader's acknowledgement.
+      const at = nowMs();
+      for (const { alert } of rows) {
+        if (alert.acknowledgedAtMs !== null || alert.resolvedAtMs !== null) continue;
+        tx.update(appAlert)
+          .set({ acknowledgedAtMs: at, acknowledgedBy: ctx.actorUserId })
+          .where(eq(appAlert.id, alert.id))
+          .run();
+        writeAudit(tx, ctx, {
+          entityTable: "app_alert",
+          entityId: alert.id,
+          action: "acknowledged",
+          summary: `alert acknowledged: ${alert.title}`,
+        });
+      }
     }),
   );
   revalidatePath("/settings/system");

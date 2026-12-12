@@ -5,6 +5,7 @@ import type { Db } from "@/db/client";
 import { asset, assetHaLink, haDevice, haEntity, haEntityState, haReview, location } from "@/db/schema";
 import { normaliseSearchText, searchTerms } from "@/features/search/terms";
 import { equipmentDirectoryLocationId } from "../equipmentHouse";
+import { measurementDomains } from "@/domain/haReadings";
 import { entityDisplayName, readingMetadata } from "./registry";
 
 export interface Reading {
@@ -52,10 +53,6 @@ interface Candidate {
 }
 
 const PAGE_SIZE = 12;
-// Don't present configuration fields, free-text entries, buttons or notifications as measurements.
-const readingDomains = ["sensor", "binary_sensor", "climate", "weather", "fan", "cover", "vacuum", "media_player",
-  "humidifier", "water_heater", "device_tracker", "valve", "lock", "sun"];
-
 /** Only requested by the equipment card, alongside its normal control refresh. Commands, the
  * 3D inspector and XR clients don't need this payload. Avoid showing a second copy of a light
  * or switch already rendered as a control. */
@@ -71,7 +68,8 @@ export function linkedDeviceReadings(tx: Db, assetId: string): LinkedReading[] {
     .leftJoin(haReview, and(eq(haReview.kind, "entity"), eq(haReview.registryId, haEntity.registryId)))
     .where(and(eq(assetHaLink.assetId, assetId), inArray(assetHaLink.linkState, ["active", "renamed"]),
       isNull(haDevice.removedAtMs), isNull(haDevice.disabledBy), isNull(haEntity.removedAtMs),
-      isNull(haEntity.hiddenBy), isNull(haEntity.disabledBy), inArray(haEntity.domain, readingDomains),
+      isNull(haEntity.hiddenBy), isNull(haEntity.disabledBy), inArray(haEntity.domain, measurementDomains),
+      sql`coalesce(${haEntity.entityCategory}, '') <> 'config'`,
       sql`coalesce(${haReview.ignored},0)=0`))
     .orderBy(asc(haEntity.entityCategory), asc(haEntity.entityId)).all();
 }
@@ -143,7 +141,7 @@ export function equipmentDeviceChoices(tx: Db, target: Target, options: { query?
   for (const candidate of page) {
     const { id, name, manufacturer, model, area } = candidate;
     const rows = readings.filter(r => r.deviceId === id && (r.domain === "light" || r.domain === "switch"
-      || (!r.ignored && readingDomains.includes(r.domain))));
+      || (!r.ignored && r.category !== "config" && measurementDomains.includes(r.domain))));
     const others = owners.filter(r => r.deviceId === id);
     const battery = rows.find(r => r.registryId === candidate.canonicalBattery && !r.ignored && r.domain === "sensor"
       && r.deviceClass === "battery" && r.unitOfMeasurement === "%"

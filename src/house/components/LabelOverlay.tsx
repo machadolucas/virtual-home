@@ -19,7 +19,7 @@ import { DESKTOP_POOL, LABEL_DETAILS_EVENT, PHONE_POOL, useLabelProjection } fro
 import { useHouseRuntime, useHouseStore, useShallow } from "../hooks/useHouseStore";
 import { useIsPhone } from "../hooks/useReducedMotion";
 import { haStore, readingConnection } from "@/house/store/haStore";
-import { equipmentLabelReading, explicitUsefulLinks } from "@/house/model/equipmentLabel";
+import { equipmentLabelReading, labelMeasurements } from "@/house/model/equipmentLabel";
 import { displayNameForNode, labelVisibleForNode } from "@/house/model/labelPreferences";
 import { focusContextFor } from "@/house/model/focusContext";
 
@@ -225,7 +225,7 @@ export function LabelHost({ hostRef, anchors }: LabelHostProps) {
             <button type="button" onClick={() => activateFromKeyboard(anchor)}>
               {anchor.secondary
                 ? `${anchor.text} (${anchor.secondary})`
-              : anchor.kind === "equipment" && explicitUsefulLinks(anchor.linkedEntities ?? []).filter((link) => link.role !== "battery_level").length > 1
+              : anchor.kind === "equipment" && labelMeasurements(anchor.linkedEntities ?? []).some(link => link.role !== "battery_level" && link.entityId !== anchor.entityId)
                   ? `Open ${anchor.text} and show linked readings`
                   : anchor.text}
             </button>

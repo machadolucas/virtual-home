@@ -144,9 +144,9 @@ assignments. Shared reminders and assignment choices support every active househ
 
 If a device already exists in Home Assistant, choose **Equipment → Import from Home Assistant**
 to open the device list. If you have already created its equipment record, open it and choose
-**Link Home Assistant**. Search by room, device name or entity ID. Connections to the same
-device appear first. Choose the reading, check its suggested role, and select **Link it**.
-Open **Role and note** if you need to change what the reading is used for.
+**Link Home Assistant**. Search by room, device name, model or reading. Review the matching
+device and select **Link device** to include its readings and supported controls. You can also
+choose **One reading or control**. Open **Role and note** to change how that reading is used.
 
 Renames update the linked equipment automatically. A missing-link alert opens that equipment’s
 **Connections** tab. You can look up an old name under **Settings → Home Assistant → Name change history**.

@@ -28,15 +28,13 @@ import { createPlacedEquipmentRecord,newTreeInput,newEquipmentInput } from "@/se
 import { canMountSurface, canAttachSurface } from "@/house/model/mountSurface";
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { getDb, writeTx, type Db } from "@/db/client";
+import { linkedEntitiesByAsset } from "@/server/queries/ha/placementReadings";
+import { getDb, writeTx } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
 import {
   asset,
-  assetHaLink,
   assetPlacement,
   attachment,
-  haDevice,
-  haEntity,
   location,
   modelRevision,
   type MountKind,
@@ -47,7 +45,7 @@ import {
   solarPanelConfigFromJson,
   type SolarPanelConfig,
 } from "@/house/model/solarPanel";
-import type { Placement, PlacementLinkedEntity, PlacementMount } from "@/house/model/types";
+import type { Placement, PlacementMount } from "@/house/model/types";
 import {
   canonicalEquipmentSize,
   DEFAULT_WOOD_STORAGE_SIZE,
@@ -91,119 +89,6 @@ function clientMount(
  * `asset_ha_link` and is joined in below rather than reported as missing.
  */
 export const PARTIAL_FIELDS = [] as const;
-
-/**
- * The live `entity_id` for each of these assets, or nothing when they have no HA link.
- *
- * This used to be hardcoded `null`, which quietly disabled the whole live layer in the 3D
- * workspace: `useHaStream` builds its subscription purely from these ids, so it never opened a
- * stream at all — every marker stayed "unlinked" grey and the inspector told the household an
- * entity was not linked when it was.
- *
- * Resolution follows rule 8: the link stores the durable **registry id**, and the current
- * `entity_id` is read from `ha_entity`, never from the link's own snapshot (which is only a paper
- * trail and goes stale on a rename). A `renamed` link is as live as an `active` one — that is the
- * state renaming produces, and it is still bound by registry id. The `primary` role wins when an
- * asset carries several links, because that is the reading the marker is meant to show.
- */
-function linkedEntitiesByAsset(
-  db: Db,
-  assetIds: readonly string[],
-): Map<string, PlacementLinkedEntity[]> {
-  const out = new Map<string, PlacementLinkedEntity[]>();
-  if (assetIds.length === 0) return out;
-
-  const directRows = db
-    .select({
-      assetId: assetHaLink.assetId,
-      role: assetHaLink.role,
-      source: assetHaLink.linkKind,
-      entityId: haEntity.entityId,
-      registryId: haEntity.registryId,
-      name: haEntity.name,
-      originalName: haEntity.originalName,
-      deviceClass: haEntity.deviceClass,
-      unit: haEntity.unitOfMeasurement,
-    })
-    .from(assetHaLink)
-    .innerJoin(haEntity, eq(haEntity.registryId, assetHaLink.haEntityRegistryId))
-    .where(
-      and(
-        inArray(assetHaLink.assetId, [...assetIds]),
-        eq(assetHaLink.linkKind, "entity"),
-        inArray(assetHaLink.linkState, ["active", "renamed"]),
-        isNull(haEntity.removedAtMs),
-      ),
-    )
-    .all();
-
-  const deviceRows = db
-    .select({
-      assetId: assetHaLink.assetId,
-      role: assetHaLink.role,
-      source: assetHaLink.linkKind,
-      entityId: haEntity.entityId,
-      registryId: haEntity.registryId,
-      name: haEntity.name,
-      originalName: haEntity.originalName,
-      deviceClass: haEntity.deviceClass,
-      unit: haEntity.unitOfMeasurement,
-    })
-    .from(assetHaLink)
-    .innerJoin(haDevice, eq(haDevice.deviceId, assetHaLink.haDeviceId))
-    .innerJoin(haEntity, eq(haEntity.deviceId, assetHaLink.haDeviceId))
-    .where(
-      and(
-        inArray(assetHaLink.assetId, [...assetIds]),
-        eq(assetHaLink.linkKind, "device"),
-        inArray(assetHaLink.linkState, ["active", "renamed"]),
-        isNull(haDevice.disabledBy),
-        isNull(haEntity.disabledBy),
-        isNull(haEntity.hiddenBy),
-        isNull(haEntity.removedAtMs),
-      ),
-    )
-    .all();
-
-  const priority: Record<PlacementLinkedEntity["role"], number> = {
-    primary: 0,
-    status: 1,
-    control: 2,
-    power: 3,
-    diagnostic: 4,
-    other: 5,
-    battery_level: 6,
-  };
-  // Explicit entity links are authoritative for role metadata. Remove device-expanded duplicates
-  // before sorting, otherwise a generic device role can sort ahead of an explicit battery role.
-  const seen = new Set<string>();
-  const rows = [...directRows, ...deviceRows].filter((row) => {
-    const key = `${row.assetId}\0${row.entityId}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-  // A deliberate entity link supplies the label. Whole-device expansion remains in the payload
-  // for live fixture behavior, but must not let an incidental update/config entity take over it.
-  rows.sort((a, b) =>
-    Number(a.source === "device") - Number(b.source === "device") ||
-    priority[a.role] - priority[b.role] ||
-    a.entityId.localeCompare(b.entityId));
-  for (const row of rows) {
-    const linked = out.get(row.assetId) ?? [];
-    linked.push({
-      entityId: row.entityId,
-      registryId: row.registryId,
-      role: row.role,
-      source: row.source,
-      name: row.name ?? row.originalName ?? null,
-      deviceClass: row.deviceClass,
-      unit: row.unit,
-    });
-    out.set(row.assetId, linked);
-  }
-  return out;
-}
 
 const IdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
 const FiniteSchema = z.number().finite();

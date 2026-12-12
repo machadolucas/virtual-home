@@ -1,3 +1,4 @@
+import { houseReadingDomains, readableEntityName } from "@/domain/haReadings";
 import type { PlacementLinkedEntity } from "./types";
 import {
   classifyBattery,
@@ -40,16 +41,32 @@ const USEFUL_ROLES = new Set<PlacementLinkedEntity["role"]>([
   "battery_level",
 ]);
 
-/** Whole-device links can subscribe live fixtures, but never populate the expanded reading card. */
-export function explicitUsefulLinks(
-  links: readonly PlacementLinkedEntity[],
-): PlacementLinkedEntity[] {
-  return links.filter((link) => {
-    const domain = link.entityId.split(".", 1)[0];
-    return link.source !== "device" &&
-      USEFUL_ROLES.has(link.role) &&
-      !["update", "button", "select", "number"].includes(domain ?? "");
-  });
+/** Incidentally discovered configuration fields are not equipment measurements.
+ * Validate the domain here too, since an older placement response can outlive a deployment. */
+export function automaticMeasurement(link: PlacementLinkedEntity): boolean {
+  return link.source === "device" && link.entityCategory !== "config" &&
+    houseReadingDomains.includes(link.entityId.split(".", 1)[0] ?? "");
+}
+
+export function visibleMeasurement(link: PlacementLinkedEntity): boolean {
+  if (link.source === "device") return automaticMeasurement(link);
+  return !["update", "button", "select", "number", "text", "input_text", "notify"].includes(link.entityId.split(".", 1)[0] ?? "");
+}
+
+export function diagnosticMeasurement(link: PlacementLinkedEntity): boolean {
+  return link.role === "diagnostic" || (link.source === "device" && (link.entityCategory === "diagnostic" ||
+    link.deviceClass === "signal_strength"));
+}
+
+/** Keep all chosen readings. Fill remaining space on a small map label with the first
+ * few useful device measurements. The inspector still has every reading. */
+export function labelMeasurements(links: readonly PlacementLinkedEntity[]): PlacementLinkedEntity[] {
+  const result = links.filter(link => link.source !== "device" && USEFUL_ROLES.has(link.role) && visibleMeasurement(link));
+  for (const link of links) {
+    if (result.length >= 4) break;
+    if (automaticMeasurement(link) && !diagnosticMeasurement(link) && link.deviceClass !== "battery") result.push(link);
+  }
+  return result;
 }
 
 function effectiveClass(link: PlacementLinkedEntity, entity?: EntityState): string | null {
@@ -107,16 +124,16 @@ function batteryPercent(
   entities: Readonly<Record<string, EntityState>>,
   main: EntityState | undefined,
 ): number | null {
-  const batteryLink = links.find(
-    (link) => link.role === "battery_level" || link.deviceClass === "battery",
-  );
-  if (batteryLink) {
-    const raw = readEntityState(entities, batteryLink)?.state;
-    const value = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : Number.NaN;
-    if (Number.isFinite(value)) return value;
-    return null;
-  }
-  return main?.battery ?? null;
+  const explicit = links.find(link => link.role === "battery_level" && link.source !== "device");
+  const candidates = links.filter(link => link.deviceClass === "battery" &&
+    link.entityId.startsWith("sensor.") && link.unit === "%" && visibleMeasurement(link));
+  const batteryLink = explicit ?? (candidates.length === 1 ? candidates[0] : undefined);
+  const valid = (value: number) => Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
+  if (!batteryLink) return candidates.length ? null : valid(main?.battery ?? Number.NaN);
+  const reading = readEntityState(entities, batteryLink);
+  const unit = reading?.unit ?? batteryLink.unit;
+  if (!reading?.state.trim() || !batteryLink.entityId.startsWith("sensor.") || (unit && unit !== "%")) return null;
+  return valid(Number(reading.state));
 }
 
 function iconOf(link: PlacementLinkedEntity, entity?: EntityState): EquipmentReadingIcon {
@@ -143,7 +160,7 @@ function toneOf(
   return entity?.state === "off" ? "inactive" : "live";
 }
 
-/** Compact main value plus structured, explicitly-linked readings for the expanded card. */
+/** Compact main value plus structured readings for the expanded card. */
 export function equipmentLabelReading(
   entityId: string | null | undefined,
   links: readonly PlacementLinkedEntity[],
@@ -154,17 +171,18 @@ export function equipmentLabelReading(
 ): EquipmentLabelReading | null {
   void _expanded;
   const mainLink = entityId ? links.find((link) => link.entityId === entityId) : links[0];
+  if (mainLink && !visibleMeasurement(mainLink)) return null;
   const main = readEntityState(entities, mainLink ?? (entityId ? { entityId } : undefined));
   const stateClass = classifyState(main, connection, now, mainLink?.deviceClass);
   if (stateClass === "unlinked") return null;
 
-  const usefulLinks = explicitUsefulLinks(links);
-  const battery = batteryPercent(usefulLinks, entities, main);
+  const usefulLinks = labelMeasurements(links);
+  const battery = batteryPercent(links, entities, main);
   const batteryClass = classifyBattery(battery);
-  const batteryPercentValue = battery == null ? undefined : Math.min(100, Math.max(0, battery));
+  const batteryPercentValue = battery ?? undefined;
   const text = stateClass === "disconnected"
     ? "HA offline"
-    : mainLink?.role === "battery_level" && batteryPercentValue !== undefined
+    : (mainLink?.role === "battery_level" || mainLink?.deviceClass === "battery") && batteryPercentValue !== undefined
       ? ""
       : formatEquipmentReading(main, mainLink);
   const details = usefulLinks
@@ -172,7 +190,7 @@ export function equipmentLabelReading(
     .map((link) => {
       const entity = readEntityState(entities, link);
       return {
-        label: link.name ?? link.entityId,
+        label: readableEntityName(link.name, link.entityId),
         value: connection === "open" ? formatEquipmentReading(entity, link) : "—",
         icon: iconOf(link, entity),
         tone: toneOf(entity, connection, now, link),
@@ -194,7 +212,7 @@ export function equipmentLabelReading(
   return {
     text,
     details,
-    expandable: details.length > 1,
+    expandable: details.length > 1 || (details.length === 1 && mainLink?.role === "battery_level"),
     ...(batteryPercentValue === undefined ? {} : { batteryPercent: batteryPercentValue }),
     className:
       stateClass === "stale"

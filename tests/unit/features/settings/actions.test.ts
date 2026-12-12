@@ -327,6 +327,41 @@ describe("acknowledgeAlert", () => {
     expect(row?.resolvedAtMs).toBeNull();
   });
 
+  it("marks only the displayed warnings on one unit, once, without resolving them or hiding later warnings", async () => {
+    const db = world.handle.db;
+    const assetId = seedAsset(world);
+    const other = seedAsset(world);
+    const ids = ["visible-one", "visible-two", "later", "neighbour", "resolved", "error"];
+    writeTx(db, tx => {
+      for (const id of ids) {
+        const linkId = newId();
+        tx.insert(assetHaLink).values({ id: linkId, assetId: id === "neighbour" ? other : assetId,
+          linkKind: "entity", role: "power", linkState: "missing", createdAtMs: 1, updatedAtMs: 1 }).run();
+        tx.insert(appAlert).values({ id, title: "Removed connection", kind: "ha_link_missing",
+          severity: id === "error" ? "error" : "warning", entityTable: "asset_ha_link", entityId: linkId,
+          dedupeKey: `ha_link_missing:${linkId}`, firstSeenAtMs: 1, lastSeenAtMs: 1,
+          resolvedAtMs: id === "resolved" ? 2 : null }).run();
+      }
+    });
+    const read = () => db.select().from(appAlert).all().filter(a => a.acknowledgedBy !== null);
+    for (const id of ["neighbour", "unknown", "visible-one", "error"]) {
+      expect(expectRefusal(await acknowledgeAlert({ assetId, alertIds: ["visible-one", id] }))).toBe("alert_group_changed");
+    }
+    const input = { assetId, alertIds: ["visible-one", "visible-two", "resolved"] };
+    mocks.userId.current = null;
+    expect(expectRefusal(await acknowledgeAlert(input))).toBe("unauthorized");
+    mocks.userId.current = world.user.id;
+    expect(read()).toHaveLength(0);
+    unwrap(await acknowledgeAlert(input));
+    const first = read();
+    expect(first.map(a => a.id).sort()).toEqual(["visible-one", "visible-two"]);
+    expect(first.every(a => a.resolvedAtMs === null && a.acknowledgedBy === world.user.id)).toBe(true);
+    unwrap(await acknowledgeAlert(input));
+    unwrap(await acknowledgeAlert({ alertId: "visible-two" }));
+    expect(read()).toEqual(first);
+    expect(db.select().from(auditLog).where(eq(auditLog.action, "acknowledged")).all()).toHaveLength(2);
+  });
+
   it("refuses an alert that does not exist", async () => {
     expect(expectRefusal(await acknowledgeAlert({ alertId: "nope" }))).toBe("not_found");
   });
