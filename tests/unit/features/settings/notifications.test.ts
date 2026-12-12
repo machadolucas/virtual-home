@@ -59,6 +59,28 @@ describe("notification paging and filtering", () => {
     expect(readNameChanges(handle.db, 1).changes[0]?.current).toBe("sensor.new_27");
     expect(readNameChanges(handle.db, 9)).toMatchObject({ page: 2, pages: 2, total: 28, changes: [{id:"2"}, {id:"1"}, {id:"0"}] });
   });
+  it("follows a renamed unit in every open view without changing the original warning or its seen state", () => {
+    const original = "Home Assistant link missing for Old pump";
+    writeTx(handle.db, tx => {
+      tx.insert(haDevice).values({ deviceId: "pump", firstSeenMs: now, lastSeenMs: now, removedAtMs: now }).run();
+      tx.insert(asset).values({ id: "unit", name: "Old pump", category: "other", status: "installed", createdAtMs: now, updatedAtMs: now }).run();
+      tx.insert(assetHaLink).values({ id: "link", assetId: "unit", linkKind: "device", role: "status",
+        haDeviceId: "pump", linkState: "missing", createdAtMs: now, updatedAtMs: now }).run();
+      tx.insert(appAlert).values({ id: "alert", title: original, kind: "ha_link_missing", severity: "warning",
+        entityTable: "asset_ha_link", entityId: "link", dedupeKey: "ha_link_missing:link", firstSeenAtMs: now, lastSeenAtMs: now }).run();
+    });
+    expect(notificationSnapshot({ bell: true }).alerts[0]?.title).toContain("Old pump");
+    writeTx(handle.db, tx => tx.update(asset).set({ name: "Heat pump" }).run());
+    const title = "Heat pump · Home Assistant device missing";
+    for (const bell of [true, false]) {
+      expect(notificationSnapshot({ bell })).toMatchObject({ unseen: 1, total: 1, alerts: [
+        { id: "alert", title, href: "/equipment/unit?tab=connections&link=link", acknowledgedAtMs: null },
+      ] });
+    }
+    expect(readAlerts(handle.db)[0]?.title).toBe(title);
+    expect(handle.db.select().from(appAlert).all()).toMatchObject([{ title: original, lastSeenAtMs: now, resolvedAtMs: null }]);
+  });
+
   it("counts a missing unit once in the bell, keeps each connection actionable and pages by unit", () => {
     writeTx(handle.db, tx => {
       for (const id of ["first", "second"]) {

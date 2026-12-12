@@ -337,7 +337,8 @@ async function seedMissingEquipmentLinks(handle: DbHandle): Promise<void> {
         tx.insert(assetHaLink).values({ id: linkId, assetId: id, linkKind: "entity", haEntityRegistryId: registryId, role: "power",
           entityIdSnapshot: entityId, notes: "Reading for the panel", linkState: "missing", linkStateChangedAtMs: at, createdAtMs: at, updatedAtMs: at }).run();
         tx.insert(appAlert).values({ id: `${linkId}-alert`, kind: "ha_link_missing", severity: "warning", entityTable: "asset_ha_link",
-          entityId: linkId, title: `Fixture ${viewport} ${key} power link missing`, firstSeenAtMs: at, lastSeenAtMs: at, dedupeKey: `ha_link_missing:${linkId}` }).run();
+          entityId: linkId, title: key === "old" ? "Home Assistant link missing for Former meter" : `Fixture ${viewport} ${key} power link missing`,
+          firstSeenAtMs: at, lastSeenAtMs: at, dedupeKey: `ha_link_missing:${linkId}` }).run();
       }
     }
   });

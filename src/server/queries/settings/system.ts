@@ -303,7 +303,18 @@ export function readAlerts(tx: Db, limit = 25, options: { offset?: number; unsee
     id: appAlert.id,
     kind: appAlert.kind,
     severity: appAlert.severity,
-    title: appAlert.title,
+    // Keep the original incident in history. Read its current equipment name
+    // through the stable link, even when the name changed while it was open.
+    title: sql<string>`CASE WHEN ${appAlert.kind}='ha_link_missing' AND ${appAlert.severity}='warning'
+      AND ${appAlert.dedupeKey}='ha_link_missing:' || ${assetHaLink.id}
+      AND ${appAlert.title} GLOB 'Home Assistant link missing for *' AND ${asset.name} IS NOT NULL
+      THEN ${asset.name} || ' · ' || CASE
+        WHEN ${assetHaLink.linkKind}='device' THEN 'Home Assistant device missing'
+        WHEN ${assetHaLink.role}='power' THEN 'Power connection missing'
+        WHEN ${assetHaLink.role}='battery_level' THEN 'Battery reading missing'
+        WHEN ${assetHaLink.role}='control' THEN 'Control missing'
+        ELSE 'Home Assistant connection missing' END
+      ELSE ${appAlert.title} END`,
     body: appAlert.body,
     entityTable: appAlert.entityTable,
     entityId: appAlert.entityId,

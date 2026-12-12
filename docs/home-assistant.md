@@ -210,7 +210,9 @@ quiet. A local rename ends this automatically. A device linked later or chosen a
 cannot take over an existing title. Older cards qualify only with both original import records
 and no local name edit. Two devices can exchange names without exchanging their equipment,
 history or controls. Historic informational rename alerts with registry history are resolved on
-the next full sync.
+the next full sync. Open missing-connection warnings use the current equipment name in the
+bell, Notifications and System. Renaming equipment preserves the original warning, its seen state
+and its link to the affected connection.
 
 ## Battery dedupe
 

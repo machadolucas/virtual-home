@@ -4,7 +4,7 @@ import { haFixtureKey, login, nextClientIp } from "./fixtures";
 test("review two possible readings from the exact missing-link warning and leave its neighbour open", async ({ page }, testInfo) => {
   const key = haFixtureKey(testInfo.project.name);
   const name = `Fixture ${key} energy meter`;
-  const title = `Fixture ${key} old power link missing`;
+  const title = `${name} · Power connection missing`;
   const oldAddress = `sensor.fixture_${key}_old_power`;
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/notifications" });
@@ -15,6 +15,8 @@ test("review two possible readings from the exact missing-link warning and leave
   await expect(unit.getByRole("link")).toHaveCount(0);
   await unit.locator("summary").click();
   await expect(unit.getByRole("link")).toHaveCount(2);
+  await expect(unit.getByRole("link", { name: title, exact: true })).toBeVisible();
+  await expect(unit).not.toContainText("Former meter");
   await expect(unit.getByRole("button", { name: "Mark seen" })).toHaveCount(2);
   await unit.getByRole("button", { name: "Mark 2 as seen" }).press("Enter");
   await expect(unit).toHaveCount(0);
