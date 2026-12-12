@@ -58,7 +58,7 @@ test("a manual schedule keeps supplies reviewable when the selected unit changes
   const draft = page.getByRole("dialog", { name: `Schedule from ${filename} · page 1` });
   const title = `Clean the inlet ${suffix}`;
   await draft.getByLabel(/^What needs doing/).fill(title);
-  await draft.getByRole("button", { name: `Use ${a}`, exact: true }).press("Enter");
+  await expect(draft.getByRole("combobox", { name: /^Where the work applies/ })).toHaveText(a);
   await draft.getByRole("spinbutton", { name: /^Every/ }).fill("3");
   await draft.getByRole("radio", { name: /Choose the first due date/ }).check();
   await draft.getByLabel(/^First task due on/).fill(localDateOf(Date.now(), "Europe/Helsinki"));

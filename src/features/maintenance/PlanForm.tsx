@@ -132,6 +132,19 @@ export interface PlanFormProps {
 const NO_PROCEDURE = "__none__";
 const NO_PROVIDER = "__none__";
 
+type TargetChoice = {
+  value: string;
+  inferredId?: string;
+  /** An earlier automatic choice lost its evidence. Never silently move that draft to a different unit. */
+  reviewIds?: string[];
+};
+
+function linkedChoice(ids: string[] | undefined, targets: readonly PickerOption[]): TargetChoice {
+  const id = ids?.length === 1 ? ids[0] : undefined;
+  const value = `asset:${id}`;
+  return id && targets.some(option => option.value === value) ? { value, inferredId: id } : { value: "" };
+}
+
 function targetReview(failure: ActionFailure | null) {
   if (failure?.error !== "plan_target_changed" && failure?.error !== "plan_target_unavailable") return null;
   const details = failure.details;
@@ -194,7 +207,13 @@ export function PlanForm({
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [seedOptionsOpen, setSeedOptionsOpen] = useState(false);
   const showOptions = !taskEntry || optionsOpen;
-  const [chosenTarget, setTarget] = useState(initial?.target ?? "");
+  const [choice, setChoice] = useState<TargetChoice>(() => {
+    if (!creating || initial?.target || unavailableEquipment) return { value: initial?.target ?? "" };
+    const instructions = procedureStart && procedureStart.opened.id === procedureStart.current?.id
+      ? procedureStart.opened : null;
+    return linkedChoice(fileStart?.linkedEquipmentIds ?? instructions?.linkedEquipmentIds, targets);
+  });
+  const chosenTarget = choice.value;
   const [unavailableTargets, setUnavailableTargets] = useState<string[]>([]);
   const eligibleTargets = unavailableTargets.length ? targets.filter(option => !unavailableTargets.includes(option.value)) : targets;
   const selectedTarget = eligibleTargets.find(option => option.value === chosenTarget ||
@@ -278,6 +297,12 @@ export function PlanForm({
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
 
+  const ruleResult = toRecurrenceRule(schedule);
+  const matchFields = fileStart && ruleResult.ok
+    ? JSON.stringify([fileStart.fileId, fileStart.page, target, title.trim(), ruleResult.rule]) : "";
+  const [existingSchedule, setExistingSchedule] = useState<{
+    fields: string; planId: string; paused: boolean; review: string;
+  } | null>(null);
   const [unconfirmedFileSave, setUnconfirmedFileSave] = useState<{ input: unknown } | null>(null);
   const submitting = useRef(false);
   const savedFilePlan = useRef<string | null>(null);
@@ -285,6 +310,12 @@ export function PlanForm({
     try {
       const result = await createPlanAndOpen(input, quickOnce);
       if (fileStart) {
+        const match = result.details;
+        if (result.error === "plan_file_duplicate" && match && typeof match === "object" &&
+            "planId" in match && typeof match.planId === "string" && "paused" in match && typeof match.paused === "boolean" &&
+            "review" in match && typeof match.review === "string") {
+          setExistingSchedule({ fields: matchFields, planId: match.planId, paused: match.paused, review: match.review });
+        }
         if (result.error === "internal") setUnconfirmedFileSave({ input });
         else if (result.error !== "unauthorized" && result.error !== "plan_file_account_changed") {
           setUnconfirmedFileSave(null);
@@ -292,6 +323,13 @@ export function PlanForm({
       }
       if (result.error === "equipment_unavailable" || fileStart && result.error === "plan_target_unavailable") {
         setUnavailableTargets(previous => previous.includes(target) ? previous : [...previous, target]);
+      }
+      if (result.error === "plan_linked_equipment_changed" && choice.inferredId) {
+        const details = result.details;
+        const ids = details && typeof details === "object" && "linkedEquipmentIds" in details ? details.linkedEquipmentIds : null;
+        const reviewIds = Array.isArray(ids) && ids.every((id): id is string => typeof id === "string") ? ids : [];
+        setChoice(current => current === choice ? { value: "", reviewIds } : current);
+        if (reviewIds.some(id => !targets.some(option => option.value === `asset:${id}`))) router.refresh();
       }
       return result;
     } catch (error) {
@@ -317,7 +355,6 @@ export function PlanForm({
     : null;
   const cancel = useAction(cancelPlanAction, { refresh: false });
 
-  const ruleResult = toRecurrenceRule(schedule);
   const installation = { installedOn: selectedTarget?.installedOn ?? null, installedOnPrecision: selectedTarget?.installedOnPrecision ?? null };
   const installDate = exactInstallationDay(installation);
   const knownInstallation = installation.installedOn && isValidLocalDate(installation.installedOn) && installation.installedOnPrecision !== "unknown"
@@ -342,7 +379,7 @@ export function PlanForm({
   const latestVersion = reportedVersion === undefined ? latestKnownVersion : reportedVersion;
   const reviewInstructions = Boolean(procedureStart && procedureId !== NO_PROCEDURE &&
     (!instructionVersion || latestVersion?.id !== instructionVersion.id));
-  const citedEquipment = fileStart?.linkedEquipmentIds ??
+  const citedEquipment = choice.reviewIds ?? fileStart?.linkedEquipmentIds ??
     (creating && procedureStart && !reviewInstructions ? instructionVersion?.linkedEquipmentIds : undefined);
   const linkedValues = new Set(citedEquipment?.map(id => `asset:${id}`));
   const linkedTargets = citedEquipment ? eligibleTargets.filter(option => linkedValues.has(option.value)) : [];
@@ -352,13 +389,22 @@ export function PlanForm({
     ...linkedTargets.map(option => ({ ...option, hint: [fileHint, option.hint].filter(Boolean).join(" · ") })),
     ...targetOptions.filter(option => !linkedValues.has(option.value)),
   ] : targetOptions;
+  function chooseVersion(version: PublishedVersion | null) {
+    setInstructionVersion(version);
+    setLatestKnownVersion(version);
+    if (choice.reviewIds) {
+      setChoice({ value: "", reviewIds: version?.linkedEquipmentIds ?? [] });
+    } else if (choice.inferredId || (!choice.value && !unavailableEquipment)) {
+      const next = linkedChoice(version?.linkedEquipmentIds, eligibleTargets);
+      setChoice(choice.inferredId && next.value !== choice.value
+        ? { value: "", reviewIds: version?.linkedEquipmentIds ?? [] } : next);
+    }
+    create.clearFailure();
+  }
   function chooseInstructions(value: string) {
     setProcedureId(value);
     if (!procedureStart) return;
-    const selected = procedures.find(option => option.value === value)?.published ?? null;
-    setInstructionVersion(selected);
-    setLatestKnownVersion(selected);
-    create.clearFailure();
+    chooseVersion(procedures.find(option => option.value === value)?.published ?? null);
   }
   const reviewMaterials = materials.filter(line => line.pickedFor && line.pickedFor.target !== target && line.pickedFor.reviewedTarget !== target);
   const usesEquipmentSupply = materials.some(line => line.pickedFor);
@@ -416,7 +462,10 @@ export function PlanForm({
     };
   }
 
-  async function save(): Promise<void> {
+  const duplicate = create.failure?.error === "plan_file_duplicate" && existingSchedule?.fields === matchFields
+    ? existingSchedule : null;
+  async function save(reviewedDuplicate?: string): Promise<void> {
+    if (duplicate && !reviewedDuplicate) return;
     if (!canSave && !unconfirmedFileSave) return;
     if (creating) {
       if (submitting.current) return;
@@ -425,13 +474,14 @@ export function PlanForm({
       try {
         const input = unconfirmedFileSave?.input ?? {
           plan: planPayload(),
-          expectedAccountId: expectedMaterialUnits.length && !fileStart ? accountId : undefined,
+          expectedAccountId: (expectedMaterialUnits.length || choice.inferredId) && !fileStart ? accountId : undefined,
+          expectedLinkedEquipmentId: choice.inferredId,
           expectedMaterialUnits: expectedMaterialUnits.length ? expectedMaterialUnits : undefined,
           seed: seedPayload(),
           expectedEquipmentStatus: target.startsWith("asset:") ? "installed" : undefined,
           expectedProcedureVersionId: procedureStart && procedureId !== NO_PROCEDURE ? instructionVersion?.id : undefined,
           ...(fileStart ? { sourceFile: { id: fileStart.fileId, page: fileStart.page,
-            expectedAccountId: fileStart.expectedAccountId, requestId: create.requestKey } } : { idempotencyKey: create.requestKey }),
+            expectedAccountId: fileStart.expectedAccountId, requestId: create.requestKey, reviewedDuplicate } } : { idempotencyKey: create.requestKey }),
         };
         const result = await create.run(input);
         if (result === null && taskEntry) {
@@ -518,12 +568,13 @@ export function PlanForm({
     typeof conflictDetails.planId === "string" ? conflictDetails.planId : null;
 
   function chooseTarget(value: string) {
-    if (create.failure?.error === "equipment_unavailable" || create.failure?.error === "plan_target_unavailable" || create.failure?.error === "whole_property_unavailable") create.clearFailure();
+    if (create.failure?.error === "equipment_unavailable" || create.failure?.error === "plan_target_unavailable" ||
+        create.failure?.error === "plan_linked_equipment_changed" || create.failure?.error === "whole_property_unavailable") create.clearFailure();
     if (review) {
       setSavedTarget({ value: review.value, label: review.label, hint: review.hint, reviewed: true });
       update.clearFailure();
     }
-    setTarget(value);
+    setChoice({ value });
   }
 
   const dateField = (
@@ -776,11 +827,18 @@ export function PlanForm({
           </div>}
 
 
+          {choice.reviewIds && <div ref={revealTargetConflict} role="alert" tabIndex={-1}
+            className="rounded-md border border-line bg-surface-2 p-3 text-sm">
+            The linked equipment changed. Choose where this work applies. Your other entries are kept.
+          </div>}
           <Field
             label={fileStart ? "Where the work applies" : "What it is attached to"}
             id={`${optionsId}-target`}
+            className="min-w-0 [overflow-wrap:anywhere]"
             required
-            help={!target && (unavailableEquipment || chosenTarget)
+            help={choice.inferredId && target
+              ? [fileStart ? "Selected from this file" : "Selected from the files cited in these instructions", selectedTarget?.hint].filter(Boolean).join(" · ")
+              : !target && (unavailableEquipment || chosenTarget)
               ? procedureStart?.sourceEquipment && (!chosenTarget || chosenTarget === `asset:${procedureStart.sourceEquipment.id}`)
                 ? `${procedureStart.sourceEquipment.name} is unavailable for new work. Choose another target.`
                 : "This equipment is unavailable for new work. Choose another target."
@@ -856,9 +914,7 @@ export function PlanForm({
               expected={instructionVersion} latest={latestVersion}
               onChooseLatest={version => {
                 if (formScope.current) markEditorDirty(formScope.current);
-                setInstructionVersion(version);
-                setLatestKnownVersion(version);
-                create.clearFailure();
+                chooseVersion(version);
               }}
               remove={() => {
                 if (formScope.current) markEditorDirty(formScope.current);
@@ -1053,9 +1109,23 @@ export function PlanForm({
             router.refresh();
           }}>Remove this supply from the draft</Button>
         </div>
-      ) : failure !== null && failure.error !== "task_instructions_changed" ? (
+      ) : duplicate ? (
+        <div ref={revealTargetConflict} role="alert" tabIndex={-1}
+          className="space-y-2 rounded-md border border-line bg-surface-2 p-3 text-sm [overflow-wrap:anywhere]">
+          <p className="font-medium">A matching schedule already exists</p>
+          <p>{selectedTarget?.label} already has {duplicate.paused ? "a paused" : "an active"} schedule
+            with this title and repeat interval from the same {fileStart?.page ? "page" : "file"}. No new reminder was added.</p>
+          <div className="flex flex-wrap items-center gap-3">
+            <Link href={`/plans/${encodeURIComponent(duplicate.planId)}`}
+              className="inline-flex min-h-11 items-center font-medium text-accent-text underline" scroll={false}>Open existing schedule</Link>
+            <Button type="button" size="sm" variant="secondary" disabled={!canSave || pending}
+              onClick={() => void save(duplicate.review)}>Create another schedule</Button>
+          </div>
+        </div>
+      ) : failure !== null && failure.error !== "plan_file_duplicate" && failure.error !== "task_instructions_changed" && failure.error !== "plan_linked_equipment_changed" ? (
         <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
           {alreadySaved ? <>This draft already created a schedule with different details. <Link className="text-accent-text underline" scroll={false} href={`/plans/${encodeURIComponent(alreadySaved)}`}>Open the saved schedule</Link></>
+            : failure.error === "plan_linked_account_changed" ? "Sign back into the account that opened this work."
             : fileStart && failure.error === "plan_target_unavailable" ? "This target is unavailable for new work. Choose another."
             : fileStart && failure.error === "plan_file_unavailable" ? "The source file is no longer available. Your draft is kept."
             : fileStart && failure.error === "plan_file_page_unavailable" ? "This page is unavailable. Open the source file to review its pages."
@@ -1070,7 +1140,7 @@ export function PlanForm({
           variant="primary"
           size="lg"
           loading={pending}
-          disabled={Boolean(alreadySaved) || (!unconfirmedFileSave && !canSave)}
+          disabled={Boolean(alreadySaved || duplicate) || (!unconfirmedFileSave && !canSave)}
           aria-describedby={disabledHint ? `${optionsId}-hint` : undefined}
           icon={<Save aria-hidden="true" />}
           type="submit"

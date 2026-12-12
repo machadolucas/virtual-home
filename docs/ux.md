@@ -530,8 +530,9 @@ cited page identify the source. Instructions written for a specific unit stay wi
 **Schedule maintenance** on the current instructions carries the title and version into a
 recurring plan. If the instructions were written on an installed unit, that equipment is already
 selected and can be changed. For instructions made from a saved manual or other cited document,
-both a one-time task and a recurring schedule offer installed equipment linked to that file. Choose the suggested unit or choose
-another unit, system or room. When several units share a file, their room and model help identify
+both a one-time task and a recurring schedule select the one installed unit linked to the files
+cited by that version. The field explains the choice. You can pick another unit, system or room.
+When several units share the files, their room and model help identify
 the right one. General instructions leave the choice open. If the original unit is
 out of service, the form identifies it and asks where the work should happen. Creating instructions
 on their own leaves schedules and work history untouched.
@@ -999,8 +1000,11 @@ Select **All drawing types** to include the rest.
 On an equipment overview, **Add manual** attaches a file directly to that unit. **Schedule
 maintenance** opens the recurring schedule with that equipment selected. From a manual, **Schedule
 maintenance** starts a schedule that links back to the page you are reading. A photo
-can be the source too. Enter the work, choose its equipment, system, place or the whole property, then set the interval
-and starting point. Each resulting task opens the source. The reader lists existing schedules
+can be the source too. When only one installed unit is linked, the schedule selects it for you.
+Shared files put the linked units first in the list. You can choose other equipment, a system,
+a place or the whole property. If a link changes before you save, the form keeps your work and
+asks you to check the automatic choice. An explicit choice stays yours. Set the interval and
+starting point. Each resulting task opens the source. The reader lists existing schedules
 alongside the pages they use.
 
 For work that needs its own checklist, **Create instructions** carries the open PDF
@@ -1022,6 +1026,10 @@ for a limited set of Finnish and English phrases. When a Finnish instruction giv
 choose an interval to review. The reader flags approximate intervals before you start the draft.
 On a scan, use **Read text** first and check
 the result against the original.
+
+When a new reminder matches an active or paused schedule on the same file and page, for the same
+target, title and repeat interval, the draft offers **Open existing schedule**. Choose **Create
+another schedule** only if you want both. A different target or interval is independent.
 
 To reuse the manual's own wording, highlight a short task in the PDF and choose **Schedule selected
 text**. Open **Page text** to select wording with the keyboard. On a scan or photo,

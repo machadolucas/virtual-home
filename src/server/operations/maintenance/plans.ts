@@ -12,7 +12,7 @@ import { isActiveMember } from "@/domain/memberAccess";
  * task and no history at all. `seedPlanSchedule` enforces that; nothing here works around it.
  */
 import { z } from "zod";
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
 import { writeTx, type Db } from "@/db/client";
 import { newId } from "@/db/ids";
 import { asset, system } from "@/db/schema/assets";
@@ -41,7 +41,7 @@ import {
 } from "@/features/maintenance/schedule";
 import { defineOperation as action, revalidatePath } from "@/server/operations/core";
 import { HttpError } from "@/server/api/handler";
-import { resolveScheduleFile } from "@/server/queries/maintenance/planFile";
+import { linkedFileEquipmentIds, resolveScheduleFile } from "@/server/queries/maintenance/planFile";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
 import { plansWaitingForStart } from "@/server/queries/maintenance/planSetup";
 import { readProcedureStart } from "@/server/queries/maintenance/procedureStart";
@@ -180,12 +180,40 @@ const planSourceFile = z.strictObject({
   page: z.number().int().min(1).max(10_000).nullable(),
   expectedAccountId: id,
   requestId: idempotencyKey,
+  reviewedDuplicate: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 
 type CreatedPlan = { planId: string; firstOccurrenceId: string | null; firstDueDate: string | null };
 
 function digest(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+/** A second draft has a new request ID, even when two people follow the very same
+ * manual reminder. Check the cited page, physical target and rule inside the write lock. */
+function checkFileSchedule(tx: Db, source: z.infer<typeof planSourceFile>, ref: TargetRef, plan: z.infer<typeof planFields>) {
+  const titleKey = (title: string) => title.trim().normalize("NFC").toLowerCase().replace(/\s+/gu, " ");
+  const matches = tx.select({
+    id: maintenancePlan.id, title: maintenancePlan.title, status: maintenancePlan.status,
+    updatedAtMs: maintenancePlan.updatedAtMs, recurrence: maintenancePlan.recurrenceJson,
+  }).from(planFileCitation).innerJoin(maintenancePlan, eq(maintenancePlan.id, planFileCitation.planId))
+    .where(and(eq(planFileCitation.attachmentId, source.id),
+      source.page === null ? isNull(planFileCitation.page) : eq(planFileCitation.page, source.page),
+      ref.assetId ? eq(maintenancePlan.assetId, ref.assetId) : ref.systemId ? eq(maintenancePlan.systemId, ref.systemId)
+        : eq(maintenancePlan.locationId, ref.locationId!),
+      inArray(maintenancePlan.status, ["active", "paused"]),
+      eq(maintenancePlan.scheduleKind, scheduleKindOf(plan.scheduleFormKind))))
+    .orderBy(asc(maintenancePlan.status), asc(maintenancePlan.id)).all()
+    .filter(row => titleKey(row.title) === titleKey(plan.title) &&
+      isDeepStrictEqual(parseRecurrenceRule(row.recurrence), plan.rule));
+  const first = matches[0];
+  if (!first) return;
+  const review = digest([source.expectedAccountId, source.id, source.page, targetKey(ref), matches]);
+  if (source.reviewedDuplicate !== review) {
+    throw new ConflictError("plan_file_duplicate", "A matching schedule already exists.", {
+      planId: first.id, paused: first.status === "paused", review,
+    });
+  }
 }
 
 /**
@@ -200,14 +228,22 @@ export const createPlan = action(
     expectedAccountId: id.optional(),
     expectedMaterialUnits,
     expectedProcedureVersionId: id.optional(),
+    expectedLinkedEquipmentId: id.optional(),
     sourceFile: planSourceFile.optional(),
     idempotencyKey: idempotencyKey.optional(),
   }).refine(input => !(input.sourceFile && input.idempotencyKey), {
     message: "A schedule from a file uses its own confirmation key.",
+  }).refine(input => !input.expectedLinkedEquipmentId ||
+    (Boolean(input.sourceFile) !== Boolean(input.expectedProcedureVersionId) &&
+      input.plan.target === `asset:${input.expectedLinkedEquipmentId}`), {
+    message: "An automatic equipment target needs one source and the matching equipment.",
   }),
   (input, session) => {
     const { plan, seed, sourceFile } = input;
     const userId = session.user.id;
+    if (input.expectedLinkedEquipmentId && !sourceFile && input.expectedAccountId !== userId) {
+      throw new HttpError(403, "plan_linked_account_changed");
+    }
     if (input.expectedAccountId && input.expectedAccountId !== userId) throw new HttpError(403, "plan_material_account_changed");
     if (sourceFile && sourceFile.expectedAccountId !== userId) throw new HttpError(403, "plan_file_account_changed");
     const { handle, ctx } = maintenanceContext(userId);
@@ -215,7 +251,9 @@ export const createPlan = action(
     const receipt = sourceFile ? {
       key: PLAN_FROM_FILE_RECEIPT_PREFIX + digest([userId, sourceFile.requestId]),
       payloadHash: digest([sourceFile.id, sourceFile.page, plan, seed, input.expectedEquipmentStatus, input.expectedProcedureVersionId,
-        ...(input.expectedMaterialUnits?.length ? [input.expectedMaterialUnits] : [])]),
+        ...(input.expectedMaterialUnits?.length ? [input.expectedMaterialUnits] : []),
+        ...(input.expectedLinkedEquipmentId ? [input.expectedLinkedEquipmentId] : []),
+        ...(sourceFile.reviewedDuplicate ? [{ reviewedDuplicate: sourceFile.reviewedDuplicate }] : [])]),
     } : null;
 
     const result = domainCall("create_plan", () =>
@@ -250,16 +288,29 @@ export const createPlan = action(
         }
         if (plan.assignmentMode === "user" && (!plan.assigneeUserId || !isActiveMember(tx, plan.assigneeUserId))) throw new ValidationError("inactive_assignee", "Choose an active member.");
         assertActiveProvider(tx,plan.defaultProviderId);
+        let linkedEquipmentIds: string[] | undefined;
         if (input.expectedProcedureVersionId) {
-          const source = readProcedureStart(tx, input.expectedProcedureVersionId, "save");
+          const source = readProcedureStart(tx, input.expectedProcedureVersionId, input.expectedLinkedEquipmentId ? "choose" : "save");
           if (!source || source.procedureId !== plan.procedureId || source.current?.id !== input.expectedProcedureVersionId) {
             throw new ConflictError("task_instructions_changed", "Review the instructions for this task.", {
               expected: input.expectedProcedureVersionId,
               current: source?.procedureId === plan.procedureId ? source?.current ?? null : null,
             });
           }
+          linkedEquipmentIds = source.current.linkedEquipmentIds;
+        }
+        // A filing can change independently of the instructions and the equipment's status.
+        // Reconfirm the sole inferred identity, never constrain an explicit target choice.
+        if (input.expectedLinkedEquipmentId) {
+          const ids = sourceFile ? linkedFileEquipmentIds(tx, sourceFile.id) : linkedEquipmentIds ?? [];
+          if (ids.length !== 1 || ids[0] !== input.expectedLinkedEquipmentId) {
+            throw new ConflictError("plan_linked_equipment_changed", "Check which equipment this work applies to.", {
+              linkedEquipmentIds: ids,
+            });
+          }
         }
         const procedureId = assertProcedure(tx, plan.procedureId);
+        if (sourceFile) checkFileSchedule(tx, sourceFile, ref, plan);
         const planId = newId();
         const now = ctx.clock.now();
 

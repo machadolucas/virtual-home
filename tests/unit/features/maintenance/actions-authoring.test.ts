@@ -236,6 +236,37 @@ describe("recurring schedules from a file", () => {
     };
   }
 
+  it("catches duplicate reminders across independent drafts without merging different targets, pages or intervals", async () => {
+    const { db } = world.handle;
+    const manual = file();
+    const first = makeAsset(world);
+    const second = makeAsset(world);
+    const request = input(first, manual.id, 2);
+    const otherSource = (key: string) => ({ ...request.sourceFile, requestId: key });
+    const created = expectOk(await createPlan(request));
+    const retry = { ...request, plan: { ...request.plan, title: " REPLACE  the ventilation Filters " },
+      sourceFile: otherSource("second-draft") };
+    const refusal = expectFail(await createPlan(retry));
+    expect(refusal).toMatchObject({ error: "plan_file_duplicate",
+      details: { planId: created.planId, paused: false, review: expect.any(String) } });
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(1);
+    expect(db.select().from(maintenanceOccurrence).all()).toHaveLength(1);
+    const reviewedDuplicate = (refusal.details as { review: string }).review;
+    const confirmed = { ...retry, sourceFile: { ...retry.sourceFile, reviewedDuplicate } };
+    const another = expectOk(await createPlan(confirmed));
+    expect(another.planId).not.toBe(created.planId);
+    expect(expectOk(await createPlan(confirmed))).toEqual(another);
+    expect(expectFail(await createPlan({ ...confirmed, sourceFile: { ...confirmed.sourceFile, requestId: "third-draft" } })))
+      .toMatchObject({ error: "plan_file_duplicate" });
+    expect(expectFail(await createPlan(retry)).error).toBe("plan_file_request_conflict");
+    expectOk(await createPlan({ ...request, plan: planFields(second), sourceFile: otherSource("other-equipment") }));
+    expectOk(await createPlan({ ...request, sourceFile: { ...otherSource("other-page"), page: 3 } }));
+    expectOk(await createPlan({ ...request, plan: planFields(first, { rule: { ...SIX_MONTHS, every: 2 } }),
+      sourceFile: otherSource("other-interval") }));
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(5);
+    expect(db.select().from(completion).all()).toHaveLength(0);
+  });
+
   it("keeps the selected month-end first due date and source; later tasks follow the real completion", async () => {
     const { db } = world.handle;
     const assetId = makeAsset(world);
@@ -353,7 +384,62 @@ describe("recurring schedules from a file", () => {
     expect(db.select().from(location).all()).toHaveLength(2);
   });
 
-  it("uses only the exact file's distinct installed equipment filings, without making the suggested unit the author or target", async () => {
+  it("rechecks the sole equipment link on save, with replay preceding any later change of filing", async () => {
+    const { db } = world.handle;
+    const manual = file();
+    const original = makeAsset(world, { name: "Pump" });
+    const other = makeAsset(world, { name: "Pump" });
+    const link = (entityId: string) => writeTx(db, tx => tx.insert(attachmentLink).values({
+      id: entityId, attachmentId: manual.id, entityKind: "asset", entityId, role: "manual",
+    }).run());
+    link(original);
+    const request = { ...input(original, manual.id, 4), expectedLinkedEquipmentId: original };
+    expect(expectFail(await createPlan({ ...request, expectedLinkedEquipmentId: other })).error).toBe("invalid_request");
+    link(other);
+    expect(expectFail(await createPlan(request))).toMatchObject({
+      error: "plan_linked_equipment_changed", details: { linkedEquipmentIds: [original, other].sort() },
+    });
+    writeTx(db, tx => tx.delete(attachmentLink).where(eq(attachmentLink.id, original)).run());
+    expect(expectFail(await createPlan(request))).toMatchObject({
+      error: "plan_linked_equipment_changed", details: { linkedEquipmentIds: [other] },
+    });
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(0);
+    const reviewed = { ...request, plan: planFields(other), expectedLinkedEquipmentId: other };
+    const created = expectOk(await createPlan(reviewed));
+    writeTx(db, tx => tx.delete(attachmentLink).where(eq(attachmentLink.id, other)).run());
+    expect(expectOk(await createPlan(reviewed))).toEqual(created);
+    expect(expectFail(await createPlan({ ...reviewed, expectedLinkedEquipmentId: undefined })).error).toBe("plan_file_request_conflict");
+    expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([{ assetId: other }]);
+    expect(db.select().from(completion).all()).toHaveLength(0);
+  });
+
+  it("keeps the inferred task target bound to the exact published instructions and the submitting account", async () => {
+    const { db } = world.handle;
+    const manual = file();
+    const unit = makeAsset(world);
+    const instructions = expectOk(await createProcedure({
+      title: "Clean filter", sourceFile: { id: manual.id, page: 1 }, writtenSteps: [{ title: "Rinse filter", bodyMd: null }],
+    }));
+    const request = {
+      expectedAccountId: world.lucas.id, expectedProcedureVersionId: instructions.versionId, expectedLinkedEquipmentId: unit,
+      expectedEquipmentStatus: "installed", seed: { kind: "user_chosen", date: "2026-09-10" },
+      plan: planFields(unit, { procedureId: instructions.procedureId, scheduleFormKind: "one_off", rule: { v: 1, kind: "one_off" } }),
+    };
+    expect(expectFail(await createPlan({ ...request, expectedAccountId: world.marja.id })).error).toBe("plan_linked_account_changed");
+    expect(expectFail(await createPlan({ ...request, expectedProcedureVersionId: undefined })).error).toBe("invalid_request");
+    expect(expectFail(await createPlan(request))).toMatchObject({
+      error: "plan_linked_equipment_changed", details: { linkedEquipmentIds: [] },
+    });
+    writeTx(db, tx => tx.insert(attachmentLink).values({
+      id: "unit", attachmentId: manual.id, entityKind: "asset", entityId: unit, role: "manual",
+    }).run());
+    expectOk(await createPlan(request));
+    writeTx(db, tx => tx.update(asset).set({ status: "retired" }).where(eq(asset.id, unit)).run());
+    expect(expectFail(await createPlan(request)).error).toBe("equipment_unavailable");
+    expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([{ assetId: unit, procedureVersionId: instructions.versionId }]);
+  });
+
+  it("uses only the exact file's distinct installed equipment filings, and accepts an explicit different target", async () => {
     const { db } = world.handle;
     const manual = file();
     const other = file("other-manual");

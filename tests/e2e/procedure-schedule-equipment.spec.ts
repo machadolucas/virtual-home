@@ -4,7 +4,7 @@ import { login, nextClientIp } from "./fixtures";
 
 test.use({ serviceWorkers: "block" });
 
-test("choose equipment from a cited manual and keep a different target through version review", async ({ page, context }, info) => {
+test("prefill from a manual, detect a shared filing and preserve a different target through version review", async ({ page, context }, info) => {
   test.setTimeout(120_000);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/equipment/new" });
@@ -42,18 +42,14 @@ test("choose equipment from a cited manual and keep a different target through v
   await taskPage.goto(procedurePath);
   await taskPage.getByRole("link", { name: "Start a task with these instructions", exact: true }).click();
   const task = taskPage.getByRole("dialog", { name: `Add work from ${title}`, exact: true });
-  await expect(task.getByRole("combobox", { name: /^What it is attached to/ })).toContainText("Choose equipment");
-  await task.getByRole("button", { name: `Use ${unitName}`, exact: true }).click();
-  await expect(task.getByRole("combobox", { name: /^What it is attached to/ })).toHaveText(unitName);
-  await taskPage.close();
+  const taskTarget = task.getByRole("combobox", { name: /^What it is attached to/ });
+  await expect(taskTarget).toHaveText(unitName);
+  await task.getByLabel(/^What needs doing/).fill("Keep this inspection title");
+  await page.bringToFront();
   await start.press("Enter");
   const draft = page.getByRole("dialog", { name: `Schedule maintenance from ${title}`, exact: true });
   const target = draft.getByRole("combobox", { name: /^What it is attached to/ });
-  await expect(target).toContainText("Choose equipment");
-  const useUnit = draft.getByRole("button", { name: `Use ${unitName}`, exact: true });
-  await expect(useUnit).toHaveAccessibleDescription(/Shares a file with these instructions.*Room A.*FC-420/);
-  await useUnit.press("Enter");
-  await expect(target).toBeFocused();
+  await expect(target).toHaveAccessibleDescription(/Selected from the files cited in these instructions.*Room A.*FC-420/);
   await expect(target).toHaveText(unitName);
   await target.click();
   await page.getByRole("option", { name: /^Room A(?:\s|$)/ }).click();
@@ -70,6 +66,21 @@ test("choose equipment from a cited manual and keep a different target through v
   await peer.getByRole("option", { name: /^Yard lamp Equipment\b/ }).click();
   await peerFile.getByRole("button", { name: "Link file", exact: true }).click();
   await expect(peerFile.getByRole("region", { name: "Linked records" }).getByRole("link", { name: "Yard lamp", exact: true })).toBeVisible();
+  await taskPage.bringToFront();
+  const createTask = task.getByRole("button", { name: "Create task", exact: true });
+  await createTask.press("Enter");
+  await expect(task.getByRole("alert").filter({ hasText: "The linked equipment changed" })).toBeVisible();
+  await expect(taskTarget).toContainText("Choose equipment");
+  await expect(task.getByLabel(/^What needs doing/)).toHaveValue("Keep this inspection title");
+  await expect(createTask).toBeDisabled();
+  await taskTarget.press("Enter");
+  const linked = taskPage.getByRole("option").filter({ hasText: "Shares a file with these instructions" });
+  await expect(linked).toHaveCount(2);
+  await linked.filter({ hasText: unitName }).click();
+  await createTask.press("Enter");
+  await expect(taskPage.getByRole("dialog", { name: "Task", exact: true })).toContainText("Keep this inspection title");
+  await taskPage.close();
+  await peer.bringToFront();
   await peer.goto(procedurePath);
   const updated = peer.getByRole("dialog", { name: "Procedure", exact: true });
   await updated.getByRole("button", { name: "Edit procedure", exact: true }).click();

@@ -50,11 +50,10 @@ test("keep two page-specific schedule drafts and save the third page’s recurri
   await expect(title(3)).toBeEmpty();
   await expect(every(3)).toBeEmpty();
   const target = draft(3).getByRole("combobox", { name: /^Where the work applies/ });
-  await expect(target).toContainText("Choose equipment");
+  await expect(target).toHaveText("Yard lamp");
+  await expect(target).toHaveAccessibleDescription(/Selected from this file/);
   const save = draft(3).getByRole("button", { name: "Create schedule", exact: true });
   await title(3).fill("Clean the inlet filter");
-  await draft(3).getByRole("button", { name: "Use Yard lamp", exact: true }).press("Enter");
-  await expect(target).toHaveText("Yard lamp");
   await draft(3).getByRole("radio", { name: /^Start today/ }).check();
   await expect(save).toBeDisabled();
   await every(3).fill("3");
@@ -94,6 +93,7 @@ test("keep two page-specific schedule drafts and save the third page’s recurri
   const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
   await expect(plan.getByRole("heading", { name: "Clean the inlet filter", exact: true })).toBeVisible();
   expect(confirmed).toHaveLength(2);
+  expect(confirmed[0]).toContain('"expectedLinkedEquipmentId"');
   expect(confirmed[1]).toBe(confirmed[0]);
   await expect(plan.locator(`a[href="${file}?page=3"]`)).toBeVisible();
   await expect(plan.getByText("None. A starting point from setup is not a completion.", { exact: true })).toBeVisible();
@@ -110,6 +110,21 @@ test("keep two page-specific schedule drafts and save the third page’s recurri
   await expect(documentTitle).toHaveValue("Unfinished guide title");
   await reader.getByRole("button", { name: "Close", exact: true }).press("Enter");
   await expect(page).toHaveURL(url => url.pathname === "/documents" && url.searchParams.get("category") === "manuals");
+
+  // A new visit gets its own request ID, but must not silently double the reminders.
+  await page.goto(`/plans/new?${third}`);
+  await title(3).fill("Clean the inlet filter");
+  await every(3).fill("3");
+  await draft(3).getByRole("radio", { name: /^Start today/ }).check();
+  await save.press("Enter");
+  await expect(draft(3).getByRole("link", { name: "Open existing schedule" })).toHaveAttribute("href", /^\/plans\/[^/]+$/);
+  await expect(save).toBeDisabled();
+  await every(3).fill("4");
+  await expect(save).toBeEnabled();
+  await expect(draft(3).getByRole("button", { name: "Create another schedule" })).toHaveCount(0);
+  await every(3).fill("3");
+  await draft(3).getByRole("button", { name: "Create another schedule" }).press("Enter");
+  await expect(plan.getByRole("heading", { name: "Clean the inlet filter", exact: true })).toBeVisible();
 });
 
 test("a missing cited PDF page requires choosing a page that exists", async ({ page }, info) => {

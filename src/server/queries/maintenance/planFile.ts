@@ -45,16 +45,20 @@ export function resolveScheduleFile(db: Db, fileId: string, page: number | null)
   return { citation: { fileId: file.fileId, name: file.name, page } };
 }
 
-/** Suggest only distinct installed units filed with this exact attachment. The target stays editable. */
-export function readScheduleFileStart(db: Db, fileId: string, page: number | null): ScheduleFileStart | null {
-  const source = resolveScheduleFile(db, fileId, page);
-  if ("error" in source) return null;
+/** Use the same exact, distinct, installed units when opening a draft and when saving it. */
+export function linkedFileEquipmentIds(db: Db, fileId: string): string[] {
   const links = db.selectDistinct({ id: asset.id }).from(attachmentLink)
     .innerJoin(asset, eq(asset.id, attachmentLink.entityId))
     .where(and(eq(attachmentLink.attachmentId, fileId), eq(attachmentLink.entityKind, "asset"),
       eq(asset.status, "installed"), or(isNull(attachmentLink.role), inArray(attachmentLink.role, ASSET_DOCUMENT_ROLES))))
     .orderBy(asc(asset.id)).all();
-  return { ...source.citation, linkedEquipmentIds: links.map(link => link.id) };
+  return links.map(link => link.id);
+}
+
+export function readScheduleFileStart(db: Db, fileId: string, page: number | null): ScheduleFileStart | null {
+  const source = resolveScheduleFile(db, fileId, page);
+  if ("error" in source) return null;
+  return { ...source.citation, linkedEquipmentIds: linkedFileEquipmentIds(db, fileId) };
 }
 
 /** The saved page remains visible if a later index discovers it exceeds the actual file. */
