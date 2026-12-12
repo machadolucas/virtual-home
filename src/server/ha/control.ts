@@ -141,14 +141,19 @@ export function readEquipmentHaControls(tx: Db, assetId: string): EquipmentHaCon
   return { connected: isHaConnected(tx), entities: [...byRegistryId.values()] };
 }
 
-export function readHaControlStatus(tx: Db, assetId: string, commandId: string) {
-  return tx
-    .select({
-      id: haControlCommand.id,
-      status: haControlCommand.state,
-      error: haControlCommand.lastError,
-    })
-    .from(haControlCommand)
-    .where(and(eq(haControlCommand.id, commandId), eq(haControlCommand.assetId, assetId)))
-    .get();
+/** Both keys refer to the caller's original action, even after a link has been renamed.
+ * Never return settings, HA service details, or another member's command history. */
+export function readHaControlStatus(tx: Db, assetId: string, userId: string, key: { commandId: string } | { requestId: string }) {
+  return tx.select({
+    commandId: haControlCommand.id,
+    requestId: haControlCommand.requestId,
+    registryId: haControlCommand.entityRegistryId,
+    sendingAtMs: haControlCommand.sendingAtMs,
+    status: haControlCommand.state,
+    error: haControlCommand.lastError,
+  }).from(haControlCommand).where(and(
+    eq(haControlCommand.assetId, assetId),
+    eq(haControlCommand.requestedBy, userId),
+    "requestId" in key ? eq(haControlCommand.requestId, key.requestId) : eq(haControlCommand.id, key.commandId),
+  )).get();
 }

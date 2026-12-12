@@ -59,7 +59,7 @@ export function EquipmentInspector({ placementId }: { placementId: PlacementId }
         <Link href={`/equipment/${encodeURIComponent(placement.equipmentId)}`} scroll={false} className="mt-2 inline-flex min-h-8 items-center text-xs font-medium text-accent-text">Open full record</Link>
       </header>
 
-      <EquipmentHaControls key={placement.equipmentId} assetId={placement.equipmentId} />
+      <EquipmentHaControls accountId={runtime.userId} key={placement.equipmentId} assetId={placement.equipmentId} />
       {showPrimary ? (
         <HaState entity={entity} link={primary} connection={connection}
           separateBattery={primary?.role === "battery_level" || primary?.deviceClass === "battery" || additional.some(link => link.role === "battery_level" || (link.deviceClass === "battery" && link.unit === "%"))} />

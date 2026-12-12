@@ -137,7 +137,7 @@ export class HouseSession {
   private moveAtBlack: (() => void) | null = null;
   private readonly mixed: MixedPilot | null;
   private equipment: HeadsetEquipment | null = null;
-  private readonly equipmentCommands = new HeadsetEquipmentCommands();
+  private readonly equipmentCommands: HeadsetEquipmentCommands;
   private map: Tabletop | null = null;
   private planner: FitPlanner | null = null;
   private readonly guide = new GuidanceMarker();
@@ -168,6 +168,7 @@ export class HouseSession {
     readonly mode: ImmersiveMode,
     private space: XRReferenceSpace,
   ) {
+    this.equipmentCommands = new HeadsetEquipmentCommands(runtime.userId);
     this.page = mode === "vr" ? "home" : "mixed";
     this.budget = new FrameBudget(session);
     this.inputHints = mode === "vr" ? new HandHints() : null;

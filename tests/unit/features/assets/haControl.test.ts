@@ -32,6 +32,8 @@ import {
 } from "@/domain/haControl";
 import { claimHaControlCommand } from "@/domain/haControlQueue";
 import { drainOneHaControlCommand } from "@/worker/haControls";
+import { GET as GET_REQUEST } from "@/app/api/equipment/[assetId]/controls/requests/[requestId]/route";
+import { GET as GET_COMMAND } from "@/app/api/equipment/[assetId]/controls/[commandId]/route";
 import { GET, POST } from "@/app/api/equipment/[assetId]/controls/route";
 import { makeWorld, seedAsset, teardown, type World } from "../inventory/actionSetup";
 
@@ -123,6 +125,39 @@ afterEach(() => {
 });
 
 describe("HA equipment control", () => {
+  it("recovers a lost reply only for the authenticated requester and exact equipment", async () => {
+    const registryId = seedLight();
+    const submit = (accountId: string) => POST(new Request("http://example.test", { method: "POST",
+      headers: { "x-vh-control-account": accountId },
+      body: JSON.stringify({ requestId: REQUEST_ID, registryId, command: { type: "turn_off" } }),
+    }), { params: Promise.resolve({ assetId }) });
+    const read = (id = assetId, requestId = REQUEST_ID, account?: string) =>
+      GET_REQUEST(new Request("http://example.test", { headers: account ? { "x-vh-control-account": account } : {} }),
+        { params: Promise.resolve({ assetId: id, requestId }) });
+    expect((await submit("outdated-account")).status).toBe(403);
+    expect((await read()).status).toBe(404);
+    const { commandId } = await (await submit(world.user.id)).json();
+    const known = () => GET_COMMAND(new Request("http://example.test"), { params: Promise.resolve({ assetId, commandId }) });
+    const queued = await read();
+    expect(queued.headers.get("cache-control")).toBe("private, no-store");
+    expect(await queued.json()).toEqual({ commandId, requestId: REQUEST_ID, registryId, sendingAtMs: null, status: "queued", observed: false });
+    expect((await read("other")).status).toBe(404);
+    expect((await read(assetId, "bad-id")).status).toBe(400);
+    expect((await read(assetId, REQUEST_ID, "outdated-account")).status).toBe(403);
+    const now = Date.now();
+    expect(claimHaControlCommand(world.handle, now)).not.toBeNull();
+    const sending = await (await known()).json();
+    expect(sending).toEqual({ commandId, requestId: REQUEST_ID, registryId, sendingAtMs: now, status: "sending", observed: false });
+    expect(await (await read()).json()).toEqual(sending);
+    mocks.userId.current = newId();
+    expect((await read()).status).toBe(404);
+    expect((await known()).status).toBe(404);
+    mocks.userId.current = null;
+    expect((await read()).status).toBe(401);
+    expect((await known()).status).toBe(401);
+    expect(world.handle.db.select().from(haControlCommand).all()).toHaveLength(1);
+  });
+
   it("derives only modern light capabilities and builds allowlisted calls", () => {
     const capabilities = capabilitiesForEntity("light", {
       supported_color_modes: ["color_temp", "rgb"],

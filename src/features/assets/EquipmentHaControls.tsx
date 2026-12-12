@@ -8,7 +8,7 @@ import { Button, Switch } from "@/ui";
 
 import { readableEntityName } from "@/domain/haReadings";
 import type { LinkedReading } from "@/server/queries/ha/equipmentDevices";
-import { request, sendEquipmentCommand } from "./equipmentControlClient";
+import { checkEquipmentCommand, controlHeaders, request, sendEquipmentCommand, UnconfirmedCommand } from "./equipmentControlClient";
 
 type Command = HaControlCommand;
 type EquipmentResponse = EquipmentHaControlsResponse & { readings?: LinkedReading[] };
@@ -43,9 +43,10 @@ function Readings({ rows }: { rows: LinkedReading[] }) {
 }
 
 /** Same controls in the equipment page and viewer. State is observed from HA, never guessed on send. */
-export function EquipmentHaControls({ assetId, readingsAccount, children }: {
+export function EquipmentHaControls({ assetId, readingsAccount, accountId = readingsAccount, children }: {
   assetId: string;
   readingsAccount?: string;
+  accountId?: string | null;
   children?: (displayed: ReadonlySet<string>) => ReactNode;
 }) {
   const active = useRecordActivity();
@@ -62,14 +63,14 @@ export function EquipmentHaControls({ assetId, readingsAccount, children }: {
     reading.current = controller;
     try {
       const value = await request<EquipmentResponse>(base, { signal: controller.signal,
-        headers: readingsAccount ? { "x-vh-equipment-readings": readingsAccount } : undefined });
+        headers: { ...controlHeaders(accountId), ...(readingsAccount ? { "x-vh-equipment-readings": readingsAccount } : {}) } });
       if (!controller.signal.aborted) { setData(value); setError(null); }
     } catch (err) {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Could not load controls.");
     } finally {
       if (reading.current === controller) reading.current = null;
     }
-  }, [base, readingsAccount]);
+  }, [base, accountId, readingsAccount]);
 
   useEffect(() => {
     if (!active) return;
@@ -94,14 +95,15 @@ export function EquipmentHaControls({ assetId, readingsAccount, children }: {
       {error && <p role="alert" className="text-xs text-overdue">{error}</p>}
       {data && !data.connected && <p className="text-xs text-ink-3">Home Assistant is disconnected.{readings.length > 0 && " Showing last known readings."}</p>}
       {readings.length > 0 && !error && <Readings rows={readings} />}
-      {data?.entities.map((entity) => <EntityControls key={`${assetId}:${entity.registryId}`} entity={entity} base={base} connected={data.connected && !error} refresh={refresh} />)}
+      {data?.entities.map((entity) => <EntityControls key={`${accountId}:${assetId}:${entity.registryId}`} accountId={accountId} entity={entity} base={base} connected={data.connected && !error} refresh={refresh} />)}
     </section>
     )}
     {children?.(displayed)}
   </>;
 }
 
-function EntityControls({ entity, base, connected, refresh }: {
+function EntityControls({ entity, base, connected, refresh, accountId }: {
+  accountId?: string | null;
   entity: HaControlEntity; base: string; connected: boolean; refresh(): Promise<void>;
 }) {
   const [pending, setPending] = useState(false);
@@ -111,27 +113,48 @@ function EntityControls({ entity, base, connected, refresh }: {
   const [temperature, setTemperature] = useState<number | null>(null);
   const [color, setColor] = useState<string | null>(null);
   const [colorMode, setColorMode] = useState<"white" | "color">("white");
-  const alive = useRef(true);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  const disabled = !connected || !entity.available || pending;
+  const [unconfirmed, setUnconfirmed] = useState<{ receipt: UnconfirmedCommand; appliedDraft: boolean } | null>(null);
+  const sending = useRef<AbortController | null>(null);
+  useEffect(() => () => { sending.current?.abort(); }, []);
+  const disabled = !connected || !entity.available || pending || !!unconfirmed;
   const caps = entity.capabilities;
   const currentBrightness = Math.round((entity.brightness ?? 255) / 255 * 100);
   const currentTemperature = entity.colorTempKelvin ?? caps.minKelvin ?? 2700;
   const currentColor = `#${(entity.rgbColor ?? [255, 255, 255]).map((n) => Math.round(n).toString(16).padStart(2, "0")).join("")}`;
   const dirty = brightness !== null || (temperature !== null && (!caps.color || colorMode === "white")) || (color !== null && (!caps.colorTemperature || colorMode === "color"));
 
-  const send = async (command: Command) => {
-    if (disabled) return;
-    setPending(true); setError(null); setMessage("Sending to Home Assistant…");
+  const run = async (command?: Command, appliedDraft = false) => {
+    if (sending.current || (command ? disabled : !unconfirmed)) return;
+    const controller = new AbortController();
+    sending.current = controller;
+    const alive = () => !controller.signal.aborted;
+    const options = {
+      accountId, signal: controller.signal,
+      onQueued: () => setMessage("Command queued. Waiting for Home Assistant…"),
+      onChecking: () => setMessage("Checking the original command…"),
+    };
+    setPending(true); setError(null);
+    setMessage(command ? "Sending to Home Assistant…" : "Checking the original command…");
     try {
-      await sendEquipmentCommand(base, entity.registryId, command, () => alive.current);
-      if (!alive.current) return;
-      setBrightness(null); setTemperature(null); setColor(null);
+      if (command) await sendEquipmentCommand(base, entity.registryId, command, alive, options);
+      else if (unconfirmed) await checkEquipmentCommand(base, entity.registryId, unconfirmed.receipt.requestId, alive, options);
+      if (!alive()) return;
+      if (appliedDraft) {
+        setBrightness(null); setTemperature(null); setColor(null);
+      }
+      setUnconfirmed(null);
       setMessage("Sent to Home Assistant. Reported state updates when received from the device.");
       await refresh();
     } catch (err) {
-      if (alive.current) { setError(err instanceof Error ? err.message : "Could not send command."); setMessage(null); }
-    } finally { if (alive.current) setPending(false); }
+      if (alive()) {
+        setUnconfirmed(err instanceof UnconfirmedCommand ? { receipt: err, appliedDraft } : null);
+        setError(err instanceof Error ? err.message : "Could not send command.");
+        setMessage(null);
+      }
+    } finally {
+      sending.current = null;
+      if (alive()) setPending(false);
+    }
   };
 
   const apply = () => {
@@ -139,13 +162,13 @@ function EntityControls({ entity, base, connected, refresh }: {
     if (brightness !== null && caps.brightness) command.brightness = Math.round(brightness / 100 * 255);
     if (temperature !== null && caps.colorTemperature && (!caps.color || colorMode === "white")) command.colorTempKelvin = temperature;
     if (color !== null && caps.color && (!caps.colorTemperature || colorMode === "color")) command.rgbColor = [1, 3, 5].map((offset) => parseInt(color.slice(offset, offset + 2), 16)) as [number, number, number];
-    void send(command);
+    void run(command, true);
   };
 
   return (
     <fieldset className="min-w-0 space-y-2 border-t border-line pt-2" aria-label={`${entity.name} controls`}>
       <legend className="sr-only">{entity.name}</legend>
-      <Switch disabled={disabled} checked={entity.state === "on"} onCheckedChange={(on) => void send({ type: on ? "turn_on" : "turn_off" })} controlPosition="start" label={<span className="inline-flex items-center gap-1.5">{entity.entityId.startsWith("light.") ? <Lightbulb className="size-4" aria-hidden="true" /> : <Power className="size-4" aria-hidden="true" />}{entity.name}</span>} />
+      <Switch disabled={disabled} checked={entity.state === "on"} onCheckedChange={(on) => void run({ type: on ? "turn_on" : "turn_off" })} controlPosition="start" label={<span className="inline-flex items-center gap-1.5">{entity.entityId.startsWith("light.") ? <Lightbulb className="size-4" aria-hidden="true" /> : <Power className="size-4" aria-hidden="true" />}{entity.name}</span>} />
       <p className="text-xs text-ink-3">{entity.available ? `Reported state: ${entity.state}` : "Unavailable in Home Assistant"}</p>
       {caps.brightness && <label className="block text-xs"><span className="flex items-center gap-1"><SlidersHorizontal className="size-3.5" aria-hidden="true" />Brightness · {brightness ?? currentBrightness}%</span><input aria-label={`${entity.name} brightness`} disabled={disabled} type="range" min="1" max="100" value={brightness ?? Math.max(1, currentBrightness)} onChange={(e) => setBrightness(Number(e.target.value))} className="my-1 min-h-8 w-full accent-accent" /></label>}
       {caps.colorTemperature && caps.color && <div className="flex gap-1" role="group" aria-label={`${entity.name} color mode`}>
@@ -157,6 +180,15 @@ function EntityControls({ entity, base, connected, refresh }: {
       {(caps.brightness || caps.colorTemperature || caps.color) && <Button size="sm" disabled={disabled || !dirty} loading={pending} icon={<Power aria-hidden="true" />} onClick={apply}>Apply and turn on</Button>}
       {message && <p role="status" className="text-xs text-ink-3">{message}</p>}
       {error && <p role="alert" className="text-xs text-overdue">{error}</p>}
+      {unconfirmed && !pending && <div className="flex flex-wrap gap-2">
+        {!unconfirmed.receipt.terminal && <Button size="sm" onClick={() => void run(undefined, unconfirmed.appliedDraft)}>
+          Check status
+        </Button>}
+        <Button size="sm" variant="ghost" onClick={() => {
+          setUnconfirmed(null); setError(null); setMessage("Previous result unknown. Controls available again.");
+          void refresh();
+        }}>I checked the device</Button>
+      </div>}
     </fieldset>
   );
 }

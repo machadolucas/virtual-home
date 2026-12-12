@@ -489,6 +489,13 @@ because HA may already have applied it; its terminal error is `result_unknown`. 
 accepted the service call. The following state event is the only observation of the resulting
 device state.
 
+A lost POST response triggers a read of `GET /api/equipment/:assetId/controls/requests/:requestId`.
+The client matches the original request and entity IDs. The server scopes both receipt endpoints to
+the signed-in requester and equipment. Receipts include the sending timestamp when available and
+never claim an observed state. Desktop and browser XR also check the account that opened the controls.
+**Check status** only reads the original request. If HA cannot determine the result, inspect the
+device before restoring controls with **I checked the device**. Neither action resends the command.
+
 ## Ventilation fan feedback in the house view
 
 The route legend can show separate live percentage readings for the supply and extract fans.

@@ -1,18 +1,20 @@
 import { assertSupportedCommand, type EquipmentHaControlsResponse, type HaControlCommand, type HaControlEntity, type HaRgbColor } from "@/domain/haControl";
-import { request, sendEquipmentCommand } from "@/features/assets/equipmentControlClient";
+import { checkEquipmentCommand, controlHeaders, request, sendEquipmentCommand, UnconfirmedCommand } from "@/features/assets/equipmentControlClient";
 import { classifyState, haStore, readEntityState, readingConnection } from "../store/haStore";
 import { readableEntityName } from "@/domain/haReadings";
 import { diagnosticMeasurement, visibleMeasurement, formatEquipmentReading } from "../model/equipmentLabel";
 import type { Placement, PlacementLinkedEntity } from "../model/types";
 import type { PanelPage, PanelRow } from "./panel";
 
-type Receipt = { name: string; pending: boolean; message: string };
+type Receipt = { name: string; pending: boolean; message: string; unknown?: UnconfirmedCommand };
 const controlsUrl = (equipmentId: string) => `/api/equipment/${encodeURIComponent(equipmentId)}/controls`;
 
 /** Only command progress is shared between cards. Control reads and drafts belong to each card. */
 export class HeadsetEquipmentCommands {
   private readonly equipment = new Map<string, Map<string, Receipt>>();
   private readonly session = new AbortController();
+
+  constructor(readonly accountId?: string | null) {}
 
   receipts(equipmentId: string): ReadonlyMap<string, Receipt> | undefined {
     return this.equipment.get(equipmentId);
@@ -25,8 +27,8 @@ export class HeadsetEquipmentCommands {
     let receipts = this.equipment.get(equipmentId);
     if (!receipts) this.equipment.set(equipmentId, receipts = new Map());
     const previous = receipts.get(registryId);
-    if (previous?.pending) return false;
-    const receipt = { name, pending: true, message: "Checking latest controls…" };
+    if (previous?.pending || previous?.unknown) return false;
+    const receipt: Receipt = { name, pending: true, message: "Checking latest controls…" };
     receipts.set(registryId, receipt);
     try {
       if (!await checkControls()) {
@@ -38,15 +40,40 @@ export class HeadsetEquipmentCommands {
       receipt.message = "Sending command…";
       await sendEquipmentCommand(controlsUrl(equipmentId), registryId, command, () => !signal.aborted, {
         signal,
-        retryReceiptReads: true,
+        accountId: this.accountId,
+        onChecking: () => { receipt.message = "Checking the original command…"; },
         onQueued: () => { receipt.message = "Command queued. Waiting for Home Assistant…"; },
       });
       if (signal.aborted) return false;
       receipt.message = "Sent to Home Assistant. Reported state updates separately.";
       return true;
     } catch (error) {
+      if (error instanceof UnconfirmedCommand) receipt.unknown = error;
       if (!signal.aborted) receipt.message = error instanceof Error ? error.message : "Command failed";
       return false;
+    } finally { receipt.pending = false; }
+  }
+
+  async resolve(equipmentId: string, registryId: string, receipt: Receipt, inspected: boolean) {
+    const { signal } = this.session;
+    if (signal.aborted || receipt.pending || !receipt.unknown ||
+        this.receipts(equipmentId)?.get(registryId) !== receipt) return;
+    if (inspected) {
+      receipt.unknown = undefined;
+      receipt.message = "Previous result unknown. Controls available again.";
+      return;
+    }
+    if (receipt.unknown.terminal) return;
+    receipt.pending = true;
+    receipt.message = "Checking the original command…";
+    try {
+      await checkEquipmentCommand(controlsUrl(equipmentId), registryId, receipt.unknown.requestId,
+        () => !signal.aborted, { signal, accountId: this.accountId });
+      receipt.unknown = undefined;
+      receipt.message = "Sent to Home Assistant. Reported state updates separately.";
+    } catch (error) {
+      receipt.unknown = error instanceof UnconfirmedCommand ? error : undefined;
+      receipt.message = error instanceof Error ? error.message : "Could not check the command.";
     } finally { receipt.pending = false; }
   }
 
@@ -82,7 +109,7 @@ export class HeadsetEquipment {
     this.reading = reading;
     this.lastRead = performance.now();
     try {
-      const data = await request<EquipmentHaControlsResponse>(this.base, { signal: reading.signal });
+      const data = await request<EquipmentHaControlsResponse>(this.base, { signal: reading.signal, headers: controlHeaders(this.commands.accountId) });
       if (reading.signal.aborted) return null;
       this.data = data;
       this.readError = "";
@@ -111,7 +138,7 @@ export class HeadsetEquipment {
       return true;
     });
     if (!sent || !this.alive || this.entityId !== id) return;
-    if (this.draft === submittedDraft) this.draft = { type: "turn_on" };
+    if (this.draft === submittedDraft && Object.keys(command).length > 1) this.draft = { type: "turn_on" };
     await this.refresh();
   }
   menu(): PanelPage {
@@ -124,11 +151,21 @@ export class HeadsetEquipment {
       const caps = entity.capabilities;
       const id = entity.registryId;
       const receipt = receipts?.get(id);
-      const enabled = !this.readError && this.data?.connected && entity.available && !receipt?.pending;
+      const enabled = !this.readError && this.data?.connected && entity.available && !receipt?.pending && !receipt?.unknown;
+      if (receipt?.unknown && !receipt.pending) {
+        const resolve = async (inspected: boolean) => {
+          if (!this.alive || this.entityId !== id) return;
+          await this.commands.resolve(this.placement.equipmentId, id, receipt, inspected);
+          await this.refresh(true);
+        };
+        if (!receipt.unknown.terminal) rows.push({ id: id + "/check", label: "Check status", act: () => void resolve(false) });
+        rows.push({ id: id + "/inspected", label: "I checked the device", act: () => void resolve(true) });
+      }
       const domain = entity.entityId.split(".")[0]!;
       const validDraft = !assertSupportedCommand(domain, caps, this.draft);
       const edit = (apply: NonNullable<PanelRow["act"]>) => (value: number) => {
-        if (this.alive && this.entityId === id && !this.commands.receipts(this.placement.equipmentId)?.get(id)?.pending)
+        const current = this.commands.receipts(this.placement.equipmentId)?.get(id);
+        if (this.alive && this.entityId === id && !current?.pending && !current?.unknown)
           apply(value);
       };
       const action = (label: string, command: HaControlCommand, supported = true) => rows.push({
@@ -164,7 +201,7 @@ export class HeadsetEquipment {
         })) delete this.draft.colorTempKelvin;
       }) });
       rows.push({ label: "Back to equipment readings", act: () => { if (this.alive && this.entityId === id) this.entityId = null; } });
-      return { title: entity.name, lines: [`Reported: ${entity.state}`, this.readError || (!enabled && !receipt?.pending ? "Control unavailable" : ""),
+      return { title: entity.name, lines: [`Reported: ${entity.state}`, this.readError || (!enabled && !receipt?.pending && !receipt?.unknown ? "Control unavailable" : ""),
         validDraft ? "" : "Settings changed. Adjust your draft or remove unavailable edits.", receipt?.message ?? ""], rows };
     }
     const links = this.placement.linkedEntities ?? [];

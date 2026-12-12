@@ -376,3 +376,56 @@ test("same-name devices show a distinct reading before and during review", async
   await expect(picks).toHaveCount(1);
   await expect(page.getByText(`Matched reading · ${address}`, { exact: true })).toBeVisible();
 });
+
+test("a lost command reply can be checked without replaying or discarding edits", async ({ page }) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  const registryId = "fixture-light";
+  const fixture = { connected: true, entities: [{ registryId, entityId: "light.fixture",
+    name: "Fixture light", available: true, state: "off", brightness: 128,
+    capabilities: { brightness: true, colorTemperature: false, color: false } }] };
+  let posts = 0;
+  let polls = 0;
+  let requestId = "";
+  let account = "";
+  await page.route("**/api/equipment/*/controls", async route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: fixture });
+    posts++;
+    account = route.request().headers()["x-vh-control-account"]!;
+    requestId = route.request().postDataJSON().requestId;
+    if (posts === 1) return route.abort();
+    await route.fulfill({ status: 409, json: { error: "ha_rejected" } });
+  });
+  await page.route("**/api/equipment/*/controls/requests/*", async route => {
+    expect(route.request().method()).toBe("GET");
+    expect(account).toBeTruthy();
+    expect(route.request().headers()["x-vh-control-account"]).toBe(account);
+    expect(route.request().url().endsWith("/" + requestId)).toBe(true);
+    if (++polls <= 3) return route.abort();
+    await route.fulfill({ json: { registryId, requestId, status: "sent", commandId: "fixture-command", observed: false } });
+  });
+  await login(page, "lucas", { next: "/equipment" });
+  await page.getByRole("link", { name: /^Yard lamp/ }).click();
+  await page.getByRole("tab", { name: "Connections" }).click();
+  const panel = page.getByRole("region", { name: "Home Assistant controls" });
+  const toggle = panel.getByRole("switch", { name: "Fixture light" });
+  const slider = panel.getByRole("slider", { name: "Fixture light brightness" });
+  await slider.press("End");
+  await toggle.click();
+  const check = panel.getByRole("button", { name: "Check status" });
+  await expect(check).toBeVisible();
+  await expect(toggle).toBeDisabled();
+  await expect(slider).toBeDisabled();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await check.press("Enter");
+  await expect(panel.getByRole("status")).toContainText("Sent to Home Assistant");
+  await expect(toggle).not.toBeChecked();
+  await expect(slider).toHaveValue("100");
+  expect(posts).toBe(1);
+  expect(polls).toBe(4);
+  await panel.getByRole("button", { name: "Apply and turn on" }).click();
+  await expect(panel.getByRole("alert")).toContainText("rejected");
+  await expect(slider).toHaveValue("100");
+  expect(posts).toBe(2);
+  expect(polls).toBe(4);
+});

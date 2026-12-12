@@ -1,22 +1,14 @@
-import { getDb } from "@/db/client";
-import { authed, notFound } from "@/server/api/handler";
-import { readHaControlStatus } from "@/server/ha/control";
+import { z } from "zod";
+import { authed } from "@/server/api/handler";
+import { checkControlAccount, receiptResponse } from "../receipt";
 
 type Ctx = { params: Promise<{ assetId: string; commandId: string }> };
-
 export const dynamic = "force-dynamic";
 
-export const GET = authed<Ctx>(async (_session, _req, ctx) => {
-  const { assetId, commandId } = await ctx.params;
-  const command = readHaControlStatus(getDb().db, assetId, commandId);
-  if (!command) throw notFound("control_command_not_found");
-  return Response.json(
-    {
-      commandId: command.id,
-      status: command.status,
-      ...(command.error ? { error: command.error } : {}),
-      observed: false as const,
-    },
-    { headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } },
-  );
+export const GET = authed<Ctx>(async (session, request, context) => {
+  checkControlAccount(request, session.user.id);
+  const { assetId, commandId } = await context.params;
+  return receiptResponse(z.string().min(1).max(128).parse(assetId), session.user.id, {
+    commandId: z.string().min(1).max(128).parse(commandId),
+  });
 });
