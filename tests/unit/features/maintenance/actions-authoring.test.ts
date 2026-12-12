@@ -37,6 +37,7 @@ import { documentText } from "@/db/schema/documentText";
 import { auditLog } from "@/db/schema/household";
 import { idempotencyKey } from "@/db/schema/system";
 import { runHousekeeping } from "@/worker/jobs/housekeeping";
+import { equipmentCare, manualScheduleOptions } from "@/server/documents/equipmentCare";
 import { EXTRACTOR_VERSION } from "@/server/documents/text";
 import { readSourceSchedules } from "@/server/queries/maintenance/sourceSchedules";
 import { readPlanFileCitation, readScheduleFileStart } from "@/server/queries/maintenance/planFile";
@@ -75,6 +76,7 @@ import {
 import {
   cancelPlanAction,
   createPlan,
+  startManualSchedules,
   previewSchedule,
   seedPlan,
   updatePlan,
@@ -228,6 +230,76 @@ describe("recurring schedules from a file", () => {
     writeTx(world.handle.db, tx => tx.insert(attachment).values(row).run());
     return row;
   }
+
+  function careSetup() {
+    const { db } = world.handle;
+    const manual = file();
+    const unitId = makeAsset(world);
+    const pages = ["Check the seal every year.", "Clean the filter every three weeks.",
+      "Inspect the vent every month.", "Inspect the vent every year.", "Suositellaan suodatinten vaihtamista 2 – 4 kk välein.",
+      "Puhallin puhdistetaan noin kolmen viikon välein."];
+    writeTx(db, tx => {
+      tx.insert(attachmentLink).values({ id: "care", attachmentId: manual.id, entityKind: "asset", entityId: unitId, role: "manual" }).run();
+      tx.insert(documentText).values({ attachmentId: manual.id, sha256: manual.sha256, extractorVersion: EXTRACTOR_VERSION, status: "ready",
+        pagesJson: JSON.stringify(pages.map((text, i) => ({ page: i + 1, text }))), updatedAtMs: clock.now() }).run();
+    });
+    const suggestions = () => manualScheduleOptions(equipmentCare(db, unitId).items, unitId, "2026-09-08", clock.now(), world.tz);
+    const choices = suggestions().slice(0, 2).map(item => item.choices[0]!.key);
+    return { db, unitId, suggestions, request: { unitId, expectedAccountId: world.lucas.id, requestId: "several-plans", shared: false, choices } };
+  }
+
+  it("starts exactly the chosen work with its cited pages, calendar due dates and no invented history", async () => {
+    const { db, request, suggestions, unitId } = careSetup();
+    expect(suggestions().map(item => item.source.page)).toEqual([1, 2, 5, 6]);
+    expect(suggestions().at(-1)?.approximate).toBe(true);
+    const result = expectOk(await startManualSchedules(request));
+    expect(result.map(item => item.firstDueDate)).toEqual(["2027-09-08", "2026-09-29"]);
+    expect(db.select().from(maintenancePlan).all()).toMatchObject([1, 2].map(() => ({
+      assetId: unitId, assigneeUserId: world.lucas.id, assignmentMode: "user", scheduleAnchorDate: "2026-09-08", scheduleAnchorSource: "user_chosen",
+    })));
+    expect(db.select().from(planFileCitation).all().map(row => row.page)).toEqual([1, 2]);
+    expect(db.select().from(completion).all()).toEqual([]);
+    expect(suggestions().map(item => item.source.page)).toEqual([5, 6]);
+    expect(expectFail(await startManualSchedules({ ...request, requestId: "independent" })).error).toBe("manual_schedules_changed");
+    expect(expectFail(await startManualSchedules({ ...request, shared: true })).error).toBe("plan_file_request_conflict");
+    signIn(world.marja.id);
+    expect(expectFail(await startManualSchedules(request)).error).toBe("plan_file_account_changed");
+    signIn(world.lucas.id);
+    clock.set(Date.parse("2026-09-09T10:00:00+03:00"));
+    expect(expectOk(await startManualSchedules(request))).toEqual(result);
+    expect(db.select().from(maintenanceOccurrence).all()).toHaveLength(2);
+  });
+
+  it("requires a single deliberate range choice, validating all suggestions before starting any", async () => {
+    const { db, request, suggestions } = careSetup();
+    const range = suggestions().find(item => item.source.page === 5)!.choices;
+    expect(range.map(c => c.rule.every)).toEqual([2, 3, 4]);
+    const choices = request.choices;
+    for (const invalid of [[], [choices[0], choices[0]], [choices[0], "0".repeat(64)], range.map(c => c.key)]) {
+      expectFail(await startManualSchedules({ ...request, choices: invalid }));
+    }
+    expect(db.select().from(maintenancePlan).all()).toEqual([]);
+    const result = expectOk(await startManualSchedules({ ...request, choices: [range[1]!.key], shared: true }));
+    expect(result[0]?.firstDueDate).toBe("2026-12-08");
+    expect(db.select().from(maintenancePlan).all()).toMatchObject([{ assignmentMode: "shared", assigneeUserId: null }]);
+  });
+
+  it("refuses stale dates, a partial duplicate, changed equipment and a manual that was unlinked", async () => {
+    const { db, request, unitId } = careSetup();
+    const check = async () => expect(expectFail(await startManualSchedules(request)).error).toBe("manual_schedules_changed");
+    clock.set(Date.parse("2026-09-09T00:01:00+03:00"));
+    await check();
+    clock.set(Date.parse(START));
+    writeTx(db, tx => tx.update(asset).set({ status: "retired" }).where(eq(asset.id, unitId)).run());
+    await check();
+    writeTx(db, tx => tx.update(asset).set({ status: "installed" }).where(eq(asset.id, unitId)).run());
+    writeTx(db, tx => tx.update(attachmentLink).set({ role: "document" }).run());
+    await check();
+    writeTx(db, tx => tx.update(attachmentLink).set({ role: "manual" }).run());
+    expectOk(await startManualSchedules({ ...request, requestId: "another-person", choices: request.choices.slice(1) }));
+    await check();
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(1);
+  });
 
   function input(assetId: string, fileId: string, page: number | null) {
     return {

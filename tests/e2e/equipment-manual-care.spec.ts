@@ -1,8 +1,10 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { login, nextClientIp } from "./fixtures";
 
-test("review suggested maintenance from the unit, compare conflicting sources and recognize its saved schedule", async ({ page }, info) => {
-  const name = `Filter rig ${info.project.name} ${Date.now()}`;
+test.use({ serviceWorkers: "block" });
+
+async function openSuggestions(page: Page, project: string) {
+  const name = `Filter rig ${project} ${Date.now()}`;
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/documents?category=manuals&q=Indexed" });
   await page.getByRole("link", { name: /Indexed care guide\.pdf/ }).click();
@@ -21,6 +23,11 @@ test("review suggested maintenance from the unit, compare conflicting sources an
   const card = unit.locator("details").filter({ has: page.getByText("3 maintenance suggestions", { exact: true }) });
   await summary.press("Enter");
   const path = new URL(page.url()).pathname;
+  return { card, summary, path, name };
+}
+
+test("review suggested maintenance from the unit, compare conflicting sources and recognize its saved schedule", async ({ page }, info) => {
+  const { card, summary, path, name } = await openSuggestions(page, info.project.name);
   const unitId = path.split("/").at(-1)!;
   const compare = card.getByRole("listitem").filter({ hasText: "Instructions differ" });
   await expect(compare).toContainText("Inspect the vent");
@@ -43,4 +50,46 @@ test("review suggested maintenance from the unit, compare conflicting sources an
   await summary.press("Enter");
   await expect(card.getByRole("link", { name: /^Existing schedule/ })).toHaveAttribute("href", saved);
   await expect(review).toHaveCount(0);
+});
+
+test("choose two reminders on equipment and safely retry after a lost response", async ({ page }, info) => {
+  await page.route("**/api/events?view=activity", route => route.abort());
+  const { card, path, summary } = await openSuggestions(page, info.project.name);
+  const open = card.getByRole("button", { name: "Choose reminders" });
+  await open.press("Enter");
+  const form = card.getByRole("form", { name: "Reminders from manuals" });
+  await expect(form.getByText(/conflicting instructions/)).toBeVisible();
+  await expect(form.getByText("Inspect the vent", { exact: true })).toHaveCount(0);
+  await expect(form.getByRole("button", { name: "Start schedules" })).toBeDisabled();
+  const first = form.getByRole("button", { name: /Every 1 year.*First due/ });
+  const second = form.getByRole("button", { name: /Every 3 weeks.*First due/ });
+  await first.press("Enter");
+  await expect(first).toHaveAttribute("aria-pressed", "true");
+  await form.getByRole("button", { name: "Back to suggestions" }).press("Enter");
+  await open.press("Enter");
+  await expect(first).toHaveAttribute("aria-pressed", "false");
+  await first.press("Space");
+  await second.click();
+  await expect(form.getByRole("checkbox")).not.toBeChecked();
+  const sent: string[] = [];
+  await page.route("**/*", async route => {
+    const req = route.request();
+    if (req.method() !== "POST" || !req.headers()["next-action"]) return route.continue();
+    sent.push(req.postData()!);
+    if (sent.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
+  await form.getByRole("button", { name: "Start 2 schedules" }).click();
+  await expect(form.getByText(/No confirmation came back/)).toBeVisible();
+  await expect(first).toBeDisabled();
+  await form.getByRole("button", { name: "Confirm saved schedules" }).press("Enter");
+  await expect(form).toHaveCount(0);
+  await expect(card.getByRole("link", { name: /^Existing schedule/ })).toHaveCount(2);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toBe(sent[0]);
+  await page.goto(path);
+  await summary.press("Enter");
+  await expect(open).toHaveCount(0);
+  await expect(card.getByRole("link", { name: /^Existing schedule/ })).toHaveCount(2);
 });

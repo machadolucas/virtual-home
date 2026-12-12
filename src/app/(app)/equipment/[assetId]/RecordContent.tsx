@@ -245,7 +245,8 @@ export default async function EquipmentDetailPage({
                   <li><EquipmentTabShortcut tab="documents">View manuals ({manuals.length})</EquipmentTabShortcut></li>
                 )}
                 {manuals.some(file => file.mime === "application/pdf") && asset.status === "installed" &&
-                  <EquipmentManualCare db={db} accountId={session.user.id} unitId={asset.id} />}
+                  <EquipmentManualCare db={db} accountId={session.user.id} unitId={asset.id}
+                    today={today} nowMs={nowMs} tz={household.timezone} />}
                 {hasHomeAssistant && (
                   <li><EquipmentTabShortcut tab="connections">Home Assistant</EquipmentTabShortcut></li>
                 )}

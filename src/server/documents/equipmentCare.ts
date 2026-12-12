@@ -1,8 +1,9 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset, attachment, attachmentLink, documentText, maintenancePlan } from "@/db/schema";
-import { describeStoredRule, parseRecurrenceRule } from "@/domain/recurrence";
+import { computeNextDue, describeStoredRule, parseRecurrenceRule } from "@/domain/recurrence";
 import type { ManualReminder } from "@/features/maintenance/excerptInterval";
 import { manualTaskKey, readManualIndex } from "./manualIndex";
 import { EXTRACTOR_VERSION } from "./text";
@@ -79,4 +80,24 @@ export function equipmentCare(db: Db, unitId: string) {
   }
   const items = [...tasks.values()];
   return { items: items.slice(0, 16), partial: partial || items.length > 16 };
+}
+
+// The UI submits fingerprints, never a task title, link or date. Rebuild the choices
+// under the write lock so a different manual, existing plan or new day requires review.
+export function manualScheduleOptions(items: CareItem[], unitId: string, today: string, nowMs: number, tz: string) {
+  return items.flatMap(({ reminder, conflict, existing, sources }) => {
+    if (conflict || existing.length || !sources.length || reminder.text.length > 200) return [];
+    const choices = (reminder.choices ?? [reminder.interval]).map(({ every, unit }) => {
+      const rule = { v: 1, kind: "interval_from_completion", every, unit } as const;
+      const due = computeNextDue(rule, { date: today, source: "user_chosen" }, nowMs, tz)!;
+      const key = createHash("sha256").update(JSON.stringify([
+        unitId, today, tz, sources, reminder, rule, due.dueDate,
+      ])).digest("hex");
+      return { key, rule, due: due.dueDate };
+    });
+    return [{
+      title: reminder.text, instruction: reminder.instruction, approximate: reminder.choices?.length === 1,
+      source: sources[0]!, choices,
+    }];
+  });
 }

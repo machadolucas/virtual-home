@@ -4,6 +4,7 @@ import { redirect, RedirectType } from "next/navigation";
 import { bindOperation } from "@/server/operations/web";
 import * as operations from "@/server/operations/maintenance/plans";
 
+export const startManualSchedules = bindOperation(operations.startManualSchedules, false);
 export const createPlan = bindOperation(operations.createPlan, false);
 export const updatePlan = bindOperation(operations.updatePlan, false);
 export const seedPlan = bindOperation(operations.seedPlan, false);

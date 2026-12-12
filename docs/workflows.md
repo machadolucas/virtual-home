@@ -193,6 +193,14 @@ Use **Start today** to begin without a previous service date, or **Ask me later*
 to save a paused plan until you can set it up. Calendar schedules and optional plan details are
 available in the same form.
 
+On equipment with indexed manuals, open **Maintenance suggestions** and **Choose reminders**.
+Select any combination of tasks to see their first due dates together. A range lets you choose
+one interval. The first interval starts today and later ones start when you record the work.
+The tasks are assigned to you unless you select the household. Each saved schedule links to
+its manual page. Existing schedules and conflicting instructions stay in the individual list.
+Use **Review schedule** there for a different starting date, materials or other details.
+Retrying after a connection problem checks the original save.
+
 When following instructions, **Step done** saves the readings you entered on that step and
 moves to the next one. **Save reading** saves just one value. Checkboxes keep their own state.
 If someone changed a reading on another device, compare both values, choose which to keep

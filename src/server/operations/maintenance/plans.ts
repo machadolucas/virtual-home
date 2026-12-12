@@ -42,6 +42,7 @@ import {
 import { defineOperation as action, revalidatePath } from "@/server/operations/core";
 import { HttpError } from "@/server/api/handler";
 import { linkedFileEquipmentIds, resolveScheduleFile } from "@/server/queries/maintenance/planFile";
+import { equipmentCare, manualScheduleOptions } from "@/server/documents/equipmentCare";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
 import { plansWaitingForStart } from "@/server/queries/maintenance/planSetup";
 import { readProcedureStart } from "@/server/queries/maintenance/procedureStart";
@@ -217,6 +218,113 @@ function checkFileSchedule(tx: Db, source: z.infer<typeof planSourceFile>, ref: 
   }
 }
 
+function insertScheduledPlan(
+  tx: Db, ctx: DomainCtx, plan: z.infer<typeof planFields>, ref: TargetRef, procedureId: string | null,
+  seed: z.infer<typeof seedInput>, units?: z.infer<typeof expectedMaterialUnits>,
+): CreatedPlan {
+  const planId = newId();
+  const now = ctx.clock.now();
+  tx.insert(maintenancePlan)
+    .values({
+      id: planId,
+      title: plan.title,
+      description: plan.description ?? null,
+      assetId: ref.assetId,
+      systemId: ref.systemId,
+      locationId: ref.locationId,
+      procedureId,
+      scheduleKind: scheduleKindOf(plan.scheduleFormKind),
+      recurrenceJson: JSON.stringify(plan.rule),
+      scheduleAnchorDate: null,
+      scheduleAnchorSource: "none",
+      assignmentMode: plan.assignmentMode,
+      assigneeUserId: plan.assignmentMode === "user" ? (plan.assigneeUserId ?? null) : null,
+      priority: plan.priority,
+      estimatedMinutes: plan.estimatedMinutes ?? null,
+      requiresProfessional: plan.requiresProfessional,
+      defaultProviderId: plan.defaultProviderId ?? null,
+      status: plan.status,
+      createdAtMs: now,
+      updatedAtMs: now,
+      createdBy: ctx.actorUserId,
+      updatedBy: ctx.actorUserId,
+    })
+    .run();
+  writeMaterials(tx, planId, plan.materials, units);
+  writeAuditLog(tx, ctx, {
+    entityTable: "maintenance_plan",
+    entityId: planId,
+    action: "created",
+    summary: `Created plan "${plan.title}"`,
+  });
+  const first = seedPlanSchedule(tx, ctx, planId, seed);
+  const created: CreatedPlan = { planId, firstOccurrenceId: first?.id ?? null, firstDueDate: first?.dueDate ?? null };
+  return created;
+}
+
+interface ManualScheduleReceipt {
+  payloadHash: string;
+  plans: (CreatedPlan & { title: string; fileId: string })[];
+}
+
+export const startManualSchedules = action(
+  z.strictObject({
+    expectedAccountId: id,
+    unitId: id,
+    requestId: idempotencyKey,
+    shared: z.boolean(),
+    choices: z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(16),
+  }),
+  (input, session) => {
+    const userId = session.user.id;
+    if (input.expectedAccountId !== userId) throw new HttpError(403, "plan_file_account_changed");
+    const { handle, ctx, today, nowMs, tz } = maintenanceContext(userId);
+    const key = PLAN_FROM_FILE_RECEIPT_PREFIX + "group:" + digest([userId, input.requestId]);
+    const payloadHash = digest(input);
+    const result = domainCall("start_manual_schedules", () => writeTx(handle.db, tx => {
+      const saved = tx.select({ response: receiptTable.responseJson }).from(receiptTable)
+        .where(and(eq(receiptTable.key, key), eq(receiptTable.userId, userId))).get();
+      if (saved) {
+        const previous = JSON.parse(saved.response) as ManualScheduleReceipt;
+        if (previous.payloadHash !== payloadHash) throw new ConflictError("plan_file_request_conflict", "Check previously saved schedules.");
+        return previous.plans;
+      }
+      const { unitId, shared } = input;
+      if (!isActiveMember(tx, userId)) throw new ValidationError("inactive_assignee", "Sign in again.");
+      const { items } = equipmentCare(tx, unitId);
+      const offers = manualScheduleOptions(items, unitId, today, nowMs, tz);
+      const selected = offers.flatMap(offer => {
+        const choice = offer.choices.find(option => input.choices.includes(option.key));
+        return choice ? [{ offer, choice }] : [];
+      });
+      // One choice per task. Never partially apply a stale batch.
+      if (selected.length !== input.choices.length) throw new ConflictError("manual_schedules_changed", "Check the latest suggestions.");
+      const ref: TargetRef = { assetId: unitId, systemId: null, locationId: null };
+      const plans = selected.map(({ offer: { title, source }, choice }) => {
+        if ("error" in resolveScheduleFile(tx, source.id, source.page)) {
+          throw new ConflictError("manual_schedules_changed", "Reopen the source manual.");
+        }
+        const plan = planFields.parse({
+          title, target: targetKey(ref), rule: choice.rule, scheduleFormKind: choice.rule.kind, status: "active",
+          priority: "normal", assignmentMode: shared ? "shared" : "user", assigneeUserId: shared ? null : userId,
+          requiresProfessional: false, materials: [],
+        });
+        const created = insertScheduledPlan(tx, ctx, plan, ref, null, { kind: "start_now" });
+        if (created.firstDueDate !== choice.due) throw new ConflictError("manual_schedules_changed", "Check the first due date.");
+        tx.insert(planFileCitation).values({ planId: created.planId, attachmentId: source.id, page: source.page }).run();
+        return { ...created, title, fileId: source.id };
+      });
+      tx.insert(receiptTable).values({ key, userId, createdAtMs: ctx.clock.now(),
+        responseJson: JSON.stringify({ payloadHash, plans } satisfies ManualScheduleReceipt) }).run();
+      return plans;
+    }));
+    revalidateMaintenance();
+    revalidatePath(`/equipment/${input.unitId}`);
+    for (const plan of result) revalidatePath(`/documents/${plan.fileId}`);
+    return result;
+  },
+);
+
 /**
  * Create a plan and seed its schedule in one transaction, so a plan never exists in a state where
  * nobody has been asked "when was this last done?".
@@ -316,50 +424,11 @@ export const createPlan = action(
         }
         const procedureId = assertProcedure(tx, plan.procedureId);
         if (sourceFile) checkFileSchedule(tx, sourceFile, ref, plan);
-        const planId = newId();
-        const now = ctx.clock.now();
-
-        tx.insert(maintenancePlan)
-          .values({
-            id: planId,
-            title: plan.title,
-            description: plan.description ?? null,
-            assetId: ref.assetId,
-            systemId: ref.systemId,
-            locationId: ref.locationId,
-            procedureId,
-            scheduleKind: scheduleKindOf(plan.scheduleFormKind),
-            recurrenceJson: JSON.stringify(plan.rule),
-            scheduleAnchorDate: null,
-            scheduleAnchorSource: "none",
-            assignmentMode: plan.assignmentMode,
-            assigneeUserId: plan.assignmentMode === "user" ? (plan.assigneeUserId ?? null) : null,
-            priority: plan.priority,
-            estimatedMinutes: plan.estimatedMinutes ?? null,
-            requiresProfessional: plan.requiresProfessional,
-            defaultProviderId: plan.defaultProviderId ?? null,
-            status: plan.status,
-            createdAtMs: now,
-            updatedAtMs: now,
-            createdBy: ctx.actorUserId,
-            updatedBy: ctx.actorUserId,
-          })
-          .run();
-
-        writeMaterials(tx, planId, plan.materials, input.expectedMaterialUnits);
-        writeAuditLog(tx, ctx, {
-          entityTable: "maintenance_plan",
-          entityId: planId,
-          action: "created",
-          summary: `Created plan "${plan.title}"`,
-        });
-
-        const first = seedPlanSchedule(tx, ctx, planId, seed);
-        const created: CreatedPlan = { planId, firstOccurrenceId: first?.id ?? null, firstDueDate: first?.dueDate ?? null };
+        const created = insertScheduledPlan(tx, ctx, plan, ref, procedureId, seed, input.expectedMaterialUnits);
         if (sourceFile && receipt) {
-          tx.insert(planFileCitation).values({ planId, attachmentId: sourceFile.id, page: sourceFile.page }).run();
+          tx.insert(planFileCitation).values({ planId: created.planId, attachmentId: sourceFile.id, page: sourceFile.page }).run();
           tx.insert(receiptTable).values({
-            key: receipt.key, userId, createdAtMs: now,
+            key: receipt.key, userId, createdAtMs: ctx.clock.now(),
             responseJson: JSON.stringify({ payloadHash: receipt.payloadHash, result: created }),
           }).run();
         }

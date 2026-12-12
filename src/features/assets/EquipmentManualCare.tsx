@@ -1,11 +1,14 @@
 import Link from "next/link";
 import { BookOpen, CalendarClock } from "lucide-react";
 import type { Db } from "@/db/client";
-import { equipmentCare } from "@/server/documents/equipmentCare";
+import { EquipmentCareSetup } from "./EquipmentCareSetup";
+import { equipmentCare, manualScheduleOptions } from "@/server/documents/equipmentCare";
 import { ReminderReview } from "@/features/documents/FileScheduleAction";
 import { citedFileHref } from "@/features/maintenance/fileScheduleSource";
 
-export function EquipmentManualCare({ db, accountId, unitId }: { db: Db; accountId: string; unitId: string }) {
+export function EquipmentManualCare({ db, accountId, unitId, today, nowMs, tz }: {
+  db: Db; accountId: string; unitId: string; today: string; nowMs: number; tz: string;
+}) {
   const { items, partial } = equipmentCare(db, unitId);
   if (!items.length) return null;
   return <li className="min-w-0 max-w-3xl text-sm [overflow-wrap:anywhere]">
@@ -15,6 +18,8 @@ export function EquipmentManualCare({ db, accountId, unitId }: { db: Db; account
         {items.length} {items.length === 1 ? "maintenance suggestion" : "maintenance suggestions"}
       </summary>
       {partial && <p className="py-2 text-xs text-ink-2">Some pages or manuals were skipped. Open each file for more.</p>}
+      <EquipmentCareSetup key={accountId + ":" + unitId} accountId={accountId} unitId={unitId} today={today}
+        offers={manualScheduleOptions(items, unitId, today, nowMs, tz)} omitted={items.some(item => item.conflict || item.existing.length > 0)}>
       <ul className="divide-y divide-line border-t border-line">
         {items.map(({ reminder, sources, conflict, existing }) => (
           <li key={reminder.text} className="py-1 [&>div]:px-0 [&>a]:px-0">
@@ -39,6 +44,7 @@ export function EquipmentManualCare({ db, accountId, unitId }: { db: Db; account
           </li>
         ))}
       </ul>
+      </EquipmentCareSetup>
     </details>
   </li>;
 }
