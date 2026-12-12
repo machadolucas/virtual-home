@@ -132,7 +132,7 @@ function readLibraryFiles(db: Db, query: string, filters: FileFilters) {
 
 // Every join is to one primary key, so a record linked in several places still appears once.
 export const serviceRecordIndex = sql`
-  SELECT id, attachmentId, createdAtMs, issuedOn, equipmentId, coalesce(documentNo, concat_ws(' · ', kind, subject)) AS name,
+  SELECT id, attachmentId, createdAtMs, issuedOn, equipmentId, bookingId, completionId, issuerId, bookedId, performerId, coalesce(documentNo, concat_ws(' · ', kind, subject)) AS name,
     concat_ws(' · ', CASE WHEN documentNo IS NOT NULL THEN kind END,
       CASE WHEN documentNo IS NOT NULL OR equipment IS NOT subject THEN equipment END,
       nullif(concat_ws(' ', manufacturer, model), ''),
@@ -143,6 +143,7 @@ export const serviceRecordIndex = sql`
     SELECT s.id, s.attachment_id AS attachmentId, s.created_at_ms AS createdAtMs, nullif(s.document_no, '') AS documentNo,
       upper(substr(s.kind, 1, 1)) || substr(s.kind, 2) AS kind,
       coalesce(e.name, wt.title, vt.title, p.name, vp.name, wp.name, f.caption, f.original_filename) AS subject,
+      b.id AS bookingId, c.id AS completionId, p.id AS issuerId, vp.id AS bookedId, wp.id AS performerId,
       e.id AS equipmentId, e.name AS equipment, e.manufacturer, e.model_name AS model, p.name AS provider,
       CASE WHEN b.id IS NOT NULL THEN 'Visit: ' || concat_ws(' · ', vt.title, vp.name, nullif(b.reference,'')) END AS visit,
       CASE WHEN c.id IS NOT NULL THEN 'Work: ' || concat_ws(' · ', wt.title, wp.name) END AS work,
@@ -159,6 +160,25 @@ export const serviceRecordIndex = sql`
     LEFT JOIN attachment f ON f.id = s.attachment_id
   )
 `;
+
+export function visitPaperwork(db: Db, visit: { type: "booking" | "completion"; id: string }) {
+  const match = visit.type === "booking" ? sql`bookingId = ${visit.id}` : sql`completionId = ${visit.id}`;
+  return db.all<{ id: string; name: string; info: string }>(sql`
+    SELECT id, name, info FROM (${serviceRecordIndex}) WHERE ${match}
+    ORDER BY issuedOn DESC, createdAtMs DESC, id
+  `);
+}
+
+export function providerPaperwork(db: Db, id: string) {
+  return db.all<{ id: string; name: string; relation: string }>(sql`
+    SELECT id, name, concat_ws(' · ',
+      CASE WHEN issuerId = ${id} THEN 'Document provider' END,
+      CASE WHEN bookedId = ${id} THEN 'Booked visit' END,
+      CASE WHEN performerId = ${id} THEN 'Performed work' END) AS relation
+    FROM (${serviceRecordIndex}) WHERE ${id} IN (issuerId, bookedId, performerId)
+    ORDER BY issuedOn DESC, createdAtMs DESC, id
+  `);
+}
 
 export function equipmentServicePaperwork(db: Db, equipmentId: string) {
   return db.all<{ id: string; name: string; info: string }>(sql`

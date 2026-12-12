@@ -27,6 +27,7 @@ import {
   Textarea,
 } from "@/ui";
 import type { ReplacementReason } from "@/db/schema/assets";
+import { canSuggestPerformer, matchesBookedVisit, type BookedVisit } from "@/domain/booking";
 import { isValidLocalDate, isValidLocalTime } from "@/domain/time";
 import { clearEditorDirty, markEditorDirty, recordHasUnsavedEdits } from "@/features/forms/unsaved";
 import { useRecordActivity } from "@/features/records/RecordActivity";
@@ -67,6 +68,7 @@ interface CompletionFields {
   viewerId: string;
   members: readonly CompleteDialogMember[];
   providers: readonly CompleteDialogProvider[];
+  bookedVisit?: BookedVisit | null;
   materials: readonly MaterialLine[];
   estimatedMinutes: number | null;
   /** The unit being serviced, when there is one — enables the replacement section. */
@@ -251,6 +253,7 @@ function CompletionDraft({
   viewerId,
   members,
   providers,
+  bookedVisit,
   materials,
   estimatedMinutes,
   assetName,
@@ -291,7 +294,15 @@ function CompletionDraft({
   const [time, setTime] = useState("");
   const [precision, setPrecision] = useState<"exact" | "day" | "month">("day");
 
-  const [performer, setPerformer] = useState<string>(`user:${viewerId}`);
+  const [recorderId] = useState(viewerId);
+  const [manualPerformer, setManualPerformer] = useState(`user:${viewerId}`);
+  // Keep the original choice for Undo. A changed appointment must never change a parked draft.
+  const [selectedVisit, setSelectedVisit] = useState<BookedVisit | null>(null);
+  const [rejectedVisit, setRejectedVisit] = useState<BookedVisit | null>(null);
+  const performer = selectedVisit ? `provider:${selectedVisit.providerId}` : manualPerformer;
+  const bookedProvider = bookedVisit && canSuggestPerformer(bookedVisit) &&
+    (!rejectedVisit || !matchesBookedVisit(rejectedVisit, bookedVisit))
+    ? providers.find(provider => provider.id === bookedVisit.providerId) : undefined;
   const [notes, setNotes] = useState("");
   const [effort, setEffort] = useState("");
   const [outcome, setOutcome] = useState<"done" | "done_with_issues" | "partial">("done");
@@ -313,7 +324,7 @@ function CompletionDraft({
   // `requestKey` survives a refusal and is replaced after a success, which is exactly what
   // `requestId` needs: resubmitting after `insufficient_stock` must be the *same* request, and a
   // second completion of a reopened task must not replay the first one.
-  const { run, pending, failure, requestKey } = useAction(completeTask, {
+  const { run, pending, failure, clearFailure, requestKey } = useAction(completeTask, {
     success: "Completion recorded.",
     inlineErrors: true,
     onDone: () => {
@@ -380,7 +391,11 @@ function CompletionDraft({
     ? "Enter whole minutes between 0 and 100000." : undefined;
   const detailError = dateError ?? timeError ?? effortError;
   const unresolved = rows.filter((row) => row.isShort && row.resolutionIfShort === null);
-  const blocked = Boolean(detailError) || unreadable.size > 0 ||
+  const performerFailure = failure?.error === "completion_visit_changed" || failure?.error === "provider_archived";
+  const reviewPerformer = !unconfirmed && (performerFailure ||
+    (selectedVisit !== null && (!bookedProvider || !matchesBookedVisit(selectedVisit, bookedVisit))) ||
+    (performer.startsWith("provider:") && !providers.some(provider => performer === `provider:${provider.id}`)));
+  const blocked = reviewPerformer || Boolean(detailError) || unreadable.size > 0 ||
     (serverShortLines.length > 0 && unresolved.length > 0);
 
   function setQty(partId: string, text: string): void {
@@ -408,7 +423,8 @@ function CompletionDraft({
     const performedByProviderId = performer.startsWith("provider:") ? performer.slice(9) : null;
     return {
       occurrenceId,
-      expectedAccountId: viewerId,
+      expectedAccountId: recorderId,
+      ...(selectedVisit ? { bookedVisit: selectedVisit } : {}),
       ...(readings.drafts.length ? { readings: readings.drafts.map(submittedReading) } : {}),
       requestId: requestKey,
       completedAt:
@@ -479,15 +495,33 @@ function CompletionDraft({
       value: `user:${member.id}`,
       label: member.id === viewerId ? `${member.name} (you)` : member.name,
     })),
-    ...providers.map((provider) => ({
+    ...providers.filter(provider => failure?.error !== "provider_archived" || performer !== `provider:${provider.id}`).map((provider) => ({
       value: `provider:${provider.id}`,
       label: provider.name,
       hint: provider.trade ?? "professional",
     })),
   ];
 
-  const performerName = performerOptions.find((option) => option.value === performer)?.label ??
+  const performerName = reviewPerformer ? "Check who did the work" : performerOptions.find((option) => option.value === performer)?.label ??
     (performer === `user:${viewerId}` ? "You" : "Previously selected performer");
+  const performerField = (
+    <Field label="Who did it" required>
+      {({ id, describedBy }) => (
+        <Select
+          id={id}
+          describedBy={describedBy}
+          value={reviewPerformer ? "" : performer}
+          onValueChange={(value) => {
+            if (performerFailure && selectedVisit) setRejectedVisit(selectedVisit);
+            setSelectedVisit(null);
+            setManualPerformer(value);
+            if (performerFailure) clearFailure();
+          }}
+          options={performerOptions}
+        />
+      )}
+    </Field>
+  );
   let when = unconfirmed ? "At time of recording" : "Just now";
   if (whenMode === "date") {
     when = dateError ? "Choose a date" : precision === "month" ? formatMonth(date) : formatDate(date);
@@ -541,6 +575,26 @@ function CompletionDraft({
           </p>
         )}
         <p className="text-base font-medium text-ink">{summary}</p>
+        {reviewPerformer ? (
+          <div className="space-y-2 rounded-lg border border-blocked/45 bg-blocked-soft p-3">
+            <p role="alert" className="text-sm text-ink">
+              The appointment or provider changed. Choose who actually did the work. Your other details are kept.
+            </p>
+            {performerField}
+          </div>
+        ) : !unconfirmed && bookedProvider && bookedVisit && (selectedVisit || performer !== `provider:${bookedProvider.id}`) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface p-3">
+            <p aria-live="polite" className="min-w-0 flex-1 basis-40 text-sm text-ink-2 [overflow-wrap:anywhere]">
+              {selectedVisit ? "Work done by " : "Booked with "}<strong className="text-ink">{bookedProvider.name}</strong>
+            </p>
+            <Button className="h-11" onClick={() => {
+              onEdit();
+              setSelectedVisit(selectedVisit ? null : bookedVisit);
+            }}>
+              {selectedVisit ? "Undo choice" : "They did the work"}
+            </Button>
+          </div>
+        )}
         {outcome === "partial" && (
           <p className="text-sm text-ink-2">Recording partial work closes this task. To keep it open, cancel and postpone it or mark it as waiting.</p>
         )}
@@ -776,17 +830,7 @@ function CompletionDraft({
             </fieldset>
 
             <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Who did it" required>
-                {({ id, describedBy }) => (
-                  <Select
-                    id={id}
-                    describedBy={describedBy}
-                    value={performer}
-                    onValueChange={setPerformer}
-                    options={performerOptions}
-                  />
-                )}
-              </Field>
+              {!reviewPerformer && performerField}
               <Field label="How long did it take" error={effortError}
                 help={estimatedMinutes === null ? "Minutes, if known." : `Planned estimate: ${estimatedMinutes} min. Enter actual minutes only if known.`}>
                 {({ id, describedBy, invalid, errorId }) => (
@@ -916,13 +960,13 @@ function CompletionDraft({
           </fieldset>
         ) : null}
 
-        {failure !== null && !unconfirmed && failure.error !== "insufficient_stock" && failure.error !== "checklist_reading_changed" ? (
+        {failure !== null && !unconfirmed && !performerFailure && failure.error !== "insufficient_stock" && failure.error !== "checklist_reading_changed" ? (
           <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
             {messageFor(failure)}
           </p>
         ) : null}
 
-        {performer !== `user:${viewerId}` && (
+        {!reviewPerformer && performer !== `user:${viewerId}` && (
           <p className="text-xs text-ink-3">You are recording this work on behalf of {performerName}.</p>
         )}
       </fieldset>

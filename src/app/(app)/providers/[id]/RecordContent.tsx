@@ -1,9 +1,10 @@
 import Link from "next/link";
+import { providerPaperwork } from "@/server/queries/documents";
 import { desc, eq } from "drizzle-orm";
 import { householdTimezone } from "@/server/queries/settings/household";
 import { completionLinkFields, describeCompletionLink } from "@/server/queries/maintenance/completionLinks";
 import { getDb } from "@/db/client";
-import { completion, maintenanceOccurrence, maintenancePlan, serviceBooking, serviceDocument, serviceProvider } from "@/db/schema";
+import { completion, maintenanceOccurrence, maintenancePlan, serviceBooking, serviceProvider } from "@/db/schema";
 import { requireSessionPage } from "@/server/auth/session";
 import { ProviderContactLink } from "@/features/providers/ProviderContactLink";
 import { ProviderBack } from "@/features/providers/ProviderBack";
@@ -21,7 +22,7 @@ export default async function ProviderPage({ params, searchParams }: { params: P
   const bookings = db.select({ id: serviceBooking.id, occurrenceId: serviceBooking.occurrenceId, status: serviceBooking.status, date: serviceBooking.scheduledLocalDate, title: maintenanceOccurrence.title }).from(serviceBooking).leftJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, serviceBooking.occurrenceId)).where(eq(serviceBooking.providerId, id)).orderBy(desc(serviceBooking.createdAtMs)).all();
   const tz = householdTimezone(db);
   const work = db.select(completionLinkFields).from(completion).innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, completion.occurrenceId)).where(eq(completion.performedByProviderId, id)).orderBy(desc(completion.completedAtMs)).all().map(row => ({ ...row, ...describeCompletionLink(row, tz) }));
-  const documents = db.select().from(serviceDocument).where(eq(serviceDocument.providerId, id)).all();
+  const documents = providerPaperwork(db, id);
   const edit = (await searchParams).edit === "1";
   const { name, trade, contactName, phone, email, website, address, vatId, notes, isPreferred } = provider;
   const contact = { name, trade, contactName, phone, email, website, address, vatId, notes, isPreferred };
@@ -30,6 +31,6 @@ export default async function ProviderPage({ params, searchParams }: { params: P
     <Panel title="Maintenance plans">{plans.length ? <ul className="space-y-2">{plans.map((p) => <li key={p.id}><Link className="text-accent-text hover:underline" href={`/plans/${p.id}`}>{p.title}</Link></li>)}</ul> : <p className="text-sm text-ink-2">No plans use this provider by default.</p>}</Panel>
     <Panel title="Bookings"><ul className="divide-y divide-line">{bookings.map((b) => <li key={b.id} id={`booking-${b.id}`} className="py-2 text-sm">{b.occurrenceId ? <Link className="text-accent-text hover:underline" href={`/tasks/${b.occurrenceId}`}>{b.title ?? "Booking"}</Link> : "Booking"}<span className="text-ink-2"> · {b.date ?? "Date not agreed"} · {b.status.replaceAll("_", " ")}</span></li>)}</ul>{!bookings.length && <p className="text-sm text-ink-2">No bookings recorded.</p>}</Panel>
     <Panel title="Completed work"><ul className="divide-y divide-line">{work.map((w) => <li key={w.id} className="py-2 text-sm"><Link className="text-accent-text hover:underline" href={w.href}>{w.title}</Link> · {w.when} · {w.status}</li>)}</ul>{!work.length && <p className="text-sm text-ink-2">No completed work recorded.</p>}</Panel>
-    <Panel title="Service documents"><ul className="space-y-2">{documents.map((d) => <li key={d.id}><Link className="text-accent-text hover:underline" href={`/documents/${d.id}`}>{d.documentNo ?? d.kind}</Link></li>)}</ul>{!documents.length && <p className="text-sm text-ink-2">No service documents linked.</p>}</Panel>
+    <Panel title="Service documents"><ul className="space-y-2">{documents.map((d) => <li key={d.id}><Link className="text-accent-text hover:underline" href={`/documents/${d.id}`}>{d.name}</Link><span className="text-sm text-ink-2"> · {d.relation}</span></li>)}</ul>{!documents.length && <p className="text-sm text-ink-2">No service documents linked.</p>}</Panel>
   </PageScroll>;
 }

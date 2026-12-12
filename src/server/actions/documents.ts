@@ -13,7 +13,7 @@ import { documentText } from "@/db/schema/documentText";
 import { action, freshAction } from "@/server/api/action";
 import { changeHouseFiling, houseFilingInput } from "@/server/documents/service";
 import { equipmentFileTypeInput, changeEquipmentFileType, documentMetadataInput, documentLinkInput, serviceDocumentInput, updateDocumentMetadata, linkDocument, saveServiceDocument,detachDocumentRecord,removeServiceDocumentRecord } from "@/server/documents/service";
-import { serviceRecordsUsingFile } from "@/server/queries/documents";
+import { serviceRecordsUsingFile, visitPaperwork } from "@/server/queries/documents";
 
 export const readFileRecords = action(z.strictObject({
   fileId: z.string().min(1).max(64), expectedAccountId: z.string().min(1).max(64), includeServiceRecords: z.boolean(),
@@ -75,13 +75,15 @@ export const setEquipmentFileType = action(equipmentFileTypeInput, (input, sessi
 });
 const requestIdInput = z.string().min(8).max(200).optional();
 const serviceFormInput = serviceDocumentInput.safeExtend({
+  expectedAccountId: z.string().min(1).max(200).optional(),
   requestId: requestIdInput,
   idempotencyKey: requestIdInput,
 }).refine(input => !input.requestId || !input.idempotencyKey || input.requestId === input.idempotencyKey)
   // Older forms used idempotencyKey. Only the transaction below owns this operation's receipt.
-  .transform(({ requestId, idempotencyKey, ...values }) => ({ values, requestId: requestId ?? idempotencyKey }));
+  .transform(({ requestId, idempotencyKey, expectedAccountId, ...values }) => ({ values, expectedAccountId, requestId: requestId ?? idempotencyKey }));
 
-export const editServiceDocument = action(serviceFormInput, ({ values, requestId }, session) => {
+export const editServiceDocument = action(serviceFormInput, ({ values, requestId, expectedAccountId }, session) => {
+  if (expectedAccountId !== undefined && expectedAccountId !== session.user.id) throw new HttpError(403, "filing_account_changed");
   const result = writeTx(getDb().db, tx => {
     const key = requestId && SERVICE_RECORD_RECEIPT_PREFIX + createHash("sha256")
       .update(JSON.stringify([session.user.id, requestId])).digest("hex");
@@ -103,9 +105,14 @@ export const editServiceDocument = action(serviceFormInput, ({ values, requestId
     }).run();
     return { id, updatedAtMs };
   });
+  // Invalidating an intercepted history route here can force a document navigation and
+  // discard other parked drafts. Return the current list, including on a replay.
+  if (values.expectedVisit) {
+    return { ...result, papers: visitPaperwork(getDb().db, values.expectedVisit) };
+  }
   revalidatePath("/equipment/[assetId]", "page");
   revalidatePath("/documents", "layout");
-  if (values.providerId) revalidatePath(`/providers/${values.providerId}`);
+  refreshVisitPaperwork();
   return result;
 });
 export const detachDocument = freshAction(z.object({ linkId: z.string().min(1) }), (input, session) => {
@@ -118,10 +125,17 @@ export const detachDocument = freshAction(z.object({ linkId: z.string().min(1) }
   if (unit) revalidatePath(`/equipment/${unit.id}`);
   return result;
 });
+function refreshVisitPaperwork() {
+  revalidatePath("/providers/[id]", "page");
+  revalidatePath("/tasks/[id]", "page");
+  revalidatePath("/history/completions/[id]", "page");
+}
+
 export const removeServiceDocument = freshAction(z.object({ id: z.string().min(1) }), (input, session) => {
   const result = writeTx(getDb().db, db => removeServiceDocumentRecord(db, session.user.id, input.id));
   revalidatePath("/documents", "layout");
   revalidatePath("/equipment/[assetId]", "page");
+  refreshVisitPaperwork();
   return result;
 });
 export const retryDocumentText = action(z.object({ id: z.string().min(1) }), input => {

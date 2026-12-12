@@ -30,6 +30,8 @@ import {
   maintenanceOccurrence,
   maintenancePlan,
   partLot,
+  serviceBooking,
+  serviceProvider,
   stockTransaction,
   type CompletionOutcome,
   type CompletionPrecision,
@@ -38,6 +40,7 @@ import {
   type ReplacementReason,
   type StockResolution,
 } from "@/db/schema";
+import { matchesBookedVisit, type BookedVisit } from "@/domain/booking";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { compareLocalDate, localDateOf, type Clock, type LocalDate } from "@/domain/time";
 import {
@@ -109,6 +112,8 @@ export interface CompletionInput {
   completedAtPrecision?: CompletionPrecision;
   performedByUserId?: string | null;
   performedByProviderId?: string | null;
+  /** Present only when the recorder chose the appointment shortcut. */
+  bookedVisit?: BookedVisit;
   recordedByUserId?: string | null;
   notes?: string | null;
   effortMinutes?: number | null;
@@ -302,6 +307,21 @@ export function completeOccurrenceInTx(
   const performedByProviderId = input.performedByProviderId ?? null;
   const performedByUserId =
     input.performedByUserId ?? (performedByProviderId === null ? ctx.actorUserId : null);
+  if (input.bookedVisit) {
+    const visit = tx.select().from(serviceBooking).where(eq(serviceBooking.id, input.bookedVisit.id)).get();
+    if (!visit || visit.occurrenceId !== occurrence.id || occurrence.serviceBookingId !== visit.id ||
+      !matchesBookedVisit(input.bookedVisit, visit) || performedByProviderId !== visit.providerId ||
+      performedByUserId !== null) {
+      throw new ConflictError("completion_visit_changed", "Check who did the work before recording it.");
+    }
+  }
+  if (performedByProviderId !== null) {
+    const provider = tx.select({ archivedAtMs: serviceProvider.archivedAtMs }).from(serviceProvider)
+      .where(eq(serviceProvider.id, performedByProviderId)).get();
+    if (provider?.archivedAtMs !== null) {
+      throw new ConflictError("provider_archived", "Choose an active provider.");
+    }
+  }
   if (performedByUserId === null && performedByProviderId === null) {
     throw new ValidationError(
       "no_performer",

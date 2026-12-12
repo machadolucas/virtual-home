@@ -16,6 +16,7 @@ import {
   SkipForward,
 } from "lucide-react";
 import { Button, cn } from "@/ui";
+import type { BookedVisit } from "@/domain/booking";
 import { BlockDialog, PostponeDialog, SkipDialog, SnoozeDialog, UnblockButton } from "./TaskActions";
 import { BookDialog, type BookDialogProvider } from "./BookDialog";
 import {
@@ -43,6 +44,7 @@ export interface TaskActionBarProps {
   hasPlan: boolean;
   blocked: boolean;
   booked: boolean;
+  bookedVisit: BookedVisit | null;
   canSnooze: boolean;
   canSnoozeToday: boolean;
   defaultProviderId: string | null;
@@ -68,6 +70,7 @@ export function TaskActionBar({
   hasPlan,
   blocked,
   booked,
+  bookedVisit,
   canSnooze,
   canSnoozeToday,
   defaultProviderId,
@@ -104,6 +107,7 @@ export function TaskActionBar({
             viewerId={viewerId}
             members={members}
             providers={providers}
+            bookedVisit={bookedVisit}
             materials={materials}
             estimatedMinutes={estimatedMinutes}
             assetName={assetName}

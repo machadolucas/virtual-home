@@ -60,6 +60,7 @@ it.each(["requestId", "idempotencyKey"])("confirms the original creation and edi
 });
 
 it("binds the request to its member, operation and original values", async () => {
+  const account = mocks.userId;
   const requestId = "shared-fixture-request";
   const generic = action(z.object({ idempotencyKey: z.string() }), () => "another operation");
   success(await generic({ idempotencyKey: requestId }));
@@ -71,6 +72,10 @@ it("binds the request to its member, operation and original values", async () =>
   const row = handle.db.select().from(idempotencyKey).all().find(entry => entry.key.startsWith(SERVICE_RECORD_RECEIPT_PREFIX))!;
   expect(await generic({ idempotencyKey: row.key })).toMatchObject({ ok: false, error: "invalid_request" });
   mocks.userId = seedUser(handle, { name: "Second reader", username: "second" }).id;
+  expect(await editServiceDocument({ ...invoice, requestId, expectedAccountId: account })).toMatchObject({
+    ok: false, error: "filing_account_changed",
+  });
+  expect(handle.db.select().from(serviceDocument).all()).toHaveLength(1);
   expect(success(await editServiceDocument({ ...invoice, requestId })).id).not.toBe(first.id);
   expect(handle.db.select().from(serviceDocument).all()).toHaveLength(2);
 });

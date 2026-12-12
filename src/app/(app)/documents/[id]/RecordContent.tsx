@@ -26,7 +26,7 @@ export default async function DocumentPage({ params, searchParams }: { params: P
   const query=await searchParams;
   const gallery=(query?.gallery??"").split(",").filter(Boolean).slice(0,100);
   const galleryIndex=gallery.indexOf(id);
-  const serviceTargets = service ? serviceRecordTargets(db) : null;
+  const serviceTargets = service ? { ...serviceRecordTargets(db), accountId: session.user.id } : null;
   const targets = documentLinkTargets(db, serviceTargets?.equipment);
   const links = file ? db.select().from(attachmentLink).where(eq(attachmentLink.attachmentId,file.id)).all() : [];
   const equipment = new Map(targets.equipment.map(item => [item.id, item]));

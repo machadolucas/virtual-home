@@ -6,7 +6,7 @@ import { asset, attachment, attachmentLink, completion, maintenanceOccurrence, s
 import { documentText } from "@/db/schema/documentText";
 import { documentMetadataInput, changeEquipmentFileType, linkDocument, markDocumentManual, saveServiceDocument, serviceRecordTargets, updateDocumentMetadata } from "@/server/documents/service";
 import { EXTRACTOR_VERSION, readDocumentText } from "@/server/documents/text";
-import { equipmentServicePaperwork, readDocumentLibrary } from "@/server/queries/documents";
+import { equipmentServicePaperwork, providerPaperwork, visitPaperwork, readDocumentLibrary } from "@/server/queries/documents";
 import { searchRecords } from "@/server/queries/search";
 import { seedUser, testDb } from "../../helpers/db";
 let handle: DbHandle; let actor: string;
@@ -99,8 +99,8 @@ describe("document authoring", () => {
         completedLocalDate: "2026-03-15", completedAtMs: 1, completedAtPrecision: "month", outcome: "partial", ...audit }).run();
     });
     const targets = serviceRecordTargets(handle.db);
-    expect(targets.bookings).toEqual([{ id: "visit", name: "Check the lamp · Fixture Repairs · VISIT-42 · 15 Mar 2026 · confirmed" }]);
-    expect(targets.completions).toEqual([{ id: "done", name: "Check the lamp · Mar 2026 · Partly done" }]);
+    expect(targets.bookings).toMatchObject([{ id: "visit", assetId: "unit", detail: expect.stringContaining("Synthetic equipment"), name: "Check the lamp · Fixture Repairs · VISIT-42 · 15 Mar 2026 · confirmed" }]);
+    expect(targets.completions).toMatchObject([{ id: "done", assetId: "unit", detail: expect.stringContaining("Synthetic equipment"), name: "Check the lamp · Mar 2026 · Partly done" }]);
   });
   it("requires a real service association and never creates completion", () => {
     const input = {kind:"invoice" as const,attachmentId:"manual",providerId:null,assetId:null,bookingId:null,completionId:null};
@@ -172,6 +172,53 @@ describe("document library discovery", () => {
     expect(searchRecords(handle.db, "Fixture Maker D-125", { kind: "documents", offset: 1 })[0]).toMatchObject({
       hits: [{ id: "manual", href: "/documents/manual" }],
     });
+  });
+
+  it("files on the serviced unit and keeps issuer, booked desk and performer distinct, including on correction", () => {
+    const audit = { createdAtMs: 1, updatedAtMs: 1 };
+    const db = handle.db;
+    writeTx(db, tx => {
+      tx.insert(asset).values({ id: "new", name: "Synthetic equipment", modelName: "Second", category: "appliance", status: "installed", ...audit }).run();
+      tx.update(asset).set({ replacedByAssetId: "new", modelName: "First" }).where(eq(asset.id, "unit")).run();
+      for (const id of ["desk", "installer", "issuer"]) tx.insert(serviceProvider).values({ id, name: id, ...audit }).run();
+      for (const id of ["old", "new"]) {
+        tx.insert(maintenanceOccurrence).values({ id, title: "Check seal", source: "manual", status: "due",
+          assetId: "new", dueDate: "2026-03-15", originalDueDate: "2026-03-15", assignmentMode: "shared", ...audit }).run();
+        tx.insert(completion).values({ id, requestId: id, occurrenceId: id, assetId: id === "old" ? "unit" : "new",
+          performedByProviderId: "installer", completedLocalDate: "2026-03-15", completedAtMs: 1, ...audit }).run();
+      }
+      tx.insert(serviceBooking).values({ id: "appointment", occurrenceId: "new", providerId: "desk", requestedAtMs: 1,
+        status: "confirmed", ...audit }).run();
+      tx.update(maintenanceOccurrence).set({ serviceBookingId: "appointment" }).where(eq(maintenanceOccurrence.id, "new")).run();
+    });
+    const target = { type: "completion", id: "old" } as const;
+    const booking = { type: "booking", id: "appointment" } as const;
+    const work = serviceRecordTargets(db, target);
+    const visit = serviceRecordTargets(db, booking);
+    expect(work.completions).toMatchObject([{ detail: expect.stringContaining("First") }]);
+    expect(work.equipment.map(e => e.id)).toEqual(["unit"]);
+    expect(work.bookings).toEqual([]);
+    expect(work.expectedVisit?.providerId).toBe("installer");
+    expect(visit.expectedVisit?.providerId).toBe("desk");
+    const invoice = { kind: "invoice" as const, expectedVisit: work.expectedVisit, attachmentId: null,
+      providerId: "issuer", assetId: "unit", bookingId: null, completionId: "old" };
+    const quote = { ...invoice, providerId: null, assetId: "new", completionId: null, bookingId: "appointment", expectedVisit: visit.expectedVisit };
+    expect(() => writeTx(db, tx => saveServiceDocument(tx, actor, { ...invoice, assetId: "new" }))).toThrow();
+    const paper = writeTx(db, tx => saveServiceDocument(tx, actor, invoice));
+    const estimate = writeTx(db, tx => saveServiceDocument(tx, actor, quote));
+    expect(visitPaperwork(db, target)).toMatchObject([{ id: paper.id }]);
+    expect(visitPaperwork(db, { ...target, id: "new" })).toEqual([]);
+    expect(visitPaperwork(db, booking)).toMatchObject([{ id: estimate.id }]);
+    expect(providerPaperwork(db, "installer")).toMatchObject([{ id: paper.id, relation: "Performed work" }]);
+    expect(providerPaperwork(db, "issuer")).toMatchObject([{ id: paper.id, relation: "Document provider" }]);
+    expect(providerPaperwork(db, "desk")).toMatchObject([{ id: estimate.id, relation: "Booked visit" }]);
+    writeTx(db, tx => {
+      tx.update(completion).set({ voidedAtMs: 5 }).where(eq(completion.id, "old")).run();
+      tx.update(serviceBooking).set({ providerId: "issuer" }).where(eq(serviceBooking.id, "appointment")).run();
+    });
+    for (const input of [invoice, quote]) expect(() => writeTx(db, tx => saveServiceDocument(tx, actor, input))).toThrow();
+    expect(visitPaperwork(db, target)).toMatchObject([{ id: paper.id }]);
+    expect(equipmentServicePaperwork(db, "unit")).toMatchObject([{ id: paper.id }]);
   });
 
   it("finds service paperwork by the equipment, visit, work, provider or original file", () => {

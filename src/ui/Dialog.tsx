@@ -79,8 +79,8 @@ export function Dialog({
             "fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2",
             "flex max-h-[calc(100dvh-3rem)] flex-col overflow-hidden",
             "rounded-xl border border-line bg-surface shadow-overlay",
-            "data-[state=open]:animate-[vh-pop-in_150ms_var(--vh-ease-out)]",
-            "data-[state=closed]:animate-[vh-pop-out_120ms_var(--vh-ease)]",
+            "data-[state=open]:animate-[vh-fade-in_120ms_var(--vh-ease-out)]",
+            "data-[state=closed]:animate-[vh-fade-out_120ms_var(--vh-ease)]",
             SIZE[size],
             className,
           )}

@@ -116,6 +116,12 @@ export function Sheet({
           onCloseAutoFocus={event => {
             onCloseAutoFocus?.(event);
             if (event.defaultPrevented) return;
+            // A second record or picker can already own focus by the time the exit animation
+            // finishes. Moving focus to the old opener would dismiss the new picker.
+            if (document.activeElement?.closest('[data-vh-select-popup], [role="dialog"][data-state="open"]')) {
+              event.preventDefault();
+              return;
+            }
             const target = returnFocusRef?.current ?? previousFocus.current;
             if (target?.isConnected) { event.preventDefault(); target.focus(); }
           }}

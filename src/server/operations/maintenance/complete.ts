@@ -10,7 +10,7 @@ import "server-only";
 import { z } from "zod";
 import { upsertProgress } from "./progress";
 import { ASSET_CATEGORIES, REPLACEMENT_REASONS } from "@/db/schema/assets";
-import { COMPLETION_OUTCOMES, COMPLETION_PRECISIONS } from "@/db/schema/maintenance";
+import { BOOKING_STATUSES, COMPLETION_OUTCOMES, COMPLETION_PRECISIONS } from "@/db/schema/maintenance";
 import {
   SHORT_RESOLUTION_OPTIONS,
   completeOccurrence,
@@ -104,6 +104,9 @@ export const completeTask = action(
     completedAtPrecision: z.enum(COMPLETION_PRECISIONS).optional(),
     performedByUserId: id.nullish(),
     performedByProviderId: id.nullish(),
+    bookedVisit: z.object({
+      id, providerId: id, status: z.enum(BOOKING_STATUSES), updatedAtMs: z.number().int(),
+    }).optional(),
     notes: optionalNote,
     effortMinutes: minutes.nullish(),
     outcome: z.enum(COMPLETION_OUTCOMES).optional(),
@@ -112,7 +115,7 @@ export const completeTask = action(
     replacement: replacement.optional(),
   }),
   (input, session) => {
-    if (input.expectedAccountId !== undefined && input.expectedAccountId !== session.user.id) {
+    if ((input.bookedVisit || input.expectedAccountId !== undefined) && input.expectedAccountId !== session.user.id) {
       throw new HttpError(403, "completion_account_changed");
     }
     const { handle, ctx, settings, nowMs } = maintenanceContext(session.user.id);
@@ -128,6 +131,7 @@ export const completeTask = action(
       completedAtPrecision: input.completedAtPrecision,
       performedByUserId: input.performedByUserId ?? null,
       performedByProviderId: input.performedByProviderId ?? null,
+      bookedVisit: input.bookedVisit,
       recordedByUserId: session.user.id,
       notes: input.notes ?? null,
       effortMinutes: input.effortMinutes ?? null,

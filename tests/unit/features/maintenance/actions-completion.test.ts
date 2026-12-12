@@ -37,9 +37,12 @@ import {
   maintenanceOccurrence,
   maintenancePlan,
   occurrenceProgressItem,
+  serviceBooking,
+  serviceProvider,
 } from "@/db/schema/maintenance";
 import { availableMilli } from "@/domain/inventory";
 import { linkTaskPhoto, unlinkTaskPhoto } from "@/server/actions/maintenance/attachments";
+import { bookProfessional, createProvider, updateBooking } from "@/server/actions/maintenance/bookings";
 import {
   completeTask,
   correctTaskCompletion,
@@ -101,7 +104,84 @@ function filterPlan(stockMilli: number): Fixture {
   return { planId, occurrenceId, partId };
 }
 
+async function visitFixture() {
+  const { occurrenceId, partId } = filterPlan(5000);
+  const { providerId } = expectOk(await createProvider({ name: "Fixture filter service" }));
+  const { bookingId } = expectOk(await bookProfessional({
+    occurrenceId, providerId, status: "confirmed", scheduledDate: "2026-09-08",
+  }));
+  const input = {
+    occurrenceId, requestId: "record-booked-work", expectedAccountId: world.lucas.id,
+    completedAt: { mode: "now" as const }, performedByProviderId: providerId,
+    bookedVisit: { id: bookingId, status: "confirmed" as const, updatedAtMs: clock.now(), providerId },
+    notes: "Checked the seals", materials: [{ partId, actualQtyMilli: 2000 }],
+  };
+  return { input, occurrenceId, bookingId, providerId, partId };
+}
+
 describe("completeTask", () => {
+  it("only credits a booked provider on confirmation and replays even after archival", async () => {
+    const { input, providerId, partId } = await visitFixture();
+    const db = world.handle.db;
+    expect(expectFail(await completeTask({ ...input, expectedAccountId: undefined })).error).toBe("completion_account_changed");
+    signIn(world.marja.id);
+    expect(expectFail(await completeTask(input)).error).toBe("completion_account_changed");
+    signIn(world.lucas.id);
+    expect(expectFail(await completeTask({ ...input, performedByUserId: world.lucas.id })).error).toBe("completion_visit_changed");
+    expect(expectFail(await completeTask({ ...input, performedByProviderId: null })).error).toBe("completion_visit_changed");
+    expect(db.select().from(completion).all()).toHaveLength(0);
+    expect(availableMilli(db, partId)).toBe(5000);
+
+    const first = expectOk(await completeTask(input));
+    writeTx(db, tx => tx.update(serviceProvider).set({ archivedAtMs: clock.now() }).where(eq(serviceProvider.id, providerId)).run());
+    expect(expectOk(await completeTask(input))).toMatchObject({ completionId: first.completionId, idempotentReplay: true });
+    expect(db.select().from(completion).all()).toMatchObject([{
+      performedByProviderId: providerId, performedByUserId: null, recordedBy: world.lucas.id, notes: input.notes,
+    }]);
+    expect(db.select().from(serviceBooking).get()?.status).toBe("confirmed");
+    expect(availableMilli(db, partId)).toBe(3000);
+  });
+
+  it("requires a fresh choice on a changed visit, allowing the actual technician instead", async () => {
+    const { input, bookingId, occurrenceId, partId } = await visitFixture();
+    const db = world.handle.db;
+    const { providerId } = expectOk(await createProvider({ name: "Fixture technician" }));
+    const other = makeOccurrence(world, { dueDate: "2026-09-08" });
+    expect(expectFail(await completeTask({ ...input, occurrenceId: other })).error).toBe("completion_visit_changed");
+    expect(expectFail(await completeTask({ ...input, performedByProviderId: providerId })).error).toBe("completion_visit_changed");
+    expectOk(await updateBooking({ bookingId, occurrenceId, status: "confirmed", reference: "Changed" }));
+    expect(expectFail(await completeTask(input)).error).toBe("completion_visit_changed");
+    expectOk(await updateBooking({ bookingId, occurrenceId, status: "attended", providerId }));
+    expect(expectFail(await completeTask(input)).error).toBe("completion_visit_changed");
+    expect(db.select().from(completion).all()).toHaveLength(0);
+    expect(availableMilli(db, partId)).toBe(5000);
+    expectOk(await completeTask({ ...input, bookedVisit: undefined, performedByProviderId: input.performedByProviderId }));
+    expect(db.select().from(completion).get()).toMatchObject({ performedByProviderId: input.performedByProviderId, notes: input.notes });
+  });
+
+  it("refuses archived providers even when a stale form still offers the shortcut or manual choice", async () => {
+    const { input, providerId, partId } = await visitFixture();
+    const db = world.handle.db;
+    writeTx(db, tx => tx.update(serviceProvider).set({ archivedAtMs: clock.now() }).where(eq(serviceProvider.id, providerId)).run());
+    expect(expectFail(await completeTask(input)).error).toBe("provider_archived");
+    expect(expectFail(await completeTask({ ...input, bookedVisit: undefined })).error).toBe("provider_archived");
+    expect(db.select().from(completion).all()).toHaveLength(0);
+    expect(availableMilli(db, partId)).toBe(5000);
+  });
+
+  it("does not suggest or accept an unconfirmed, missed or cancelled visit", async () => {
+    const { input, bookingId, occurrenceId, partId } = await visitFixture();
+    const db = world.handle.db;
+    for (const status of ["requested", "no_show", "cancelled"] as const) {
+      expectOk(await updateBooking({ bookingId, occurrenceId, status }));
+      const current = db.select().from(serviceBooking).where(eq(serviceBooking.id, bookingId)).get()!;
+      const bookedVisit = { ...input.bookedVisit, status, updatedAtMs: current.updatedAtMs };
+      expect(expectFail(await completeTask({ ...input, bookedVisit })).error).toBe("completion_visit_changed");
+    }
+    expect(db.select().from(completion).all()).toHaveLength(0);
+    expect(availableMilli(db, partId)).toBe(5000);
+  });
+
   it("records the completion, deducts stock and generates the successor", async () => {
     const { planId, occurrenceId, partId } = filterPlan(5000);
 

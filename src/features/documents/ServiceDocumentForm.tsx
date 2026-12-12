@@ -11,9 +11,10 @@ import { useAction } from "@/features/settings/actionClient";
 import { AssetUploader } from "@/features/assets/AssetUploader";
 import { confirmDiscardEdits, markEditorDirty } from "@/features/forms/unsaved";
 import { readPrice } from "@/features/inventory/units";
+import type { visitPaperwork } from "@/server/queries/documents";
 import type { DocumentTargets } from "./LibraryControls";
 
-type Targets = Omit<DocumentTargets, "projects">;
+export type ServiceTargets = Omit<DocumentTargets, "projects"> & { accountId: string; expectedVisit?: SaveValues["expectedVisit"] };
 type RecordData = typeof serviceDocument.$inferSelect;
 type SaveValues = z.input<typeof serviceDocumentInput>;
 const field = "block min-h-11 w-full rounded border border-line bg-surface px-3";
@@ -23,11 +24,11 @@ const relationships = [
 function kindLabel(kind: ServiceDocumentKind) { return kind[0]!.toUpperCase() + kind.slice(1); }
 
 interface Props {
-  targets: Targets;
+  targets: ServiceTargets;
   initial?: RecordData;
   attachmentId?: string;
   defaultEquipmentId?: string;
-  onSaved?: () => void;
+  onSaved?: (id: string, papers?: ReturnType<typeof visitPaperwork>) => void;
   onCancel?: () => void;
 }
 
@@ -37,7 +38,14 @@ export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAtt
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const pickerId = useId();
   const amountId = useId();
-  const initialLinks = { assetId: initial ? initial.assetId : defaultEquipmentId ?? null,
+  const [accountId] = useState(targets.accountId);
+  const visit = targets.expectedVisit;
+  const suggested = visit && targets.providers.find(item => item.id === visit.providerId);
+  const [issuer, setIssuer] = useState(initial?.providerId ?? "");
+  const initialLinks = visit ? {
+    assetId: visit.assetId, bookingId: visit.type === "booking" ? visit.id : null,
+    completionId: visit.type === "completion" ? visit.id : null,
+  } : { assetId: initial ? initial.assetId : defaultEquipmentId ?? null,
     bookingId: initial?.bookingId ?? null, completionId: initial?.completionId ?? null };
   const [links, setLinks] = useState(initialLinks);
   const [linkError, setLinkError] = useState("");
@@ -49,13 +57,16 @@ export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAtt
     const id = links[key];
     if (!id) return [];
     const target = targets[group].find(item => item.id === id);
-    return [{ key, label, name: target?.name ?? "Unavailable record", detail: target?.detail }];
+    return [{ key, label, name: target?.name ?? "Unavailable record", detail: visit && key === "assetId" && target?.statusLabel
+      ? [target.detail, target.statusLabel].filter(Boolean).join(" · ") : target?.detail }];
   });
-  const options = relationships.flatMap(([key, group, label]) => links[key] ? [] :
+  const options = visit ? [] : relationships.flatMap(([key, group, label]) => links[key] ? [] :
     targets[group].map(item => ({ value: `${key}:${item.id}`, label: item.name, hint: [label, item.detail].filter(Boolean).join(" · "), key, id: item.id })));
   const save = useAction(editServiceDocument, {
-    successTitle: initial ? "Service record saved" : undefined, showErrorToast: false,
+    successTitle: visit ? "Saved to this visit" : initial ? "Service record saved" : undefined, showErrorToast: false,
     messages: { service_record_request_conflict: "This save already recorded different service details. Reopen the record before editing it.",
+      filing_account_changed: "Sign back in to the account that opened this form to save your document.",
+      service_visit_changed: "This visit changed or was voided. Check the latest task before filing. Your entries are still here.",
       document_changed: "This service record changed elsewhere. Reload before editing it again.",
       document_relationship_not_found: "A linked record is no longer available. Review the links and provider before saving." },
     onSuccess: result => {
@@ -64,7 +75,8 @@ export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAtt
         setLinks(initialLinks);
         setAttachmentId(defaultAttachment ?? null);
       }
-      onSaved?.();
+      onSaved?.(result.id, "papers" in result ? result.papers : undefined);
+      if (visit) return;
       if (initial) router.refresh();
       else router.push(`/documents/${result.id}`);
     },
@@ -77,7 +89,7 @@ export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAtt
     event.preventDefault();
     if (uploading || writing) return;
     if (save.unconfirmed && submitted.current) {
-      save.run({ ...submitted.current, requestId: save.idempotencyKey });
+      save.run({ ...submitted.current, expectedAccountId: accountId, requestId: save.idempotencyKey });
       return;
     }
     if (!selected.length) {
@@ -96,10 +108,10 @@ export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAtt
     }
     submitted.current = {
       id: initial?.id, expectedUpdatedAtMs: initial?.updatedAtMs, kind: data.get("kind") as ServiceDocumentKind,
-      attachmentId, ...links, providerId: val("providerId"), documentNo: val("documentNo"), notes: val("notes"),
+      expectedVisit: visit, attachmentId, ...links, providerId: val("providerId"), documentNo: val("documentNo"), notes: val("notes"),
       issuedOn: val("issuedOn"), validUntil: val("validUntil"), amountCents: price.cents, currency: val("currency") ?? undefined,
     };
-    save.run({ ...submitted.current, requestId: save.idempotencyKey });
+    save.run({ ...submitted.current, expectedAccountId: accountId, requestId: save.idempotencyKey });
   }
 
   return (
@@ -109,11 +121,11 @@ export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAtt
         <div className="min-w-0 space-y-2 sm:col-span-2">
           {selected.length > 0 && <ul aria-label="Linked records" className="space-y-1">
             {selected.map(item => <li key={item.key} className="flex items-center justify-between gap-2 rounded-md bg-surface-2 px-2">
-              <span className="min-w-0 break-words text-sm"><span className="text-ink-2">{item.label} · </span>{item.name}
-                {item.detail && <span className="block text-xs text-ink-2">{item.detail}</span>}
+              <span className="min-w-0 break-words py-1 text-sm"><span className="text-ink-2">{item.label} · </span>{item.name}
+                {item.detail && (!visit || item.key === "assetId") && <span className="block text-xs text-ink-2">{item.detail}</span>}
               </span>
-              <Button size="sm" variant="ghost" aria-label={`Remove ${item.label.toLowerCase()} link to ${item.name}`}
-                onClick={() => { setLinks({ ...links, [item.key]: null }); if (formRef.current) markEditorDirty(formRef.current); }}>Remove</Button>
+              {!visit && <Button size="sm" variant="ghost" aria-label={`Remove ${item.label.toLowerCase()} link to ${item.name}`}
+                onClick={() => { setLinks({ ...links, [item.key]: null }); if (formRef.current) markEditorDirty(formRef.current); }}>Remove</Button>}
             </li>)}
           </ul>}
           {(options.length > 0 || !selected.length) && <Field id={pickerId} label={selected.length ? "Add another related record" : "Equipment, booking or completed work"}
@@ -142,12 +154,20 @@ export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAtt
             }} />
           <span role="status" className="text-sm">{uploading ? "Uploading file. You can save when it finishes." : attachmentId ? "File attached" : ""}</span>
         </div>
+        {suggested && <div className="flex flex-wrap items-center gap-2 text-sm sm:col-span-2">
+          <span className="min-w-0 [overflow-wrap:anywhere]">{visit.type === "booking" ? "Booked with" : "Work by"} {suggested.name}</span>
+          <Button type="button" size="sm" variant="secondary" aria-pressed={issuer === suggested.id}
+            onClick={() => {
+              setIssuer(issuer === suggested.id ? "" : suggested.id);
+              if (formRef.current) markEditorDirty(formRef.current);
+            }}>{issuer === suggested.id ? "Remove as issuer" : "Use as issuer"}</Button>
+        </div>}
         <details ref={detailsRef} open={initial ? true : undefined} onInvalidCapture={event => { event.currentTarget.open = true; }}
           className="rounded-lg border border-line sm:col-span-2">
-          <summary className={`cursor-pointer rounded-lg px-3 py-2.5 text-sm font-medium ${focusRing}`}>More details</summary>
+          <summary className={`cursor-pointer rounded-lg px-3 py-2.5 text-sm font-medium ${focusRing}`}>{visit ? "Provider, dates and amount" : "More details"}</summary>
           <div className="grid gap-3 px-3 pb-3 sm:grid-cols-2">
             <Field label="Provider" className="sm:col-span-2">{({ id }) =>
-              <select id={id} name="providerId" defaultValue={initial?.providerId ?? ""} className={field}>
+              <select id={id} name="providerId" value={issuer} onChange={event => setIssuer(event.target.value)} className={field}>
                 <option value="">None</option>{targets.providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>}
             </Field>
@@ -179,16 +199,16 @@ export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAtt
   );
 }
 
-export function ServiceDocumentDetails({ record, targets }: { record: typeof serviceDocument.$inferSelect; targets: Targets }) {
+export function ServiceDocumentDetails({ record, targets }: { record: typeof serviceDocument.$inferSelect; targets: ServiceTargets }) {
   const [editing, setEditing] = useState(false);
   if (editing) {
     return <ServiceDocumentForm initial={record} targets={targets}
       onSaved={() => setEditing(false)} onCancel={() => setEditing(false)} />;
   }
   const provider = targets.providers.find(item => item.id === record.providerId);
-  const equipment = targets.equipment.find(item => item.id === record.assetId);
   const booking = targets.bookings.find(item => item.id === record.bookingId);
   const completed = targets.completions.find(item => item.id === record.completionId);
+  const equipment = targets.equipment.find(item => item.id === (record.assetId ?? completed?.assetId ?? booking?.assetId));
   return (
     <div className="space-y-4">
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm [&>dd]:[overflow-wrap:anywhere] [&>dt]:text-ink-2">

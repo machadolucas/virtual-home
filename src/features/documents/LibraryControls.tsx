@@ -6,7 +6,7 @@ import type { HouseDocumentType } from "@/domain/houseDocuments";
 import type { LibraryCategory } from "./libraryCategory";
 import { HouseDocumentUpload } from "./HouseDocumentUpload";
 import { ServiceRecordCreator } from "./ServiceRecordCreator";
-type DocumentTarget = { id: string; name: string; detail?: string };
+type DocumentTarget = { id: string; name: string; detail?: string; statusLabel?: string; assetId?: string | null };
 export type DocumentTargets = Record<"equipment" | "projects" | "providers" | "bookings" | "completions", DocumentTarget[]>;
 export function LibraryControls({ category, accountId, drawing }: { category: LibraryCategory; accountId: string; drawing?: HouseDocumentType }) {
   const router = useRouter();

@@ -1,3 +1,4 @@
+import { VisitPaperwork } from "@/features/documents/VisitPaperwork";
 import type { Route } from "next";
 
 import { AddToProject } from "@/features/projects/AddToProject";
@@ -204,6 +205,8 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
             </div>
           </details>
         </div>
+        <VisitPaperwork db={db} accountId={session.user.id} visit={{ type: "completion", id: task.liveCompletion.id }}
+          readOnly={task.liveCompletion.voidedAtMs !== null} />
       </Panel>
     </div>
   );
@@ -383,6 +386,9 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
           </div>
         ) : null}
 
+        {task.booking && <VisitPaperwork db={db} accountId={session.user.id} visit={{ type: "booking", id: task.booking.id }}
+          readOnly={!open || task.booking.status === "cancelled" || task.booking.status === "no_show"} />}
+
         {window !== null ? (
           <p className="mt-3 text-sm text-ink-2">
             This task belongs to a season: {window.label}.
@@ -541,6 +547,12 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
           hasPlan={task.planId !== null}
           blocked={task.blockedReason !== null}
           booked={task.serviceBookingId !== null}
+          bookedVisit={task.booking?.providerId ? {
+            id: task.booking.id,
+            providerId: task.booking.providerId,
+            status: task.booking.status,
+            updatedAtMs: task.booking.updatedAtMs,
+          } : null}
           canSnooze={canSnooze}
           canSnoozeToday={nowMs < instantOf(today, settings.deliveryTime, tz)}
           defaultProviderId={task.plan?.defaultProviderId ?? null}

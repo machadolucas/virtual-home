@@ -1,3 +1,4 @@
+import { VisitPaperwork } from "@/features/documents/VisitPaperwork";
 import type { Route } from "next";
 import { DocumentLink } from "@/features/documents/DocumentViewer";
 import { AddToProject } from "@/features/projects/AddToProject";
@@ -246,6 +247,9 @@ export default async function HistoryPage(props: {
         </Panel>
       )}
 
+      {filters.completionId && rows[0]?.id === filters.completionId && (
+        <VisitPaperwork db={db} accountId={session.user.id} visit={{ type: "completion", id: filters.completionId }} readOnly={rows[0].voidedAtMs !== null} />
+      )}
       {filters.completionId && <HistoryExports />}
     </PageScroll>
   );

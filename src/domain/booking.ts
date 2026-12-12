@@ -1,5 +1,25 @@
+import type { BookingStatus } from "@/db/schema/maintenance";
 import { ConflictError, ValidationError } from "./errors";
 import { instantOf, localTimeOf } from "./time";
+
+/** Snapshot only the appointment a person explicitly chose when recording who did the work. */
+export interface BookedVisit {
+  id: string;
+  providerId: string;
+  updatedAtMs: number;
+  status: BookingStatus;
+}
+
+export function canSuggestPerformer(visit: BookedVisit): boolean {
+  return visit.status === "confirmed" || visit.status === "rescheduled" || visit.status === "attended";
+}
+
+export function matchesBookedVisit(selected: BookedVisit, current: BookedVisit | null | undefined): boolean {
+  return !!current && canSuggestPerformer(current) && current.id === selected.id &&
+    current.providerId === selected.providerId && current.status === selected.status &&
+    current.updatedAtMs === selected.updatedAtMs;
+}
+
 /** Preserve wall-clock times when changing an appointment's date; clearing its date clears instants. */
 export function bookingWindow(input: { date: string | null; startTime?: string | null; endTime?: string | null; previousStartMs?: number | null; previousEndMs?: number | null }, tz: string) {
   const start = input.startTime === undefined ? (input.previousStartMs == null ? null : localTimeOf(input.previousStartMs, tz)) : input.startTime;

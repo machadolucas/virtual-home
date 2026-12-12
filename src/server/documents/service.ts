@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
 import type { Db } from "@/db/client";
@@ -29,7 +29,12 @@ export const equipmentFileTypeInput = z.strictObject({
   idempotencyKey: z.string().min(8).max(200).optional(),
 });
 export type EquipmentFileTypeChange = z.infer<typeof equipmentFileTypeInput>;
-export const serviceDocumentInput = z.strictObject({ id: id.optional(), expectedUpdatedAtMs: z.number().int().optional(), kind: z.enum(SERVICE_DOCUMENT_KINDS), attachmentId: id.nullable(), providerId: id.nullable(), assetId: id.nullable(), bookingId: id.nullable(), completionId: id.nullable(), documentNo: nullableText, notes: nullableText, issuedOn: z.iso.date().nullable().optional(), validUntil: z.iso.date().nullable().optional(), amountCents: z.number().int().min(0).nullable().optional(), currency: z.string().regex(/^[A-Z]{3}$/).optional() }).refine(v => v.assetId || v.bookingId || v.completionId, "Choose equipment, a booking or a completion for this service document.");
+const expectedVisit = z.strictObject({
+  type: z.enum(["booking", "completion"]), id, updatedAtMs: z.number().int(),
+  assetId: id.nullable(), providerId: id.nullable(), occurrenceId: id,
+});
+export type ServiceVisit = { type: "booking" | "completion"; id: string };
+export const serviceDocumentInput = z.strictObject({ expectedVisit: expectedVisit.optional(), id: id.optional(), expectedUpdatedAtMs: z.number().int().optional(), kind: z.enum(SERVICE_DOCUMENT_KINDS), attachmentId: id.nullable(), providerId: id.nullable(), assetId: id.nullable(), bookingId: id.nullable(), completionId: id.nullable(), documentNo: nullableText, notes: nullableText, issuedOn: z.iso.date().nullable().optional(), validUntil: z.iso.date().nullable().optional(), amountCents: z.number().int().min(0).nullable().optional(), currency: z.string().regex(/^[A-Z]{3}$/).optional() }).refine(v => v.assetId || v.bookingId || v.completionId, "Choose equipment, a booking or a completion for this service document.");
 export function auditDocument(db: Db, userId: string, table: string, entityId: string, action: string) {
   publish(db, [{topic:EVENT_TOPICS.documentChanged,entityKey:entityId,payload:{id:entityId,table,action}}]);
   db.insert(auditLog).values({ id: newId(), atMs: Date.now(), actorKind: "user", actorUserId: userId, entityTable: table, entityId, action, summary: `${action} document` }).run();
@@ -124,6 +129,27 @@ export function changeEquipmentFileType(db: Db, userId: string, raw: z.input<typ
 }
 export function saveServiceDocument(db: Db, userId: string, raw: z.input<typeof serviceDocumentInput>) {
   const input = serviceDocumentInput.parse(raw);
+  // An invoice can arrive long after the booking changed or work was corrected.
+  // Request replay is checked by the action before we check the current visit here.
+  const { expectedVisit: visit, id: existingId, expectedUpdatedAtMs, ...values } = input;
+  if (visit) {
+    const work = visit.type === "completion";
+    const current = work
+      ? db.select(workFields).from(completion)
+          .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, completion.occurrenceId))
+          .where(eq(completion.id, visit.id)).get()
+      : db.select({ ...bookingFields, currentBookingId: maintenanceOccurrence.serviceBookingId }).from(serviceBooking)
+          .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, serviceBooking.occurrenceId))
+          .where(eq(serviceBooking.id, visit.id)).get();
+    if (!current || existingId || values.assetId !== visit.assetId ||
+        values.completionId !== (work ? visit.id : null) || values.bookingId !== (work ? null : visit.id) ||
+        current.updatedAtMs !== visit.updatedAtMs || current.providerId !== visit.providerId ||
+        current.occurrenceId !== visit.occurrenceId || current.assetId !== visit.assetId ||
+        ("voidedAtMs" in current ? current.voidedAtMs !== null :
+          current.currentBookingId !== visit.id || current.status === "cancelled" || current.status === "no_show")) {
+      throw new HttpError(409, "service_visit_changed");
+    }
+  }
   const checks = [
     input.attachmentId === null || !!db.select().from(attachment).where(eq(attachment.id, input.attachmentId)).get(),
     input.assetId === null || !!db.select().from(asset).where(eq(asset.id, input.assetId)).get(),
@@ -132,7 +158,6 @@ export function saveServiceDocument(db: Db, userId: string, raw: z.input<typeof 
     input.providerId === null || !!db.select().from(serviceProvider).where(eq(serviceProvider.id, input.providerId)).get(),
   ];
   if (checks.includes(false)) throw new HttpError(404, "document_relationship_not_found");
-  const { id: existingId, expectedUpdatedAtMs, ...values } = input;
   const documentId = existingId ?? newId(); const now = Date.now();
   if (existingId) {
     const old = db.select().from(serviceDocument).where(eq(serviceDocument.id, existingId)).get();
@@ -162,31 +187,53 @@ export function documentEquipmentTargets(db: Db, ids?: string[]) {
     });
 }
 
-export function serviceRecordTargets(db: Db) {
+const bookingFields = {
+  id: serviceBooking.id, updatedAtMs: serviceBooking.updatedAtMs, providerId: serviceBooking.providerId,
+  occurrenceId: serviceBooking.occurrenceId, status: serviceBooking.status, assetId: maintenanceOccurrence.assetId,
+};
+const workFields = {
+  id: completion.id, updatedAtMs: completion.updatedAtMs, providerId: completion.performedByProviderId,
+  occurrenceId: completion.occurrenceId, voidedAtMs: completion.voidedAtMs,
+  assetId: sql<string | null>`coalesce(${completion.assetId}, ${maintenanceOccurrence.assetId})`,
+};
+
+export function serviceRecordTargets(db: Db, visit?: ServiceVisit) {
   const tz = loadHousehold(db).timezone;
-  const bookings = db.select({
-    id: serviceBooking.id, title: maintenanceOccurrence.title, provider: serviceProvider.name,
+  const bookings = visit?.type === "completion" ? [] : db.select({
+    ...bookingFields, title: maintenanceOccurrence.title, provider: serviceProvider.name,
     reference: serviceBooking.reference, date: serviceBooking.scheduledLocalDate, atMs: serviceBooking.scheduledStartMs,
-    status: serviceBooking.status,
   }).from(serviceBooking)
     .innerJoin(serviceProvider, eq(serviceProvider.id, serviceBooking.providerId))
     .leftJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, serviceBooking.occurrenceId))
+    .where(visit ? eq(serviceBooking.id, visit.id) : undefined)
     .orderBy(desc(serviceBooking.requestedAtMs), asc(serviceBooking.id)).all();
-  const completions = db.select({
-    id: completion.id, title: maintenanceOccurrence.title, precision: completion.completedAtPrecision,
-    date: completion.completedLocalDate, atMs: completion.completedAtMs, outcome: completion.outcome, voidedAtMs: completion.voidedAtMs,
+  const completions = visit?.type === "booking" ? [] : db.select({
+    ...workFields, title: maintenanceOccurrence.title, precision: completion.completedAtPrecision,
+    date: completion.completedLocalDate, atMs: completion.completedAtMs, outcome: completion.outcome,
   }).from(completion).innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, completion.occurrenceId))
+    .where(visit ? eq(completion.id, visit.id) : undefined)
     .orderBy(desc(completion.completedAtMs), asc(completion.id)).all();
+  const selected = bookings[0] ?? completions[0];
+  const equipment = visit ? (selected?.assetId ? documentEquipmentTargets(db, [selected.assetId]) : []) : documentEquipmentTargets(db);
+  const units = new Map(equipment.map(item => [item.id, item]));
+  function detail(assetId: string | null) {
+    const unit = assetId && units.get(assetId);
+    return unit ? [unit.name, unit.detail, unit.statusLabel].filter(Boolean).join(" · ") : undefined;
+  }
   return {
-    equipment: documentEquipmentTargets(db),
+    equipment,
+    expectedVisit: visit && selected?.occurrenceId ? {
+      ...visit, occurrenceId: selected.occurrenceId, assetId: selected.assetId, providerId: selected.providerId,
+      updatedAtMs: selected.updatedAtMs,
+    } : undefined,
     providers: db.select({ id: serviceProvider.id, name: serviceProvider.name }).from(serviceProvider).orderBy(asc(serviceProvider.name)).all(),
     bookings: bookings.map(b => ({
-      id: b.id,
+      id: b.id, assetId: b.assetId, detail: detail(b.assetId),
       name: [b.title, b.provider, b.reference, b.atMs !== null ? formatInstant(b.atMs, tz) : b.date ? formatDate(b.date) : "Date not set",
         b.status.replaceAll("_", " ")].filter(Boolean).join(" · "),
     })),
     completions: completions.map(c => ({
-      id: c.id, name: [c.title, recordedWhen(c.precision, c.date, c.atMs, tz), recordedOutcome(c.outcome, c.voidedAtMs)].join(" · "),
+      id: c.id, assetId: c.assetId, detail: detail(c.assetId), name: [c.title, recordedWhen(c.precision, c.date, c.atMs, tz), recordedOutcome(c.outcome, c.voidedAtMs)].join(" · "),
     })),
   };
 }

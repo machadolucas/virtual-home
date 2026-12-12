@@ -66,6 +66,14 @@ The Projects list shows work in progress and planned work first, followed by ide
 projects. When the list reaches six projects, typing part of a name filters it immediately.
 Closing a project returns to that filtered list.
 
+From an appointment, the task receipt or a recorded completion in History, choose **Add invoice
+or report**. The visit and its equipment are already linked, even when the unit has since been
+replaced. For an appointment the form shows who was booked. For completed work it shows the
+recorded performer. Choose **Use as issuer** only if that provider issued the document. The
+invoice date and amount stay blank until entered. Saving keeps the receipt open and links
+to the new document. Previously filed paperwork stays visible on
+a voided receipt. Provider pages distinguish document, booking and work links.
+
 On an equipment record, **Documents → New service record** starts a report linked to that unit.
 Starting from **Documents → New service record** opens an invoice and lets you choose equipment,
 a booking or completed work. Both entry points offer all six record types. A file is optional.
