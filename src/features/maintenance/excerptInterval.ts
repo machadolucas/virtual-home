@@ -51,9 +51,9 @@ function finnishService(words: string): ManualReminder | null {
   return { text, interval, instruction: words, choices };
 }
 
-function parseInstruction(words: string) {
+function parseInstruction(words: string, fromTitle = false) {
   const fi = /^(.+?) (?:([1-9]\d{0,2}|[a-zäö]+) (päivän|viikon|kuukauden|vuoden) välein|kerran (päivässä|viikossa|kuukaudessa|vuodessa)|(päivittäin|viikoittain|kuukausittain|vuosittain))$/.exec(words);
-  if (fi && finnishAction.test(fi[1]!)) {
+  if (fi && (fromTitle || finnishAction.test(fi[1]!))) {
     const count = fi[2] ?? "1";
     const every = /^\d/.test(count) ? Number(count) : finnishNumbers.indexOf(count) + 1;
     const unit = units.get((fi[3] ?? fi[4] ?? fi[5])!);
@@ -66,12 +66,28 @@ function parseInstruction(words: string) {
   if (!match) return null;
   const before = parts[0]!.trim();
   const after = match[4] ?? "";
-  if ((before && after) || ((before || after) && !action.test(before || after))) return null;
+  if ((before && after) || (!fromTitle && (before || after) && !action.test(before || after))) return null;
 
   const count = match[1] ?? "1";
   const every = /^\d/.test(count) ? Number(count) : numbers.indexOf(count) + 1;
   if (!every || (every > 1) !== (match[3] === "s")) return null;
   return { task: before || after, interval: { every, unit: match[2] as RecurrenceUnit } };
+}
+
+// A title is the user's own task. Accept their equipment names, but only offer
+// a single, unqualified trailing interval. Manual text still uses the stricter parser.
+export function repeatInTitle(title: string): { text: string; interval: ExcerptInterval } | null {
+  const clean = title.trim().replace(/\.$/u, "").replace(/\s+/gu, " ");
+  const words = clean.toLowerCase();
+  const normalized = words.replace(/ (daily|weekly|monthly|yearly|annually)$/, (_, word: string) =>
+    ` every ${word === "daily" ? "day" : word === "annually" ? "year" : word.slice(0, -2)}`);
+  const parsed = parseInstruction(normalized, true);
+  if (!parsed || !normalized.startsWith(`${parsed.task} `)) return null;
+  const task = parsed.task;
+  if (task.length < 2 || !/\p{L}/u.test(task) || /[.!?;,:/–—]|-$/.test(task) ||
+      qualified(task, "") || /(?:^| )(?:not|no|or|when|as needed|about|approximately|at least|at most|every|once|daily|weekly|monthly|yearly|annually|after|before|tai|kun|noin|vähintään|enintään|välein|tarvittaessa|päivittäin|viikoittain|kuukausittain|vuosittain)(?: |$)/u.test(task))
+    return null;
+  return { text: clean.slice(0, task.length), interval: parsed.interval };
 }
 
 function qualified(previous: string, next: string) {

@@ -17,8 +17,10 @@ import { changedTaskInstructions, ProcedureStartDetails } from "./ProcedureStart
 import { NEW_PROPERTY_TARGET } from "@/domain/wholeProperty";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { SCHEDULE_TITLE_LIMIT, useScheduleExcerpt, type SelectedScheduleText } from "./ScheduleExcerpt";
-import type { ExcerptInterval } from "./excerptInterval";
+import { repeatInTitle, type ExcerptInterval } from "./excerptInterval";
 import { ScheduleFileLink } from "./ScheduleFileLink";
+import type { PageInstructions, ScheduleFileStart } from "@/server/queries/maintenance/planFile";
+import { PageInstructionChoices, refreshPageInstructions } from "./PageInstructionChoices";
 import { PlanSupplyCreator, type WorkSupply } from "./PlanSupplyCreator";
 import { ProviderPicker } from "@/features/providers/ProviderPicker";
 import { installationDateLabel } from "@/features/assets/installationDate";
@@ -105,7 +107,7 @@ export interface PlanFormProps {
   mode: "create" | "edit";
   taskEntry?: boolean;
   procedureStart?: ProcedureStart;
-  fileStart?: { fileId: string; fromEquipmentId?: string; page: number | null; name: string; linkedEquipmentIds: string[]; expectedAccountId: string };
+  fileStart?: ScheduleFileStart & { fromEquipmentId?: string; expectedAccountId: string };
   unavailableEquipment?: boolean;
   planId?: string;
   savedTargetName?: string;
@@ -250,6 +252,8 @@ export function PlanForm({
   const active = useRecordActivity();
   const [description, setDescription] = useState(initial?.description ?? "");
   const [procedureId, setProcedureId] = useState(initial?.procedureId ?? NO_PROCEDURE);
+  const [pageInstructions, setPageInstructions] = useState(fileStart?.instructions ?? []);
+  const [pageChoice, setPageChoice] = useState<PageInstructions | null>(null);
   const [instructionVersion, setInstructionVersion] = useState(procedureStart?.opened ?? null);
   const [latestKnownVersion, setLatestKnownVersion] = useState(procedureStart?.current ?? null);
   const [schedule, setSchedule] = useState<ScheduleFormState>(
@@ -291,6 +295,13 @@ export function PlanForm({
   const [dueDate, setDueDate] = useState(taskEntry ? today : "");
   const once = schedule.kind === "one_off";
   const quickOnce = taskEntry && once;
+  const [pickedFrequency, setPickedFrequency] = useState(false);
+  const [titleRepeat, setTitleRepeat] = useState<{
+    original: string; short: string; before: ScheduleFormState;
+  } | null>(null);
+  const repeatOffer = creating && !fileStart && !procedureStart && !titleRepeat && !pickedFrequency &&
+    (once || completionInterval) && !chosenSeed ? repeatInTitle(title) : null;
+  const quickRepeat = taskEntry && !!titleRepeat && !optionsOpen && completionInterval && seedKind === "first_due_date";
   // A deadline and the date of previous work are separate answers.
   const seedDate = once ? dueDate : seedKind ? startingDates[seedKind] ?? "" : "";
   function setSeedDate(value: string) {
@@ -319,6 +330,9 @@ export function PlanForm({
       const result = await createPlanAndOpen(input, quickOnce);
       if (fileStart) {
         const match = result.details;
+        if (result.error === "task_instructions_changed" && pageChoice) {
+          setPageInstructions(options => refreshPageInstructions(options, pageChoice, match));
+        }
         if (result.error === "plan_file_duplicate" && match && typeof match === "object" &&
             "planId" in match && typeof match.planId === "string" && "paused" in match && typeof match.paused === "boolean" &&
             "review" in match && typeof match.review === "string") {
@@ -385,7 +399,12 @@ export function PlanForm({
   if (askSetup) firstDuePreview = seedKind === "first_due_date" && !dateError ? seedDate || undefined : undefined;
   const reportedVersion = changedTaskInstructions(create.failure, instructionVersion);
   const latestVersion = reportedVersion === undefined ? latestKnownVersion : reportedVersion;
-  const reviewInstructions = Boolean(procedureStart && procedureId !== NO_PROCEDURE &&
+  const pageOptions = pageInstructions
+    .filter(option => !option.sourceAssetId || target === `asset:${option.sourceAssetId}`)
+    .sort((a, b) => Number(Boolean(b.sourceAssetId)) - Number(Boolean(a.sourceAssetId)));
+  const pageVersionChanged = Boolean(pageChoice && !pageInstructions.some(option => option.id === pageChoice.id));
+  const wrongPageTarget = Boolean(pageChoice?.sourceAssetId && target !== `asset:${pageChoice.sourceAssetId}`);
+  const reviewInstructions = pageVersionChanged || wrongPageTarget || Boolean(procedureStart && procedureId !== NO_PROCEDURE &&
     (!instructionVersion || latestVersion?.id !== instructionVersion.id));
   const citedEquipment = choice.reviewIds ?? fileStart?.linkedEquipmentIds ??
     (creating && procedureStart && !reviewInstructions ? instructionVersion?.linkedEquipmentIds : undefined);
@@ -411,6 +430,10 @@ export function PlanForm({
   }
   function chooseInstructions(value: string) {
     setProcedureId(value);
+    if (fileStart) {
+      setPageChoice(pageOptions.find(option => option.procedureId === value) ?? null);
+      if (create.failure?.error === "task_instructions_changed") create.clearFailure();
+    }
     if (!procedureStart) return;
     chooseVersion(procedures.find(option => option.value === value)?.published ?? null);
   }
@@ -487,7 +510,7 @@ export function PlanForm({
           expectedMaterialUnits: expectedMaterialUnits.length ? expectedMaterialUnits : undefined,
           seed: seedPayload(),
           expectedEquipmentStatus: target.startsWith("asset:") ? "installed" : undefined,
-          expectedProcedureVersionId: procedureStart && procedureId !== NO_PROCEDURE ? instructionVersion?.id : undefined,
+          expectedProcedureVersionId: procedureStart && procedureId !== NO_PROCEDURE ? instructionVersion?.id : pageChoice?.id,
           ...(fileStart ? { sourceFile: { id: fileStart.fileId, page: fileStart.page,
             expectedAccountId: fileStart.expectedAccountId, requestId: create.requestKey, reviewedDuplicate,
             fromEquipmentId: choice.inferredId ? fileStart.fromEquipmentId : undefined } } : { idempotencyKey: create.requestKey }),
@@ -521,7 +544,29 @@ export function PlanForm({
     setSuggestedTitle(null);
     if (formScope.current) markEditorDirty(formScope.current);
   }
+  function toggleTitleRepeat() {
+    if (titleRepeat) {
+      // Keep later edits to the title and first deadline when undoing the repeat.
+      if (title === titleRepeat.short) applyExcerptTitle(titleRepeat.original);
+      setSchedule(titleRepeat.before);
+      if (taskEntry) {
+        setDueDate(seedDate);
+        setSeedKind(undefined);
+      }
+      setTitleRepeat(null);
+    } else if (repeatOffer) {
+      setTitleRepeat({ original: title, short: repeatOffer.text, before: schedule });
+      applyExcerptTitle(repeatOffer.text);
+      setSchedule({ ...schedule, kind: "interval_from_completion", ...repeatOffer.interval });
+      if (taskEntry) {
+        setSeedKind("first_due_date");
+        setStartingDates(dates => ({ ...dates, first_due_date: dueDate }));
+      }
+    }
+  }
   function editSchedule(next: ScheduleFormState) {
+    setPickedFrequency(true);
+    setTitleRepeat(null);
     if (taskEntry && once && next.kind === "interval_from_completion" && chosenSeed === undefined &&
         oneOffDateEdited.current && isValidLocalDate(dueDate)) {
       setSeedKind("first_due_date");
@@ -811,13 +856,25 @@ export function PlanForm({
               <Input
                 id={id}
                 value={title}
-                placeholder={creating ? "Replace the ventilation filters" : undefined}
+                placeholder={creating ? taskEntry ? "Check filters every 3 months" : "Replace the ventilation filters" : undefined}
                 aria-describedby={describedBy}
                 maxLength={fileStart ? SCHEDULE_TITLE_LIMIT : undefined}
                 onChange={(event) => { titleTouched.current = true; setTitle(event.target.value); }}
               />
             )}
           </Field>
+          {(repeatOffer || titleRepeat) && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <Button size="sm" className="min-h-11 md:min-h-8" variant="secondary" disabled={pending} onClick={toggleTitleRepeat}>
+                {repeatOffer ? `Repeat every ${describeInterval(repeatOffer.interval.every, repeatOffer.interval.unit)}` : taskEntry ? "Undo repeat" : "Undo interval"}
+              </Button>
+              <span role="status" className="text-sm text-ink-2">
+                {titleRepeat && schedule.every
+                  ? `Repeats ${describeInterval(schedule.every, schedule.unit)} after each completion.`
+                  : taskEntry ? "Keep the due date and repeat after each completion." : "Use this interval after each completion."}
+              </span>
+            </div>
+          )}
           {proposedReminder && <div role="group" aria-label="Suggested reminder" className="space-y-2 rounded-md border border-line p-3">
             <p className="text-sm">This page already has a draft. Use the new task and interval?</p>
             <p className="break-words font-medium">{proposedReminder.text} · {describeInterval(proposedReminder.interval.every, proposedReminder.interval.unit)} after each completion</p>
@@ -916,6 +973,16 @@ export function PlanForm({
               </span>
             </div>
           )}
+          {fileStart && (procedureId === NO_PROCEDURE || pageChoice) && (
+            <PageInstructionChoices options={pageOptions} chosen={pageChoice} changed={pageVersionChanged}
+              wrongTarget={wrongPageTarget} revealConflict={revealTargetConflict}
+              choose={option => {
+                if (formScope.current) markEditorDirty(formScope.current);
+                chooseInstructions(option?.procedureId ?? NO_PROCEDURE);
+                if (option && !title && !titleTouched.current) applyExcerptTitle(option.title);
+              }}
+            />
+          )}
           {procedureStart && (instructionVersion ? (
             <ProcedureStartDetails procedureId={procedureId}
               taskEntry={taskEntry}
@@ -932,11 +999,11 @@ export function PlanForm({
               }}
             />
           ) : <p className="text-sm text-ink-2">No instructions attached.</p>)}
-          {quickOnce && dateField}
+          {(quickOnce || quickRepeat) && dateField}
           {taskEntry && (
             <>
               <p className="text-sm text-ink-2">
-                {quickOnce ? "One-time task" : explanationFor(schedule.kind).label} · {scopeLabel} · {priority} priority
+                {quickOnce ? "One-time task" : quickRepeat ? "Repeating task" : explanationFor(schedule.kind).label} · {scopeLabel} · {priority} priority
               </p>
               <Button
                 variant="secondary"
@@ -945,7 +1012,7 @@ export function PlanForm({
                 onClick={() => setOptionsOpen(!optionsOpen)}
                 iconTrailing={<ChevronDown aria-hidden="true" className={optionsOpen ? "size-4 rotate-180" : "size-4"} />}
               >
-                Repeat or add details
+                {quickRepeat ? "Adjust repeat or add details" : "Repeat or add details"}
               </Button>
             </>
           )}
@@ -970,7 +1037,7 @@ export function PlanForm({
           )}
         </Panel>}
 
-        {askSetup && !quickOnce ? (
+        {askSetup && !quickOnce && !quickRepeat ? (
           <Panel
             title={once ? "Due date" : "Schedule starting point"}
             subtitle={
@@ -994,6 +1061,10 @@ export function PlanForm({
                       onValueChange={(value) => {
                         if (value === "first_due_date" && taskEntry && oneOffDateEdited.current && startingDates.first_due_date === undefined) {
                           setStartingDates(dates => ({ ...dates, first_due_date: dueDate }));
+                        }
+                        if (titleRepeat) {
+                          setTitleRepeat(null);
+                          setPickedFrequency(true);
                         }
                         setSeedKind(value as SeedExplanationKind);
                         if (seed.failure?.error === "no_install_date" || seed.failure?.error === "install_date_changed") seed.clearFailure();
@@ -1155,7 +1226,7 @@ export function PlanForm({
           icon={<Save aria-hidden="true" />}
           type="submit"
         >
-          {unconfirmedFileSave ? "Confirm original schedule" : quickOnce ? "Create task" : fileStart ? "Create schedule" : mode === "create" ? "Create the plan" : "Save changes"}
+          {unconfirmedFileSave ? "Confirm original schedule" : quickOnce ? "Create task" : quickRepeat ? "Create repeating task" : fileStart ? "Create schedule" : mode === "create" ? "Create the plan" : "Save changes"}
         </Button>
         {creating ? (
           <SheetClose asChild>

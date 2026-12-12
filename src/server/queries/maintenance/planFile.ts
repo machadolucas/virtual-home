@@ -1,10 +1,11 @@
 import "server-only";
-import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, countDistinct, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset } from "@/db/schema/assets";
 import { attachment, attachmentLink } from "@/db/schema/attachments";
 import { documentText } from "@/db/schema/documentText";
 import { planFileCitation } from "@/db/schema/maintenance";
+import { procedure, procedureReference, procedureStep, procedureVersion } from "@/db/schema/procedures";
 import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
 import { EXTRACTOR_VERSION } from "@/server/documents/text";
 
@@ -16,6 +17,16 @@ export interface PlanFileCitation {
 
 export interface ScheduleFileStart extends PlanFileCitation {
   linkedEquipmentIds: string[];
+  instructions: PageInstructions[];
+}
+
+export interface PageInstructions {
+  procedureId: string;
+  title: string;
+  id: string;
+  version: number;
+  sourceAssetId: string | null;
+  steps: number;
 }
 
 const fileFields = {
@@ -55,10 +66,32 @@ export function linkedFileEquipmentIds(db: Db, fileId: string): string[] {
   return links.map(link => link.id);
 }
 
+/** Only explicit page citations qualify. A shared file or a file-wide reference is insufficient. */
+export function readPageInstructions(db: Db, fileId: string, page: number | null, procedureId?: string): PageInstructions[] {
+  if (page === null) return [];
+  const ref = procedureReference;
+  return db.select({
+    procedureId: procedure.id, title: procedure.title, sourceAssetId: procedure.sourceAssetId,
+    id: procedureVersion.id, version: procedureVersion.version, steps: countDistinct(procedureStep.id),
+  }).from(ref)
+    .innerJoin(procedureVersion, eq(procedureVersion.id, ref.versionId))
+    .innerJoin(procedure, and(eq(procedure.id, procedureVersion.procedureId), eq(procedure.currentVersionId, procedureVersion.id)))
+    .innerJoin(procedureStep, eq(procedureStep.versionId, procedureVersion.id))
+    .where(and(
+      eq(ref.attachmentId, fileId), lte(ref.pageFrom, page),
+      or(eq(ref.pageFrom, page), gte(ref.pageTo, page)),
+      isNull(procedure.archivedAtMs), eq(procedureVersion.status, "published"),
+      procedureId ? eq(procedure.id, procedureId) : undefined,
+    ))
+    .groupBy(procedureVersion.id)
+    .orderBy(asc(procedure.title), asc(procedure.id)).all();
+}
+
 export function readScheduleFileStart(db: Db, fileId: string, page: number | null): ScheduleFileStart | null {
   const source = resolveScheduleFile(db, fileId, page);
   if ("error" in source) return null;
-  return { ...source.citation, linkedEquipmentIds: linkedFileEquipmentIds(db, fileId) };
+  return { ...source.citation, linkedEquipmentIds: linkedFileEquipmentIds(db, fileId),
+    instructions: readPageInstructions(db, fileId, page) };
 }
 
 /** The saved page remains visible if a later index discovers it exceeds the actual file. */

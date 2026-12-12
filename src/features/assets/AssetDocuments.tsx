@@ -8,8 +8,8 @@ import { DocumentLink, DocumentThumbnail } from "@/features/documents/DocumentVi
  */
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { FileText, Trash2, Upload } from "lucide-react";
-import { Button, Dialog, IconButton, toast } from "@/ui";
+import { Check, FileText, Trash2, Upload } from "lucide-react";
+import { Button, Dialog, IconButton } from "@/ui";
 import { useAction } from "@/features/settings/actionClient";
 import { unlinkAssetAttachment } from "@/server/actions/assets/attachments";
 import { formatBytes } from "@/features/settings/format";
@@ -49,6 +49,8 @@ export function AssetDocuments({
   const router = useRouter();
   const [role, setRole] = useState<AssetDocumentRole>("document");
   const [uploading, setUploading] = useState(false);
+  const [lastUpload, setLastUpload] = useState<string | null>(null);
+  const attached = lastUpload ? documents.find(doc => doc.id === lastUpload) : undefined;
   const [linkingSaved, setLinkingSaved] = useState(false);
   const [removing, setRemoving] = useState<AssetDocument | null>(null);
 
@@ -104,9 +106,18 @@ export function AssetDocuments({
           icon={<Upload aria-hidden="true" />}
           inputLabel="Choose a manual, nameplate photo or other document"
           equipment={{ assetId, role, accountId }}
-          onUploadStateChange={setUploading}
-          onUploaded={() => { toast({ title: "File attached", tone: "success" }); router.refresh(); }}
+          onUploadStateChange={busy => {
+            if (busy) setLastUpload(null);
+            setUploading(busy);
+          }}
+          onUploaded={file => { setLastUpload(file.id); router.refresh(); }}
         />
+        <p role="status" aria-atomic="true" className="flex w-full items-start gap-1.5 text-sm text-ink-2 empty:hidden">
+          {attached && <>
+            <Check aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-accent-text" />
+            <span className="min-w-0 [overflow-wrap:anywhere]">Attached {attached.caption ?? attached.originalFilename}</span>
+          </>}
+        </p>
       </div>
 
       <LinkSavedFile assetId={assetId} open={linkingSaved} onOpenChange={setLinkingSaved} />

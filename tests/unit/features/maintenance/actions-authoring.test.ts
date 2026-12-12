@@ -543,6 +543,83 @@ describe("recurring schedules from a file", () => {
     expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([{ assetId: unit, procedureVersionId: instructions.versionId }]);
   });
 
+  it("binds reused steps to the exact page, equipment and account, and replays the reviewed version", async () => {
+    const { db } = world.handle;
+    const manual = file();
+    const otherFile = file("second-guide");
+    const unit = makeAsset(world, { name: "Pump" });
+    const other = makeAsset(world, { name: "Pump" });
+    const sourceFile = { id: manual.id, page: 2 };
+    const writtenSteps = [{ title: "Clean filter", bodyMd: null }];
+    const opened = expectOk(await createProcedure({ title: "Clean pump", sourceFile, sourceAssetId: unit, writtenSteps }));
+    expectOk(await createProcedure({ title: "Still drafting", sourceFile }));
+    expectOk(await createProcedure({ title: "Entire manual", sourceFile: { ...sourceFile, page: null }, writtenSteps }));
+    expectOk(await createProcedure({ title: "Different manual", sourceFile: { ...sourceFile, id: otherFile.id }, writtenSteps }));
+    expect(readScheduleFileStart(db, manual.id, 2)?.instructions).toEqual([{
+      procedureId: opened.procedureId, title: "Clean pump", sourceAssetId: unit, id: opened.versionId, version: 1, steps: 1,
+    }]);
+    expect(readScheduleFileStart(db, manual.id, null)?.instructions).toEqual([]);
+    const request = {
+      ...input(unit, manual.id, 2), expectedLinkedEquipmentId: unit, expectedProcedureVersionId: opened.versionId,
+      plan: planFields(unit, { procedureId: opened.procedureId }),
+    };
+    const source = request.sourceFile;
+    signIn(world.marja.id);
+    expect(expectFail(await createPlan(request)).error).toBe("plan_file_account_changed");
+    signIn(world.lucas.id);
+    expect(expectFail(await createPlan(request)).error).toBe("plan_linked_equipment_changed");
+    writeTx(db, tx => tx.insert(attachmentLink).values({
+      id: "pump", attachmentId: manual.id, entityKind: "asset", entityId: unit, role: "manual",
+    }).run());
+    for (const altered of [
+      { sourceFile: { ...source, page: 3 } }, { sourceFile: { ...source, id: otherFile.id } },
+      { plan: planFields(other, { procedureId: opened.procedureId }), expectedLinkedEquipmentId: undefined },
+    ]) {
+      expect(expectFail(await createPlan({ ...request, ...altered }))).toMatchObject({
+        error: "task_instructions_changed", details: { current: null },
+      });
+    }
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(0);
+    const saved = expectOk(await createPlan(request));
+    writeTx(db, tx => tx.update(procedure).set({ archivedAtMs: clock.now() }).where(eq(procedure.id, opened.procedureId)).run());
+    expect(readScheduleFileStart(db, manual.id, 2)?.instructions).toEqual([]);
+    expect(expectOk(await createPlan(request))).toEqual(saved);
+    expect(expectFail(await createPlan({ ...request, expectedProcedureVersionId: undefined })).error).toBe("plan_file_request_conflict");
+    expect(expectFail(await createPlan({ ...request, sourceFile: { ...source, requestId: "another-draft" } })).error)
+      .toBe("task_instructions_changed");
+    expect(readPlanFileCitation(db, saved.planId)).toMatchObject({ fileId: manual.id, page: 2 });
+    expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([{ assetId: unit, procedureVersionId: opened.versionId }]);
+    expect(db.select().from(completion).all()).toHaveLength(0);
+  });
+
+  it("requires another choice after republishing and only offers replacements still citing the page", async () => {
+    const { db } = world.handle;
+    const manual = file();
+    const unit = makeAsset(world);
+    const opened = expectOk(await createProcedure({ title: "Inspect pump", sourceFile: { id: manual.id, page: 4 },
+      writtenSteps: [{ title: "Read gauge", bodyMd: null }] }));
+    const request = { ...input(unit, manual.id, 4), expectedProcedureVersionId: opened.versionId,
+      plan: planFields(unit, { procedureId: opened.procedureId }) };
+    const reference = { kind: "manual" as const, label: "Care guide", attachmentId: manual.id, pageFrom: 3, pageTo: 5 };
+    const content = {
+      title: "Inspect gauge", steps: [{ title: "Read pressure", isOptional: false, checklist: [] }],
+      looseChecklist: [], tools: [], materials: [], equipmentNotes: [], references: [reference, reference],
+    };
+    const updated = expectOk(await saveProcedure({ procedureId: opened.procedureId, expectedVersionId: opened.versionId, content }));
+    const current = readScheduleFileStart(db, manual.id, 4)?.instructions;
+    expect(current).toMatchObject([{ id: updated.versionId, version: 2, title: "Inspect gauge", steps: 1 }]);
+    expect(readScheduleFileStart(db, manual.id, 6)?.instructions).toEqual([]);
+    expect(expectFail(await createPlan(request))).toMatchObject({
+      error: "task_instructions_changed", details: { expected: opened.versionId, current: current![0] },
+    });
+    expectOk(await saveProcedure({ procedureId: opened.procedureId, expectedVersionId: updated.versionId,
+      content: { ...content, references: [{ ...reference, pageFrom: 5 }] } }));
+    expect(expectFail(await createPlan({ ...request, expectedProcedureVersionId: updated.versionId }))).toMatchObject({
+      error: "task_instructions_changed", details: { expected: updated.versionId, current: null },
+    });
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(0);
+  });
+
   it("uses only the exact file's distinct installed equipment filings, and accepts an explicit different target", async () => {
     const { db } = world.handle;
     const manual = file();
@@ -562,7 +639,7 @@ describe("recurring schedules from a file", () => {
       ]).run();
     });
     const citation = { fileId: manual.id, name: "Care guide", page: 7 };
-    expect(readScheduleFileStart(db, manual.id, 7)).toEqual({ ...citation, linkedEquipmentIds: [related] });
+    expect(readScheduleFileStart(db, manual.id, 7)).toEqual({ ...citation, linkedEquipmentIds: [related], instructions: [] });
     // The scan was just uploaded and has no index. The displayed page is valid input immediately.
     const created = expectOk(await createPlan(input(alternative, manual.id, 7)));
     const task = db.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.id, created.firstOccurrenceId!)).get()!;

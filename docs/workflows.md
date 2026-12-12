@@ -190,6 +190,11 @@ explains how the records fit together and remembers whether it was open on this 
 Enter a name, choose equipment, a system, a location or **Whole property**, and adjust the due date if needed. Whole property works before a house model or equipment has been added.
 On installed equipment, **Add work** on Overview or Maintenance starts with that unit selected.
 You can change the target in the form. Each equipment record keeps its own unfinished task.
+Try typing “Replace the ventilation filters every three months” or “Vaihda suodattimet kuuden kuukauden välein”.
+Choose the suggested repeat to use the interval and keep your first due date. **Undo repeat** restores
+the original wording unless you have edited it. You can still change the first date, add details or
+adjust the repeat before saving. Without that choice, the text stays a one-time task.
+
 **Create task** opens the resulting task. **Repeat or add details** keeps those entries while
 you add a schedule, assignment, instructions or materials. A recurring schedule has its own
 starting point. **Plans → New plan** asks you to choose what the plan applies to and when its
@@ -200,6 +205,12 @@ records doing the work. The original task keeps the chosen deadline in its recor
 Use **Start today** to begin without a previous service date, or **Ask me later**
 to save a paused plan until you can set it up. Calendar schedules and optional plan details are
 available in the same form.
+
+When scheduling from a manual page, **Instructions from this page** lists published steps
+that cite that page, including a range containing it. Choose the title to read them or **Use steps**
+to attach them. Instructions written for the selected equipment appear first. If the steps change
+before you save, review them again or remove the link. You can also choose other instructions
+under **More plan details**.
 
 On equipment with indexed manuals, open **Maintenance suggestions** and **Choose reminders**.
 Select any combination of tasks to see their first due dates together. A range lets you choose

@@ -1,10 +1,11 @@
 import { expect, test } from "@playwright/test";
+import { localDateOf } from "@/domain/time";
 import { login, nextClientIp } from "./fixtures";
 import { syntheticPdf } from "../helpers/pdf";
 
 test.use({ serviceWorkers: "block" });
 
-test("cite the displayed page of an equipment file, find another saved file and open the page from a task", async ({ page }, info) => {
+test("cite the displayed equipment page, open it from a task and reuse its published steps for recurring work", async ({ page }, info) => {
   test.setTimeout(120_000);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "marja", { next: "/equipment/new" });
@@ -26,6 +27,8 @@ test("cite the displayed page of an equipment file, find another saved file and 
     await input.setInputFiles({ name: filename, mimeType: "application/pdf",
       buffer: syntheticPdf([`Cover of ${filename}`, `Wash the filter ${filename}`]) });
     await expect(unit.getByRole("link", { name: filename, exact: true })).toBeVisible();
+    await expect(unit.getByRole("status").filter({ hasText: "Attached " })).toHaveText(`Attached ${filename}`);
+    await expect(page.locator(".vh-toast-stack")).not.toContainText("File attached");
   }
   await unit.getByRole("link", { name: source, exact: true }).press("Enter");
   await expect(document.getByRole("heading", { name: source, exact: true })).toBeVisible();
@@ -65,6 +68,35 @@ test("cite the displayed page of an equipment file, find another saved file and 
   await page.getByRole("dialog", { name: "Task", exact: true })
     .getByRole("link", { name: `Open file for ${source}`, exact: true }).press("Enter");
   await expect(document.getByText("Page 2 / 2", { exact: true })).toBeVisible();
+
+  await document.getByRole("link", { name: "Schedule maintenance from this page" }).press("Enter");
+  const draft = page.getByRole("dialog", { name: `Schedule from ${source} · page 2`, exact: true });
+  const what = draft.getByLabel(/^What needs doing/);
+  const choices = draft.getByRole("region", { name: "Instructions from this page" });
+  const reuse = choices.getByRole("button", { name: `Use steps from ${title}, version 1`, exact: true });
+  await expect(draft.getByRole("combobox", { name: /^Where the work applies/ })).toHaveText(equipmentName);
+  await expect(what).toBeEmpty();
+  await expect(choices.getByRole("button", { name: "Remove instructions" })).toHaveCount(0);
+  await reuse.press("Enter");
+  await expect(what).toHaveValue(title);
+  await choices.getByRole("button", { name: "Remove instructions" }).press("Enter");
+  const customTitle = `Rinse the filter ${suffix}`;
+  await what.fill(customTitle);
+  await draft.getByRole("spinbutton", { name: /^Every/ }).fill("3");
+  await reuse.press("Enter");
+  await expect(what).toHaveValue(customTitle);
+  await expect(draft.getByRole("spinbutton", { name: /^Every/ })).toHaveValue("3");
+  await draft.getByRole("radio", { name: /^Choose the first due date/ }).check();
+  await draft.getByLabel(/^First task due on/).fill(localDateOf(Date.now(), "Europe/Helsinki"));
+  await draft.getByRole("button", { name: "Create schedule", exact: true }).press("Enter");
+  const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
+  await expect(plan.getByRole("heading", { name: customTitle, exact: true })).toBeVisible();
+  await plan.locator('a[href^="/tasks/"]:visible').first().press("Enter");
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  await expect(task.getByRole("button", { name: /Wash and dry the removable filter/ })).toBeVisible();
+  await expect(task.getByRole("link", { name: `Open file for ${source}`, exact: true })).toHaveAttribute("href", `${sourcePath}?page=2`);
+  await task.getByRole("button", { name: "Step done", exact: true }).press("Enter");
+  await expect(task.getByText("1 of 1 steps", { exact: true })).toBeVisible();
 });
 
 test("returning to Procedures after creating a draft leaves the creation dialog closed and reset", async ({ page }, info) => {

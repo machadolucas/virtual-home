@@ -41,7 +41,7 @@ import {
 } from "@/features/maintenance/schedule";
 import { defineOperation as action, revalidatePath } from "@/server/operations/core";
 import { HttpError } from "@/server/api/handler";
-import { linkedFileEquipmentIds, resolveScheduleFile } from "@/server/queries/maintenance/planFile";
+import { linkedFileEquipmentIds, readPageInstructions, resolveScheduleFile } from "@/server/queries/maintenance/planFile";
 import { equipmentCare, manualScheduleOptions } from "@/server/documents/equipmentCare";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
 import { plansWaitingForStart } from "@/server/queries/maintenance/planSetup";
@@ -345,9 +345,9 @@ export const createPlan = action(
   }).refine(input => !input.sourceFile?.fromEquipmentId || input.sourceFile.fromEquipmentId === input.expectedLinkedEquipmentId, {
     message: "The equipment that opened this file must be the linked target.",
   }).refine(input => !input.expectedLinkedEquipmentId ||
-    (Boolean(input.sourceFile) !== Boolean(input.expectedProcedureVersionId) &&
+    ((input.sourceFile || input.expectedProcedureVersionId) &&
       input.plan.target === `asset:${input.expectedLinkedEquipmentId}`), {
-    message: "An automatic equipment target needs one source and the matching equipment.",
+    message: "An automatic equipment target needs a source and the matching equipment.",
   }),
   (input, session) => {
     const { plan, seed, sourceFile } = input;
@@ -401,7 +401,18 @@ export const createPlan = action(
         if (plan.assignmentMode === "user" && (!plan.assigneeUserId || !isActiveMember(tx, plan.assigneeUserId))) throw new ValidationError("inactive_assignee", "Choose an active member.");
         assertActiveProvider(tx,plan.defaultProviderId);
         let linkedEquipmentIds: string[] | undefined;
-        if (input.expectedProcedureVersionId) {
+        if (sourceFile && input.expectedProcedureVersionId) {
+          // A page suggestion must still cite this page and apply to the chosen unit.
+          // The file alone supplies the inferred equipment, even if the steps cite other files.
+          const current = plan.procedureId
+            ? readPageInstructions(tx, sourceFile.id, sourceFile.page, plan.procedureId)[0] : undefined;
+          const applicable = current && (!current.sourceAssetId || current.sourceAssetId === ref.assetId) ? current : null;
+          if (applicable?.id !== input.expectedProcedureVersionId) {
+            throw new ConflictError("task_instructions_changed", "Review the instructions for this page.", {
+              expected: input.expectedProcedureVersionId, current: applicable,
+            });
+          }
+        } else if (input.expectedProcedureVersionId) {
           const source = readProcedureStart(tx, input.expectedProcedureVersionId, input.expectedLinkedEquipmentId ? "choose" : "save");
           if (!source || source.procedureId !== plan.procedureId || source.current?.id !== input.expectedProcedureVersionId) {
             throw new ConflictError("task_instructions_changed", "Review the instructions for this task.", {

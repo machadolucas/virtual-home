@@ -37,7 +37,17 @@ test("New plan requires a target and a starting point, retaining advanced detail
   await expect(note).toBeHidden();
   await expect(editor.getByRole("combobox", { name: "Instructions", exact: true })).toBeHidden();
   await expect(preview).toBeHidden();
+  await title.fill("Puhdista ilmanvaihto kolmen kuukauden välein");
+  const every = editor.getByRole("spinbutton", { name: /^Every/ });
+  const originalInterval = await every.inputValue();
+  await editor.getByRole("button", { name: "Repeat every 3 months" }).press("Enter");
+  await expect(title).toHaveValue("Puhdista ilmanvaihto");
+  await expect(every).toHaveValue("3");
+  await expect(starting.getByRole("radio", { checked: true })).toHaveCount(0);
   await title.fill(taskName);
+  await editor.getByRole("button", { name: "Undo interval" }).press("Enter");
+  await expect(title).toHaveValue(taskName);
+  await expect(every).toHaveValue(originalInterval);
   await expect(save).toBeDisabled();
   await expect(save).toHaveAccessibleDescription(/Choose equipment/);
 

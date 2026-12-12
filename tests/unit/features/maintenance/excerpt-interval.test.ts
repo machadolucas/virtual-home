@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { intervalForExcerpt, manualReminders } from "@/features/maintenance/excerptInterval";
+import { intervalForExcerpt, manualReminders, repeatInTitle } from "@/features/maintenance/excerptInterval";
 
 describe("an explicitly selected interval from a manual", () => {
   it.each([
@@ -105,4 +105,22 @@ describe("Finnish maintenance guidance", () => {
     "Puhallin puhdistetaan jos mahdollista 4 kk välein.",
     "Tiiviste vaihdetaan vuoden välein. Tai kun se vaurioituu.",
   ])("ignores uncertain or negated wording: %s", source => expect(manualReminders(source)).toEqual([]));
+});
+
+describe("an interval typed into a task title", () => {
+  it.each([
+    [" Replace the ventilation filters every three months. ", "Replace the ventilation filters", 3, "month"],
+    ["Check HVAC 2 weekly", "Check HVAC 2", 1, "week"],
+    ["Puhdista liesituuletin kerran kuukaudessa", "Puhdista liesituuletin", 1, "month"],
+    ["Vaihda suodattimet kuuden kuukauden välein", "Vaihda suodattimet", 6, "month"],
+    ["Check gate once a year", "Check gate", 1, "year"],
+  ])("%s leaves the user's wording intact", (title, text, every, unit) => {
+    expect(repeatInTitle(title)).toEqual({ text, interval: { every, unit } });
+  });
+
+  it.each([
+    "Clean the filter", "every 3 months", "Every month, clean the filter", "Don't test every year",
+    "Check every 2–3 weeks", "If dusty clean every 2 weeks", "Check yearly or monthly", "Clean once a day or every week",
+    "Clean about every week", "Check every 0 months", "Ei puhdistusta kuukausittain", "Tarkista noin kuuden kuukauden välein",
+  ])("leaves %s alone", (title) => expect(repeatInTitle(title)).toBeNull());
 });
