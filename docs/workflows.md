@@ -350,8 +350,17 @@ into the selecting account before retrying. Discarding the rest keeps the saved 
 ## Care and manuals in the native Quest app
 
 In a walkthrough, on the tabletop or in mixed reality, select a device and choose **Care & manuals**.
-Open a task to read its steps and warnings. **Open manual** goes straight to the cited page when
-that manual is filed on the unit. You can also pick a manual and use **Go to page**. On a scan,
+Or open **Explore → Find → Care** to see equipment with open tasks or manuals, ordered by next
+due date. Search by equipment, room, next task or a manual title. Select a result to open
+its care record directly. **Back to Find** restores your search.
+
+Open a task to read its steps and warnings. Choose **Start step** or **Resume step** to work
+through one step at a time. Tick simple checks or mark a step done. **Undo step** reverses the
+mark. Missing checks stay visible even when the parent step is marked. Navigation alone never
+saves progress. The task stays open until you record the work on desktop. Use desktop for
+professional work, readings and photo evidence.
+
+**Open manual** goes straight to the cited page when that manual is filed on the unit. You can also pick a manual and use **Go to page**. On a scan,
 **Read scan** asks the home server to recognize that page locally. Check diagrams, measurements
 and safety instructions against the original. The headset view shows text only and recognition
 can make mistakes. Reading a task has no effect on completion, inventory or reminder dates.

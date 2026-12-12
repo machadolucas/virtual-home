@@ -296,4 +296,21 @@ test("publish steps from a manual, include them in a reminder and read it from t
   expect(task.procedure).toMatchObject({ procedureTitle: title, steps: [{ title: "Look around the edges of the seal." }] });
   const { manual } = await (await page.request.get(url + "&manual=" + overview.manuals[0].id + "&page=2")).json();
   expect(manual.text).toContain("Check the seal every year");
+
+  const directory = await (await page.request.get(`${base}/headset/care`)).json();
+  expect(directory.items).toContainEqual(expect.objectContaining({ placementId: marker, equipmentId,
+    placementRevision: revision, tasks: 1, manuals: 1, task: task.title }));
+  const endpoint = url + "&task=" + task.id;
+  const headers = { origin: new URL(page.url()).origin };
+  const change = { headers, data: { kind: "step", id: task.procedure.steps[0].id, state: "done", progressRevision: task.progressRevision } };
+  const result = await page.request.patch(endpoint, change);
+  expect(result.status()).toBe(200);
+  const updated = (await result.json()).task;
+  expect(updated.progress).toMatchObject([{ state: "done", itemKind: "step" }]);
+  await page.goto(`/tasks/${task.id}?view=instructions`);
+  const reader = page.getByRole("dialog", { name: "Task", exact: true });
+  await reader.getByRole("button", { name: "Mark not done", exact: true }).press("Enter");
+  await expect(reader.getByRole("button", { name: "Step done", exact: true })).toBeVisible();
+  expect((await page.request.patch(endpoint, change)).status()).toBe(409);
+  expect((await (await page.request.get(endpoint)).json()).task.progress).toMatchObject([{ state: "todo" }]);
 });

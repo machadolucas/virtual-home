@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
@@ -67,10 +68,28 @@ function taskForUnit(db: Db, unit: string, id: string) {
   const citation = db.select({ fileId: planFileCitation.attachmentId, page: planFileCitation.page })
     .from(planFileCitation).innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.planId, planFileCitation.planId))
     .where(and(eq(maintenanceOccurrence.id, id), eq(maintenanceOccurrence.assetId, unit))).get();
-  const progress = loadProgress(db, id).map(({ itemKind, stepId, checklistItemId, state }) =>
-    ({ itemKind, stepId, checklistItemId, state }));
+  const records = loadProgress(db, id);
+  const checks = new Map([
+    ...(procedure?.looseChecklist ?? []),
+    ...(procedure?.steps.flatMap(step => step.checklist) ?? []),
+  ].map(item => [item.id, item.requiresValue]));
+  const progress = records.map(({ itemKind, stepId, checklistItemId, state, valueNumber, valueText, attachmentId }) => {
+    const kind = checklistItemId && checks.get(checklistItemId);
+    // A desktop member can tick a reading before entering its value. Keep
+    // incomplete evidence visible without sending the measurement or photo.
+    const missing = (kind === "number" && valueNumber === null) || (kind === "text" && !valueText?.trim()) ||
+      (kind === "photo" && !attachmentId);
+    return { itemKind, stepId, checklistItemId, state: state === "done" && missing ? "in_progress" : state };
+  });
+  // A re-tick, a reading or a photo on another screen also supersedes this guide.
+  // Never send the values, author IDs or evidence file IDs to the headset.
+  const stamps = records.map(row => [row.id, row.changedAtMs, row.state] as const)
+    .sort(([a], [b]) => a.localeCompare(b));
+  const progressRevision = createHash("sha256").update(JSON.stringify([
+    unit, id, procedure?.versionId, task.requiresProfessional, stamps,
+  ])).digest("hex");
   return {
-    ...task, progress, source: citation && links.has(citation.fileId) ? citation : null,
+    ...task, progress, progressRevision, source: citation && links.has(citation.fileId) ? citation : null,
     procedure: procedure && {
       procedureTitle: procedure.procedureTitle, version: procedure.version, summary: procedure.summary,
       prerequisites: procedure.prerequisites, safetyNotes: procedure.safetyNotes, steps: procedure.steps,

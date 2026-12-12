@@ -1,3 +1,7 @@
+import { revalidatePath } from "next/cache";
+import { loadEnv } from "@/env";
+import { systemClock } from "@/domain/time";
+import { careProgress, saveCareProgress } from "@/server/operations/maintenance/nativeCare";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { attachment } from "@/db/schema";
@@ -34,17 +38,17 @@ export const GET = authed<Ctx>(async (session, req, ctx) => {
   return reply(readTx(getDb().db, db => equipmentCareForHeadset(db, index, fingerprint, session.user.id, id, input)));
 });
 
-async function requireRecognitionRequest(request: Request) {
+async function readBody(request: Request, limit: number) {
   const reader = request.body?.getReader();
   if (!reader || request.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json")
-    throw badRequest("recognition_confirmation_required");
+    throw badRequest("care_json_required");
   const chunks: Uint8Array[] = [];
   let size = 0;
   while (true) {
     const next = await reader.read();
     if (next.done) break;
     size += next.value.byteLength;
-    if (size > 128) {
+    if (size > limit) {
       await reader.cancel().catch(() => undefined);
       throw new HttpError(413, "care_too_large");
     }
@@ -52,13 +56,13 @@ async function requireRecognitionRequest(request: Request) {
   }
   let body: unknown;
   try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { throw badRequest(); }
-  z.strictObject({ recognize: z.literal(true) }).parse(body);
+  return body;
 }
 
 /** One explicit request per image or blank page. The shared macOS reader runs
  * outside SQLite. Check the session and filing again before returning its result. */
 export const POST = authed<Ctx>(async (session, req, ctx) => {
-  await requireRecognitionRequest(req);
+  z.strictObject({ recognize: z.literal(true) }).parse(await readBody(req, 128));
   const { index, fingerprint, id, input } = await readContext(req, ctx);
   if (!("manual" in input)) throw badRequest("manual_required");
   const lookup = () => readTx(getDb().db, db => {
@@ -74,4 +78,22 @@ export const POST = authed<Ctx>(async (session, req, ctx) => {
   const fresh = lookup();
   if (fresh.file.sha256 !== file.sha256) throw new HttpError(409, "manual_changed");
   return reply({ ...fresh.result, manual: { ...fresh.result.manual, text, canRecognize: false, recognized: true } });
+});
+
+/** A controller tap records progress only. Completion, materials and recorded
+ * evidence are deliberately outside this operation. */
+export const PATCH = authed<Ctx>(async (session, req, ctx) => {
+  const origin = req.headers.get("origin");
+  const site = req.headers.get("sec-fetch-site");
+  if (origin !== new URL(loadEnv().VH_BASE_URL).origin || (site && site !== "same-origin" && site !== "none"))
+    throw new HttpError(403, "invalid_origin");
+  const change = careProgress.parse(await readBody(req, 1024));
+  const { index, fingerprint, id, input } = await readContext(req, ctx);
+  if (!("task" in input)) throw badRequest("task_required");
+  const current = await requireFreshSession({ disableRefresh: true });
+  if (current.user.id !== session.user.id) throw new HttpError(403, "progress_account_changed");
+  const result = saveCareProgress(getDb().db, index, fingerprint, current.user.id, id, input, change, systemClock);
+  revalidatePath(`/tasks/${input.task}`);
+  revalidatePath("/today");
+  return reply(result);
 });

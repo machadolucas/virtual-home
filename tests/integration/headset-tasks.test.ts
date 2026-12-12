@@ -4,10 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setDbForTests, writeTx, type DbHandle } from "@/db/client";
 import {
   asset, assetConsumable, assetPlacement, attachment, attachmentLink, completion, documentText, infraEndpoint, infraRoute,
-  maintenanceOccurrence, modelRevision, part, procedure, procedureChecklistItem, procedureMaterial, procedureReference,
+  maintenanceOccurrence, maintenancePlan, modelRevision, occurrenceProgressItem, part, procedure, procedureChecklistItem, procedureMaterial, procedureReference,
   procedureStep, procedureVersion, stockTransaction,
 } from "@/db/schema";
-import { GET as readCare, POST as readScan } from "@/app/api/house-model/[modelId]/headset/equipment/[placementId]/care/route";
+import { GET as readDirectory } from "@/app/api/house-model/[modelId]/headset/care/route";
+import { GET as readCare, POST as readScan, PATCH as updateCare } from "@/app/api/house-model/[modelId]/headset/equipment/[placementId]/care/route";
 import { recognizeAttachmentText } from "@/server/documents/recognition";
 import { requireSession, requireFreshSession, UnauthorizedError, type Session } from "@/server/auth/session";
 import { placementRevision } from "@/server/ha/placementGuard";
@@ -94,7 +95,7 @@ beforeEach(() => {
 
 afterEach(() => { setDbForTests(null); db.close(); vi.clearAllMocks(); });
 
-describe("native read-only care on the actual marker", () => {
+describe("native care on the actual marker", () => {
   let revision: string;
   const get = (extra = "") => readCare(new Request(`http://localhost/care?revision=${revision}${extra}`),
     { params: Promise.resolve({ modelId: index.modelId, placementId }) });
@@ -123,6 +124,110 @@ describe("native read-only care on the actual marker", () => {
       tx.update(procedureStep).set({ warning: "This warning matters" }).run();
     });
   });
+  const directory = () => readDirectory(new Request("http://localhost/headset/care"),
+    { params: Promise.resolve({ modelId: index.modelId }) });
+  it("finds eligible units in work order without transferring guides, raw progress or personal files", async () => {
+    vi.mocked(requireSession).mockRejectedValueOnce(new UnauthorizedError());
+    expect((await directory()).status).toBe(401);
+    const response = await directory();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ modelId: index.modelId, fingerprint: "12345678", accountId: ctx.actorUserId,
+      more: false, items: [{ placementId, equipmentId, placementRevision: revision, tasks: 1, date: "2026-11-25",
+        task: "Change intake filter", manuals: 1, titles: ["guide.pdf"] }] });
+    writeTx(db.db, tx => {
+      tx.insert(assetPlacement).values({ id: "spare", assetId: "synthetic-kitchen", modelRevisionId: "fixture-revision",
+        modelNodeId: roomId, posX: 2, posY: 2, posZ: 1, ...audit }).run();
+      tx.update(maintenanceOccurrence).set({ status: "cancelled", closedAtMs: at }).where(eq(maintenanceOccurrence.assetId,"synthetic-kitchen")).run();
+    });
+    expect((await (await directory()).json()).items).toMatchObject([
+      { placementId }, { placementId: "spare", tasks: 0, date: null, task: null, manuals: 1 }]);
+    writeTx(db.db, tx => {
+      tx.update(assetPlacement).set({ needsReconciliation: true }).where(eq(assetPlacement.id, placementId)).run();
+      tx.delete(attachmentLink).where(eq(attachmentLink.id, "other")).run();
+    });
+    expect((await (await directory()).json()).items).toEqual([]);
+  });
+
+  const guide = async () => (await (await get("&task=" + taskId)).json()).task;
+  function change(data: object, origin = "http://localhost:3010", task = taskId) {
+    return updateCare(new Request(`http://localhost/care?revision=${revision}&task=${task}`,
+      { method: "PATCH", headers: { "Content-Type": "application/json", Origin: origin }, body: JSON.stringify(data) }),
+    { params: Promise.resolve({ modelId: index.modelId, placementId }) });
+  }
+  it("keeps a checked but unrecorded measurement open and respects a recorded zero", async () => {
+    writeTx(db.db, tx => tx.insert(occurrenceProgressItem).values({ id: "desktop-check", itemKind: "checklist",
+      occurrenceId: taskId, stepId: "step-fixture", checklistItemId: "measure-fixture", state: "done",
+      changedAtMs: at, changedBy: ctx.actorUserId }).run());
+    expect((await guide()).progress).toMatchObject([{ state: "in_progress" }]);
+    writeHeadsetTask(db.db, ctx, index, placementId,
+      { kind: "checklist", occurrenceId: taskId, itemId: "measure-fixture", state: "done", value: 0 });
+    expect((await guide()).progress).toMatchObject([{ state: "done" }]);
+  });
+
+  it("records and undoes only selected progress, preserving measurements, work history and stock", async () => {
+    vi.mocked(requireFreshSession).mockResolvedValue({ user: { id: ctx.actorUserId } } as Session);
+    writeTx(db.db, tx => tx.insert(procedureChecklistItem).values([
+      { id: "box1", versionId: "frozen-fixture", stepId: "step-fixture", seq: 2, text: "Check seal" },
+      { id: "box2", versionId: "frozen-fixture", seq: 3, text: "Stow tools" },
+    ]).run());
+    const mark = { kind: "step", id: "step-fixture", state: "done", progressRevision: (await guide()).progressRevision };
+    writeHeadsetTask(db.db, ctx, index, placementId,
+      { kind: "checklist", occurrenceId: taskId, itemId: "measure-fixture", state: "done", value: 0 });
+    const outdated = await change(mark);
+    expect(outdated.status).toBe(409);
+    expect(await outdated.json()).toEqual({ error: "care_progress_changed" });
+    mark.progressRevision = (await guide()).progressRevision;
+    const saved = await change(mark);
+    expect(saved.status).toBe(200);
+    expect(saved.headers.get("Cache-Control")).toBe("private, no-store");
+    const result = await saved.json();
+    expect(result.task.progressRevision).not.toBe(mark.progressRevision);
+    expect(result.task.progress).toContainEqual({ itemKind: "step", state: "done", stepId: mark.id, checklistItemId: null });
+    expect(JSON.stringify(result)).not.toContain("valueNumber");
+    expect((await change(mark)).status).toBe(409);
+    for (const id of ["box1","box2"]) {
+      const row = { kind: "checklist", id, state: "done", progressRevision: (await guide()).progressRevision };
+      expect((await change(row)).status).toBe(200);
+      expect((await change({ ...row, state: "todo", progressRevision: (await guide()).progressRevision })).status).toBe(200);
+    }
+    const items = db.db.select().from(occurrenceProgressItem).all();
+    expect(items).toHaveLength(4);
+    expect(items.every(item => item.changedBy === ctx.actorUserId)).toBe(true);
+    expect(items.find(item => item.checklistItemId === "box1")).toMatchObject({ state: "todo", stepId: mark.id });
+    expect(items.find(item => item.checklistItemId === "box2")).toMatchObject({ state: "todo", stepId: null });
+    expect(items.find(item => item.checklistItemId === "measure-fixture")).toMatchObject({ state: "done", valueNumber: 0 });
+    expect(db.db.select().from(completion).all()).toHaveLength(0);
+    expect((await guide()).status).toBe("due");
+    expect(db.db.select().from(stockTransaction).all()).toHaveLength(0);
+  });
+
+  it("refuses stale marker, account, foreign instructions, evidence changes and professional work", async () => {
+    const data = { progressRevision: (await guide()).progressRevision, kind: "step", id: "step-fixture", state: "done" };
+    vi.mocked(requireFreshSession).mockResolvedValue({ user: { id: ctx.actorUserId } } as Session);
+    vi.mocked(requireFreshSession).mockRejectedValueOnce(new UnauthorizedError());
+    expect((await change(data)).status).toBe(401);
+    vi.mocked(requireFreshSession).mockResolvedValueOnce({ user: { id: "changed" } } as Session);
+    expect((await change(data)).status).toBe(403);
+    expect((await change(data, "https://foreign.invalid")).status).toBe(403);
+    expect((await change(data, undefined, "task-other-fixture")).status).toBe(404);
+    expect((await change({ ...data, id: "other-step" })).status).toBe(400);
+    expect((await change({ ...data, id: "measure-fixture", kind: "checklist", state: "todo" })).status).toBe(400);
+    expect((await change({ ...data, value: 10 })).status).toBe(400);
+    expect((await change({ ...data, kind: "complete" })).status).toBe(400);
+    expect((await change({ ...data, extra: "x".repeat(1024) })).status).toBe(413);
+    writeTx(db.db, tx => {
+      tx.insert(maintenancePlan).values({ id: "visit", title: "Test visit", assetId: equipmentId, requiresProfessional: true,
+        scheduleKind: "interval_from_completion", recurrenceJson: '{"v":1,"kind":"interval_from_completion","months":6}',
+        assignmentMode: "shared", ...audit }).run();
+      tx.update(maintenanceOccurrence).set({ source: "plan", planId: "visit" }).where(eq(maintenanceOccurrence.id, taskId)).run();
+    });
+    expect((await change({ ...data, progressRevision: (await guide()).progressRevision })).status).toBe(403);
+    writeTx(db.db, tx => tx.update(assetPlacement).set({ posX: 4 }).run());
+    expect((await change(data)).status).toBe(409);
+    expect(db.db.select().from(occurrenceProgressItem).all()).toHaveLength(0);
+  });
+
   it("returns just this unit’s product, open work, manual titles and supplies on demand", async () => {
     const response = await get();
     expect(response.status).toBe(200);

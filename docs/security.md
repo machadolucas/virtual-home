@@ -128,6 +128,11 @@ placement revision for the requesting account and current model. A move, replace
 unit or reconciliation invalidates the pick. Responses are private and non-cacheable. Only
 manuals filed directly on the selected unit can provide text. The response omits file paths,
 serial fields, external reference URLs, personal progress values and provider details.
-The read-only client loads a page on demand and keeps it in memory. A separately confirmed
+The Find directory returns only scoped marker IDs, counts, the next task and date, and the
+manual titles shown in the equipment overview. Pages load on demand and stay in memory. A separately confirmed
 scan request shares the desktop’s local recognition limits and checks the session and filing
-again after recognition. This endpoint never records maintenance or sends equipment commands.
+again after recognition. The progress operation requires a fresh session and a request from the configured app origin.
+It rechecks the marker and task revision under the write lock, then permits an explicit done
+or undo on a step or simple check from the frozen version. A concurrent edit makes the client
+read the latest guide. Professional tasks, readings and photo checks stay read-only here.
+Progress cannot complete work, move stock, reschedule reminders or send equipment commands.
