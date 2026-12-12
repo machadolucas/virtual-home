@@ -35,6 +35,8 @@ export interface UseActionOptions {
   refresh?: boolean;
   /** Called on success, before the refresh. */
   onDone?: () => void;
+  /** Return true when the editor has shown this conflict beside the affected field. */
+  reviewFailure?: (failure: ActionFailure) => boolean;
 }
 
 export interface UseActionState<I, O> {
@@ -88,7 +90,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   insufficient_stock: "There is not enough of one or more parts in stock.",
   checklist_photo_required: "Choose an image attached to this task before checking the item.",
   checklist_photo_changed: "The photo or check changed. Review the saved check before trying again.",
-  photo_account_changed: "Sign back into the account that opened this task to change its photo.",
+  photo_account_changed: "Sign back into the account that opened this task to update this check.",
+  progress_account_changed: "Sign back into the account that opened this task to save your progress.",
+  checklist_reading_changed: "A reading has changed. Check the latest value before saving.",
   no_draft: "There is no draft to work with.",
   version_changed: "This procedure changed after you opened it. Reload to get the latest version.",
   no_steps: "Add at least one step before saving.",
@@ -129,6 +133,7 @@ export function useAction<I, O>(
         const result = await fn(input);
         if (!result.ok) {
           setFailure({ error: result.error, details: result.details });
+          if (options.reviewFailure?.(result)) return null;
           // These recoverable conflicts have an inline review that must remain visible.
           if (!options.inlineErrors && result.error !== "insufficient_stock" && result.error !== "occurrence_due_date_changed" && result.error !== "booking_changed") {
             errorToast.current = toast({ title: messageFor({ error: result.error }), tone: "error", duration: 0 });

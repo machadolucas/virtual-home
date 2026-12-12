@@ -547,6 +547,81 @@ describe("progress actions", () => {
     expect(expectFail(await setChecklistProgress(target)).error).toBe("invalid_request");
   });
 
+  it("protects the current reading on a stale save, clear or tick and accepts an identical retry", async () => {
+    const { versionId } = makeProcedure(world, { requiresValue: "number" });
+    const occurrenceId = makeOccurrence(world, { dueDate: "2026-09-08", status: "due", procedureVersionId: versionId });
+    const checklistItemId = world.handle.db.select().from(procedureChecklistItem).get()!.id;
+    const target = { occurrenceId, checklistItemId, expectedAccountId: world.lucas.id };
+    const reading = { checklistItemId, stepId: null, kind: "number", value: 0, expected: null };
+    const initial = expectOk(await setChecklistProgress({ ...target, reading, state: "done" }));
+    expect(initial).toMatchObject({ state: "done", valueNumber: 0 });
+    clock.advance(1000);
+    expect(expectOk(await setChecklistProgress({ ...target, reading, state: "done" }))).toEqual(initial);
+    signIn(world.marja.id);
+    expect(expectFail(await setChecklistProgress({ ...target, reading })).error).toBe("progress_account_changed");
+    const peer = expectOk(await setChecklistProgress({
+      ...target, expectedAccountId: world.marja.id, reading: { ...reading, expected: "0", value: 12 },
+    }));
+    signIn(world.lucas.id);
+    for (const change of [{ value: 11 }, { value: null }, { value: 10, state: "todo" }]) {
+      expect(expectFail(await setChecklistProgress({
+        ...target, state: change.state, reading: { ...reading, expected: "0", value: change.value },
+      }))).toMatchObject({ error: "checklist_reading_changed", details: { latest: "12", progress: peer } });
+    }
+    expect(loadProgress(world.handle.db, occurrenceId)).toMatchObject([{ ...peer, changedBy: world.marja.id }]);
+    expect(expectOk(await setChecklistProgress({ ...target, reading: { ...reading, expected: "12", value: null } })))
+      .toMatchObject({ valueNumber: null, state: "done" });
+    expect(expectFail(await setChecklistProgress({ ...target, reading, valueNumber: 22 })).error).toBe("invalid_request");
+  });
+
+  it("saves the step and only its own readings atomically without completing work or checking boxes", async () => {
+    const { versionId } = makeProcedure(world);
+    const db = world.handle.db;
+    const occurrenceId = makeOccurrence(world, { dueDate: "2026-09-08", status: "due", procedureVersionId: versionId });
+    const stepId = newId(), otherId = newId(), gaugeId = newId(), noteId = newId(), otherItemId = newId();
+    writeTx(db, tx => {
+      tx.insert(procedureStep).values([
+        { id: stepId, versionId, seq: 0, title: "Check meter" },
+        { id: otherId, versionId, seq: 1, title: "Check cover" },
+      ]).run();
+      tx.insert(procedureChecklistItem).values([
+        { id: gaugeId, stepId, versionId, seq: 0, text: "Gauge", requiresValue: "number" },
+        { id: noteId, stepId, versionId, seq: 1, text: "Note", requiresValue: "text" },
+        { id: otherItemId, stepId: otherId, versionId, seq: 0, text: "Other", requiresValue: "text" },
+      ]).run();
+    });
+    const gauge = { stepId, checklistItemId: gaugeId, kind: "number", expected: null, value: 0 };
+    const note = { stepId, checklistItemId: noteId, kind: "text", expected: null, value: "  Worn  " };
+    const input = { occurrenceId, expectedAccountId: world.lucas.id, stepId, state: "done", readings: [gauge, note] };
+    signIn(world.marja.id);
+    expect(expectFail(await setStepProgress(input)).error).toBe("progress_account_changed");
+    const peer = expectOk(await setChecklistProgress({
+      occurrenceId, expectedAccountId: world.marja.id, stepId, checklistItemId: noteId,
+      reading: { ...note, value: "New" }, state: "done",
+    }));
+    signIn(world.lucas.id);
+    expect(expectFail(await setStepProgress(input))).toMatchObject({
+      error: "checklist_reading_changed", details: { progress: peer, latest: "New" },
+    });
+    expect(expectFail(await setStepProgress({ ...input, readings: [gauge, gauge] })).error).toBe("invalid_request");
+    expect(expectFail(await setStepProgress({ ...input, readings: [gauge, { ...note, checklistItemId: otherItemId }] })).error)
+      .toBe("unknown_checklist_item");
+    expect(expectFail(await setStepProgress({ ...input, readings: [{ ...gauge, kind: "text", value: "1" }] })).error)
+      .toBe("unknown_checklist_item");
+    expect(loadProgress(db, occurrenceId)).toMatchObject([{ ...peer, changedBy: world.marja.id }]);
+    const reviewed = { ...input, readings: [gauge, { ...note, expected: "New" }] };
+    const result = expectOk(await setStepProgress(reviewed));
+    expect(result).toMatchObject({ itemKind: "step", state: "done", readings: [
+      { checklistItemId: gaugeId, valueNumber: 0, state: "todo" },
+      { checklistItemId: noteId, valueText: "Worn", state: "done" },
+    ] });
+    clock.advance(1000);
+    expect(expectOk(await setStepProgress(reviewed))).toEqual(result);
+    expect(loadProgress(db, occurrenceId)).toHaveLength(3);
+    expect(db.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.id, occurrenceId)).get()?.status).toBe("due");
+    expect(db.select().from(completion).all()).toHaveLength(0);
+  });
+
   it("refuses a step id that is not in this task's procedure version", async () => {
     const { versionId } = makeProcedure(world);
     const occurrenceId = makeOccurrence(world, {

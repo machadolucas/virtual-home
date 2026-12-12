@@ -14,6 +14,7 @@ import {
 import { bookingDateText, BOOKING_STATUS_PREFIX } from "@/features/maintenance/bookingSummary";
 import { canRecordFromToday } from "@/features/maintenance/grouping";
 import { TaskQuickActions } from "@/features/maintenance/TaskActions";
+import { ProcedureResume } from "@/features/maintenance/ProcedureResume";
 import type { TaskRow as TaskRowData } from "@/server/queries/maintenance/today";
 import type { HouseholdMember } from "@/server/queries/maintenance/context";
 
@@ -180,6 +181,8 @@ export function TaskRow({
               Your reminder is snoozed until {formatInstant(task.viewerSnoozedUntilMs, tz)}.
             </p>
           ) : null}
+          {task.procedureCounts !== undefined &&
+            <ProcedureResume id={task.id} title={task.title} initial={task.procedureCounts} />}
         </div>
 
         {assignees.length > 0 ? (

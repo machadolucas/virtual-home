@@ -11,10 +11,15 @@ export interface ReadingDraft {
   kind: "text" | "number";
   raw: string;
   expected: string | null;
+  conflict?: { latest: string | null };
   invalid: boolean;
   scope: HTMLElement;
   input: HTMLInputElement;
   reveal: () => void;
+}
+
+export function needsReview(draft: ReadingDraft) {
+  return draft.conflict !== undefined && draft.expected !== draft.conflict.latest;
 }
 
 export function submittedReading(draft: ReadingDraft) {

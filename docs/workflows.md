@@ -193,6 +193,17 @@ Use **Start today** to begin without a previous service date, or **Ask me later*
 to save a paused plan until you can set it up. Calendar schedules and optional plan details are
 available in the same form.
 
+When following instructions, **Step done** saves the readings you entered on that step and
+moves to the next one. **Save reading** saves just one value. Checkboxes keep their own state.
+If someone changed a reading on another device, compare both values, choose which to keep
+and try again. An invalid or conflicting value leaves the step open. Recording completion is
+a separate action.
+
+On **Today**, **Continue instructions** returns to the next unfinished step of a started task.
+Once the steps are settled, **Review checks** jumps to any outstanding check, including a
+checked item that still needs a reading. Skipped steps are shown separately. Updated versions
+of a procedure apply to future tasks, so you can finish with the instructions you started.
+
 Open **What it needs** to add supplies to the work. If the equipment has a saved filter or
 other supply, choose **Add to this work** to use its usual quantity. An inspection can leave this
 section empty. If you change equipment, the form asks which of its supplies you want to keep.

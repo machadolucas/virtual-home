@@ -4,10 +4,13 @@ import { readTx, type Db } from "@/db/client";
 import { conditionEpisode, conditionRule, conditionSignal, haEntity } from "@/db/schema/ha";
 import {
   maintenanceOccurrence,
+  occurrenceProgressItem,
   maintenancePlan,
   serviceBooking,
   serviceProvider,
 } from "@/db/schema/maintenance";
+import { procedureChecklistItem, procedureStep } from "@/db/schema/procedures";
+import { procedureContinuation, type ProcedureCounts } from "@/features/maintenance/progress";
 import { notificationRecipientState } from "@/db/schema/notifications";
 import { addDaysLocal, type LocalDate } from "@/domain/time";
 import type { TodayQueue } from "@/features/maintenance/todayFilters";
@@ -18,6 +21,8 @@ import { plansWaitingForStart } from "./planSetup";
 
 /** One row on `/today` (and reused by the plan page's "open work" panel). */
 export interface TaskRow extends GroupableTask {
+  /** Omitted for tasks without a procedure, null when no progress has been saved yet. */
+  procedureCounts?: ProcedureCounts | null;
   planId: string | null;
   originalDueDate: LocalDate;
   windowStartDate: LocalDate | null;
@@ -108,6 +113,7 @@ function loadTaskRows(db: Db, viewerId: string, where: SQL | undefined): TaskRow
     .select({
       id: maintenanceOccurrence.id,
       planId: maintenanceOccurrence.planId,
+      procedureVersionId: maintenanceOccurrence.procedureVersionId,
       source: maintenanceOccurrence.source,
       title: maintenanceOccurrence.title,
       status: maintenanceOccurrence.status,
@@ -143,6 +149,7 @@ function loadTaskRows(db: Db, viewerId: string, where: SQL | undefined): TaskRow
     rows.map((row) => row.serviceBookingId).filter((id): id is string => id !== null),
   );
   const conditions = loadConditionInfo(db, rows);
+  const progress = loadProcedureCounts(db, rows);
   const snoozes = loadViewerSnoozes(
     db,
     rows.map((row) => row.id),
@@ -153,6 +160,7 @@ function loadTaskRows(db: Db, viewerId: string, where: SQL | undefined): TaskRow
     const note = readGenerationNote(row.generationNoteJson);
     return {
       id: row.id,
+      ...(row.procedureVersionId ? { procedureCounts: progress.get(row.id) ?? null } : {}),
       planId: row.planId,
       source: row.source,
       title: row.title,
@@ -176,6 +184,33 @@ function loadTaskRows(db: Db, viewerId: string, where: SQL | undefined): TaskRow
       requiresProfessional: row.requiresProfessional ?? false,
     } satisfies TaskRow;
   });
+}
+
+/** Only read procedure definitions for visible tasks with progress, once per frozen version.
+ * The dashboard receives counts only. No notes, readings or attachment IDs leave the server. */
+function loadProcedureCounts(db: Db, rows: { id: string; procedureVersionId: string | null }[]) {
+  const counts = new Map<string, ProcedureCounts>();
+  const versions = new Map(rows.flatMap(row => row.procedureVersionId ? [[row.id, row.procedureVersionId] as const] : []));
+  if (!versions.size) return counts;
+  const p = occurrenceProgressItem;
+  const saved = db.select({
+    occurrenceId: p.occurrenceId, stepId: p.stepId, itemKind: p.itemKind, checklistItemId: p.checklistItemId,
+    state: p.state, valueNumber: p.valueNumber, valueText: p.valueText, attachmentId: p.attachmentId,
+  }).from(p).where(inArray(p.occurrenceId, [...versions.keys()])).all();
+  if (!saved.length) return counts;
+  const byTask = Map.groupBy(saved, row => row.occurrenceId);
+  const ids = [...new Set([...byTask.keys()].map(id => versions.get(id)!))];
+  const s = procedureStep, c = procedureChecklistItem;
+  const steps = Map.groupBy(db.select({ id: s.id, version: s.versionId }).from(s)
+    .where(inArray(s.versionId, ids)).orderBy(asc(s.seq)).all(), row => row.version);
+  const checks = Map.groupBy(db.select({ id: c.id, version: c.versionId, stepId: c.stepId, requiresValue: c.requiresValue }).from(c)
+    .where(inArray(c.versionId, ids)).all(), row => row.version);
+  for (const [id, progress] of byTask) {
+    const version = versions.get(id)!;
+    const result = procedureContinuation(steps.get(version) ?? [], checks.get(version) ?? [], progress);
+    if (result.counts) counts.set(id, result.counts);
+  }
+  return counts;
 }
 
 interface GenerationNote {

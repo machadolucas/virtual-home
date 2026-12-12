@@ -50,7 +50,8 @@ export function ChecklistPhoto({ item, stepId, progress, onSaved, readOnly }: {
     } finally { readings.release(token); }
   }
 
-  return <li className="space-y-2 rounded-md border border-line bg-surface px-3 py-2" aria-label={item.text}>
+  return <li data-procedure-check={item.id} tabIndex={-1}
+    className="space-y-2 rounded-md border border-line bg-surface px-3 py-2" aria-label={item.text}>
     <Checkbox label={item.text} checked={done} disabled={readOnly || readings.owner !== null || (!done && !photo)}
       onCheckedChange={value => void save({ state: value === true ? "done" : "todo" })} />
     {photo ? <DocumentLink document={{ id: photo.attachmentId }} className="inline-flex min-h-11 items-center gap-2 text-sm text-accent-text underline">

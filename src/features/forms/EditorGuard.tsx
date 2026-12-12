@@ -10,12 +10,15 @@ export function EditorGuard() {
   useEffect(() => {
     let deferredRefresh = false; let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let sentinel = false; let consuming = false;
+    // A successful step save can clear the final draft and move focus in the same
+    // turn. Let the person following the steps finish navigating before a record refresh.
+    const holdingFocus = () => Boolean(document.activeElement?.closest("[data-hold-refresh-on-focus]"));
     const flush = () => {
-      if (hasUnsavedEdits()) {deferredRefresh=true;return;}
+      if (hasUnsavedEdits() || holdingFocus()) {deferredRefresh=true;return;}
       deferredRefresh=false;
       clearTimeout(refreshTimer);
       refreshTimer=setTimeout(() => {
-        if (hasUnsavedEdits()) deferredRefresh=true;
+        if (hasUnsavedEdits() || holdingFocus()) deferredRefresh=true;
         else router.refresh();
       },250);
     };
@@ -57,6 +60,12 @@ export function EditorGuard() {
       if(confirmDiscardEdits()){sentinel=false;history.back();}
       else {consuming=true;history.forward();}
     };
+    const resumeAfterFocus = (event: FocusEvent) => {
+      if (deferredRefresh && event.target instanceof Element && event.target.closest("[data-hold-refresh-on-focus]")) {
+        queueMicrotask(flush);
+      }
+    };
+    document.addEventListener("focusout", resumeAfterFocus);
     const unsubscribeActivity = subscribeHouseholdActivity(flush);
     window.addEventListener("beforeunload",beforeUnload);
     window.addEventListener("popstate",pop,true);
@@ -68,6 +77,7 @@ export function EditorGuard() {
     return () => {
       unsub();
       unsubscribeActivity();
+      document.removeEventListener("focusout", resumeAfterFocus);
       clearTimeout(refreshTimer);
       window.removeEventListener("beforeunload", beforeUnload);
       window.removeEventListener("popstate", pop, true);

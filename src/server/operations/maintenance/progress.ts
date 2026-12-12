@@ -1,11 +1,32 @@
 import "server-only";
 import { and, eq, isNull } from "drizzle-orm";
+import { z } from "zod";
+import { id } from "./shared";
 import type { Db } from "@/db/client";
 import { readTaskPhoto } from "./taskPhotos";
 import { newId } from "@/db/ids";
 import { maintenanceOccurrence, occurrenceProgressItem, type PROGRESS_STATES } from "@/db/schema/maintenance";
 import { procedureChecklistItem, procedureStep } from "@/db/schema/procedures";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
+
+const readingItem = z.object({
+  checklistItemId: id,
+  stepId: id.nullable(),
+  expected: z.string().max(500).nullable(),
+});
+export const checklistReading = z.discriminatedUnion("kind", [
+  readingItem.extend({ kind: z.literal("number"), value: z.number().finite().nullable() }),
+  readingItem.extend({ kind: z.literal("text"), value: z.string().trim().max(500).nullable() }),
+]);
+
+/** Reading-only changes never tick, untick or replace a photo. */
+export function readingValues(item: z.infer<typeof checklistReading>) {
+  return {
+    itemKind: "checklist" as const, stepId: item.stepId, checklistItemId: item.checklistItemId,
+    expectedReading: { kind: item.kind, value: item.expected },
+    ...(item.kind === "number" ? { valueNumber: item.value } : { valueText: item.value }),
+  };
+}
 
 // Only the procedure runner reads these rows. Return the committed state so it can update the
 // active task in place without reloading its intercepted route and losing the open form or focus.
@@ -158,15 +179,18 @@ export function upsertProgress(
     const current = values.expectedReading.kind === "number" ? existing?.valueNumber : existing?.valueText;
     const intended = values.expectedReading.kind === "number" ? values.valueNumber : values.valueText;
     const latest = current == null ? null : String(current);
-    if (existing && current === intended && values.state === undefined) return existing.id;
+    if (existing && current === intended && (values.state === undefined || existing.state === values.state)) return existing.id;
     if (latest !== values.expectedReading.value && (current ?? null) !== intended) {
       throw new ConflictError("checklist_reading_changed", "The saved reading changed.", {
-        checklistItemId: values.checklistItemId, latest,
+        checklistItemId: values.checklistItemId, latest, progress: existing ? savedProgress(tx, existing.id) : null,
       });
     }
   }
 
   if (existing) {
+    // On retry the original response may have been lost. Keep the original author and timestamp.
+    if (values.state === existing.state && values.valueText === undefined &&
+        values.valueNumber === undefined && values.attachmentId === undefined) return existing.id;
     tx.update(occurrenceProgressItem)
       .set({
         state: values.state ?? existing.state,
@@ -174,7 +198,7 @@ export function upsertProgress(
         valueNumber: values.valueNumber === undefined ? existing.valueNumber : values.valueNumber,
         attachmentId:
           values.attachmentId === undefined ? existing.attachmentId : values.attachmentId,
-        changedAtMs: nowMs,
+        changedAtMs: Math.max(nowMs, existing.changedAtMs + 1),
         changedBy: actorUserId,
       })
       .where(eq(occurrenceProgressItem.id, existing.id))

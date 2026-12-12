@@ -9,18 +9,21 @@
  * Progress is persisted per step and per checklist item (`occurrence_progress_item`), so the phone
  * locking itself, a navigation, or a server restart all resume at the first unfinished step.
  */
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useSearchParams } from "next/navigation";
+import { useRecordActivity } from "@/features/records/RecordActivity";
+import { updateProcedureCounts } from "./ProcedureResume";
 import { Check, ChevronDown, SkipForward, TriangleAlert } from "lucide-react";
 import { Badge, Button, Checkbox, Field, Input, Panel, ProgressBar, Spinner, cn } from "@/ui";
 import { setChecklistProgress, setStepProgress } from "@/server/actions/maintenance/progress";
-import { useAction } from "./useAction";
+import { useAction, type ActionFailure } from "./useAction";
 import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
 import { ChecklistPhoto } from "./ChecklistPhoto";
-import type { CheckProgress } from "./TaskPhotoCatalog";
-import { useTaskReadings } from "./TaskReadings";
+import { useTaskPhotos, type CheckProgress } from "./TaskPhotoCatalog";
+import { needsReview, submittedReading, useTaskReadings } from "./TaskReadings";
 import { formatMinutes } from "./dueDate";
 import {
-  firstUnfinishedStepId,
+  procedureContinuation,
   indexProgress,
   isSettled,
   summariseProgress,
@@ -87,24 +90,74 @@ export function ProcedureRunner({
   }, [progress, updates]);
   const byCheck = new Map(currentProgress.filter(row => row.itemKind === "checklist").map(row => [row.checklistItemId, row]));
   const index = indexProgress(currentProgress);
-  const resumeAt = firstUnfinishedStepId(steps, currentProgress);
+  const continuation = useMemo(() => procedureContinuation(steps, [
+    ...steps.flatMap(step => step.checklist.map(item => ({ ...item, stepId: step.id }))),
+    ...looseChecklist.map(item => ({ ...item, stepId: null })),
+  ], currentProgress), [steps, looseChecklist, currentProgress]);
+  const resumeAt = continuation.nextStep;
   const summary = summariseProgress(steps, looseChecklist, currentProgress);
   const [openStepId, setOpenStepId] = useState<string | null>(resumeAt ?? steps[0]?.id ?? null);
   const [stepOperation, setStepOperation] = useState<string | null>(null);
   const readings = useTaskReadings();
+  const { accountId } = useTaskPhotos();
   const stepToken = useRef(Symbol());
   const stepNavigation = useRef(0);
   const stepButtons = useRef(new Map<string, HTMLButtonElement>());
+  const instructionBody = useRef<HTMLDivElement>(null);
+  const active = useRecordActivity();
+  const view = useSearchParams().get("view");
+  const resume = active && !readOnly && view === "instructions";
+  const [destination, setDestination] = useState<{ stepId: string | null; checkId: string | null } | null>(null);
+  // Capture the destination only on entry. Later saves and refreshes must not steal focus
+  // from a member who has moved on or deliberately opened another step.
+  if (resume && !destination) {
+    const draft = readings.drafts.find(item => item.invalid || needsReview(item)) ?? readings.drafts[0];
+    const review = draft ? { stepId: draft.stepId, checkId: draft.checklistItemId }
+      : resumeAt ? null : continuation.review;
+    const stepId = review ? review.stepId : resumeAt ?? steps[0]?.id ?? null;
+    setDestination({ stepId, checkId: review?.checkId ?? null });
+    setOpenStepId(stepId);
+  } else if (!resume && destination) setDestination(null);
 
-  const stepAction = useAction(setStepProgress, { refresh: false });
-  const checkAction = useAction(setChecklistProgress, { refresh: false });
+  useLayoutEffect(() => {
+    if (!destination) return;
+    const body = instructionBody.current;
+    const scroller = body?.closest<HTMLElement>("[data-page-scroll]");
+    if (!body || !scroller) return;
+    const check = destination.checkId && body.querySelector<HTMLElement>(
+      `[data-procedure-check="${CSS.escape(destination.checkId)}"]`,
+    );
+    const target = check || (destination.stepId && stepButtons.current.get(destination.stepId)) || body;
+    target.focus({ preventScroll: true });
+    scroller.scrollTop += target.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 16;
+  }, [destination]);
+
+  useEffect(() => {
+    if (!readOnly && updates.size > 0) updateProcedureCounts(occurrenceId, continuation.counts);
+  }, [occurrenceId, readOnly, updates, continuation]);
 
   function showSavedProgress(row: SavedProgress) {
     setUpdates((previous) => new Map(previous).set(row.id, row));
   }
 
+  function reviewFailure(failure: ActionFailure) {
+    if (failure.error !== "checklist_reading_changed") return false;
+    const details = failure.details as { progress?: SavedProgress; latest?: unknown } | undefined;
+    const row = details?.progress;
+    if (row?.itemKind !== "checklist" || !details || (details.latest !== null && typeof details.latest !== "string")) return false;
+    const draft = readings.drafts.find(item => item.checklistItemId === row.checklistItemId && row.stepId === item.stepId);
+    if (!draft) return false;
+    showSavedProgress(row);
+    readings.update(draft.checklistItemId, { ...draft, conflict: { latest: details.latest } });
+    if (draft.input.getClientRects().length) draft.input.focus();
+    return true;
+  }
+
+  const stepAction = useAction(setStepProgress, { refresh: false, reviewFailure });
+  const checkAction = useAction(setChecklistProgress, { refresh: false, reviewFailure });
+
   async function saveChecklist(itemId: string, stepId: string | null, change: ChecklistChange) {
-    const saved = await checkAction.run({ occurrenceId, checklistItemId: itemId, stepId, ...change });
+    const saved = await checkAction.run({ occurrenceId, expectedAccountId: accountId, checklistItemId: itemId, stepId, ...change });
     if (saved) showSavedProgress(saved);
     return saved !== null;
   }
@@ -116,15 +169,26 @@ export function ProcedureRunner({
     current: ProgressLike["state"] | undefined,
     nextStepId: string | undefined,
   ) {
+    const drafts = readings.drafts.filter(item => item.stepId === stepId);
+    const blocked = drafts.find(item => item.invalid || needsReview(item));
+    if (blocked) {
+      blocked.input.focus();
+      blocked.input.reportValidity();
+      return;
+    }
     if (!readings.acquire(stepToken.current)) return;
     setStepOperation(`${operation}:${stepId}`);
     const navigation = stepNavigation.current;
     const state = current === operation ? "todo" : operation;
-    const result = await stepAction.run({ occurrenceId, stepId, state });
+    const result = await stepAction.run({
+      occurrenceId, expectedAccountId: accountId, stepId, state, readings: drafts.map(submittedReading),
+    });
     readings.release(stepToken.current);
     setStepOperation(null);
     if (!result) return;
     showSavedProgress(result);
+    for (const row of result.readings) showSavedProgress(row);
+    for (const draft of drafts) readings.update(draft.checklistItemId, null);
 
     // A later expansion choice or a closed record takes precedence over auto-advance.
     if (
@@ -151,7 +215,7 @@ export function ProcedureRunner({
         ) : null
       }
     >
-      <div className="flex flex-col gap-4">
+      <div ref={instructionBody} tabIndex={-1} className="flex flex-col gap-4">
         {steps.length > 0 ? (
           <ProgressBar
             label="Procedure progress"
@@ -201,11 +265,12 @@ export function ProcedureRunner({
             completion form still records what was done.
           </p>
         ) : (
-          <ol className="flex flex-col gap-2">
+          <ol data-hold-refresh-on-focus="" className="flex flex-col gap-2">
             {steps.map((step, position) => {
               const state = index.stepState.get(step.id);
               const settled = isSettled(state);
               const isOpen = openStepId === step.id;
+              const drafts = readings.drafts.filter(item => item.stepId === step.id);
               return (
                 <li
                   key={step.id}
@@ -255,6 +320,8 @@ export function ProcedureRunner({
                           step.checklist.length > 0
                             ? `${step.checklist.length} ${step.checklist.length === 1 ? "check" : "checks"}`
                             : null,
+                          drafts.length ? (drafts.some(item => item.invalid || needsReview(item))
+                            ? "Review reading" : "Unsaved reading") : null,
                         ]
                           .filter((piece): piece is string => piece !== null)
                           .join(" · ")}
@@ -299,6 +366,11 @@ export function ProcedureRunner({
                       </ul>
                     ) : null}
 
+                    {!readOnly && drafts.length > 0 && (
+                      <p className="mt-2 text-xs leading-5 text-ink-2">
+                        Updating this step also saves its readings. Checkboxes stay as set.
+                      </p>
+                    )}
                     {readOnly ? null : (
                       <div className="mt-3 flex flex-wrap gap-2">
                         <Button
@@ -369,8 +441,7 @@ export function ProcedureRunner({
  */
 interface ChecklistChange {
   state?: "todo" | "done";
-  valueText?: string | null;
-  valueNumber?: number | null;
+  reading?: ReturnType<typeof submittedReading>;
 }
 
 function ChecklistRow({
@@ -391,6 +462,7 @@ function ChecklistRow({
 }) {
   const readings = useTaskReadings();
   const draft = readings.drafts.find(entry => entry.checklistItemId === item.id);
+  const conflict = draft && needsReview(draft) ? draft.conflict : undefined;
   const scope = useRef<HTMLLIElement>(null);
   const [token] = useState(() => Symbol());
   const numericInput = useRef<HTMLInputElement>(null);
@@ -419,19 +491,16 @@ function ChecklistRow({
     const invalid = input.validity.badInput || (item.requiresValue === "text" && input.value.trim().length > 500);
     readings.update(item.id, !invalid && input.value === (stored ?? "") ? null : {
       checklistItemId: item.id, stepId, label: item.text, unit: item.unit, kind: item.requiresValue,
-      raw: input.value, invalid, expected: draft ? draft.expected : stored, input, scope: scope.current, reveal,
+      raw: input.value, invalid, expected: draft ? draft.expected : stored, conflict, input, scope: scope.current, reveal,
     });
   };
 
   const submit = async (nextState?: ChecklistChange["state"]) => {
     if (nextState === undefined && !draft) return;
-    if ((numericInput.current && !numericInput.current.reportValidity()) || draft?.invalid) return;
+    if ((numericInput.current && !numericInput.current.reportValidity()) || draft?.invalid || conflict) return;
     if (!readings.acquire(token)) return;
     const change: ChecklistChange = nextState === undefined ? {} : { state: nextState };
-    if (draft) {
-      if (item.requiresValue === "number") change.valueNumber = draft.raw === "" ? null : Number(draft.raw);
-      if (item.requiresValue === "text") change.valueText = draft.raw.trim() || null;
-    }
+    if (draft) change.reading = submittedReading(draft);
     try {
       if (await onChange(change)) readings.update(item.id, null);
     } finally {
@@ -442,11 +511,14 @@ function ChecklistRow({
   return (
     <li
       ref={scope}
-      className="flex min-h-11 flex-col gap-2 rounded-md border border-line bg-surface px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
+      data-procedure-check={item.id}
+      tabIndex={-1}
+      aria-label={item.text}
+      className="flex min-h-11 flex-col gap-2 rounded-md border border-line bg-surface px-3 py-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
     >
       <Checkbox
         checked={done}
-        disabled={readOnly || pending}
+        disabled={readOnly || pending || Boolean(conflict)}
         onCheckedChange={(value) => void submit(value === true ? "done" : "todo")}
         label={item.text}
         hint={
@@ -486,12 +558,32 @@ function ChecklistRow({
             />
           )}
           <Button size="sm" aria-label={`Save reading for ${item.text}`}
-            aria-disabled={pending || !draft} aria-busy={readings.owner === token || undefined}
+            aria-disabled={pending || !draft || Boolean(conflict)} aria-busy={readings.owner === token || undefined}
             onClick={() => void submit()}>
             Save reading
           </Button>
         </div>
       ) : null}
+      {!readOnly && draft?.invalid && (
+        <p role="alert" className="w-full text-sm text-overdue">{draft.kind === "number" ? "Enter a valid number." : "Use 500 characters or fewer."}</p>
+      )}
+      {!readOnly && draft && conflict && (
+        <div role="alert" className="w-full space-y-1 rounded-md border border-due/45 bg-due-soft p-2 text-sm text-ink [overflow-wrap:anywhere]">
+          <strong>This reading changed. Choose a value before retrying.</strong>
+          <p>Currently saved · {conflict.latest ?? "No reading"}</p>
+          <p>Your entry · {draft.raw.trim() || "Clear saved reading"}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={pending} onClick={() => {
+              readings.update(item.id, { ...draft, expected: conflict.latest, conflict: undefined });
+              draft.input.focus();
+            }}>Keep my reading</Button>
+            <Button size="sm" variant="secondary" disabled={pending} onClick={() => {
+              readings.update(item.id, null);
+              draft.input.focus();
+            }}>Use saved reading</Button>
+          </div>
+        </div>
+      )}
       {readOnly ? <RecordedValue item={item} recorded={recorded} /> : null}
     </li>
   );

@@ -12,6 +12,49 @@ export interface ProgressLike {
   /** What was recorded against a checklist item that asks for one. `null` when nothing was. */
   valueText: string | null;
   valueNumber: number | null;
+  attachmentId?: string | null;
+}
+
+export interface ProcedureCounts {
+  total: number;
+  done: number;
+  skipped: number;
+  openChecks: number;
+}
+
+/** The queue and the task use the same frozen steps. A saved value alone is not a tick,
+ * and a tick alone does not supply a requested measurement or photo. */
+export function procedureContinuation(
+  steps: readonly { id: string }[],
+  checks: readonly { id: string; stepId: string | null; requiresValue: string | null }[],
+  progress: readonly ProgressLike[],
+) {
+  const stepRows = new Map(progress.filter(row => row.itemKind === "step").map(row => [row.stepId, row]));
+  const checkRows = new Map(progress.filter(row => row.itemKind === "checklist").map(row => [row.checklistItemId, row]));
+  const counts: ProcedureCounts = { total: steps.length, done: 0, skipped: 0, openChecks: 0 };
+  let started = false;
+  let nextStep: string | null = null;
+  let review: { stepId: string | null; checkId: string } | null = null;
+  for (const step of steps) {
+    const state = stepRows.get(step.id)?.state;
+    if (state && state !== "todo") started = true;
+    if (state === "done") counts.done++;
+    else if (state === "skipped") counts.skipped++;
+    else nextStep ??= step.id;
+  }
+  for (const item of checks) {
+    if (item.stepId && stepRows.get(item.stepId)?.state === "skipped") continue;
+    const entry = checkRows.get(item.id);
+    const row = entry?.stepId === item.stepId ? entry : undefined;
+    if (row && (row.state !== "todo" || row.valueNumber !== null || row.valueText?.trim() || row.attachmentId)) started = true;
+    if (row?.state === "skipped") continue;
+    if (row?.state !== "done" || (item.requiresValue === "number" && row.valueNumber === null)
+      || (item.requiresValue === "text" && !row.valueText?.trim()) || (item.requiresValue === "photo" && !row.attachmentId)) {
+      counts.openChecks++;
+      review ??= { stepId: item.stepId, checkId: item.id };
+    }
+  }
+  return { counts: started ? counts : null, nextStep, review };
 }
 
 /** The reading a checklist item carries: "outlet at 21.4 °C", "brand X, batch 220". */

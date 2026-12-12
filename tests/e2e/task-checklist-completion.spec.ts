@@ -4,6 +4,142 @@ import { openGaugeTask } from "./helpers/procedureTask";
 
 test.use({ serviceWorkers: "block" });
 
+test("Today continues a started task at its next step and then the outstanding check", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await page.route("**/api/events?view=activity", route => route.abort());
+  const title = `Resume gauge ${info.project.name} ${Date.now()}`;
+  const path = await openGaugeTask(page, title);
+  const origin = "/today?queue=attention&scope=mine";
+  await page.goto(origin);
+  const main = page.getByRole("main");
+  const resume = main.locator(`a[href="${path}?view=instructions"]`);
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  const close = task.getByRole("button", { name: "Close", exact: true });
+  const done = task.getByRole("button", { name: "Step done", exact: true });
+  const second = task.getByRole("button", { name: /^Check the cover/ });
+  await expect(resume).toHaveCount(0);
+  await main.getByRole("link", { name: title, exact: true }).press("Enter");
+  await task.getByRole("spinbutton", { name: "Gauge value" }).fill("0");
+  await done.press("Enter");
+  await expect(second).toHaveAttribute("aria-expanded", "true");
+  await close.press("Enter");
+  await expect(resume).toContainText("Continue instructions");
+  await expect(resume).toContainText("1 of 2 steps done · 1 open check");
+  await resume.press("Enter");
+  await expect(second).toBeFocused();
+  await expect(second).toBeInViewport();
+  await done.press("Enter");
+  await expect(second).toContainText("Done");
+  await close.press("Enter");
+  await expect(resume).toContainText("Review checks");
+  await page.reload();
+  await expect(resume).toContainText("2 of 2 steps done · 1 open check");
+  await resume.press("Enter");
+  const row = task.getByRole("listitem", { name: "Gauge", exact: true });
+  await expect(row).toBeFocused();
+  await expect(row).toBeInViewport();
+  const tick = row.getByRole("checkbox", { name: "Gauge", exact: true });
+  await tick.press("Space");
+  await expect(tick).toBeChecked();
+  await close.press("Enter");
+  await expect(resume).toContainText("Review instructions");
+  await expect(resume).toContainText("Task still open");
+  await expect(main.getByRole("link", { name: `Record work for ${title}`, exact: true })).toBeVisible();
+  await expect(page).toHaveURL(url => url.pathname + url.search === origin);
+});
+
+test("step done validates and saves the open step’s readings before moving on, even after a lost reply", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await page.route("**/api/events?view=activity", route => route.abort());
+  const path = await openGaugeTask(page, `Step reading ${info.project.name} ${Date.now()}`);
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  const reading = task.getByRole("spinbutton", { name: "Gauge value" });
+  const first = task.getByRole("button", { name: /^Check the gauge/ });
+  const second = task.getByRole("button", { name: /^Check the cover/ });
+  const done = task.getByRole("button", { name: "Step done", exact: true });
+  await reading.press("-");
+  await done.press("Enter");
+  await expect(reading).toBeFocused();
+  await expect(first).toHaveAttribute("aria-expanded", "true");
+  await reading.fill("0");
+  const sent: string[] = [];
+  await page.route(url => url.pathname === path, async route => {
+    const req = route.request();
+    if (req.method() !== "POST" || !req.headers()["next-action"]) return route.continue();
+    sent.push(req.postData() ?? "");
+    if (sent.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
+  await done.press("Enter");
+  await expect(page.getByText(/The connection was interrupted/)).toBeVisible();
+  await expect(reading).toHaveValue("0");
+  await expect(first).toHaveAttribute("aria-expanded", "true");
+  await done.press("Enter");
+  await expect(second).toHaveAttribute("aria-expanded", "true");
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toBe(sent[0]);
+  await page.reload();
+  await expect(second).toHaveAttribute("aria-expanded", "true");
+  await first.press("Enter");
+  await expect(reading).toHaveValue("0");
+  await expect(task.getByRole("checkbox", { name: "Gauge", exact: true })).not.toBeChecked();
+  await expect(task.getByRole("button", { name: "Save reading for Gauge", exact: true })).toBeDisabled();
+  await expect(task.getByRole("button", { name: "Complete…", exact: true })).toBeVisible();
+});
+
+test("stale direct saves, ticks and step updates let the member compare readings in place", async ({ page, browser }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await page.route("**/api/events?view=activity", route => route.abort());
+  const path = await openGaugeTask(page, `Review gauge ${info.project.name} ${Date.now()}`);
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  const reading = task.getByRole("spinbutton", { name: "Gauge value" });
+  const tick = task.getByRole("checkbox", { name: "Gauge", exact: true });
+  const save = task.getByRole("button", { name: "Save reading for Gauge" });
+  const done = task.getByRole("button", { name: "Step done", exact: true });
+  const context = await openContext(browser);
+  try {
+    const peer = await context.newPage();
+    await login(peer, "marja", { next: path });
+    const other = peer.getByRole("dialog", { name: "Task", exact: true });
+    const peerValue = other.getByRole("spinbutton", { name: "Gauge value" });
+    const peerSave = other.getByRole("button", { name: "Save reading for Gauge" });
+    const changeAtPeer = async (value: string) => {
+      await peerValue.fill(value);
+      await peerSave.press("Enter");
+      await expect(peerSave).toBeDisabled();
+      await expect(peerSave).not.toHaveAttribute("aria-busy", "true");
+    };
+    await reading.fill("15");
+    await changeAtPeer("16");
+    await tick.press("Space");
+    await expect(task.getByRole("alert")).toContainText("Currently saved · 16");
+    await expect(reading).toHaveValue("15");
+    await task.getByRole("button", { name: "Use saved reading" }).press("Enter");
+    await expect(reading).toHaveValue("16");
+    await expect(tick).not.toBeChecked();
+
+    await reading.fill("19");
+    await changeAtPeer("17");
+    await save.press("Enter");
+    await expect(task.getByRole("alert")).toContainText("Currently saved · 17");
+    await task.getByRole("button", { name: "Keep my reading" }).press("Enter");
+    await changeAtPeer("18");
+    await done.press("Enter");
+    await expect(task.getByRole("alert")).toContainText("Currently saved · 18");
+    await expect(reading).toHaveValue("19");
+    await peer.reload();
+    await expect(peerValue).toHaveValue("18");
+    await task.getByRole("button", { name: "Keep my reading" }).press("Enter");
+    await done.press("Enter");
+    await expect(task.getByRole("button", { name: /^Check the cover/ })).toHaveAttribute("aria-expanded", "true");
+    await peer.reload();
+    await other.getByRole("button", { name: /^Check the gauge/ }).press("Enter");
+    await expect(peerValue).toHaveValue("19");
+    await expect(other.getByRole("checkbox", { name: "Gauge", exact: true })).not.toBeChecked();
+  } finally { await context.close(); }
+});
+
 test("record work saves the collapsed reading and confirms the same receipt after a lost reply", async ({ page }, info) => {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await page.route("**/api/events?view=activity", route => route.abort());
