@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
-import type { manualScheduleOptions, matchingScheduleUnits } from "@/server/documents/equipmentCare";
+import type { reviewedManualOptions, matchingScheduleUnits } from "@/server/documents/equipmentCare";
 import { startManualSchedules } from "@/server/actions/maintenance/plans";
 import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
 import { useAction } from "@/features/maintenance/useAction";
@@ -13,10 +13,11 @@ import { describeInterval } from "@/features/maintenance/schedule";
 import { citedFileHref } from "@/features/maintenance/fileScheduleSource";
 import { Button } from "@/ui";
 
-type Offers = ReturnType<typeof manualScheduleOptions>;
+type Offers = ReturnType<typeof reviewedManualOptions>;
 type Matches = ReturnType<typeof matchingScheduleUnits>;
 type Draft = {
   offers: Offers; today: string; choices: string[]; shared: boolean;
+  later: boolean; instructions: Record<string, string>;
   matches: Matches; alsoApply: string[]; resetUnits?: boolean;
 };
 
@@ -24,8 +25,8 @@ function eligible(units: Matches, choices: string[]) {
   return choices.length ? units.filter(unit => choices.every(key => unit.keys.includes(key))) : [];
 }
 
-export function EquipmentCareSetup({ accountId, unitId, offers, matches, maxPlans, omitted, today, children }: {
-  accountId: string; unitId: string; offers: Offers; matches: Matches; maxPlans: number; omitted: boolean; today: string; children: ReactNode;
+export function EquipmentCareSetup({ accountId, unitId, offers, later, matches, maxPlans, omitted, today, children }: {
+  accountId: string; unitId: string; offers: Offers; later: Offers; matches: Matches; maxPlans: number; omitted: boolean; today: string; children: ReactNode;
 }) {
   const router = useRouter();
   const form = useRef<HTMLFormElement>(null);
@@ -40,12 +41,19 @@ export function EquipmentCareSetup({ accountId, unitId, offers, matches, maxPlan
     action.clearFailure();
   };
 
+  function begin(otherUnits: boolean) {
+    const list = otherUnits ? later : offers;
+    const choices = otherUnits && list.length === 1 ? [list[0]!.choices[0]!.key] : [];
+    setDraft({ offers: list, matches, today, choices, alsoApply: [], shared: false, instructions: {}, later: otherUnits });
+  }
+
   if (!draft) return <>
-    {offers.length > 0 && <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
-      <Button variant="primary" size="sm" onClick={() => setDraft({ offers, matches, today, choices: [], alsoApply: [], shared: false })}>
-        Choose reminders
-      </Button>
-      <span className="text-xs text-ink-2">{matches.length ? "Set reminders here or include other units of this model." : "Preview dates together or edit a schedule below."}</span>
+    {(offers.length > 0 || later.length > 0) && <div className="mb-3 flex flex-wrap items-center gap-2">
+      {offers.length > 0 && <Button variant="primary" size="sm" onClick={() => begin(false)}>Choose reminders</Button>}
+      {later.length > 0 && <Button variant="secondary" size="sm" onClick={() => begin(true)}>Add reminders to other units</Button>}
+      <span className="basis-full text-xs text-ink-2">{later.length
+        ? "Reuse a reminder you already set up. The original schedule stays the same."
+        : matches.length ? "Set reminders here or include other units of this model." : "Preview dates together or edit a schedule below."}</span>
     </div>}
     {children}
   </>;
@@ -71,8 +79,14 @@ export function EquipmentCareSetup({ accountId, unitId, offers, matches, maxPlan
   const candidates = eligible(draft.matches, draft.choices);
   const selected = candidates.filter(unit => draft.alsoApply.includes(unit.review));
   const links = selected.filter(unit => unit.needsManual).length;
-  const count = draft.choices.length * (1 + selected.length);
-  const capacity = Math.floor(maxPlans / Math.max(1, draft.choices.length)) - 1;
+  const here = draft.later ? 0 : 1;
+  const count = draft.choices.length * (here + selected.length);
+  const capacity = Math.floor(maxPlans / Math.max(1, draft.choices.length)) - here;
+  const instructions = draft.offers.flatMap(offer => {
+    const choice = offer.choices.find(item => draft.choices.includes(item.key));
+    const version = offer.previousProcedure ? offer.guides[0]?.id : draft.instructions[offer.choices[0]!.key];
+    return choice && version ? [{ choice: choice.key, version }] : [];
+  });
   const overLimit = count > maxPlans;
   const file = candidates.length ? draft.offers.find(offer => offer.source.id === candidates[0]!.fileId)?.source : null;
   return <form ref={form} data-unsaved aria-label="Reminders from manuals" className="space-y-3 pb-3"
@@ -81,13 +95,16 @@ export function EquipmentCareSetup({ accountId, unitId, offers, matches, maxPlan
       if (!count || overLimit || action.pending || (failure && !retry)) return;
       const result = await action.run({
         expectedAccountId: accountId, unitId, choices: draft.choices, requestId: action.requestKey, shared: draft.shared,
+        ...(draft.later ? { otherUnitsOnly: true as const } : {}),
+        ...(instructions.length ? { instructions } : {}),
         ...(draft.alsoApply.length ? { alsoApply: draft.alsoApply } : {}),
       });
       if (result) close();
     }}>
     <p className="text-sm text-ink-2">Choose the work you want to track. Dates count from {formatDate(draft.today)}.
       After that, each reminder follows the last time you record the work.</p>
-    {omitted && <p className="text-xs text-ink-2">Existing schedules and conflicting instructions are left out.</p>}
+    {draft.later && <p className="rounded-md bg-accent-soft p-3 text-sm">Choose the other units below. This unit’s dates, history and reminders stay as they are.</p>}
+    {omitted && !draft.later && <p className="text-xs text-ink-2">Existing schedules and conflicting instructions are left out.</p>}
     <div className="divide-y divide-line border-y border-line">
       {draft.offers.map(offer => <fieldset key={offer.title} disabled={locked} className="min-w-0 space-y-2 py-3">
         <legend className="float-left w-full font-medium">{offer.title}</legend>
@@ -110,13 +127,19 @@ export function EquipmentCareSetup({ accountId, unitId, offers, matches, maxPlan
             </button>;
           })}
         </div>
+        {offer.guides.length > 0 && offer.choices.some(item => draft.choices.includes(item.key)) &&
+          <GuideChoice offer={offer} value={draft.instructions[offer.choices[0]!.key] ?? ""}
+            onChange={version => change({ ...draft, instructions: { ...draft.instructions, [offer.choices[0]!.key]: version } })} />}
       </fieldset>)}
     </div>
     {draft.resetUnits && <p role="status" className="text-sm text-ink-2">
       Some units do not match all your choices and were removed. Check the selection before saving.
     </p>}
+    {draft.later && draft.choices.length > 0 && !file && <p role="status" className="text-sm text-due">
+      No other unit needs this whole set. Choose one task at a time.
+    </p>}
     {file && <fieldset disabled={locked} className="min-w-0 rounded-lg border border-line bg-surface px-3 pb-2">
-      <legend className="float-left w-full pt-3 font-medium">Also schedule for matching equipment</legend>
+      <legend className="float-left w-full pt-3 font-medium">{draft.later ? "Choose other equipment" : "Also schedule for matching equipment"}</legend>
       <p className="clear-both pt-1 text-xs text-ink-2">
         Only units of the same model that can use every selected reminder are shown. Each keeps its own history.
       </p>
@@ -152,7 +175,7 @@ export function EquipmentCareSetup({ accountId, unitId, offers, matches, maxPlan
       Assign to the whole household instead of just me
     </label>
     {selected.length > 0 && <div role="status" className="rounded-lg bg-accent-soft p-3 text-sm">
-      <p className="font-medium">{draft.choices.length} {draft.choices.length === 1 ? "task" : "tasks"} on {selected.length + 1} units, including this one</p>
+      <p className="font-medium">{draft.choices.length} {draft.choices.length === 1 ? "task" : "tasks"} on {selected.length + here} {selected.length + here === 1 ? "unit" : "units"}{draft.later ? "" : ", including this one"}</p>
       <p>Each unit gets a separate reminder.
         {links > 0 && <> This also links <strong>{file?.name}</strong> to {links} {links === 1 ? "unit" : "units"}.</>}
       </p>
@@ -173,4 +196,28 @@ export function EquipmentCareSetup({ accountId, unitId, offers, matches, maxPlan
       }}>{failure ? "Refresh suggestions" : "Back to suggestions"}</Button>
     </div>
   </form>;
+}
+
+function GuideChoice({ offer, value, onChange }: { offer: Offers[number]; value: string; onChange: (version: string) => void }) {
+  const first = offer.guides[0]!;
+  const selected = offer.previousProcedure ? first : offer.guides.find(guide => guide.id === value);
+  return <div className="rounded-md bg-surface px-3 py-2 text-sm">
+    {offer.previousProcedure ? <p className="font-medium">Includes {first.title}</p>
+      : offer.guides.length === 1 ? <label className="flex min-h-11 cursor-pointer items-center gap-2">
+        <input type="checkbox" className="size-4 shrink-0" checked={!!selected}
+          onChange={event => onChange(event.target.checked ? first.id : "")} />
+        Include instructions · {first.title}
+      </label> : <label className="block">
+        Instructions from this page
+        <select className="my-1 block min-h-11 w-full rounded-md border border-line bg-surface" value={value}
+          onChange={event => onChange(event.target.value)}>
+          <option value="">Reminder only</option>
+          {offer.guides.map(guide => <option key={guide.id} value={guide.id}>{guide.title} · v{guide.version}</option>)}
+        </select>
+      </label>}
+    {(selected || offer.guides.length === 1) && <Link prefetch={false} scroll={false}
+      href={`/procedures/${(selected ?? first).procedureId}`} className="inline-flex min-h-9 items-center text-xs text-accent-text underline">
+      Review {(selected ?? first).steps} {(selected ?? first).steps === 1 ? "step" : "steps"} · version {(selected ?? first).version}
+    </Link>}
+  </div>;
 }

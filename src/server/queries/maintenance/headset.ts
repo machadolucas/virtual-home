@@ -201,13 +201,14 @@ export function headsetMaintenanceOverview(db: Db, index: ManifestIndex, placeme
   const target = headsetEquipmentByPlacement(db, index, placementId);
   const assetId = target.assetId!;
   const tasks = db.select().from(maintenanceOccurrence).where(and(eq(maintenanceOccurrence.assetId, assetId), openOccurrence))
-    .orderBy(asc(maintenanceOccurrence.dueDate), asc(maintenanceOccurrence.id)).limit(24).all().map(taskRow);
+    .orderBy(asc(maintenanceOccurrence.dueDate), asc(maintenanceOccurrence.id)).limit(25).all().map(taskRow);
   const lastWork = db.select({ title: maintenanceOccurrence.title, date: completion.completedLocalDate, outcome: completion.outcome })
     .from(completion).innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, completion.occurrenceId))
     .where(and(eq(completion.assetId, assetId), isNull(completion.voidedAtMs)))
     .orderBy(desc(completion.completedAtMs)).get() ?? null;
   const parts = db.select({ row: part, role: assetConsumable.role }).from(assetConsumable).innerJoin(part, eq(assetConsumable.partId, part.id))
-    .where(and(eq(assetConsumable.assetId, assetId), isNull(part.archivedAtMs))).limit(24).all().map(({ row, role }) => {
+    .where(and(eq(assetConsumable.assetId, assetId), isNull(part.archivedAtMs)))
+    .orderBy(asc(part.name), asc(part.id)).limit(25).all().map(({ row, role }) => {
       const uses = db.select({ date: completion.completedLocalDate, outcome: completion.outcome, title: maintenanceOccurrence.title })
         .from(completionMaterial)
         .innerJoin(completion, eq(completionMaterial.completionId, completion.id))
@@ -225,7 +226,11 @@ export function headsetMaintenanceOverview(db: Db, index: ManifestIndex, placeme
         lastUseDate: uses[0]?.date ?? null, lastReplacementDate: replacement?.date ?? null,
       };
     });
-  return { target, tasks, lastWork, parts: [...new Map(parts.map((item) => [item.partId, item])).values()] };
+  return {
+    target, tasks: tasks.slice(0, 24), lastWork,
+    parts: [...new Map(parts.slice(0, 24).map((item) => [item.partId, item])).values()],
+    ...(tasks.length > 24 || parts.length > 24 ? { more: true } : {}),
+  };
 }
 
 function illustration(row: typeof attachment.$inferSelect, label: string, page?: number): HeadsetIllustration | null {
@@ -235,14 +240,21 @@ function illustration(row: typeof attachment.$inferSelect, label: string, page?:
     ...(row.hasWebCopy ? { preferredVariant: "web" as const } : {}) } : null;
 }
 
-export function headsetTask(db: Db, assetId: string, occurrenceId: string): HeadsetMaintenanceTask {
+/** Read the open occurrence with its frozen instructions before loading any edit-only fields. */
+export function headsetTaskInstructions(db: Db, assetId: string, occurrenceId: string) {
   const row = db.select().from(maintenanceOccurrence)
     .where(and(eq(maintenanceOccurrence.id, occurrenceId), eq(maintenanceOccurrence.assetId, assetId), openOccurrence)).get();
   if (!row) throw notFound("unknown_headset_task");
   const procedure = loadFrozenProcedure(db, row.procedureVersionId);
   const plan = row.planId ? db.select({ required: maintenancePlan.requiresProfessional, description: maintenancePlan.description }).from(maintenancePlan)
     .where(eq(maintenancePlan.id, row.planId)).get() : null;
-  const providers = plan?.required ? db.select({ id: serviceProvider.id, name: serviceProvider.name }).from(serviceProvider)
+  return { ...taskRow(row), description: plan?.description ?? null, procedure, requiresProfessional: plan?.required ?? false };
+}
+
+export function headsetTask(db: Db, assetId: string, occurrenceId: string): HeadsetMaintenanceTask {
+  const instructions = headsetTaskInstructions(db, assetId, occurrenceId);
+  const { procedure } = instructions;
+  const providers = instructions.requiresProfessional ? db.select({ id: serviceProvider.id, name: serviceProvider.name }).from(serviceProvider)
     .where(isNull(serviceProvider.archivedAtMs)).orderBy(asc(serviceProvider.name)).limit(30).all() : [];
 
   const illustrations = new Map<string | null, HeadsetIllustration[]>();
@@ -284,9 +296,8 @@ export function headsetTask(db: Db, assetId: string, occurrenceId: string): Head
     }
   }
   return {
-    ...taskRow(row), description: plan?.description ?? null, procedure,
+    ...instructions,
     progress: loadProgress(db, occurrenceId), materials: loadMaterialLines(db, occurrenceId), providers,
-    requiresProfessional: plan?.required ?? false,
     photos: loadTaskPhotos(db, occurrenceId, null).filter((photo) => photo.mime.startsWith("image/"))
       .slice(0, 30).map((photo) => ({ id: photo.attachmentId, label: photo.caption ?? photo.originalFilename })),
     illustrations: [...illustrations.entries()].map(([stepId, previews]) => ({ stepId, previews })),

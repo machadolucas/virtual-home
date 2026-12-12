@@ -242,10 +242,18 @@ to attach them. Instructions written for the selected equipment appear first. If
 before you save, review them again or remove the link. You can also choose other instructions
 under **More plan details**.
 
+In **Documents → Manuals**, choose **Upload manual**. If the file name or title contains a
+distinctive model code, the reader suggests matching installed equipment above the preview.
+Check the unit and room, then choose **File manual**. You can also search by model and room
+in the equipment picker. Documents and Search use the same clues to find previously filed manuals.
+
 You only need to upload a manual once. On equipment with the same manufacturer and model,
 **Already saved for this model** shows the file and where it came from. Open the title to
 preview it or choose **Use this manual** in Overview or Documents. That links the saved copy.
-It leaves reminders and work history alone.
+It leaves reminders and work history alone. A trusted Home Assistant device can supply missing
+manufacturer and model details without saving a copy first. When a Home Assistant model code
+is available for either unit, both units need the same code for suggestions and shared setup.
+You can still file a manual directly with an individual unit after checking the version.
 
 On equipment with indexed manuals, open **Maintenance suggestions** and **Choose reminders**.
 Select any combination of tasks to see their first due dates together. A range lets you choose
@@ -255,12 +263,22 @@ its manual page. Existing schedules and conflicting instructions stay in the ind
 Use **Review schedule** there for a different starting date, materials or other details.
 Retrying after a connection problem checks the original save.
 
+Select an interval to see published instructions that cite that page. Choose **Include instructions**
+to add those steps to the task. If several guides cite the same page, pick the right one or leave
+**Reminder only** selected. Instructions written for a particular unit stay with that unit.
+
 To schedule several matching units together, choose tasks from one manual. Under **Also schedule
 for matching equipment**, select the other units you want. Check the names, rooms, new manual links
 and total number of schedules before saving. Each unit gets its own reminders. You can finish one
 without completing the others. **Assign to the whole household** changes who receives the work.
 
-Only installed units with an exact manufacturer and model match can join. Units with another
+When you add another unit later, open **Maintenance suggestions** on the original equipment and
+choose **Add reminders to other units**. Select the tasks and new units. Each new schedule starts
+today. The first unit keeps its dates and history. This shortcut uses simple active reminders from
+the same manual page and interval. It leaves out paused work, professional service, conflicting
+intervals and plans that need individual review.
+
+Only installed units with an exact manufacturer, model and matching model code (if available) can join. Units with another
 manual, another filing for this file, or an active or paused schedule for any selected task need
 individual review. You can start up to 32 schedules at once. If a reviewed unit changes before
 you save, refresh the suggestions and check the selection again.
@@ -321,3 +339,12 @@ Identical files reuse the saved copy.
 and use **Resume uploads** when ready. After a connection failure, **Retry remaining files**
 skips confirmed uploads and keeps the original filing choice. If the account changes, sign back
 into the selecting account before retrying. Discarding the rest keeps the saved files.
+
+## Care and manuals in the native Quest app
+
+In a walkthrough, on the tabletop or in mixed reality, select a device and choose **Care & manuals**.
+Open a task to read its steps and warnings. **Open manual** goes straight to the cited page when
+that manual is filed on the unit. You can also pick a manual and use **Go to page**. On a scan,
+**Read scan** asks the home server to recognize that page locally. Check diagrams, measurements
+and safety instructions against the original. The headset view shows text only and recognition
+can make mistakes. Reading a task has no effect on completion, inventory or reminder dates.

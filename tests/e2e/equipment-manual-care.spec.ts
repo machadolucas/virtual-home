@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { login, nextClientIp } from "./fixtures";
 
@@ -70,7 +71,7 @@ test("choose two reminders on equipment and safely retry after a lost response",
   await expect(first).toHaveAttribute("aria-pressed", "false");
   await first.press("Space");
   await second.click();
-  await expect(form.getByRole("checkbox")).not.toBeChecked();
+  await expect(form.getByRole("checkbox", { name: /Assign to the whole household/ })).not.toBeChecked();
   const sent: string[] = [];
   await page.route("**/*", async route => {
     const req = route.request();
@@ -229,4 +230,70 @@ test("reuse the saved guide on a new unit, then link and schedule a matching set
   await expect(routine.getByRole("link", { name: /Twin filter.*Room B/ })).toBeVisible();
   const tasks = await routine.locator('a[href^="/tasks/"]').evaluateAll(links => links.map(link => link.getAttribute("href")));
   expect(new Set(tasks).size).toBe(3);
+
+  // Add a new physical unit later. No need to re-enter the interval or restart the existing units.
+  const fourth = await add("Later filter", "Room B");
+  await page.goto(original);
+  await summary.press("Enter");
+  await unit.getByRole("button", { name: "Add reminders to other units" }).click();
+  await expect(form.getByRole("button", { name: /Every 3 weeks/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(form.getByRole("button", { name: "Start schedules" })).toBeDisabled();
+  const remaining = form.getByRole("group", { name: "Choose other equipment" });
+  await expect(remaining.getByRole("checkbox")).toHaveCount(1);
+  await remaining.getByRole("checkbox", { name: /Later filter/ }).check();
+  await form.getByRole("button", { name: "Start 1 schedule", exact: true }).click();
+  await form.getByRole("button", { name: "Confirm saved schedules" }).press("Enter");
+  await expect(form).toHaveCount(0);
+  await expect(unit.getByRole("button", { name: "Add reminders to other units" })).toHaveCount(0);
+  await expect(unit.getByRole("link", { name: /^Existing schedule/ })).toHaveCount(1);
+  await page.goto(fourth);
+  await summary.press("Enter");
+  await expect(unit.getByRole("link", { name: /^Existing schedule/ })).toHaveCount(1);
+});
+
+test("publish steps from a manual, include them in a reminder and read it from the signed-in Quest endpoint", async ({ page }, info) => {
+  const { card, path, summary } = await openSuggestions(page, info.project.name);
+  const title = `Seal instructions ${info.project.name} ${Date.now()}`;
+  await card.getByRole("link", { name: "Indexed care guide.pdf · page 2", exact: true }).press("Enter");
+  const file = page.getByRole("dialog", { name: "Document", exact: true });
+  const action = "Create instructions from this page";
+  await expect(file.getByText("Page 2 / 7", { exact: true })).toBeVisible();
+  await file.getByRole("button", { name: action }).click();
+  const author = page.getByRole("dialog", { name: action, exact: true });
+  await author.getByLabel(/^Title/).fill(title);
+  await author.getByRole("textbox", { name: "Steps", exact: true }).fill("Look around the edges of the seal.");
+  await author.getByRole("button", { name: "Save instructions", exact: true }).press("Enter");
+  await expect(page.getByRole("dialog", { name: "Procedure", exact: true })).toBeVisible();
+  await page.goto(path);
+  await summary.press("Enter");
+  await card.getByRole("button", { name: "Choose reminders" }).press("Enter");
+  const form = card.getByRole("form", { name: "Reminders from manuals" });
+  await form.getByRole("button", { name: /Every 1 year/ }).click();
+  const guide = form.getByRole("checkbox", { name: "Include instructions · " + title, exact: true });
+  if (await guide.count()) await guide.check();
+  else await form.getByLabel("Instructions from this page").selectOption({ label: title + " · v1" });
+  await form.getByRole("button", { name: "Start 1 schedule" }).click();
+  await expect(form).toHaveCount(0);
+
+  const equipmentId = path.split("/").at(-1)!;
+  const base = "/api/house-model/fixture-house";
+  const { fingerprint } = await (await page.request.get(`${base}/status`)).json();
+  const marker = randomUUID();
+  const saved = await page.request.put(`${base}/placements`, { data: {
+    fingerprint, viewMode: "normal", placement: { id: marker, equipmentId, placementKind: "body",
+      floorId: "f-lower", roomId: "r-l-a", position: [1, 0.8, 1] },
+  } });
+  expect(saved.ok()).toBe(true);
+  const { placements } = await (await page.request.get(`${base}/placements`)).json();
+  const revision = placements.find((p: { id: string }) => p.id === marker).placementRevision;
+  const url = `${base}/headset/equipment/${marker}/care?revision=${revision}`;
+  const response = await page.request.get(url);
+  expect(response.ok()).toBe(true);
+  const { overview } = await response.json();
+  expect(overview.manuals).toMatchObject([{ pages: 7, status: "ready" }]);
+  const { task } = await (await page.request.get(url + "&task=" + overview.tasks[0].id)).json();
+  expect(task.source).toEqual({ fileId: overview.manuals[0].id, page: 2 });
+  expect(task.procedure).toMatchObject({ procedureTitle: title, steps: [{ title: "Look around the edges of the seal." }] });
+  const { manual } = await (await page.request.get(url + "&manual=" + overview.manuals[0].id + "&page=2")).json();
+  expect(manual.text).toContain("Check the seal every year");
 });

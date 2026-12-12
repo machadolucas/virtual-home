@@ -2,7 +2,7 @@ import Link from "next/link";
 import { BookOpen, CalendarClock } from "lucide-react";
 import type { Db } from "@/db/client";
 import { EquipmentCareSetup } from "./EquipmentCareSetup";
-import { equipmentCare, manualScheduleOptions, matchingScheduleUnits, MAX_MANUAL_PLANS } from "@/server/documents/equipmentCare";
+import { equipmentCare, reviewedManualOptions, matchingScheduleUnits, MAX_MANUAL_PLANS } from "@/server/documents/equipmentCare";
 import { ReminderReview } from "@/features/documents/FileScheduleAction";
 import { citedFileHref } from "@/features/maintenance/fileScheduleSource";
 
@@ -11,8 +11,10 @@ export function EquipmentManualCare({ db, accountId, unitId, today, nowMs, tz }:
 }) {
   const { items, partial } = equipmentCare(db, unitId);
   if (!items.length) return null;
-  const offers = manualScheduleOptions(items, unitId, today, nowMs, tz);
-  const matches = partial ? [] : matchingScheduleUnits(db, unitId, offers);
+  const offers = reviewedManualOptions(db, items, unitId, today, nowMs, tz);
+  const existing = partial ? [] : reviewedManualOptions(db, items, unitId, today, nowMs, tz, true);
+  const matches = partial ? [] : matchingScheduleUnits(db, unitId, [...offers, ...existing]);
+  const later = existing.filter(offer => matches.some(unit => unit.keys.includes(offer.choices[0]!.key)));
   return <li className="min-w-0 max-w-3xl text-sm [overflow-wrap:anywhere]">
     <details className="rounded-lg border border-line bg-surface-2 px-3">
       <summary className="cursor-pointer py-3 font-medium text-accent-text">
@@ -21,7 +23,7 @@ export function EquipmentManualCare({ db, accountId, unitId, today, nowMs, tz }:
       </summary>
       {partial && <p className="py-2 text-xs text-ink-2">Some pages or manuals were skipped. Open each file for more.</p>}
       <EquipmentCareSetup key={accountId + ":" + unitId} accountId={accountId} unitId={unitId} today={today}
-        offers={offers} matches={matches} maxPlans={MAX_MANUAL_PLANS} omitted={items.some(item => item.conflict || item.existing.length > 0)}>
+        offers={offers} later={later} matches={matches} maxPlans={MAX_MANUAL_PLANS} omitted={items.some(item => item.conflict || item.existing.length > 0)}>
       <ul className="divide-y divide-line border-t border-line">
         {items.map(({ reminder, sources, conflict, existing }) => (
           <li key={reminder.text} className="py-1 [&>div]:px-0 [&>a]:px-0">

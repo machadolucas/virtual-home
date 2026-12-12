@@ -2,11 +2,18 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { setDbForTests, writeTx, type DbHandle } from "@/db/client";
-import { asset, attachment, attachmentLink, auditLog, idempotencyKey, MANUAL_SHARE_RECEIPT_PREFIX } from "@/db/schema";
+import { asset, attachment, attachmentLink, auditLog, documentText, haDevice, idempotencyKey, MANUAL_SHARE_RECEIPT_PREFIX } from "@/db/schema";
 import { action, type ActionResult } from "@/server/api/action";
 import { fileSharedManual, readManualMatches } from "@/server/actions/manualSharing";
-import { manualsForModel } from "@/server/documents/manualSharing";
-import { linkDocument } from "@/server/documents/service";
+import { manualFileHints, manualsForModel } from "@/server/documents/manualSharing";
+import { documentEquipmentTargets, linkDocument } from "@/server/documents/service";
+import { equipmentCare, manualScheduleOptions, matchingScheduleUnits } from "@/server/documents/equipmentCare";
+import { EXTRACTOR_VERSION } from "@/server/documents/text";
+import { equipmentModels } from "@/server/queries/assets/haProduct";
+import { readDocumentLibrary } from "@/server/queries/documents";
+import { searchRecords } from "@/server/queries/search";
+import { fileEquipmentDocument } from "@/server/actions/documents";
+import { linkDevice, T0 } from "../ha-bridge/fixtures";
 import { IDEMPOTENCY_RETENTION_MS, runHousekeeping } from "@/worker/jobs/housekeeping";
 import { fakeClock } from "../../helpers/clock";
 import { seedUser, testDb } from "../../helpers/db";
@@ -16,6 +23,7 @@ vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidate }));
 vi.mock("@/server/auth/session", () => ({
   requireSession: async () => ({ user: { id: mocks.userId } }),
+  requireFreshSession: async () => ({ user: { id: mocks.userId } }),
   UnauthorizedError: class extends Error {},
 }));
 
@@ -54,6 +62,84 @@ beforeEach(() => {
   });
 });
 afterEach(() => { setDbForTests(null); handle.close(); });
+
+function reportedModel(id: string, modelCode: string) {
+  writeTx(handle.db, tx => tx.insert(haDevice).values({
+    deviceId: id, manufacturer: equipment.manufacturer, model: equipment.modelName, modelCode,
+    serialNumber: "SN-987654", firstSeenMs: T0, lastSeenMs: T0,
+  }).run());
+  linkDevice(handle, { assetId: id, deviceId: id });
+}
+
+it("keeps matching marketing names apart by variant in both manual directions and across schedule reviews", async () => {
+  const { db } = handle;
+  reportedModel("source", "VX-249");
+  reportedModel("first", "vx-249");
+  reportedModel("second", "VX-249+");
+  writeTx(db, tx => {
+    tx.update(asset).set({ productCode: "VX-249" }).where(eq(asset.id, "source")).run();
+    tx.update(asset).set({ manufacturer: null, modelName: null }).where(eq(asset.id, "first")).run();
+    tx.insert(asset).values({ ...equipment, id: "uncoded", productCode: "VX-249" }).run();
+    tx.insert(documentText).values({ attachmentId: "file", sha256: "abc", extractorVersion: EXTRACTOR_VERSION,
+      status: "ready", pagesJson: JSON.stringify([{ page: 1, text: "Clean the filter every three weeks." }]), updatedAtMs: T0 }).run();
+  });
+  const input = await review();
+  expect(input.targets.map(row => row.assetId)).toEqual(["first"]);
+  expect(manualsForModel(db, "first")[0]?.reviewHash).toBe(input.targets[0]?.reviewHash);
+  expect(manualsForModel(db, "second")).toEqual([]);
+  expect(manualsForModel(db, "uncoded")).toEqual([]);
+  const matches = () => matchingScheduleUnits(db, "source",
+    manualScheduleOptions(equipmentCare(db, "source").items, "source", "2026-03-08", T0, "Europe/Helsinki"));
+  const previous = matches();
+  expect(previous.map(match => match.id)).toEqual(["first"]);
+  writeTx(db, tx => tx.update(haDevice).set({ modelCode: "VX-250" }).run());
+  expect(matches().find(row => row.id === "first")?.review).not.toBe(previous[0]!.review);
+  expect(await fileSharedManual(input)).toMatchObject({ ok: false, error: "manual_matches_changed" });
+  expect(rows()).toHaveLength(1);
+});
+
+it("offers an exact model from the filename and checks the suggestion again before saving", async () => {
+  const { db } = handle;
+  reportedModel("first", "VX-249");
+  reportedModel("second", "VX-249+");
+  writeTx(db, tx => {
+    tx.delete(attachmentLink).run();
+    tx.update(attachment).set({ kind: "manual", originalFilename: "guide_VX-249.pdf" }).run();
+  });
+  const file = db.select().from(attachment).get()!;
+  const units = documentEquipmentTargets(db);
+  const models = equipmentModels(db);
+  const hints = (filename: string, caption: string | null = null) =>
+    manualFileHints({ ...file, originalFilename: filename, caption }, models, units);
+  expect(hints(file.originalFilename)).toMatchObject([{ id: "first", source: "filename" }]);
+  expect(hints("guide-vx-249.pdf")).toMatchObject([{ id: "first", source: "filename" }]);
+  expect(hints("Guide.pdf", "VX-249+ handbook")).toMatchObject([{ id: "second", source: "title" }]);
+  for (const filename of ["XVX-249.pdf", "VX-249E.pdf", "VX-249.2.pdf", "VX-249-H.pdf", "X-25.pdf", "SN-987654.pdf"]) {
+    expect(hints(filename)).toEqual([]);
+  }
+  const input = { attachmentId: file.id, assetId: "first", role: "manual", expectedAccountId: mocks.userId,
+    modelReview: hints(file.originalFilename)[0]!.review };
+  expect(await fileEquipmentDocument({ ...input, expectedAccountId: "other" })).toMatchObject({ ok: false, error: "filing_account_changed" });
+  writeTx(db, tx => tx.update(asset).set({ name: "Kitchen fan" }).where(eq(asset.id, "first")).run());
+  expect(await fileEquipmentDocument(input)).toMatchObject({ ok: false, error: "manual_hint_changed" });
+  expect(rows()).toHaveLength(0);
+  const [updated] = manualFileHints(file, models, documentEquipmentTargets(db));
+  const save = () => fileEquipmentDocument({ ...input, modelReview: updated!.review });
+  expect(success(await save())).toEqual(success(await save()));
+  expect(rows()).toHaveLength(1);
+});
+
+it("finds linked manuals in both search surfaces from mixed equipment clues without exposing serial numbers", () => {
+  const { db } = handle;
+  reportedModel("source", "VX-249");
+  const library = (query: string) => readDocumentLibrary(db, { query, page: 1, manualsOnly: true }).rows;
+  const global = (query: string) => searchRecords(db, query, { kind: "documents" })[0]?.hits ?? [];
+  expect(library("VX-249 Fixture")).toMatchObject([{ id: "file" }]);
+  expect(global("Fixture VX-249")).toMatchObject([{ id: "file" }]);
+  expect(library("SN-987654")).toEqual([]);
+  expect(global("SN-987654")).toEqual([]);
+  expect(JSON.stringify(documentEquipmentTargets(db))).not.toContain("SN-987654");
+});
 
 it("offers only installed exact products with no other filing and links only the chosen unit", async () => {
   writeTx(handle.db, db => {

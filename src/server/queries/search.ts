@@ -23,7 +23,7 @@ import { findSectionDestination } from "@/ui/shell/sectionDestinations";
 import type { Db } from "@/db/client";
 import { supplyLotHref } from "@/features/inventory/filter";
 import { documentHitHref } from "@/features/documents/libraryCategory";
-import { documentFormat, matchingPdfPages, serviceRecordIndex } from "./documents";
+import { documentFormat, matchingDocumentEquipment, matchingPdfPages, serviceRecordIndex } from "./documents";
 import { locationRecordHref, mappedHouseLocations } from "./houseLocations";
 import { equipmentDirectoryLocationId } from "./equipmentHouse";
 import { loadMembers } from "@/server/queries/maintenance/context";
@@ -372,6 +372,7 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
       secondary: [row.trade, row.archivedAtMs !== null ? "Archived" : null].filter(Boolean).join(" · ") || null,
     })));
   collect("documents", () => {
+    const equipmentHits = [...matchingDocumentEquipment(db, query)];
     const filingTerms = sql`CASE a.house_document_type ${sql.join(HOUSE_DOCUMENT_TYPES.map(type =>
       sql`WHEN ${type} THEN ${HOUSE_DOCUMENT_TERMS[type]}`), sql` `)} ELSE '' END`;
     const filedMatch = matchesFields(sql`a.caption`, sql`a.original_filename`, filingTerms);
@@ -386,11 +387,9 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
           OR pageHits.id IS NOT NULL
           OR (a.house_document_type IS NOT NULL AND ${filedMatch})
           OR EXISTS (
-            SELECT 1 FROM attachment_link al JOIN asset e ON e.id=al.entity_id
+            SELECT 1 FROM attachment_link al
             WHERE al.attachment_id=a.id AND al.entity_kind='asset'
-              AND (e.name LIKE ${pattern} ESCAPE '\\' OR e.manufacturer LIKE ${pattern} ESCAPE '\\'
-                OR e.model_name LIKE ${pattern} ESCAPE '\\'
-                OR (COALESCE(e.manufacturer,'') || ' ' || COALESCE(e.model_name,'')) LIKE ${pattern} ESCAPE '\\')
+              AND ${inArray(sql`al.entity_id`, equipmentHits)}
           )
         UNION ALL
         SELECT s.id, s.name, NULL, nullif(s.info,''), NULL, NULL

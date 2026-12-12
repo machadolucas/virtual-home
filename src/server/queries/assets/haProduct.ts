@@ -1,7 +1,8 @@
 import "server-only";
-import { sql } from "drizzle-orm";
+import { inArray, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { productIdentifier } from "@/domain/productKey";
+import { asset } from "@/db/schema";
+import { productIdentifier, productKey } from "@/domain/productKey";
 
 export interface ReportedProduct {
   manufacturer?: string;
@@ -32,13 +33,12 @@ function label(text: string | null) {
  * a physical unit. A status device is normal for an import with a primary reading.
  * Exclude shared devices and ambiguous or conflicting primary identities.
  * Serial numbers stay server-side outside the one signed-in equipment card. */
-export function reportedProducts(db: Db, assetId?: string): Map<string, ReportedProduct> {
-  const result = new Map<string, ReportedProduct>();
-  const rows = db.all<Row>(sql`SELECT a.id, a.manufacturer savedMake, a.model_name savedModel,
-    a.product_code savedCode, a.serial_number savedSerial, d.manufacturer make, d.model, d.model_code code,
-    d.serial_number serial
+function deviceRows(db: Db, ids: string[] | undefined, includeSerial: boolean) {
+  return db.all<Row>(sql`SELECT a.id, a.manufacturer savedMake, a.model_name savedModel,
+    a.product_code savedCode, d.manufacturer make, d.model, d.model_code code,
+    ${includeSerial ? sql`a.serial_number savedSerial, d.serial_number serial` : sql`NULL savedSerial, NULL serial`}
     FROM asset a JOIN asset_ha_link l ON l.asset_id=a.id JOIN ha_device d ON d.device_id=l.ha_device_id
-    WHERE ${assetId === undefined ? sql`1` : sql`a.id=${assetId}`}
+    WHERE ${ids === undefined ? sql`1` : inArray(sql`a.id`, ids)}
       AND a.status IN ('planned','installed') AND a.replaced_by_asset_id IS NULL AND a.is_virtual=0
       AND l.link_kind='device' AND l.role IN ('primary','status') AND l.link_state IN ('active','renamed')
       AND d.disabled_by IS NULL AND d.removed_at_ms IS NULL AND d.entry_type IS NULL
@@ -52,12 +52,25 @@ export function reportedProducts(db: Db, assetId?: string): Map<string, Reported
         WHERE p.asset_id=a.id AND p.link_kind='entity' AND p.role='primary'
           AND p.link_state IN ('active','renamed','missing') AND e.device_id IS NOT d.device_id
       )`);
-  for (const row of rows) {
-    const make = label(row.make), model = label(row.model), code = label(row.code);
-    const same = (left: string | null, right?: string) =>
-      !!left && !!right && left.trim().toLowerCase() === right.toLowerCase();
-    if (row.savedMake && make && !same(row.savedMake, make)) continue;
-    if (row.savedModel && model && !same(row.savedModel, model) && !same(row.savedModel, code)) continue;
+}
+
+function same(left: string | null, right?: string) {
+  return !!left && !!right && left.trim().toLowerCase() === right.toLowerCase();
+}
+
+function modelDetails(row: Row) {
+  const make = label(row.make), model = label(row.model), code = label(row.code);
+  if (row.savedMake && make && !same(row.savedMake, make)) return null;
+  if (row.savedModel && model && !same(row.savedModel, model) && !same(row.savedModel, code)) return null;
+  return { make, model, code };
+}
+
+export function reportedProducts(db: Db, assetId?: string): Map<string, ReportedProduct> {
+  const result = new Map<string, ReportedProduct>();
+  for (const row of deviceRows(db, assetId === undefined ? undefined : [assetId], true)) {
+    const details = modelDetails(row);
+    if (!details) continue;
+    const { make, model, code } = details;
     const product: ReportedProduct = {};
     if (!row.savedMake && make) product.manufacturer = make;
     if (!row.savedModel && model) product.modelName = model;
@@ -65,6 +78,36 @@ export function reportedProducts(db: Db, assetId?: string): Map<string, Reported
     const serial = label(row.serial);
     if (!row.savedSerial && serial) product.serialNumber = serial;
     if (Object.keys(product).length) result.set(row.id, product);
+  }
+  return result;
+}
+
+export interface EquipmentModel {
+  manufacturer: string | null;
+  modelName: string | null;
+  modelCode: string | null;
+  key: string | null;
+}
+
+/** Match manuals only on a complete, current product. Identical marketing names
+ * can hide different variants. Keep the HA model code even if the editor hides a
+ * duplicate display value. A household product code is not HA model evidence. */
+export function equipmentModels(db: Db, ids?: string[]): Map<string, EquipmentModel> {
+  const units = db.select({
+    id: asset.id, make: asset.manufacturer, model: asset.modelName, status: asset.status,
+    replacedBy: asset.replacedByAssetId, virtual: asset.isVirtual,
+  }).from(asset).where(ids && inArray(asset.id, ids)).all();
+  const devices = new Map(deviceRows(db, ids, false).map(row => [row.id, modelDetails(row)]));
+  const result = new Map<string, EquipmentModel>();
+  for (const unit of units) {
+    const device = devices.get(unit.id);
+    const manufacturer = unit.make || device?.make || null;
+    const modelName = unit.model || device?.model || null;
+    const modelCode = device?.code ?? null;
+    const product = unit.status === "installed" && !unit.replacedBy && !unit.virtual && device !== null
+      ? productKey(manufacturer, modelName) : null;
+    const key = product && JSON.stringify([product, productIdentifier(modelCode)]);
+    result.set(unit.id, { manufacturer, modelName, modelCode, key });
   }
   return result;
 }

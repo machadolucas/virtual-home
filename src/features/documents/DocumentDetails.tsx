@@ -14,7 +14,7 @@ import type { documentLinkTargets, EquipmentFileTypeChange } from "@/server/docu
 import type { attachment } from "@/db/schema/attachments";
 import { NewEquipmentFromFile } from "./NewEquipmentFromFile";
 import { NameplateReview } from "./NameplateReview";
-import type { ManualMatchGroup } from "@/server/documents/manualSharing";
+import type { ManualFileHint, ManualMatchGroup } from "@/server/documents/manualSharing";
 import { ManualSharing } from "./ManualSharing";
 
 type LinkTargets = ReturnType<typeof documentLinkTargets>;
@@ -23,10 +23,11 @@ type DocumentRelationship = {
   href: string | null; role: string | null;
 };
 
-function DocumentLinkForm({ accountId, fileId, defaultRole, targets, linkedCandidates, initialOpen, equipmentFile, onFiled }: {
+function DocumentLinkForm({ accountId, fileId, defaultRole, targets, linkedCandidates, initialOpen, equipmentFile, modelHints, onFiled }: {
   accountId: string; fileId: string; defaultRole: AssetDocumentRole; targets: LinkTargets; initialOpen: boolean;
   linkedCandidates: LinkTargets["equipment"];
   equipmentFile: boolean;
+  modelHints: ManualFileHint[];
   onFiled: (row: DocumentRelationship) => void;
 }) {
   const [openedOnArrival] = useState(initialOpen);
@@ -56,7 +57,7 @@ function DocumentLinkForm({ accountId, fileId, defaultRole, targets, linkedCandi
     ...targets.projects.map(item => ({ ...item, value: `project:${item.id}`, label: item.name, detail: "", statusLabel: "", context: "", hint: "Project", kind: "project" as const })),
   ];
   const target = options.find(option => option.value === selected);
-  type Choice = { target: typeof options[number]; role: AssetDocumentRole };
+  type Choice = { target: typeof options[number]; role: AssetDocumentRole; modelReview?: string };
   const [submitted, setSubmitted] = useState<Choice | null>(null);
   const [confirming, setConfirming] = useState(false);
   function filed(row: DocumentRelationship) {
@@ -78,7 +79,8 @@ function DocumentLinkForm({ accountId, fileId, defaultRole, targets, linkedCandi
   const link = useAction(async (choice: Choice) => {
     const { target: item, role: fileRole } = choice;
     const result = item.kind === "asset" && equipmentFile
-      ? await fileEquipmentDocument({ assetId: item.id, attachmentId: fileId, role: fileRole, expectedAccountId: accountId })
+      ? await fileEquipmentDocument({ assetId: item.id, attachmentId: fileId, role: fileRole, expectedAccountId: accountId,
+          modelReview: choice.modelReview })
       : await attachDocument({ attachmentId: fileId, entityKind: item.kind, entityId: item.id, role: fileRole });
     if (!result.ok) {
       if (!["internal", "filing_account_changed", "unauthorized"].includes(result.error)) setConfirming(false);
@@ -88,10 +90,22 @@ function DocumentLinkForm({ accountId, fileId, defaultRole, targets, linkedCandi
       detail: item.detail, statusLabel: item.statusLabel, href: `/${item.kind === "asset" ? "equipment" : "projects"}/${item.id}`, role: fileRole } };
   }, {
     successTitle: "Document linked", showErrorToast: false,
-    messages: { filing_account_changed: "Sign back into the account that selected this equipment.", file_already_on_equipment: "Already filed on this equipment. Reload the document to see its saved file type." },
+    messages: {
+      filing_account_changed: "Sign back into the account that selected this equipment.",
+      file_already_on_equipment: "Already filed on this equipment. Reload the document to see its saved file type.",
+      manual_hint_changed: "The manual or equipment changed. Reopen this file to check the model before linking.",
+    },
     onSuccess: row => { setSelected(""); setChosenRole(null); setSubmitted(null); setConfirming(false); filed(row); },
   });
   const unconfirmed = link.unconfirmed || confirming;
+  function submit(choice: Choice | null) {
+    if (!choice || link.pending) return;
+    setConfirming(unconfirmed);
+    setSubmitted(choice);
+    link.run(choice);
+  }
+  const hints = initialOpen && equipmentFile && !selected && !unconfirmed && role === "manual" ? modelHints : [];
+  const equipment = new Map(options.filter(option => option.kind === "asset").map(item => [item.id, item]));
   const displayedTarget = unconfirmed && submitted ? submitted.target : target;
   const shownOptions = displayedTarget && !options.some(item => item.value === displayedTarget.value) ? [...options, displayedTarget] : options;
   return (
@@ -101,11 +115,27 @@ function DocumentLinkForm({ accountId, fileId, defaultRole, targets, linkedCandi
         <form data-unsaved className="mt-3 flex flex-wrap items-end gap-3" onSubmit={event => {
           event.preventDefault();
           const choice = unconfirmed ? submitted : target ? { target, role: target.kind === "project" ? "document" as const : role } : null;
-          if (!choice || link.pending) return;
-          setConfirming(unconfirmed);
-          setSubmitted(choice);
-          link.run(choice);
+          submit(choice);
         }}>
+          {hints.length > 0 && <section aria-label="Possible equipment for this manual"
+            className="w-full min-w-0 rounded-lg bg-accent-soft p-3 text-sm [overflow-wrap:anywhere]">
+            <h3 className="font-medium">Is this the right equipment?</h3>
+            <ul className="mt-1 max-h-52 divide-y divide-line overflow-y-auto">
+              {hints.map(hint => {
+                const item = equipment.get(hint.id);
+                return item && <li key={hint.id} className="flex flex-wrap items-center gap-2 py-2">
+                  <div className="min-w-0 flex-1 basis-44">
+                    <p className="font-medium">{item.label}</p>
+                    <p className="text-xs text-ink-2">{item.detail}</p>
+                    <p className="text-xs text-ink-2">{hint.code} in the {hint.source === "filename" ? "file name" : "title"}</p>
+                  </div>
+                  <Button type="button" variant="secondary" size="sm" disabled={link.pending}
+                    aria-label={`File manual with ${item.label} · ${item.detail}`}
+                    onClick={() => submit({ target: item, role: "manual", modelReview: hint.review })}>File manual</Button>
+                </li>;
+              })}
+            </ul>
+          </section>}
           <Field label="Equipment or project" className="min-w-0 grow basis-56" help={displayedTarget?.context}>
             {({ id, describedBy }) => <Select id={id} describedBy={describedBy} value={displayedTarget?.value ?? ""} onValueChange={setSelected} disabled={link.pending || unconfirmed}
               placeholder="Search by name, room or model" options={shownOptions} />}
@@ -251,9 +281,10 @@ function LinkedEquipmentFileType({ fileId, equipmentId, linkId, name, role, onSa
   );
 }
 
-export function DocumentFileBody({ file, accountId, targets, links, sameModel, textStatus, serviceRecord, children }: {
+export function DocumentFileBody({ file, accountId, targets, links, sameModel, modelHints, textStatus, serviceRecord, children }: {
   file: typeof attachment.$inferSelect; accountId: string; targets: LinkTargets; links: DocumentRelationship[];
   sameModel: ManualMatchGroup[]; textStatus: string; serviceRecord: boolean; children: ReactNode;
+  modelHints: ManualFileHint[];
 }) {
   const router = useRouter();
   // A parked title draft retains its server tree. Confirmed actions update the latest rows
@@ -294,7 +325,7 @@ export function DocumentFileBody({ file, accountId, targets, links, sameModel, t
     {rows.length > 0 && <section aria-label="Linked records"><h2 className="font-medium">Linked records</h2>
       <DocumentRelationships fileId={file.id} rows={rows} onChange={changeLinks} /></section>}
     <DocumentLinkForm accountId={accountId} fileId={file.id} defaultRole={manual ? "manual" : "document"}
-      targets={available} linkedCandidates={linkedCandidates} initialOpen={early && linkedCandidates.length === 0}
+      targets={available} modelHints={modelHints} linkedCandidates={linkedCandidates} initialOpen={early && linkedCandidates.length === 0}
       equipmentFile={file.mime === "application/pdf" || file.mime.startsWith("image/")}
       onFiled={showFiled} />
   </div>;

@@ -5,7 +5,8 @@ import { z } from "zod";
 import type { Db } from "@/db/client";
 import { asset, attachment, attachmentLink, idempotencyKey, MANUAL_SHARE_RECEIPT_PREFIX } from "@/db/schema";
 import { HttpError } from "@/server/api/handler";
-import { documentEquipmentTargets, linkDocument } from "./service";
+import { documentEquipmentTargets, linkDocument, modelLabel } from "./service";
+import { equipmentModels, type EquipmentModel } from "@/server/queries/assets/haProduct";
 
 const id = z.string().min(1).max(200);
 export const manualMatchesInput = z.strictObject({ fileId: id, expectedAccountId: id });
@@ -34,32 +35,67 @@ function reviewHash(file: Pick<typeof attachment.$inferSelect, keyof typeof file
   return hash([file.id, file.sha256, file.caption, file.originalFilename, sourceLinkId, source, product, target]);
 }
 
+export type ManualFileHint = { id: string; code: string; source: "filename" | "title"; review: string };
+type ManualFile = Pick<typeof attachment.$inferSelect, "id" | "kind" | "sha256" | "caption" | "originalFilename">;
+
+/** Match complete, distinctive identifiers. Preserve model punctuation and reject
+ * prefixes of a different variant such as HX-450+, HX-450.2 or HX-450-B. */
+function containsModel(value: string, code: string) {
+  const identifier = code.toLowerCase();
+  const text = value.toLowerCase();
+  for (let i = text.indexOf(identifier); i !== -1; i = text.indexOf(identifier, i + 1)) {
+    const prefix = text.slice(0, i);
+    if (/[\p{L}\p{N}\p{M}+./-]$/u.test(prefix) &&
+      !/(?:^|[\s_])(?:manual|guide|instructions|ohje|käyttöohje)-$/u.test(prefix)) continue;
+    if (!/^[\p{L}\p{N}\p{M}+./-]/u.test(text.slice(i + identifier.length))) return true;
+  }
+  return false;
+}
+
+/** A filename can suggest a unit before the PDF is indexed. Never send serials,
+ * registration IDs, or a full product map to the browser. Review again at save. */
+export function manualFileHints(file: ManualFile, models: Map<string, EquipmentModel>, units: Unit[]): ManualFileHint[] {
+  if (file.kind !== "manual") return [];
+  const filename = file.originalFilename.replace(/\.[a-z0-9]{2,6}$/i, "");
+  return units.flatMap((unit): ManualFileHint[] => {
+    const model = models.get(unit.id);
+    if (!model?.key) return [];
+    const code = (model.modelCode ?? model.modelName)?.trim();
+    if (!code || code.replace(/[^\p{L}\p{N}]/gu, "").length < 4 || !/\p{N}/u.test(code) || !/\p{L}/u.test(code)) return [];
+    const source = containsModel(filename, code) ? "filename"
+      : file.caption && containsModel(file.caption, code) ? "title" : null;
+    if (!source) return [];
+    return [{ id: unit.id, code, source, review: hash([
+      file.id, file.sha256, file.caption, file.originalFilename, unit, model.key, source, code,
+    ]) }];
+  });
+}
+
 /** Look from an installed unit back to manuals already filed on this model. Fetch all
  * source labels together, and keep the first eligible source per file just like manualMatches. */
 export function manualsForModel(db: Db, unitId: string) {
   const active = and(eq(asset.status, "installed"), isNull(asset.replacedByAssetId));
-  const target = db.select({ make: asset.manufacturer, model: asset.modelName }).from(asset)
-    .where(and(active, eq(asset.id, unitId))).get();
-  const product = target && productKey(target.make, target.model);
-  if (!product) return [];
   const filed = db.select({ id: attachmentLink.attachmentId }).from(attachmentLink)
     .where(and(eq(attachmentLink.entityKind, "asset"), eq(attachmentLink.entityId, unitId)));
-  const rows = db.select({ ...fileInfo, sourceLinkId: attachmentLink.id, sourceId: asset.id,
-    make: asset.manufacturer, model: asset.modelName }).from(attachmentLink)
+  const rows = db.select({ ...fileInfo, sourceLinkId: attachmentLink.id, sourceId: asset.id }).from(attachmentLink)
     .innerJoin(asset, eq(asset.id, attachmentLink.entityId))
     .innerJoin(attachment, eq(attachment.id, attachmentLink.attachmentId))
     .where(and(active, eq(attachmentLink.entityKind, "asset"), eq(attachmentLink.role, "manual"),
       notInArray(attachment.id, filed)))
     .orderBy(asc(attachmentLink.id)).all();
+  if (!rows.length) return [];
+  const products = equipmentModels(db, [...new Set([unitId, ...rows.map(row => row.sourceId)])]);
+  const product = products.get(unitId)?.key;
+  if (!product) return [];
   const manuals = new Map<string, typeof rows[number]>();
   for (const row of rows) {
     if (!manuals.has(row.id) && (row.mime === "application/pdf" || row.mime.startsWith("image/")) &&
-        productKey(row.make, row.model) === product) manuals.set(row.id, row);
+        products.get(row.sourceId)?.key === product) manuals.set(row.id, row);
   }
   if (!manuals.size) return [];
   const sources = [...manuals.values()];
   const ids = [...new Set([unitId, ...sources.map(row => row.sourceId)])];
-  const units = new Map(documentEquipmentTargets(db, ids).map(unit => [unit.id, unit]));
+  const units = new Map(documentEquipmentTargets(db, ids, products).map(unit => [unit.id, unit]));
   const unit = units.get(unitId);
   if (!unit) return [];
   return sources.flatMap(file => {
@@ -83,32 +119,29 @@ export function manualMatches(db: Db, fileId: string, selection?: Pick<ShareManu
   if (!sources.length) return [];
   const linked = new Set(links.map(link => link.assetId));
   const requested = selection && [...sources.map(link => link.assetId), ...selection.targets.map(row => row.assetId)];
-  const units = db.select({ id: asset.id, name: asset.name, make: asset.manufacturer, model: asset.modelName }).from(asset)
+  const units = db.select({ id: asset.id, name: asset.name }).from(asset)
     .where(and(eq(asset.status, "installed"), isNull(asset.replacedByAssetId), requested && inArray(asset.id, requested))).all();
   const byId = new Map(units.map(unit => [unit.id, unit]));
   const groups = new Map<string, ManualMatchGroup & { sourceId: string }>();
-  const products = new Map<string, string>();
-  for (const unit of units) {
-    const product = productKey(unit.make, unit.model);
-    if (product) products.set(unit.id, product);
-  }
+  const products = equipmentModels(db, requested);
   for (const link of sources) {
-    const key = products.get(link.assetId);
+    const model = products.get(link.assetId);
+    const key = model?.key;
     const source = byId.get(link.assetId);
     if (!key || !source || groups.has(key)) continue;
     groups.set(key, {
       sourceId: source.id, sourceLinkId: link.id, sourceName: source.name,
-      product: [source.make?.trim(), source.model?.trim()].join(" "), units: [],
+      product: modelLabel(model), units: [],
     });
   }
-  const candidates = units.filter(unit => !linked.has(unit.id) && groups.has(products.get(unit.id) ?? ""));
+  const candidates = units.filter(unit => !linked.has(unit.id) && groups.has(products.get(unit.id)?.key ?? ""));
   if (!candidates.length) return [];
   const ids = candidates.map(row => row.id);
   for (const group of groups.values()) ids.push(group.sourceId);
-  const equipment = new Map(documentEquipmentTargets(db, ids).map(unit => [unit.id, unit]));
+  const equipment = new Map(documentEquipmentTargets(db, ids, products).map(unit => [unit.id, unit]));
   for (const unit of equipment.values()) {
     if (linked.has(unit.id)) continue;
-    const product = products.get(unit.id);
+    const product = products.get(unit.id)?.key;
     if (!product) continue;
     const group = groups.get(product);
     if (!group) continue;

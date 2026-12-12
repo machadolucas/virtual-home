@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync } from "node:fs";
 import path from "node:path";
@@ -270,4 +271,49 @@ test("read a service record’s attached scan without opening a procedure", asyn
   expect(requestPath).toMatch(/^\/api\/attachments\/[^/]+\/recognized-text$/);
   expect(requestPath).not.toContain(`/${recordId}/`);
   await expect(file.getByRole("button", { name: /Create instructions/ })).toHaveCount(0);
+});
+
+test("Quest reads one linked scan on demand with the local engine and rejects a moved marker", async ({ page, request }, info) => {
+  test.setTimeout(90_000);
+  const accountId = await openLibrary(page, "/equipment/new");
+  const name = `Scan reader ${info.project.name} ${Date.now()}`;
+  const form = page.getByRole("dialog", { name: "New equipment", exact: true });
+  await form.getByRole("textbox", { name: /^Name/ }).fill(name);
+  await form.getByRole("button", { name: "Add the equipment", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Equipment", exact: true }).getByRole("heading", { name, exact: true })).toBeVisible();
+  const equipmentId = new URL(page.url()).pathname.split("/").at(-1)!;
+  const color = (Date.now() % 0x1000000).toString(16).padStart(6, "0");
+  const buffer = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="180">
+    <rect width="100%" height="100%" fill="white"/><rect width="2" height="2" fill="#${color}"/>
+    <text x="50" y="115" font-family="Helvetica, sans-serif" font-size="66" fill="black">FILTER GUIDE 37129</text>
+  </svg>`)).png().toBuffer();
+  const upload = await page.request.post("/api/upload", { multipart: {
+    file: { name: name + ".png", mimeType: "image/png", buffer }, equipmentId, equipmentRole: "manual", kind: "manual",
+  } });
+  expect(upload.status()).toBe(201);
+  const { id } = await upload.json();
+  const base = "/api/house-model/fixture-house";
+  const { fingerprint } = await (await page.request.get(`${base}/status`)).json();
+  const marker = randomUUID();
+  const place = async (x: number) => {
+    const saved = await page.request.put(`${base}/placements`, { data: {
+      fingerprint, viewMode: "normal", placement: { id: marker, equipmentId, placementKind: "body",
+        floorId: "f-lower", roomId: "r-l-a", position: [x, 0.8, 1] },
+    } });
+    expect(saved.ok()).toBe(true);
+  };
+  await place(1);
+  const { placements } = await (await page.request.get(`${base}/placements`)).json();
+  const revision = placements.find((p: { id: string }) => p.id === marker).placementRevision;
+  const url = `${base}/headset/equipment/${marker}/care?revision=${revision}&manual=${id}&page=1`;
+  expect((await (await page.request.get(url)).json()).manual).toMatchObject({ canRecognize: true, text: "" });
+  const read = { data: { recognize: true }, timeout: 70_000 };
+  expect((await request.post(url, read)).status()).toBe(401);
+  const result = await page.request.post(url, read);
+  expect(result.ok()).toBe(true);
+  expect(result.headers()["cache-control"]).toContain("no-store");
+  expect(await result.json()).toMatchObject({ accountId, equipmentId, placementRevision: revision,
+    manual: { id, recognized: true, text: expect.stringMatching(/FILTER GUIDE 37129/i) } });
+  await place(1.3);
+  expect((await page.request.post(url, read)).status()).toBe(409);
 });

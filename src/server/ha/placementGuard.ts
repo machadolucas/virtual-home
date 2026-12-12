@@ -18,7 +18,7 @@ export function placementRevision(accountId: string, fingerprint: string, p: Mar
 
 /** Called inside the queue write after replay handling. This is a freshness check.
  * Session, link identity and HA capabilities are checked independently. */
-export function markerStillCurrent(db: Db, accountId: string, assetId: string, marker: { id: string; revision: string }) {
+export function markerStillCurrent(db: Db, accountId: string, assetId: string, marker: { id: string; revision: string; fingerprint?: string }) {
   const row = db.select({ marker: assetPlacement, fingerprint: modelRevision.contentHash })
     .from(assetPlacement)
     .innerJoin(modelRevision, eq(modelRevision.id, assetPlacement.modelRevisionId))
@@ -26,6 +26,7 @@ export function markerStillCurrent(db: Db, accountId: string, assetId: string, m
     .where(and(eq(assetPlacement.id, marker.id), eq(assetPlacement.assetId, assetId),
       eq(modelRevision.status, "current"), eq(assetPlacement.needsReconciliation, false),
       inArray(asset.status, ["installed", "planned"]), isNull(asset.replacedByAssetId), eq(asset.isVirtual, false))).get();
-  return row && row.marker.posX !== null && row.marker.posY !== null && row.marker.posZ !== null &&
+  return row && (marker.fingerprint === undefined || marker.fingerprint === row.fingerprint) &&
+    row.marker.posX !== null && row.marker.posY !== null && row.marker.posZ !== null &&
     placementRevision(accountId, row.fingerprint, row.marker) === marker.revision;
 }

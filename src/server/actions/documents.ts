@@ -9,11 +9,13 @@ import { HttpError } from "@/server/api/handler";
 import { readSourceSchedules } from "@/server/queries/maintenance/sourceSchedules";
 import { currentInstructionsUsingFile } from "@/server/queries/maintenance/procedures";
 import { readManualIndex } from "@/server/documents/manualIndex";
+import { manualFileHints } from "@/server/documents/manualSharing";
+import { equipmentModels } from "@/server/queries/assets/haProduct";
 import { equipmentWithFiledDocuments } from "@/server/queries/assets/fileInstructions";
 import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
 import { documentText } from "@/db/schema/documentText";
 import { action, freshAction } from "@/server/api/action";
-import { changeHouseFiling, checkServiceSelection, houseFilingInput, serviceSelection } from "@/server/documents/service";
+import { changeHouseFiling, checkServiceSelection, documentEquipmentTargets, houseFilingInput, serviceSelection } from "@/server/documents/service";
 import { equipmentFileTypeInput, changeEquipmentFileType, documentMetadataInput, documentLinkInput, serviceDocumentInput, updateDocumentMetadata, linkDocument, saveServiceDocument,detachDocumentRecord,removeServiceDocumentRecord } from "@/server/documents/service";
 import { serviceRecordsUsingFile, visitPaperwork } from "@/server/queries/documents";
 
@@ -56,10 +58,13 @@ export const attachDocument = action(documentLinkInput, (input, session) => {
 export const fileEquipmentDocument = action(z.strictObject({
   assetId: z.string().min(1), attachmentId: z.string().min(1),
   role: z.enum(ASSET_DOCUMENT_ROLES), expectedAccountId: z.string().min(1),
+  modelReview: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 }), (input, session) => {
   if (input.expectedAccountId !== session.user.id) throw new HttpError(403, "filing_account_changed");
   const result = writeTx(getDb().db, tx => {
-    const file = tx.select({ mime: attachment.mime }).from(attachment).where(eq(attachment.id, input.attachmentId)).get();
+    const file = tx.select({ id: attachment.id, mime: attachment.mime, kind: attachment.kind, caption: attachment.caption,
+      originalFilename: attachment.originalFilename, sha256: attachment.sha256 }).from(attachment)
+      .where(eq(attachment.id, input.attachmentId)).get();
     if (!file) throw new HttpError(404, "document_not_found");
     if (file.mime !== "application/pdf" && !file.mime.startsWith("image/")) throw new HttpError(400, "unsupported_equipment_file");
     const links = tx.select({ id: attachmentLink.id, role: attachmentLink.role }).from(attachmentLink)
@@ -68,6 +73,15 @@ export const fileEquipmentDocument = action(z.strictObject({
     const existing = links.find(link => link.role === input.role);
     if (existing) return { id: existing.id };
     if (links.some(link => link.role !== "close_up")) throw new HttpError(409, "file_already_on_equipment");
+    if (input.modelReview) {
+      const models = equipmentModels(tx, [input.assetId]);
+      const [hint] = manualFileHints(file, models, documentEquipmentTargets(tx, [input.assetId], models));
+      const filed = tx.select({ role: attachmentLink.role }).from(attachmentLink)
+        .where(and(eq(attachmentLink.attachmentId, file.id), eq(attachmentLink.entityKind, "asset"))).all();
+      if (input.role !== "manual" || hint?.review !== input.modelReview || filed.some(link => link.role !== "close_up")) {
+        throw new HttpError(409, "manual_hint_changed");
+      }
+    }
     return linkDocument(tx, session.user.id, {
       attachmentId: input.attachmentId, entityKind: "asset", entityId: input.assetId, role: input.role,
     });

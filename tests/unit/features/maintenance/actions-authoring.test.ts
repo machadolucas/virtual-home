@@ -37,7 +37,7 @@ import { documentText } from "@/db/schema/documentText";
 import { auditLog } from "@/db/schema/household";
 import { idempotencyKey } from "@/db/schema/system";
 import { runHousekeeping } from "@/worker/jobs/housekeeping";
-import { equipmentCare, manualScheduleOptions, matchingScheduleUnits } from "@/server/documents/equipmentCare";
+import { equipmentCare, manualScheduleOptions, matchingScheduleUnits, reviewedManualOptions } from "@/server/documents/equipmentCare";
 import { EXTRACTOR_VERSION } from "@/server/documents/text";
 import { readSourceSchedules } from "@/server/queries/maintenance/sourceSchedules";
 import { readPlanFileCitation, readScheduleFileStart } from "@/server/queries/maintenance/planFile";
@@ -265,6 +265,58 @@ describe("recurring schedules from a file", () => {
     const batch = { ...request, alsoApply: matches().map(unit => unit.review) };
     return { ...source, matches, fresh, linked, variant, batch };
   }
+
+  it("extends a manual reminder later without resetting its original unit, work or dates", async () => {
+    const { db, request, unitId, fresh } = familySetup();
+    const [original] = expectOk(await startManualSchedules({ ...request, choices: [request.choices[0]!] }));
+    const saved = db.select().from(maintenancePlan).get()!;
+    const extensions = () => reviewedManualOptions(db, equipmentCare(db, unitId).items, unitId, "2026-09-08", clock.now(), world.tz, true);
+    expect(extensions()).toHaveLength(1);
+    const offer = extensions()[0]!;
+    const target = matchingScheduleUnits(db, unitId, [offer]).find(item => item.id === fresh)!;
+    const input = { ...request, requestId: "add-later", choices: [offer.choices[0]!.key], otherUnitsOnly: true as const };
+    expectFail(await startManualSchedules(input));
+    expectFail(await startManualSchedules({ ...input, otherUnitsOnly: undefined, alsoApply: [target.review] }));
+    const apply = { ...input, alsoApply: [target.review] };
+    const plans = expectOk(await startManualSchedules(apply));
+    expect(plans).toMatchObject([{ assetId: fresh, title: "Check the seal", firstDueDate: original!.firstDueDate }]);
+    expect(expectOk(await startManualSchedules(apply))).toEqual(plans);
+    expect(db.select().from(maintenancePlan).where(eq(maintenancePlan.id, saved.id)).get()).toEqual(saved);
+    expect(db.select().from(maintenanceOccurrence).all()).toHaveLength(2);
+    expect(db.select().from(completion).all()).toHaveLength(0);
+    expectFail(await startManualSchedules({ ...apply, requestId: "no-duplicates" }));
+    writeTx(db, tx => tx.update(maintenancePlan).set({ requiresProfessional: true }).run());
+    expect(extensions()).toEqual([]);
+  });
+
+  it("keeps explicitly selected page instructions and rechecks them before starting sibling work", async () => {
+    const { db, unitId, request, fresh } = familySetup();
+    const guide = expectOk(await createProcedure({ title: "Check the gasket", sourceFile: { id: "manual", page: 1 },
+      writtenSteps: [{ title: "Check the surface", bodyMd: null }] }));
+    const options = (extend = false) => reviewedManualOptions(db, equipmentCare(db, unitId).items,
+      unitId, "2026-09-08", clock.now(), world.tz, extend);
+    expect(options()[0]!.guides).toMatchObject([{ id: guide.versionId, steps: 1 }]);
+    expect(options()[1]!.guides).toEqual([]);
+    const steps = [{ choice: request.choices[0]!, version: guide.versionId }];
+    const save = { ...request, instructions: steps };
+    expectFail(await startManualSchedules({ ...save, instructions: [...steps, ...steps] }));
+    expectFail(await startManualSchedules({ ...save, instructions: [{ choice: request.choices[1]!, version: guide.versionId }] }));
+    const first = expectOk(await startManualSchedules(save));
+    expect(first[0]?.procedureId).toBe(guide.procedureId);
+    expect(first[1]?.procedureId).toBeUndefined();
+    const offer = options(true)[0]!;
+    const choice = offer.choices[0]!.key;
+    const target = matchingScheduleUnits(db, unitId, [offer]).find(item => item.id === fresh)!;
+    const extend = { ...request, requestId: "repeat-instructions", otherUnitsOnly: true as const, choices: [choice], alsoApply: [target.review] };
+    expectFail(await startManualSchedules(extend));
+    const withGuide = { ...extend, instructions: [{ choice, version: guide.versionId }] };
+    expectOk(await startManualSchedules(withGuide));
+    expect(db.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.assetId, fresh)).get())
+      .toMatchObject({ procedureVersionId: guide.versionId });
+    writeTx(db, tx => tx.update(procedure).set({ archivedAtMs: clock.now() }).where(eq(procedure.id, guide.procedureId)).run());
+    expect(options(true).some(item => item.source.page === 1)).toBe(false);
+    expect(expectOk(await startManualSchedules(save))).toEqual(first);
+  });
 
   it("starts reviewed reminders on matching units, links the manual once and never recreates removed links on retry", async () => {
     const { db, matches, batch, fresh, linked, unitId, variant } = familySetup();

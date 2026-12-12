@@ -5,6 +5,7 @@ import type { Db } from "@/db/client";
 import { attachment, attachmentLink, asset, location, project, projectLink, serviceBooking, serviceDocument, serviceProvider, completion, maintenanceOccurrence, SERVICE_DOCUMENT_KINDS } from "@/db/schema";
 import { ASSET_DOCUMENT_ROLES, ASSET_STATUS_LABEL } from "@/features/assets/labels";
 import { equipmentDirectoryLocationId } from "@/server/queries/equipmentHouse";
+import { equipmentModels, type EquipmentModel } from "@/server/queries/assets/haProduct";
 import { HOUSE_DOCUMENT_TYPES, type HouseDocumentType } from "@/domain/houseDocuments";
 import { newId } from "@/db/ids";
 import { assertPhotoCanDetach } from "@/server/operations/maintenance/taskPhotos";
@@ -216,12 +217,19 @@ export function saveServiceDocument(db: Db, userId: string, raw: z.input<typeof 
   auditDocument(db, userId, "service_document", documentId, existingId ? "updated" : "created");
   return { id: documentId };
 }
-export function documentEquipmentTargets(db: Db, ids?: string[]) {
+export function modelLabel(model: EquipmentModel | undefined) {
+  const { manufacturer, modelName, modelCode } = model ?? {};
+  const name = [manufacturer?.trim(), modelName?.trim()].filter(Boolean).join(" ");
+  return modelCode && modelCode.toLowerCase() !== modelName?.trim().toLowerCase()
+    ? [name, modelCode].filter(Boolean).join(" · ") : name;
+}
+
+export function documentEquipmentTargets(db: Db, ids?: string[], products = equipmentModels(db, ids)) {
   const parent = alias(location, "document_place_parent");
   return db.select({
     id: asset.id, name: asset.name, assignedPlace: asset.locationId, place: location.name,
     placeKind: location.kind, parentPlace: parent.name, parentKind: parent.kind,
-    manufacturer: asset.manufacturer, model: asset.modelName, status: asset.status, replacedBy: asset.replacedByAssetId,
+    status: asset.status, replacedBy: asset.replacedByAssetId,
   }).from(asset)
     .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
     .leftJoin(parent, eq(parent.id, location.parentId))
@@ -229,7 +237,7 @@ export function documentEquipmentTargets(db: Db, ids?: string[]) {
     .orderBy(asc(asset.name), asc(location.name), asc(asset.modelName), asc(asset.id)).all()
     .map(row => {
       const source = !row.assignedPlace && row.place ? row.placeKind === "floor" ? "Map level only" : "Room from House" : null;
-      const model = [row.manufacturer, row.model].filter(Boolean).join(" ");
+      const model = modelLabel(products.get(row.id));
       const detail = [source, row.place, row.parentKind === "floor" ? row.parentPlace : null, model].filter(Boolean).join(" · ");
       return { id: row.id, name: row.name, detail, statusLabel: row.replacedBy ? "Replaced" : ASSET_STATUS_LABEL[row.status] };
     });

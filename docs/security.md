@@ -120,3 +120,14 @@ credentials, and suppresses future notifications. It keeps passkeys (sign-in is 
 inactive; reactivation restores them); "Remove passkeys" is the separate, explicit action. Restoring access does not restore credentials.
 Last-owner checks run in the write transaction; inactive users are checked on browser and MCP
 authorization and omitted from assignment/recipient lists. User administration remains outside MCP.
+
+## Native equipment care
+
+The signed-in care endpoint binds each overview, task, manual page and scan request to a
+placement revision for the requesting account and current model. A move, replacement, retired
+unit or reconciliation invalidates the pick. Responses are private and non-cacheable. Only
+manuals filed directly on the selected unit can provide text. The response omits file paths,
+serial fields, external reference URLs, personal progress values and provider details.
+The read-only client loads a page on demand and keeps it in memory. A separately confirmed
+scan request shares the desktop’s local recognition limits and checks the session and filing
+again after recognition. This endpoint never records maintenance or sends equipment commands.

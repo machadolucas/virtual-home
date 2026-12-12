@@ -5,6 +5,7 @@ import type { Db } from "@/db/client";
 import { asset, attachment, attachmentLink } from "@/db/schema";
 import { collapsePdfWhitespace } from "@/domain/pdfText";
 import { EXTRACTOR_VERSION } from "@/server/documents/text";
+import { documentEquipmentTargets } from "@/server/documents/service";
 import { HOUSE_DOCUMENT_LABELS, HOUSE_DOCUMENT_TERMS, type HouseDocumentType } from "@/domain/houseDocuments";
 import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 
@@ -40,8 +41,6 @@ export function matchingPdfPages(query: string, drawing?: HouseDocumentType) {
 type EquipmentReference = {
   id: string;
   name: string;
-  manufacturer: string | null;
-  modelName: string | null;
 };
 type LibraryFile = Pick<typeof attachment.$inferSelect, "id" | "originalFilename" | "caption" | "mime" | "hasWebCopy">;
 type LibraryRow = {
@@ -55,6 +54,17 @@ type LibraryRow = {
   equipmentNames?: string[];
 };
 
+/** Match all clues on the same unit, even for manuals shared across several rooms.
+ * Both search surfaces use the filing picker's product and room information. */
+export function matchingDocumentEquipment(db: Db, query: string, ids?: string[]) {
+  const units = ids ?? db.selectDistinct({ id: attachmentLink.entityId }).from(attachmentLink)
+    .where(eq(attachmentLink.entityKind, "asset")).all().map(row => row.id);
+  const terms = searchTerms(query);
+  if (!units.length || !terms.length) return new Set<string>();
+  return new Set(documentEquipmentTargets(db, units).filter(unit =>
+    matchesSearchTerms(terms, [unit.name, unit.detail])).map(unit => unit.id));
+}
+
 /** A single read of equipment links serves display, manual classification, and search. */
 function equipmentByFile(db: Db, targetEquipmentId?: string) {
   const links = db.select({
@@ -62,8 +72,6 @@ function equipmentByFile(db: Db, targetEquipmentId?: string) {
     role: attachmentLink.role,
     id: asset.id,
     name: asset.name,
-    manufacturer: asset.manufacturer,
-    modelName: asset.modelName,
   }).from(attachmentLink)
     .innerJoin(asset, eq(asset.id, attachmentLink.entityId))
     .where(eq(attachmentLink.entityKind, "asset"))
@@ -87,6 +95,8 @@ function readLibraryFiles(db: Db, query: string, filters: FileFilters) {
   const { manualsOnly, filesForEquipmentId, houseOnly } = filters;
   const drawing = houseOnly ? filters.drawing : undefined;
   const byFile = equipmentByFile(db, filesForEquipmentId);
+  const equipmentHits = query && matchingDocumentEquipment(db, query,
+    [...new Set([...byFile.values()].flatMap(row => [...row.equipment.keys()]))]);
   const pageHits = query ? db.all<{ id: string; matchPage: number }>(matchingPdfPages(query, drawing)) : [];
   const textMatches = new Map(pageHits.map(hit => [hit.id, hit.matchPage]));
   const needle = query.toLocaleLowerCase();
@@ -113,7 +123,7 @@ function readLibraryFiles(db: Db, query: string, filters: FileFilters) {
     if (!textMatches.has(file.id) &&
         !(houseDocumentType && matchesSearchTerms(terms, [file.caption, file.originalFilename, HOUSE_DOCUMENT_TERMS[houseDocumentType]])) &&
         !matches([file.caption, file.originalFilename, info, manual ? "Manual" : ""].join(" ")) &&
-        !equipment.some((item) => matches([item.name, item.manufacturer, item.modelName].join(" ")))) continue;
+        !(equipmentHits && equipment.some(item => equipmentHits.has(item.id)))) continue;
 
     rows.push({
       id: file.id,

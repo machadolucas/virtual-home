@@ -88,6 +88,7 @@ export interface HeadsetMaintenanceOverview {
   tasks: HeadsetTaskRow[];
   lastWork: { title: string; date: string; outcome: string } | null;
   parts: HeadsetPartSpec[];
+  more?: boolean;
 }
 
 export interface HeadsetMaintenanceTask extends HeadsetTaskRow {
