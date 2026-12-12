@@ -1,5 +1,6 @@
 import { Vector3 } from "three";
 import type { HouseRuntime } from "./runtime";
+import type { HouseStore } from "./store/createHouseStore";
 import type { Selection } from "./model/types";
 import { MAX_MODEL_FIX_IMAGE_BYTES } from "./modelFixTypes";
 import { presentedHouse } from "./xr/presentation";
@@ -13,7 +14,7 @@ export const MODEL_FIX_SAVED_EVENT = "virtual-home:model-fix-saved";
 const messages: Record<string, string> = {
   unknown_route_measurement_target: "This room or active route has changed. Reopen the house and select it again.",
   model_fix_changed: "This fix changed since you opened it. Review the latest version before saving.",
-  model_fix_account_changed: "The signed-in account changed. This capture can only be saved by the account that took it.",
+  model_fix_account_changed: "The signed-in account changed. Sign back in to the original account to save your work.",
   stale_fingerprint: "The house model changed. Reload the house view and capture again.",
   model_fix_request_too_large: "The screenshot is too large to save.",
   model_fix_screenshot_limit: "This fix already has the maximum number of screenshots.",
@@ -58,10 +59,12 @@ export async function getModelFix(base: string, id: string) {
   return responseJson<ModelFix>(await fetch(fixUrl(base, id), { cache: "no-store" }));
 }
 
-export async function editModelFix(base: string, id: string, patch: ModelFixPatch) {
+export async function editModelFix(base: string, id: string, patch: ModelFixPatch, expectedUserId: string | undefined) {
+  const headers = new Headers({ "content-type": "application/json", "x-vh-model-fix": "1" });
+  if (expectedUserId) headers.set("x-vh-model-fix-account", expectedUserId);
   return responseJson<ModelFix>(await fetch(fixUrl(base, id), {
     method: "PATCH",
-    headers: { "content-type": "application/json", "x-vh-model-fix": "1" },
+    headers,
     body: JSON.stringify(patch),
   }));
 }
@@ -106,6 +109,41 @@ interface CaptureOptions {
   roomId?: string | null;
 }
 
+function immersiveFixView(
+  state: HouseStore,
+  mode: "vr" | "mr",
+  overlay: ModelFixViewpoint["overlay"],
+  floorId?: string | null,
+): NonNullable<ModelFixViewpoint["view"]> {
+  const mr = mode === "mr";
+  return {
+    viewMode: mr && floorId ? "floor" : "overview",
+    wallMode: "closed",
+    wallModeExplicit: true,
+    activeFloorId: mr ? floorId ?? null : null,
+    roofVisible: mode === "vr",
+    ceilingsVisible: mode === "vr",
+    edgesVisible: false,
+    cut: { enabled: false, y: state.cut.y, vertical: null },
+    explode: { enabled: false, gap: state.explode.gap },
+    layers: mr ? {
+      structure: false, scanReferences: false, yard: false, outdoor: false,
+      equipment: false, trees: false, furnishings: false, routes: true, annotations: false,
+    } : presentedHouse({ ...state, immersiveMode: "vr" }).layers,
+    visibleRouteKinds: mr ? {
+      duct: overlay !== "pipes", pipe: overlay !== "ducts",
+      cable: false, valve: false, outlet: false, switch: false, junction: false, "access-point": false, other: false,
+    } : undefined,
+    visibleSystems: mr ? {
+      ventilation: true, water: true, electrical: true, network: true, heating: true, drainage: true, other: true,
+    } : undefined,
+    activeRoutesOnly: mr,
+    renovationDate: null,
+    selection: null,
+    focusSelection: null,
+  };
+}
+
 export function snapshotModelFixView(
   runtime: HouseRuntime,
   mode: ModelFixViewpoint["mode"],
@@ -134,32 +172,7 @@ export function snapshotModelFixView(
     renovationDate: state.renovationDate,
     selection,
     focusSelection: state.focusSelection,
-  } : {
-    viewMode: mr && options?.floorId ? "floor" : "overview",
-    wallMode: "closed",
-    wallModeExplicit: true,
-    activeFloorId: mr ? options?.floorId ?? null : null,
-    roofVisible: mode === "vr",
-    ceilingsVisible: mode === "vr",
-    edgesVisible: false,
-    cut: { enabled: false, y: state.cut.y, vertical: null },
-    explode: { enabled: false, gap: state.explode.gap },
-    layers: mr ? {
-      structure: false, scanReferences: false, yard: false, outdoor: false,
-      equipment: false, trees: false, furnishings: false, routes: true, annotations: false,
-    } : presentedHouse({ ...state, immersiveMode: "vr" }).layers,
-    visibleRouteKinds: mr ? {
-      duct: overlay !== "pipes", pipe: overlay !== "ducts",
-      cable: false, valve: false, outlet: false, switch: false, junction: false, "access-point": false, other: false,
-    } : undefined,
-    visibleSystems: mr ? {
-      ventilation: true, water: true, electrical: true, network: true, heating: true, drainage: true, other: true,
-    } : undefined,
-    activeRoutesOnly: mr,
-    renovationDate: null,
-    selection,
-    focusSelection: null,
-  };
+  } : { ...immersiveFixView(state, mode, overlay, options?.floorId), selection };
   const viewpoint: ModelFixViewpoint = {
     mode, camera, view,
     ...(options?.routeMeasurement && { routeMeasurement: options.routeMeasurement }),
@@ -218,16 +231,20 @@ export async function reopenModelFixView(runtime: HouseRuntime, screenshot: Mode
   const state = runtime.store.getState();
   if (state.fingerprint !== screenshot.fingerprint) throw new Error("This viewpoint was captured with a different model revision.");
   if (!runtime.controls) throw new Error("The 3D view is not ready.");
-  const { camera, view } = screenshot.viewpoint;
-  const { selection, focusSelection, visibleRouteKinds, visibleSystems, ...presentation } = view ?? {};
+  const { camera, view, mode, overlay, context } = screenshot.viewpoint;
+  // Quest omits desktop-only controls. A previously exploded house or historical
+  // route filter must never shift or hide an immersive measurement.
+  const baseline = mode === "desktop" ? state : runtime.store.getInitialState();
+  const defaults = mode === "desktop" ? undefined : immersiveFixView(baseline, mode, overlay, context?.floorId);
+  const { selection, focusSelection, visibleRouteKinds, visibleSystems, ...presentation } = { ...defaults, ...view };
   runtime.store.setState({
     ...presentation,
     projection: camera.projection,
-    cut: view?.cut ?? state.cut,
-    explode: { ...state.explode, ...view?.explode },
-    layers: { ...state.layers, ...view?.layers },
-    visibleRouteKinds: { ...state.visibleRouteKinds, ...visibleRouteKinds },
-    visibleSystems: { ...state.visibleSystems, ...visibleSystems },
+    cut: presentation.cut ?? baseline.cut,
+    explode: { ...state.explode, ...presentation.explode },
+    layers: { ...baseline.layers, ...defaults?.layers, ...view?.layers },
+    visibleRouteKinds: { ...baseline.visibleRouteKinds, ...defaults?.visibleRouteKinds, ...visibleRouteKinds },
+    visibleSystems: { ...baseline.visibleSystems, ...visibleSystems },
   });
   if (selection !== undefined) runtime.select(selection);
   if (focusSelection !== undefined) runtime.store.getState().setFocusSelection(focusSelection);
@@ -239,7 +256,7 @@ export async function reopenModelFixView(runtime: HouseRuntime, screenshot: Mode
     const controls = runtime.controls;
     if (!controls || controls.camera.type !== cameraType) return false;
     void controls.setLookAt(...camera.position, ...camera.target, false);
-    if (camera.zoom !== undefined) void controls.zoomTo(camera.zoom, false);
+    if (camera.zoom !== undefined || mode !== "desktop") void controls.zoomTo(camera.zoom ?? 1, false);
     controls.update(0);
     runtime.refreshFocusClipping?.();
     runtime.invalidate();

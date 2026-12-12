@@ -56,11 +56,14 @@ test("a household member can review a captured fix and attach a headset screensh
   const edited = await page.request.patch(base + "/fixes/" + fix.id, {headers:{"x-vh-model-fix":"1"},
     data:{expectedUpdatedAtMs:fix.updatedAtMs,description:name}});
   expect(edited.ok()).toBe(true);
+  // The route was created after House loaded its scene. Read the updated model.
+  await page.reload();
   await page.getByRole("button", {name:"View",exact:true}).click();
   await page.getByRole("button", {name:"Model fixes",exact:true}).click();
   await page.getByRole("button", {name:new RegExp(name)}).click();
   await expect(page.getByRole("textbox",{name:"Description"})).toHaveValue(name);
   await expect(page.getByText("Measured route position", {exact:true})).toBeVisible();
+  await expect(page.getByRole("button", { name: "Inspect current duct" })).toBeEnabled();
   await expect(page.getByText(/Two controller aims.*2.5 cm/)).toBeVisible();
   const description = page.getByRole("textbox", { name: "Description" });
   await description.fill("Local fixture note");
@@ -70,13 +73,50 @@ test("a household member can review a captured fix and attach a headset screensh
   const concurrent = await page.request.patch(base + "/fixes/" + fix.id, { headers: { "x-vh-model-fix": "1" },
     data: { expectedUpdatedAtMs: (await edited.json()).updatedAtMs, description: "Note from the headset" } });
   expect(concurrent.ok()).toBe(true);
-  await page.getByRole("button", { name: "Save description" }).click();
+  const save = page.getByRole("button", { name: "Save description" });
+  const resolve = page.getByRole("button", { name: "Resolve fix" });
+  const markResolved = page.getByRole("button", { name: "Mark resolved" });
+  await resolve.click();
+  await markResolved.click();
   const comparison = page.getByRole("region", { name: "Description saved elsewhere" });
   await expect(comparison).toContainText("Note from the headset");
   await expect(description).toHaveValue("Local fixture note");
-  await comparison.getByRole("button", { name: "Use saved description" }).click();
-  await expect(description).toHaveValue("Note from the headset");
+  await expect(save).toBeDisabled();
+  await expect(resolve).toBeDisabled();
+  await expect(markResolved).toBeDisabled();
+  const merge = comparison.getByRole("button", { name: "Keep both" });
+  await description.fill("x".repeat(4_000));
+  await expect(merge).toBeDisabled();
+  await expect(comparison).toContainText("Shorten the combined text");
+  await description.fill("Local fixture note");
+  await merge.click();
+  const merged = "Note from the headset\n\nLocal fixture note";
+  await expect(description).toHaveValue(merged);
   await expect(comparison).toHaveCount(0);
+  await page.getByRole("button", { name: "All fixes" }).click();
+  await page.getByRole("button", { name: new RegExp(name) }).click();
+  await expect(description).toHaveValue(merged);
+  const saved = page.waitForResponse((response) =>
+    response.request().method() === "PATCH" && response.url().endsWith(`/fixes/${fix.id}`));
+  await save.click();
+  const result = await saved;
+  expect(result.request().headers()["x-vh-model-fix-account"]).toBeTruthy();
+  const combined = await result.json();
+  expect(combined).toMatchObject({ status: "pending", description: merged });
+  await expect(page.getByText("Model fix saved.")).toBeVisible();
+  await description.fill("Another draft");
+  const remote = await page.request.patch(base + "/fixes/" + fix.id, { headers: { "x-vh-model-fix": "1" },
+    data: { expectedUpdatedAtMs: combined.updatedAtMs, description: "Confirmed on Quest", status: "resolved",
+      resolution: { kind: "model_revision", fingerprint } } });
+  expect(remote.ok(), await remote.text()).toBe(true);
+  await save.click();
+  const pending = page.getByRole("button", { name: "Mark pending" });
+  await expect(pending).toBeDisabled();
+  await comparison.getByRole("button", { name: "Use saved description" }).click();
+  await expect(description).toHaveValue("Confirmed on Quest");
+  await expect(comparison).toHaveCount(0);
+  await pending.click();
+  await expect(resolve).toBeEnabled();
   const uploadPath = `${base}/fixes/${fix.id}/screenshots/quest`;
   const receipts: string[] = [];
   await page.route(uploadPath, async (route) => {

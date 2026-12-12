@@ -104,9 +104,10 @@ export const modelFixViewpoint = z.strictObject({
   message: "The camera position and target must differ.",
 });
 
+export const MAX_MODEL_FIX_DESCRIPTION = 4000;
 export const modelFixPatch = z.strictObject({
   expectedUpdatedAtMs: z.number().int().nonnegative(),
-  description: z.string().trim().max(4000).optional(),
+  description: z.string().trim().max(MAX_MODEL_FIX_DESCRIPTION).optional(),
   status: modelFixStatus.optional(),
   resolution: modelFixResolution.optional(),
 }).refine((value) => value.description !== undefined || value.status !== undefined || value.resolution !== undefined);

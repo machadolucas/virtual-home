@@ -113,6 +113,20 @@ describe("private model fixes", () => {
     expect((await send()).status).toBe(200);
     expect(handle.db.select().from(modelFixScreenshot).all()).toMatchObject([{ createdBy: actor, requestId: id }]);
   });
+  it("protects a desktop note and status after a sign-in change while accepting native edits", async () => {
+    const fix = await capture();
+    const patch = { description: "Fixture draft", status: "resolved", resolution: { kind: "model_revision", fingerprint } } as const;
+    const request = patchRequest(fix, patch);
+    request.headers.set("x-vh-model-fix-account", "previous-fixture-account");
+    const denied = await PATCH(request, detailContext(fix.id));
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "model_fix_account_changed" });
+    const unchanged = await DETAIL(new Request(endpoint), detailContext(fix.id));
+    expect(await unchanged.json()).toEqual(fix);
+    const native = await PATCH(patchRequest(fix, patch), detailContext(fix.id));
+    expect(native.status).toBe(200);
+    expect(await native.json()).toMatchObject(patch);
+  });
   it("keeps appended desktop and Quest screenshots bound to the account that prepared them", async () => {
     const fix = await capture();
     const initial = handle.db.select().from(attachment).all().length;

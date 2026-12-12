@@ -18,7 +18,7 @@ import {
   uploadQuestFixScreenshot,
 } from "../modelFixApi";
 import {
-  MAX_MODEL_FIX_SCREENSHOTS,
+  MAX_MODEL_FIX_DESCRIPTION, MAX_MODEL_FIX_SCREENSHOTS,
   modelFixFingerprint,
   type ModelFix, type ModelFixCapture, type ModelFixResolution, type ModelFixStatus, type ModelFixSummary,
   type ModelFixViewScreenshot,
@@ -85,17 +85,23 @@ export function HouseFixes({ onFollowRoute, onNavigationPendingChange }: {
   const { base } = runtime;
   const pendingQuest = fix && questAttachments.get(runtime)?.get(fix.id);
 
-  const changeDescription = (text: string) => {
+  const changeDescription = (text: string, reviewed = false) => {
     if (!fix) return;
     let drafts = descriptionDrafts.get(runtime);
     if (!drafts) { drafts = new Map(); descriptionDrafts.set(runtime, drafts); }
+    const original = reviewed ? fix.description : drafts.get(fix.id)?.original ?? fix.description;
     if (text === fix.description) drafts.delete(fix.id);
-    else drafts.set(fix.id, { original: drafts.get(fix.id)?.original ?? fix.description, text });
+    else drafts.set(fix.id, { original, text });
+    setChangedElsewhere(text !== fix.description && original !== fix.description);
+    if (reviewed) setNotice(null);
     setDescription(text);
   };
 
   const showRecord = (record: ModelFix) => {
-    const draft = descriptionDrafts.get(runtime)?.get(record.id);
+    const drafts = descriptionDrafts.get(runtime);
+    const draft = drafts?.get(record.id);
+    if (draft?.text === record.description) drafts?.delete(record.id);
+    if (record.status === "resolved") setResolving(false);
     setFix(record);
     setDescription(draft?.text ?? record.description);
     setChangedElsewhere(!!draft && draft.original !== record.description && draft.text !== record.description);
@@ -193,7 +199,7 @@ export function HouseFixes({ onFollowRoute, onNavigationPendingChange }: {
   };
 
   const save = async (nextStatus?: ModelFixStatus, resolution?: ModelFixResolution) => {
-    if (!fix) return;
+    if (!fix || busy || capturing || changedElsewhere) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -203,7 +209,7 @@ export function HouseFixes({ onFollowRoute, onNavigationPendingChange }: {
         description,
         status: nextStatus,
         resolution,
-      });
+      }, runtime.userId);
       descriptionDrafts.get(runtime)?.delete(record.id);
       showRecord(record);
       setResolving(false);
@@ -331,6 +337,9 @@ export function HouseFixes({ onFollowRoute, onNavigationPendingChange }: {
   }, [open, screenshots, routes, fingerprint]);
 
   const resolutionInput = resolutionText.trim();
+  const combined = [fix?.description, description.trim()].filter(Boolean).join("\n\n");
+  const overLimit = combined.length - MAX_MODEL_FIX_DESCRIPTION;
+  const saveBlocked = busy || capturing || changedElsewhere;
   const resolutionValid = resolutionKind === "model_revision" ? modelFixFingerprint.safeParse(resolutionInput).success : resolutionInput.length > 0;
 
   return (
@@ -371,26 +380,30 @@ export function HouseFixes({ onFollowRoute, onNavigationPendingChange }: {
             <label className="grid gap-1 font-medium text-ink">
               Description
               <textarea className="min-h-24 rounded-md border border-line bg-surface px-3 py-2 font-normal text-ink"
-                maxLength={4000} value={description} onChange={(event) => changeDescription(event.target.value)} disabled={busy}
+                maxLength={MAX_MODEL_FIX_DESCRIPTION} value={description} onChange={(event) => changeDescription(event.target.value)} disabled={busy}
                 placeholder="What needs to change in the model?" />
             </label>
             {changedElsewhere && <section aria-label="Description saved elsewhere" className="grid gap-2 rounded-md border border-line bg-surface-2 p-3">
               <p className="font-medium">Description saved elsewhere</p>
-              <p className="whitespace-pre-wrap text-sm">{fix.description || "No description"}</p>
-              <Button size="sm" className="w-fit" disabled={busy} onClick={() => {
-                changeDescription(fix.description);
-                setChangedElsewhere(false);
-              }}>Use saved description</Button>
+              <p className="whitespace-pre-wrap break-words text-sm">{fix.description || "No description"}</p>
+              <p className="text-sm">Choose which text to keep before saving or changing the status.</p>
+              <div className="flex flex-wrap gap-2">
+                {fix.description && description.trim() && <Button size="sm" variant="primary" disabled={busy || overLimit > 0}
+                  onClick={() => changeDescription(combined, true)}>Keep both</Button>}
+                <Button size="sm" disabled={busy} onClick={() => changeDescription(fix.description, true)}>Use saved description</Button>
+                <Button size="sm" disabled={busy} onClick={() => changeDescription(description, true)}>Use my draft</Button>
+              </div>
+              {overLimit > 0 && <p className="text-sm">Shorten the combined text by {overLimit} characters to keep both.</p>}
             </section>}
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="primary" disabled={busy || capturing || description.trim() === fix.description} onClick={() => void save()}>Save description</Button>
+              <Button size="sm" variant="primary" disabled={saveBlocked || description.trim() === fix.description} onClick={() => void save()}>Save description</Button>
               {fix.status === "pending" ? (
-                <Button size="sm" aria-expanded={resolving} disabled={busy || capturing} onClick={() => {
+                <Button size="sm" aria-expanded={resolving} disabled={saveBlocked} onClick={() => {
                   setResolutionKind("model_revision");
                   setResolutionText(fingerprint ?? "");
                   setResolving((value) => !value);
                 }}>Resolve fix</Button>
-              ) : <Button size="sm" disabled={busy || capturing} onClick={() => void save("pending")}>Mark pending</Button>}
+              ) : <Button size="sm" disabled={saveBlocked} onClick={() => void save("pending")}>Mark pending</Button>}
               <Button size="sm" loading={capturing} disabled={!ready || busy || capturing || fix.screenshots.length >= MAX_MODEL_FIX_SCREENSHOTS}
                 icon={<Camera className="size-4" />} onClick={() => void capture(fix.id, retryTarget === fix.id)}>
                 {retryTarget === fix.id ? "Retry screenshot" : "Add current screenshot"}
@@ -432,7 +445,7 @@ export function HouseFixes({ onFollowRoute, onNavigationPendingChange }: {
                   onChange={(event) => setResolutionText(event.target.value)}
                   className="rounded-md border border-line bg-surface px-2 py-1 font-normal" />
               </label>
-              <Button size="sm" variant="primary" className="w-fit" disabled={busy || capturing || !resolutionValid}
+              <Button size="sm" variant="primary" className="w-fit" disabled={saveBlocked || !resolutionValid}
                 onClick={() => void save("resolved", resolutionKind === "model_revision"
                   ? { kind: resolutionKind, fingerprint: resolutionInput }
                   : { kind: resolutionKind, note: resolutionInput })}>Mark resolved</Button>
@@ -448,7 +461,8 @@ export function HouseFixes({ onFollowRoute, onNavigationPendingChange }: {
               const overlay = viewer?.viewpoint.overlay;
               const mark = viewer?.viewpoint.routeMeasurement;
               const sight = viewer?.viewpoint.fittingObservation;
-              const { original, latest, currentRoute, comparable, currentPoint } = fittingReviews[index] ?? {};
+              const { original, latest, currentRoute: fittingRoute, comparable, currentPoint } = fittingReviews[index] ?? {};
+              const currentRoute = mark && !sight ? currentFittingRoute(routes, mark.routeId) : fittingRoute;
               const reassignedPlace = currentPoint?.reassignedPlace;
               const reopenControl = `view:${screenshot.id}`;
               const routeControl = `route:${screenshot.id}`;
@@ -491,6 +505,7 @@ export function HouseFixes({ onFollowRoute, onNavigationPendingChange }: {
                   </div>}
                   {mark && !sight && <div className="mb-3 rounded-md bg-surface-2 p-3 text-sm">
                     <p className="font-medium text-ink">Measured route position</p>
+                    {!currentRoute && <p className="text-xs text-ink-3">The recorded route is unavailable in the current model.</p>}
                     <p>{mark.position.map((v, i) => `${["X", "Y", "Z"][i]} ${v.toFixed(3)} m`).join(" · ")}</p>
                     <p className="text-xs text-ink-3">{mark.method === "two_aims" ? "Two controller aims" : "Tracked surface"} · Room alignment check {(mark.registrationErrorM * 100).toFixed(1)} cm</p>
                   </div>}

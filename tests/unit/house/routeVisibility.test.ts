@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type CameraControls from "camera-controls";
+import { reopenModelFixView, snapshotModelFixView } from "@/house/modelFixApi";
+import { modelFixViewpoint } from "@/house/modelFixTypes";
+import { createRuntime } from "@/house/runtime";
+import { createMemoryDataApi } from "@/house/store/dataApi";
 import { canShowRouteInView, isRouteVisible, routeVisibilityBlockers } from "@/house/model/routeVisibility";
 import type { Route } from "@/house/model/types";
 import { createHouseStore } from "@/house/store/createHouseStore";
@@ -44,6 +49,56 @@ function filteredStore() {
   state.setActiveRoutesOnly(true);
   return store;
 }
+
+describe("reopening a model fix", () => {
+  it.each(["mr", "vr"] as const)("restores a native %s view independently of desktop filters and framing", async (mode) => {
+    const store = filteredStore();
+    const runtime = createRuntime({ store, dataApi: createMemoryDataApi(), base: "/fixture" });
+    const fingerprint = "1234abcd";
+    store.setState({
+      fingerprint, modelId: duct.modelId, renovationDate: "2022-01-01",
+      cut: { enabled: true, y: 1, vertical: { axis: "x", v: 2, sign: 1 } },
+      explode: { enabled: true, gap: 5, locked: false },
+      focusSelection: { kind: "route", id: formerPipe.id },
+    });
+    const zoomTo = vi.fn();
+    runtime.controls = {
+      camera: { type: "PerspectiveCamera" }, setLookAt: vi.fn(), zoomTo, update: vi.fn(),
+    } as unknown as CameraControls;
+    const camera = { position: [1, 1.65, 2], target: [1, 1.65, 1], projection: "perspective", quaternion: [0, 0, 0, 1] };
+    const context = { floorId: "f-lower", roomId: "r-l-a" };
+    const viewpoint = modelFixViewpoint.parse({
+      mode, camera, context,
+      view: {
+        viewMode: "overview", activeFloorId: context.floorId, wallMode: "closed",
+        activeRoutesOnly: true, visibleRouteKinds: { duct: true, pipe: false },
+        layers: { routes: true, equipment: false }, selection: { kind: "route", id: duct.id },
+      },
+      ...(mode === "mr" && { overlay: "ducts", routeMeasurement: {
+        ...context, routeId: duct.id, position: [1, 0.41, 1], selectedSpan: duct.points, method: "two_aims", registrationErrorM: 0.02,
+      } }),
+    });
+    const desktop = snapshotModelFixView(runtime, "desktop", { ...viewpoint.camera, zoom: 2 });
+    const meta = { id: "fixture", capturedAtMs: 1, imageCount: 1 };
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => callback(0));
+    try {
+      await reopenModelFixView(runtime, { ...meta, content: mode === "mr" ? "ar_overlay_only" : "vr_scene", fingerprint, viewpoint });
+      expect(store.getState()).toMatchObject({
+        viewMode: "overview", activeFloorId: context.floorId, selection: { kind: "route", id: duct.id },
+        cut: { enabled: false, vertical: null }, explode: { enabled: false }, renovationDate: null,
+        focusSelection: null, layers: { equipment: false, routes: true }, visibleRouteKinds: { pipe: false },
+      });
+      expect(isRouteVisible(duct, store.getState())).toBe(true);
+      expect(isRouteVisible(formerPipe, store.getState())).toBe(false);
+      expect(zoomTo).toHaveBeenLastCalledWith(1, false);
+
+      await reopenModelFixView(runtime, { ...meta, content: "house_view", ...desktop });
+      expect(store.getState()).toMatchObject(desktop.viewpoint.view!);
+      expect(isRouteVisible(duct, store.getState())).toBe(false);
+      expect(zoomTo).toHaveBeenLastCalledWith(2, false);
+    } finally { vi.unstubAllGlobals(); }
+  });
+});
 
 describe("show the selected route in view", () => {
   it("only enables its disabled switches together and leaves other route switches and drafts alone", () => {

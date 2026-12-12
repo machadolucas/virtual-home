@@ -998,6 +998,13 @@ exiting immersive mode. The toolbar also offers a download of the captured image
 page open until the upload finishes. Screenshots and descriptions belong to the
 household's private installation. The public repository only contains synthetic fixtures.
 
+When a saved description changes while you have a draft, compare both notes before saving
+or updating the status. **Keep both** puts the saved text first and your draft below it.
+Review the result and choose **Save description**. Reopening an immersive capture clears
+desktop filters missing from the capture, including historical dates and exploded floors.
+For a measured route, **Inspect current duct** or **Inspect current route** opens the
+active path in the current model, even if the original viewpoint belongs to an earlier revision.
+
 For an offset vent or pipe fitting, align in that room, select its modeled route and open the
 grip menu. Choose **Measure real position**. From where you stand, aim at the centre of the real
 fitting and click. An orange dot indicates tracked surface depth. If there is no dot, move

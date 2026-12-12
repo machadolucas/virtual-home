@@ -7,7 +7,7 @@ const MAX_CAPTURE_BYTES = 2 * MAX_MODEL_FIX_IMAGE_BYTES + 32 * 1024;
 const captureInput = z.strictObject({ requestId: z.uuid(), fingerprint: modelFixFingerprint, viewpoint: modelFixViewpoint });
 
 export function checkModelFixAccount(req: Request, userId: string): void {
-  // A retained frame can outlive the browser cookie that was current when it was sampled.
+  // Retained frames and drafts can outlive the browser cookie that was current when they were created.
   const expectedUserId = req.headers.get("x-vh-model-fix-account");
   if (expectedUserId !== null && expectedUserId !== userId)
     throw new HttpError(403, "model_fix_account_changed");
