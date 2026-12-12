@@ -43,10 +43,9 @@ function screenshotContent(view: ModelFixViewpoint): ModelFixViewScreenshot["con
   return view.mode === "vr" ? "vr_scene" : "house_view";
 }
 
-export function getModelFix(db: Db, id: string, modelId?: string): ModelFix {
-  const row = findFix(db, id, modelId);
+function fixScreenshots(db: Db, id: string) {
   const screenshot = modelFixScreenshot;
-  const screenshots = db.select({
+  return db.select({
     id: screenshot.id, capturedAtMs: screenshot.createdAtMs, fingerprint: modelRevision.contentHash,
     viewpoint: screenshot.viewpoint, secondImageId: screenshot.secondImageId,
   }).from(screenshot).leftJoin(modelRevision, eq(modelRevision.id, screenshot.modelRevisionId))
@@ -57,6 +56,11 @@ export function getModelFix(db: Db, id: string, modelId?: string): ModelFix {
         return { ...entry, imageCount, viewpoint, fingerprint, content: screenshotContent(viewpoint) };
       return { ...entry, imageCount, viewpoint: null, fingerprint: null, content: "quest_system_screenshot" };
     });
+}
+
+export function getModelFix(db: Db, id: string, modelId?: string): ModelFix {
+  const row = findFix(db, id, modelId);
+  const screenshots = fixScreenshots(db, id);
   const linked = db.select({
     fixId: roomSurveyObservation.fixId, surveyId: roomSurveyObservation.surveyId, kind: roomSurveyObservation.kind,
     position: roomSurveyObservation.position, createdAtMs: roomSurveyObservation.createdAtMs, comparison: roomSurveyObservation.comparison,
@@ -98,6 +102,7 @@ interface ScreenshotWrite {
 type SaveScreenshot = ScreenshotWrite & ({
   source?: "viewer";
   fixId?: string;
+  expectedUpdatedAtMs?: number;
   fingerprint: string;
   viewpoint: ModelFixViewpoint;
 } | {
@@ -113,6 +118,7 @@ export async function saveModelFixScreenshot(db: Db, input: SaveScreenshot): Pro
   const source = viewer ? "viewer" : "quest_system";
   const requestHash = createHash("sha256").update(JSON.stringify({
     modelId, fixId: input.fixId ?? null, source, fingerprint: viewer?.fingerprint, viewpoint: viewer?.viewpoint,
+    expectedUpdatedAtMs: viewer?.expectedUpdatedAtMs,
     images: input.images.map((image) => createHash("sha256").update(image).digest("hex")),
   })).digest("hex");
   const replay = (tx: Db): string | undefined => {
@@ -132,6 +138,20 @@ export async function saveModelFixScreenshot(db: Db, input: SaveScreenshot): Pro
   const ensureTarget = (tx: Db) => {
     if (!input.fixId) return undefined;
     const fix = findFix(tx, input.fixId, modelId);
+    if (viewer?.expectedUpdatedAtMs !== undefined && viewer.expectedUpdatedAtMs !== fix.updatedAtMs)
+      throw conflict("model_fix_changed");
+    // Match a duct to the saved physical point, even on clients predating the edit stamp.
+    // Camera stills and ordinary screenshots don't replace that point.
+    const mark = viewer?.viewpoint.fittingObservation;
+    if (mark) {
+      const shot = fixScreenshots(tx, fix.id).reverse().find(({ viewpoint }) =>
+        viewpoint?.fittingObservation || viewpoint?.unlistedVent);
+      const prior = shot?.viewpoint?.fittingObservation ?? shot?.viewpoint?.unlistedVent;
+      if (fix.status !== "pending" || !prior || shot?.fingerprint !== viewer?.fingerprint ||
+          prior.roomId !== mark.roomId || prior.floorId !== mark.floorId || prior.method !== mark.method ||
+          Math.hypot(...prior.position.map((v, i) => v - mark.position[i]!)) > 0.00001)
+        throw conflict("model_fix_changed");
+    }
     const total = tx.select({ value: count() }).from(screenshot).where(eq(screenshot.fixId, fix.id)).get()?.value ?? 0;
     if (total >= MAX_MODEL_FIX_SCREENSHOTS) throw conflict("model_fix_screenshot_limit");
     return fix;

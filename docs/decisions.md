@@ -250,6 +250,11 @@ and model fingerprint. Fresh tracking and a checked pose govern overlay visibili
 The private fix registry keeps one captured revision and physical camera pose per viewer image.
 A Quest system screenshot can be attached separately as photographic evidence. Read-scoped
 MCP exposes the fix and a bounded image preview through the authenticated installation.
+A new duct match on a saved vent requires the same model revision, floor, room, measurement method
+and physical point on a pending fix. The headset includes the reviewed change timestamp with
+the screenshot. An intervening edit requires a fresh review. Exact retries replay the original
+receipt even after a later edit. Older clients without a timestamp still have to match the point.
+A successful match records evidence and leaves the infrastructure geometry untouched.
 
 ## D-039 Room surveys keep evidence separate from reviewed placement changes
 

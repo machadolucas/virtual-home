@@ -10,7 +10,7 @@ type Ctx = { params: Promise<{ modelId: string; fixId: string }> };
 export const POST = authed<Ctx>(async (session, req, ctx) => {
   checkModelFixAccount(req, session.user.id);
   const { modelId, fixId } = await ctx.params;
-  const capture = await readModelFixCapture(req);
+  const capture = await readModelFixCapture(req, true);
   const fix = await saveModelFixScreenshot(getDb().db, {
     ...capture, modelId, fixId: z.uuid().parse(fixId), actor: session.user.id,
   });

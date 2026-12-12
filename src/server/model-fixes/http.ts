@@ -75,9 +75,11 @@ async function readMultipartCapture(req: Request, maxImages: number) {
   return { metadata: parseJson(metadata), images: buffers };
 }
 
-export async function readModelFixCapture(req: Request) {
+const appendInput = captureInput.extend({ expectedUpdatedAtMs: z.number().int().nonnegative().optional() });
+
+export async function readModelFixCapture(req: Request, forExisting = false) {
   const { metadata, images } = await readMultipartCapture(req, 2);
-  const input = captureInput.parse(metadata);
+  const input = (forExisting ? appendInput : captureInput).parse(metadata);
   if ((input.viewpoint.mode === "desktop" || input.viewpoint.imageSource === "quest_camera") && images.length !== 1) throw badRequest("invalid_screenshot_count");
   return { ...input, images };
 }

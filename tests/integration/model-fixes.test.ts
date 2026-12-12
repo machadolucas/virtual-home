@@ -65,9 +65,10 @@ afterEach(() => {
   handle.close();
 });
 
-function captureRequest(input: { id?: string; screenshot?: Buffer; stale?: boolean; second?: Buffer; viewpoint?: object; expectedUserId?: string } = {}) {
+function captureRequest(input: { id?: string; screenshot?: Buffer; stale?: boolean; second?: Buffer; viewpoint?: object; expectedUserId?: string; expectedUpdatedAtMs?: number } = {}) {
   const form = new FormData();
   form.set("metadata", JSON.stringify({
+    expectedUpdatedAtMs: input.expectedUpdatedAtMs,
     requestId: input.id ?? randomUUID(), fingerprint: input.stale ? "1".repeat(64) : fingerprint, viewpoint: input.viewpoint ?? viewpoint,
   }));
   const append = (buffer: Buffer) => form.append("image", new Blob([new Uint8Array(buffer)]), "fixture.png");
@@ -205,6 +206,26 @@ describe("private model fixes", () => {
     expect(JSON.stringify(item)).not.toMatch(/screenshots|camera|position|attachment|viewpoint/i);
     expect((await CREATE(captureRequest({ viewpoint: { ...unlisted, view: {} } }), context)).status).toBe(400);
     expect(handle.db.select().from(modelFix).all()).toHaveLength(4);
+
+    const target = detailContext(pending.id);
+    const beforeMatch = await (await DETAIL(new Request(endpoint), target)).json() as ModelFix;
+    const match = { id: randomUUID(), viewpoint: binding, expectedUpdatedAtMs: beforeMatch.updatedAtMs };
+    expect((await CREATE(captureRequest(match), context)).status).toBe(400);
+    expect((await ADD_SCREENSHOT(captureRequest({ ...match, expectedUpdatedAtMs: updated.updatedAtMs }), target)).status).toBe(409);
+    const moved = { ...binding, fittingObservation: { ...binding.fittingObservation, position: [3, 2.11, 1] } };
+    expect((await ADD_SCREENSHOT(captureRequest({ viewpoint: moved }), target)).status).toBe(409);
+    expect((await ADD_SCREENSHOT(captureRequest({ viewpoint: binding }), detailContext(fix.id))).status).toBe(409);
+    const matched = await (await ADD_SCREENSHOT(captureRequest(match), target)).json() as ModelFix;
+    expect(matched.screenshots).toHaveLength(beforeMatch.screenshots.length + 1);
+    const resolved = await (await PATCH(patchRequest(matched, {
+      status: "resolved", resolution: { kind: "model_revision", fingerprint },
+    }), target)).json() as ModelFix;
+    expect(resolved.status).toBe("resolved");
+    // A lost response can be replayed after resolution, but no new binding can be attached.
+    expect(await (await ADD_SCREENSHOT(captureRequest(match), target)).json()).toEqual(resolved);
+    expect((await ADD_SCREENSHOT(captureRequest({ ...match, expectedUpdatedAtMs: resolved.updatedAtMs }), target)).status).toBe(409);
+    expect((await ADD_SCREENSHOT(captureRequest({ viewpoint: binding }), target)).status).toBe(409);
+    expect(handle.db.select().from(infraRoutePoint).all()).toEqual(original);
   });
   it("returns equipment context for the original captured placement, keeping labels scoped to its model", async () => {
     const current = handle.db.select().from(modelRevision).get()!;
