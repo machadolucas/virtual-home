@@ -127,8 +127,9 @@ web service. Nothing else changes — that is the only place the origin is confi
    `launchctl kickstart -k gui/$(id -u)/net.machadolucas.virtual-home.worker`)
 4. Open Settings → Home Assistant: the connection should reach `subscribed`, with a version and a
    recent "last successful message".
-5. Settings → Users: give each person their notify service (`notify.mobile_app_lucas_iphone`,
-   `notify.mobile_app_marja_helenas_iphone`). Nothing is sent to a person without one.
+5. In **Settings → Users**, choose **Add a device** for each member who wants reminders.
+   Select their phone from the registered mobile services and confirm the label. If the
+   phone was reinstalled, use **Reconnect phone** beside its missing entry.
 6. Settings → Home Assistant → import: create equipment from HA devices and link the entities you
    care about. Areas and floors can be mapped to rooms in the same place; suggestions are never
    applied on their own.

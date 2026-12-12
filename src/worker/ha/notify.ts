@@ -20,7 +20,7 @@ import {
 /** The magic message that clears a notification instead of showing one. */
 export const CLEAR_NOTIFICATION_MESSAGE = "clear_notification";
 
-/** Service names look like `mobile_app_lucas_iphone`; a full `notify.x` is accepted and trimmed. */
+/** Service names look like `mobile_app_fixture_one`; a full `notify.x` is accepted and trimmed. */
 const SERVICE_NAME = /^[a-z0-9_]+$/;
 
 export class HaNotifyError extends Error {
@@ -48,7 +48,7 @@ export const NotifyActionSchema = z.object({
 export type NotifyAction = z.infer<typeof NotifyActionSchema>;
 
 export const BuildNotifyInputSchema = z.object({
-  /** `mobile_app_lucas_iphone` or `notify.mobile_app_lucas_iphone`. */
+  /** `mobile_app_fixture_one` or `notify.mobile_app_fixture_one`. */
   service: z.string().min(1),
   title: z.string().min(1).max(200).optional(),
   message: z.string().min(1).max(2000),

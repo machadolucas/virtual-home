@@ -1,5 +1,7 @@
 import "server-only";
-import { and, count, isNull, eq, gt } from "drizzle-orm";
+import { phoneServices } from "@/server/ha/notifyDirectory";
+import { haNotifyCommand, notificationRecipientState, userNotifyDevice } from "@/db/schema";
+import { and, count, isNull, eq, gt, inArray, sql } from "drizzle-orm";
 import { getDb, type Db } from "@/db/client";
 import { mcpRequest, mcpConnection } from "@/db/schema/mcp";
 import { appAlert } from "@/db/schema/inventory";
@@ -32,6 +34,33 @@ export interface NotificationPageOptions {
   includeAcknowledged?: boolean;
 }
 
+/** Relate a transport failure to the original recipient's current phone. Keep the error
+ * and its seen state on the same alert. Never expose the service list in the bell. */
+function missingPhones(db: Db, ids: string[], now: number) {
+  const result = new Map<string, { label: string; href: string; clear: boolean }>();
+  if (!ids.length) return result;
+  const phones = phoneServices(db, now);
+  if (!phones) return result;
+  const rows = db.select({
+    alert: appAlert.id, id: userNotifyDevice.id, label: userNotifyDevice.label,
+    service: haNotifyCommand.notifyService, kind: haNotifyCommand.kind,
+  }).from(appAlert)
+    .innerJoin(haNotifyCommand, eq(appAlert.entityId, haNotifyCommand.id))
+    .innerJoin(notificationRecipientState, eq(haNotifyCommand.recipientStateId, notificationRecipientState.id))
+    .innerJoin(userNotifyDevice, and(eq(haNotifyCommand.notifyService, userNotifyDevice.notifyService),
+      eq(notificationRecipientState.recipientUserId, userNotifyDevice.userId)))
+    .where(and(inArray(appAlert.id, ids), eq(appAlert.entityTable, "ha_notify_command"),
+      eq(appAlert.dedupeKey, sql`'notify_abandoned:' || ${haNotifyCommand.id}`),
+      eq(haNotifyCommand.state, "abandoned"), eq(userNotifyDevice.isActive, true))).all();
+  for (const row of rows) {
+    if (row.service.startsWith("notify.mobile_app_") && !phones.includes(row.service)) {
+      result.set(row.alert, { href: `/settings/users#phone-${encodeURIComponent(row.id)}`,
+        label: row.label, clear: row.kind === "clear" });
+    }
+  }
+  return result;
+}
+
 export function notificationSnapshot(options: NotificationPageOptions = {}) {
   const db = getDb().db;
   const nowMs = Date.now();
@@ -42,7 +71,16 @@ export function notificationSnapshot(options: NotificationPageOptions = {}) {
   const pages = Math.max(1, Math.ceil(total / limit));
   const page = Math.max(1, Math.min(pages, Math.trunc(options.page ?? 1)));
   // Apply unseen filtering before the limit, so old unseen alerts cannot disappear behind newer seen ones.
-  const alerts = readAlerts(db, limit, { offset: (page - 1) * limit, bell: options.bell, unseenOnly: !includeAcknowledged }).map((row) => ({ ...row, href: alertHref(row) }));
+  const rows = readAlerts(db, limit, { offset: (page - 1) * limit, bell: options.bell, unseenOnly: !includeAcknowledged });
+  const missing = missingPhones(db, rows.filter(row => row.kind === "worker_outage").map(row => row.id), nowMs);
+  const alerts = rows.map(row => {
+    const phone = missing.get(row.id);
+    return phone ? {
+      ...row, href: phone.href, title: `Reminders can’t reach ${phone.label}`,
+      body: "Home Assistant no longer lists this phone. A household owner can reconnect it in Users." +
+        (phone.clear ? " Dismiss the old reminder on the phone if it’s still visible." : ""),
+    } : { ...row, href: alertHref(row) };
+  });
   const health = loadMaintenanceHealth(db, nowMs);
   const liveIssue = health.kind === "ok" ? null : { title: health.title, body: health.consequence ?? health.detail, href: health.href };
   const unseen = includeAcknowledged ? countItems(db, true) : total;

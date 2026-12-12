@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { BellOff, BellRing, Plus, Trash2 } from "lucide-react";
 import { Avatar, Badge, Button, Dialog, Field, IconButton, Input, Select } from "@/ui";
-import { isNotifyService } from "@/features/settings/notify";
+import { MOBILE_SERVICE_PATTERN } from "@/features/settings/notify";
 import { useAction } from "@/features/settings/actionClient";
 import {
   addNotifyDevice,
@@ -13,12 +13,10 @@ import {
   updateDisplayColor,
 } from "@/server/actions/settings/household";
 
-const TYPE_IT = "__manual";
-
 export interface NotifyCandidateView {
   notifyService: string;
   label: string;
-  haDeviceName: string;
+  haDeviceName: string | null;
   model: string | null;
 }
 
@@ -104,199 +102,120 @@ export function ColorEditor({
   );
 }
 
-/**
- * Add a notify device.
- *
- * The candidate list is **derived, not discovered**: the registry cache holds identities, not Home
- * Assistant's service registry, so a phone registered by the companion app is turned into
- * `notify.mobile_app_<slug>` by HA's own slug rules. That is a good guess and a bad promise, so
- * typing the service name by hand is always available — and getting it wrong fails loudly in the
- * notification outbox rather than silently.
- */
-export function AddDeviceDialog({
-  userId,
-  userName,
-  candidates,
-}: {
+type PhonePicker = {
   userId: string;
   userName: string;
+  ownerId: string;
   candidates: readonly NotifyCandidateView[];
-}) {
+  checked: boolean;
+};
+
+type Device = {
+  id: string;
+  label: string;
+  notifyService: string;
+  haDeviceName: string | null;
+  isActive: boolean;
+};
+
+export function AddDeviceDialog({
+  userId, userName, candidates, checked, ownerId, replace,
+}: PhonePicker & { replace?: Device }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [choice, setChoice] = useState(candidates[0]?.notifyService ?? TYPE_IT);
+  const [choice, setChoice] = useState("");
+  const [label, setLabel] = useState("");
   const [manualService, setManualService] = useState("");
-  const [label, setLabel] = useState(candidates[0]?.label ?? "");
-
   const call = useAction(addNotifyDevice, {
-    successTitle: "Device added",
+    successTitle: replace ? "Reminder phone updated" : "Reminder phone added",
+    showErrorToast: false,
+    messages: {
+      notify_directory_changed: "The phone list changed or is out of date. Refresh the list and choose again.",
+      notify_sending: "A reminder is being sent. Try again in a moment.",
+    },
     onSuccess: () => {
       window.dispatchEvent(new Event("vh:notifications"));
       setOpen(false);
       router.refresh();
     },
   });
-
-  /**
-   * Reseed the draft every time the dialog opens.
-   *
-   * The dialog stays mounted between opens, so after adding the first candidate it still pointed
-   * at that same service — which is now taken, so the very next "Add it" failed with
-   * `notify_service_taken` for no reason the user could see. `candidates` is refreshed by
-   * `router.refresh()`, so the first entry on reopen is one that is genuinely still free.
-   */
-  const onOpenChange = (next: boolean): void => {
-    if (next) {
-      const first = candidates[0];
-      setChoice(first?.notifyService ?? TYPE_IT);
-      setLabel(first?.label ?? "");
-      setManualService("");
-      call.reset();
-    }
-    setOpen(next);
-  };
-
-  const manual = choice === TYPE_IT;
-  const selected = candidates.find((entry) => entry.notifyService === choice);
-  const notifyService = manual ? manualService.trim() : choice;
-  const valid = isNotifyService(notifyService) && label.trim() !== "";
-
+  const selected = candidates.find(phone => phone.notifyService === choice);
+  const service = checked ? selected?.notifyService ?? "" : manualService;
+  const valid = MOBILE_SERVICE_PATTERN.test(service) &&
+    label.trim().length > 0 && (checked || !replace);
+  const title = replace ? `Reconnect reminders for ${userName}` : `Add a device for ${userName}`;
   return (
-    <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
-      trigger={
-        <Button
-          variant="secondary"
-          size="sm"
-          icon={<Plus aria-hidden="true" />}
-          // One of these per household member, so the visible text alone is ambiguous in a list
-          // of buttons.
-          aria-label={`Add a device for ${userName}`}
-        >
-          Add a device
-        </Button>
+    <Dialog open={open} onOpenChange={next => {
+      if (call.pending) return;
+      if (next) {
+        setChoice("");
+        setLabel("");
+        setManualService("");
+        call.reset();
       }
-      title={`Add a device for ${userName}`}
-      description="A notification service that reaches one phone. One service reaches one person, so registering it twice is refused."
-      footer={
-        <>
-          <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>
-            Cancel
-          </Button>
-          <Button
-            loading={call.pending}
-            disabled={!valid}
-            onClick={() =>
-              call.run({
-                userId,
-                label,
-                notifyService,
-                haDeviceName: selected?.haDeviceName ?? null,
-              })
-            }
-          >
-            Add it
-          </Button>
-        </>
-      }
+      setOpen(next);
+    }}
+      trigger={<Button variant="secondary" size="sm" aria-label={title} icon={replace ? undefined : <Plus aria-hidden="true" />}>
+        {replace ? "Reconnect phone" : "Add a device"}
+      </Button>}
+      title={title}
+      description={replace ? `Choose the phone that belongs to ${userName}. ${replace.isActive ? "Future reminders will go there." : "Reminders will stay muted."}` :
+        "Choose the phone that should receive this person’s reminders. Each phone can belong to one person."}
+      footer={<>
+        <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>Cancel</Button>
+        <Button loading={call.pending} disabled={!valid} onClick={() => call.run({
+          userId, label, notifyService: service, expectedOwner: ownerId, checked,
+          replace: replace ? { id: replace.id, active: replace.isActive, service: replace.notifyService } : undefined,
+        })}>{replace ? "Use this phone" : "Add phone"}</Button>
+      </>}
     >
       <div className="flex flex-col gap-4">
-        <Field
-          label="Which phone"
-          required
-          help={
-            candidates.length === 0
-              ? "No phone was found in the registry cache. Either the companion app is not set up, or the worker has not synced yet — type the service name instead."
-              : "These are worked out from the phones the Home Assistant companion app registered. Check the name matches what Home Assistant shows under Developer Tools → Actions."
-          }
-        >
-          {({ id, describedBy }) => (
-            <Select
-              id={id}
-              describedBy={describedBy}
-              value={choice}
-              onValueChange={(value) => {
-                setChoice(value);
-                const match = candidates.find((entry) => entry.notifyService === value);
-                if (match !== undefined) setLabel(match.label);
-              }}
-              options={[
-                ...candidates.map((entry) => ({
-                  value: entry.notifyService,
-                  label: entry.label,
-                  hint: `${entry.notifyService}${entry.model === null ? "" : ` · ${entry.model}`}`,
-                })),
-                { value: TYPE_IT, label: "Type the service name myself" },
-              ]}
-            />
-          )}
-        </Field>
-
-        {manual ? (
-          <Field
-            label="Notification service"
-            required
-            help="As Home Assistant spells it: notify.mobile_app_my_phone"
-            error={
-              manualService !== "" && !isNotifyService(manualService)
-                ? "Expected something like notify.mobile_app_my_phone — lowercase letters, digits and underscores."
-                : undefined
-            }
-          >
-            {({ id, describedBy, invalid }) => (
-              <Input
-                id={id}
-                aria-describedby={describedBy}
-                aria-invalid={invalid || undefined}
-                className="font-mono"
-                value={manualService}
-                onChange={(event) => setManualService(event.target.value.trim().toLowerCase())}
-                placeholder="notify.mobile_app_…"
-              />
-            )}
-          </Field>
+        {replace && <div className="rounded-lg border border-line bg-surface-2 p-3 text-sm">
+          <div className="font-medium">Previous phone · {replace.label}</div>
+          <div className="break-all font-mono text-xs text-ink-2">{replace.notifyService}</div>
+        </div>}
+        {checked && candidates.length > 0 ? <Field label="Phone in Home Assistant" required
+          help="Only mobile services still available and unassigned are listed. Check who owns the phone before saving.">
+          {({ id, describedBy }) => <Select id={id} describedBy={describedBy} value={choice}
+            placeholder="Choose a phone" onValueChange={value => {
+              setChoice(value);
+              setLabel(candidates.find(phone => phone.notifyService === value)?.label ?? "");
+            }}
+            options={candidates.map(entry => ({
+              value: entry.notifyService,
+              label: entry.label,
+              hint: [entry.notifyService, entry.model].filter(Boolean).join(" · "),
+            }))} />}
+        </Field> : checked || replace ? (
+          <p className="text-sm">No available phones. Connect the phone with the Home Assistant companion app and refresh this list after the next check.</p>
         ) : (
-          <p className="font-mono text-xs text-ink-3">{choice}</p>
+          <Field label="Phone service" required
+            error={manualService && !MOBILE_SERVICE_PATTERN.test(manualService) ? "Use the full mobile service, such as notify.mobile_app_my_phone." : undefined}
+            help="Home Assistant’s list is unavailable. To continue offline, paste the exact mobile service from Home Assistant.">
+            {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy}
+              value={manualService} maxLength={255} placeholder="notify.mobile_app_…"
+              onChange={event => setManualService(event.target.value.trim().toLowerCase())} />}
+          </Field>
         )}
-
-        <Field label="Label" required help="How this device is named in the settings list.">
-          {({ id, describedBy }) => (
-            <Input
-              id={id}
-              aria-describedby={describedBy}
-              value={label}
-              onChange={(event) => setLabel(event.target.value)}
-              placeholder="Lucas iPhone"
-            />
-          )}
-        </Field>
-
-        <p className="text-xs leading-5 text-ink-3">
-          Nothing is sent to check the name. If it is wrong, the first reminder fails and says so
-          under Settings → System, with the error Home Assistant returned.
-        </p>
-
-        {call.error === null ? null : (
-          <p role="alert" className="text-sm font-medium text-overdue">
-            {call.error}
-          </p>
-        )}
+        {selected && <p className="break-all font-mono text-xs text-ink-2">{service}</p>}
+        {(selected || (!checked && !replace)) && <Field label="Phone label" required>
+          {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} value={label}
+            onChange={event => setLabel(event.target.value)} maxLength={120} />}
+        </Field>}
+        <p className="text-xs leading-5 text-ink-2">No test notification will be sent.</p>
+        {call.error && <p role="alert" className="text-sm font-medium text-overdue">{call.error}</p>}
+        {(call.error || !checked || !candidates.length) && <Button variant="secondary" onClick={() => {
+          setChoice(""); setLabel(""); setManualService(""); call.reset(); router.refresh();
+        }}>Refresh list</Button>}
       </div>
     </Dialog>
   );
 }
 
-export function DeviceRow({
-  device,
-}: {
-  device: {
-    id: string;
-    label: string;
-    notifyService: string;
-    haDeviceName: string | null;
-    isActive: boolean;
-  };
+export function DeviceRow({ device, picker, missing }: {
+  device: Device;
+  picker: PhonePicker | null;
+  missing: boolean;
 }) {
   const router = useRouter();
   const toggle = useAction(setNotifyDeviceActive, {
@@ -307,13 +226,10 @@ export function DeviceRow({
   });
 
   return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
+    <li id={`phone-${device.id}`} className="flex scroll-mt-6 flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
       <span className="text-sm font-medium text-ink">{device.label}</span>
-      <span className="font-mono text-xs text-ink-3">{device.notifyService}</span>
+      <span className="break-all font-mono text-xs text-ink-3">{device.notifyService}</span>
       {device.isActive ? null : <Badge tone="neutral" size="sm">Muted</Badge>}
-      {device.haDeviceName === null ? null : (
-        <span className="text-xs text-ink-3">device name “{device.haDeviceName}”</span>
-      )}
       <span className="ml-auto flex items-center gap-1">
         <IconButton
           label={device.isActive ? `Mute ${device.label}` : `Unmute ${device.label}`}
@@ -327,6 +243,14 @@ export function DeviceRow({
         />
         <RemoveDevice deviceId={device.id} label={device.label} service={device.notifyService} />
       </span>
+      {picker && missing && <div className="mt-1 flex w-full flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface-2 p-3">
+        <div className="max-w-prose text-sm">
+          <p className="font-medium">Home Assistant no longer lists this phone</p>
+          <p className="text-ink-2">Choose the phone {picker.userName} uses now.</p>
+        </div>
+        <AddDeviceDialog {...picker} replace={device} />
+      </div>}
+      {picker && !picker.checked && <span className="w-full text-xs text-ink-2">Couldn’t check phone availability. Try again when Home Assistant reconnects.</span>}
     </li>
   );
 }

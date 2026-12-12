@@ -151,7 +151,7 @@ describe("connect / authenticate / snapshot / subscribe", () => {
 
     const result = await socket.callService(
       "notify",
-      "mobile_app_lucas_iphone",
+      "mobile_app_fixture_one",
       { message: "Due today", data: { tag: "vh:occ:1:u" } },
       undefined,
     );
@@ -159,7 +159,7 @@ describe("connect / authenticate / snapshot / subscribe", () => {
     expect(server.serviceCalls).toHaveLength(1);
     expect(server.serviceCalls[0]).toMatchObject({
       domain: "notify",
-      service: "mobile_app_lucas_iphone",
+      service: "mobile_app_fixture_one",
       returnResponse: false,
     });
   });

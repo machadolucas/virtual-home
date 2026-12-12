@@ -148,6 +148,14 @@ history, reassigns plans and open tasks, revokes sessions and AI connections, re
 requests, and stops reminders. Restoring an account does not restore old tokens, devices or
 assignments. Shared reminders and assignment choices support every active household member.
 
+## Reconnect a phone
+
+If a phone stops getting reminders, open **Settings → Users**. The household owner can choose
+**Reconnect phone** beside a missing phone, select the current phone in Home Assistant and
+confirm **Use this phone**. This keeps the recipient and mute setting. The owner can also
+choose **Add a device** for a new phone. Virtual Home checks the list in the background.
+It never sends a test reminder or redirects messages based on a matching name.
+
 ## Home Assistant equipment
 
 If a device already exists in Home Assistant, choose **Equipment → Import from Home Assistant**

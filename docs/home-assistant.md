@@ -89,7 +89,7 @@ socket.on("registry_updated", ({ registry }) => {});           // the invalidati
 socket.start();
 
 const off = socket.subscribeEvents("mobile_app_notification_action", handleTap);
-await socket.callService("notify", "mobile_app_lucas_iphone", serviceData);
+await socket.callService("notify", "mobile_app_fixture_one", serviceData);
 await socket.getStates();
 await socket.listRegistries();
 socket.stop();
@@ -269,7 +269,7 @@ Outbound (`buildNotifyServiceCall`) produces a `notify.mobile_app_<slug>` call:
 ```jsonc
 {
   "domain": "notify",
-  "service": "mobile_app_lucas_iphone",
+  "service": "mobile_app_fixture_one",
   "service_data": {
     "title": "Replace battery: Bedroom door sensor",
     "message": "Due today",
@@ -295,8 +295,18 @@ Conventions:
   notification with the same tag, so week 3's reminder overwrites week 2's automatically.
 - **Actions** — `action: "URI"` with a `uri` opens the link in the app and never round-trips to us
   (several are fine). Any other action id comes back as a `mobile_app_notification_action` event and
-  must be unique within a notification. Per-user service slugs live in the DB
-  (`household_member.notifyService`), not in env, so adding a phone needs no restart.
+  must be unique within a notification. The `user_notify_device` table maps each service to a
+  single person. Adding or reconnecting a phone takes effect without a restart.
+- **Phone selection** — after subscribing and every five minutes, the worker separately reads
+  `get_services`. Only mobile notification service keys and the check time are cached. The
+  shared integration status event excludes this directory. A missing or malformed response,
+  stale heartbeat, disconnection or a ten-minute-old snapshot makes availability unknown.
+  Settings offers owners unassigned services with readable labels. A name match can enrich
+  the label but can never choose a recipient. An owner confirms the actual address.
+- **After replacement** — old attempts and clears keep their original destinations. An old
+  failed send to a service the recipient no longer has cannot block the next reminder after
+  HA accepts the new one. A tap needs a matching send to a currently assigned phone. When
+  several phones shared the same button and one was retired, an unidentified tap is ignored.
 - **`action_data`** is echoed back verbatim on a tap. Keep it small and always carry a nonce.
 - **`url`** deep-links into `VH_BASE_URL`, which is why the session cookie must be `sameSite: 'lax'`.
 - **Clearing** — `buildClearNotification({service, tag})` sends the `message: "clear_notification"`
@@ -372,7 +382,7 @@ starting a server. It contains a Parmair MAC 120 with 12 entities (including
 `binary_sensor.ventilation_filter_state`, `fan.house_hrv` and three `%` sensors that are *not*
 batteries), a 2026.9 child device with no hardware fields, a `service`-type Zigbee bridge, an IKEA
 MYGGBETT door sensor with the full battery/battery_type/battery_voltage trio, and the two phones that
-own `notify.mobile_app_lucas_iphone` and `notify.mobile_app_marja_helenas_iphone`.
+own `notify.mobile_app_fixture_one` and `notify.mobile_app_fixture_two`.
 
 Advance the clock by *exactly* the delay you mean (`status.retryInMs` is on every `backoff` /
 `auth_failed` status event). `ManualClock.advance` runs timers in due order and leaves later ones

@@ -1,13 +1,14 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { getDb, writeTx } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
 import {
   HOUSEHOLD_SETTING_ID,
   appAlert,
   assetHaLink,
+  haNotifyCommand,
   householdSetting,
   user,
   userNotifyDevice,
@@ -16,6 +17,9 @@ import { NotFoundError, ValidationError } from "@/domain/errors";
 import { writeAudit } from "@/domain/inventory";
 import { isActiveMember } from "@/domain/memberAccess";
 import { resolveMissingNotifyDeviceAlerts } from "@/domain/notify/alerts";
+import { phoneServices } from "@/server/ha/notifyDirectory";
+import { MOBILE_SERVICE_PATTERN, phoneChoices } from "@/features/settings/notify";
+import { readMobileAppDevices } from "@/server/queries/ha/registry";
 import { ownerAction } from "@/server/auth/owner";
 import { action } from "@/server/api/action";
 import { readHouseholdRow, userContext } from "@/server/queries/settings/household";
@@ -184,6 +188,37 @@ export const addNotifyDevice = ownerAction(addNotifyDeviceInput, async (input, s
           { deviceId: existing.id },
         );
       }
+      const directory = phoneServices(tx, nowMs());
+      if ((input.expectedOwner !== undefined && session.user.id !== input.expectedOwner) ||
+          ((input.checked || input.replace) && (!directory || !input.expectedOwner)) ||
+          (directory && !directory.includes(input.notifyService)) ||
+          !MOBILE_SERVICE_PATTERN.test(input.notifyService)) {
+        throw new ValidationError("notify_directory_changed", "Check the current list of phones.");
+      }
+      const haDeviceName = directory
+        ? phoneChoices(readMobileAppDevices(tx), [input.notifyService], [])[0]?.haDeviceName ?? null
+        : input.haDeviceName ?? null;
+      if (input.replace) {
+        const previous = tx.select().from(userNotifyDevice).where(eq(userNotifyDevice.id, input.replace.id)).get();
+        if (!previous || previous.userId !== input.userId || previous.notifyService !== input.replace.service ||
+            previous.isActive !== input.replace.active || !previous.notifyService.startsWith("notify.mobile_app_") ||
+            directory?.includes(previous.notifyService)) {
+          throw new ValidationError("notify_directory_changed", "The original phone changed. Review it again.");
+        }
+        // Never redirect a send already in flight, or rewrite attempts, nonces or historical clears.
+        if (tx.select({ id: haNotifyCommand.id }).from(haNotifyCommand).where(and(
+          eq(haNotifyCommand.notifyService, previous.notifyService), eq(haNotifyCommand.state, "claimed"),
+        )).get()) throw new ValidationError("notify_sending", "A reminder is in flight. Try again shortly.");
+        tx.update(userNotifyDevice).set({ label: input.label, notifyService: input.notifyService, haDeviceName })
+          .where(eq(userNotifyDevice.id, previous.id)).run();
+        writeAudit(tx, ctx, {
+          entityTable: "user_notify_device", entityId: previous.id, action: "updated",
+          summary: `Reminder phone changed for ${owner.name}`,
+          changes: { notify_service: [previous.notifyService, input.notifyService], label: [previous.label, input.label] },
+        });
+        if (previous.isActive) resolveMissingNotifyDeviceAlerts(tx, ctx, input.userId);
+        return previous.id;
+      }
       const id = newId();
       tx.insert(userNotifyDevice)
         .values({
@@ -191,7 +226,7 @@ export const addNotifyDevice = ownerAction(addNotifyDeviceInput, async (input, s
           userId: input.userId,
           label: input.label,
           notifyService: input.notifyService,
-          haDeviceName: input.haDeviceName ?? null,
+          haDeviceName,
           isActive: true,
           createdAtMs: nowMs(),
           createdBy: ctx.actorUserId,

@@ -7,6 +7,13 @@ vi.mock("@/server/auth/session", () => {
 });
 import { setDbForTests, writeTx, type DbHandle } from "@/db/client";
 import { appAlert, asset, assetHaLink, haDevice, conditionRule, haEntity, haEntityRename, mcpConnection, mcpRequest } from "@/db/schema";
+import { makeDevice, makePlan, makeOccurrence, makeWorld } from "../../domain/fixtures";
+import { drain, fakeHaSender, notifyCommands, tick } from "../../domain/notify-helpers";
+import { MAX_ATTEMPTS } from "@/domain/notify/outbox";
+import { haNotifyCommand } from "@/db/schema/notifications";
+import { eq } from "drizzle-orm";
+import { storePhoneServices } from "@/server/ha/notifyDirectory";
+import { writeIntegrationStatus } from "@/server/ha/status";
 import { countOpenAlerts, notificationSnapshot } from "@/server/queries/notifications";
 import { readNameChanges } from "@/server/queries/ha/registry";
 import { readAlerts } from "@/server/queries/settings/system";
@@ -201,4 +208,37 @@ describe("notification paging and filtering", () => {
     expect((await get("includeAcknowledged=yes")).status).toBe(400);
     auth.allowed = false; expect((await get("limit=8")).status).toBe(401);
   });
+});
+
+it("explains an abandoned send using a fresh directory, without leaking it or creating another alert", async () => {
+  const w = makeWorld("2027-01-04T07:00:00Z");
+  try {
+    setDbForTests(w.handle);
+    const device = makeDevice(w, w.lucas.id, { label: "Test phone", notifyService: "notify.mobile_app_original" });
+    const planId = makePlan(w, {
+      rule: { v: 1, kind: "interval_from_completion", every: 6, unit: "month" },
+      anchorDate: "2026-07-04", assignmentMode: "user", assigneeUserId: w.lucas.id,
+    });
+    makeOccurrence(w, { planId, dueDate: "2027-01-04", assignmentMode: "user", assigneeUserId: w.lucas.id });
+    tick(w);
+    const reminder = notifyCommands(w)[0]!;
+    writeTx(w.handle.db, tx => tx.update(haNotifyCommand).set({ attemptCount: MAX_ATTEMPTS - 1 })
+      .where(eq(haNotifyCommand.id, reminder.id)).run());
+    const sender = fakeHaSender();
+    sender.connected = false;
+    expect((await drain(w, sender)).abandoned).toBe(1);
+    const bell = () => notificationSnapshot({ bell: true });
+    const original = bell().alerts[0]!;
+    expect(original.href).toBe("/settings/system");
+    writeIntegrationStatus(w.handle, { state: "subscribed", atMs: now, heartbeatAtMs: now });
+    storePhoneServices(w.handle.db, { notify: { mobile_app_unclaimed: {} } }, now);
+    const review = bell();
+    expect(review.alerts).toHaveLength(1);
+    expect(review.alerts[0]).toMatchObject({
+      id: original.id, href: `/settings/users#phone-${device}`, title: "Reminders can’t reach Test phone",
+    });
+    expect(JSON.stringify(review)).not.toContain("mobile_app_unclaimed");
+    storePhoneServices(w.handle.db, { notify: { mobile_app_original: {} } }, now);
+    expect(bell().alerts).toEqual([original]);
+  } finally { setDbForTests(handle); w.close(); }
 });

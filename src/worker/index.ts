@@ -46,6 +46,7 @@ import { createBatterySignalHandler } from "@/worker/conditions";
 import { createHaSocketFromEnv, type HaSocket } from "@/worker/ha/socket";
 import { startHaControlJob } from "@/worker/haControls";
 import { fetchCurrentState } from "@/worker/ha/rest";
+import { watchPhoneServices } from "@/worker/notifyDirectory";
 import { startHaBridge, type HaBridge } from "@/worker/haBridge";
 import { startHeartbeatJob } from "@/worker/jobs/heartbeat";
 import { startHousekeepingJob } from "@/worker/jobs/housekeeping";
@@ -164,6 +165,7 @@ export function startWorker(options: StartWorkerOptions): WorkerRuntime {
 
   let socket: HaSocket | null = null;
   let bridge: HaBridge | null = null;
+  let stopPhoneServices: (() => void) | null = null;
   let unsubscribeActions: (() => void) | null = null;
   let haLastConnectedMs: number | null = null;
 
@@ -202,6 +204,7 @@ export function startWorker(options: StartWorkerOptions): WorkerRuntime {
       socket: haSocket,
       completeFromAction: completeFromAction({ handle, clock, tz }),
     });
+    stopPhoneServices = watchPhoneServices(handle.db, haSocket, clock);
     haSocket.start();
     log.info({ url: env.haWsUrl }, "ha integration enabled");
   } else {
@@ -280,6 +283,7 @@ export function startWorker(options: StartWorkerOptions): WorkerRuntime {
       // Flush the 250 ms coalescing buffer before the socket goes: those state rows are already
       // observed, and dropping them would leave the UI showing a stale value until HA re-sends.
       bridge?.flush();
+      stopPhoneServices?.();
       bridge?.stop();
       unsubscribeActions?.();
       socket?.stop();

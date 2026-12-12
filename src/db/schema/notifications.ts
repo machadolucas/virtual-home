@@ -168,7 +168,7 @@ export const haNotifyCommand = sqliteTable(
   {
     id: text("id").primaryKey(),
     kind: text("kind").$type<NotifyCommandKind>().notNull(),
-    /** `notify.mobile_app_lucas_iphone` */
+    /** `notify.mobile_app_fixture_one` */
     notifyService: text("notify_service").notNull(),
     /** Exact HA service data. */
     payloadJson: text("payload_json").notNull(),

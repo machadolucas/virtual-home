@@ -165,8 +165,10 @@ Work down this list; each step distinguishes a different box.
    token is bad or revoked — rotate `HA_TOKEN` (`docs/operations.md`) and restart the worker.
    `disconnected` with a recent `heartbeat_at_ms` means the worker is fine and HA is not.
 8. **Does the notify service still exist?** `user_notify_device.notify_service` must match a live
-   `notify.mobile_app_<device>` in HA; the companion app renames it when the phone is re-added. A
-   `last_error` mentioning "service not found" is this.
+   `notify.mobile_app_<device>` in HA. When a phone is re-added, the address can change.
+   **Settings → Users → Reconnect phone** lets an owner review its current service after a
+   fresh check. A missing phone with an existing failed reminder links there from the bell.
+   No test message is sent. Check the service directory before assuming `ha_error` is an outage.
 9. **Did the tap come back?** `notification_action_event` records every inbound action, accepted or
    not. `validation` tells you why one was refused (`unknown_nonce`, `wrong_recipient`, `expired`,
    `action_not_offered`, `device_mismatch`, `duplicate`).

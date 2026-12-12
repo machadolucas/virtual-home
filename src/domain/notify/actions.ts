@@ -18,6 +18,7 @@ import { newId } from "@/db/ids";
 import { userNotifyDevice } from "@/db/schema/household";
 import { maintenanceOccurrence } from "@/db/schema/maintenance";
 import {
+  haNotifyCommand,
   notificationActionEvent,
   notificationRecipientState,
   reminderSlot,
@@ -237,16 +238,6 @@ function validateAndApply(
   const offeredIds = Array.isArray(offered) ? offered.map((id) => String(id)) : [];
   if (!offeredIds.includes(event.action)) return reject("action_not_offered");
 
-  // A tap arriving from the *other* user's phone is logged and ignored, never acted on.
-  if (event.deviceName) {
-    const device = tx
-      .select()
-      .from(userNotifyDevice)
-      .where(eq(userNotifyDevice.haDeviceName, event.deviceName))
-      .all()[0];
-    if (device && device.userId !== state.recipientUserId) return reject("device_mismatch");
-  }
-
   const occ = tx
     .select()
     .from(maintenanceOccurrence)
@@ -256,6 +247,27 @@ function validateAndApply(
   // A stale tap after somebody already completed the task is a no-op, which is the correct
   // failure mode for a notification that could not be cleared while HA was down.
   if (occ.status !== "pending" && occ.status !== "due") return reject("occurrence_closed");
+
+  if (state.state === "suppressed" || state.state === "cleared") return reject("wrong_recipient");
+
+  // A phone can leave the household or be replaced while its notification is still visible.
+  // Nonces are shared by the recipient's phones. Only a still-assigned destination for
+  // this very send can act. An optional device name can narrow that set, never grant access.
+  const sent = tx.select({ service: haNotifyCommand.notifyService, created: haNotifyCommand.createdAtMs })
+    .from(haNotifyCommand).where(and(eq(haNotifyCommand.slotId, slot.id),
+      eq(haNotifyCommand.recipientStateId, state.id), eq(haNotifyCommand.kind, "notify"),
+      eq(haNotifyCommand.state, "sent"))).all();
+  const phones = tx.select().from(userNotifyDevice).all();
+  const current = phones.filter(phone => phone.userId === state.recipientUserId && phone.isActive &&
+    sent.some(row => row.service === phone.notifyService && row.created >= phone.createdAtMs));
+  const named = event.deviceName ? phones.filter(phone => phone.haDeviceName === event.deviceName) : [];
+  if (!current.length) return reject("device_mismatch");
+  if (named.length) {
+    if (named.length !== 1 || !named[0] || !current.includes(named[0])) return reject("device_mismatch");
+  } else if (sent.some(row => !current.some(phone => phone.notifyService === row.service))) {
+    // When the sender cannot be identified, a retired copy may still have the shared nonce.
+    return reject("device_mismatch");
+  }
 
   // ---- the replay gate. This UPDATE is the atomic guard; a UNIQUE failure rolls everything back.
   try {

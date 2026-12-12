@@ -1979,7 +1979,7 @@ exports[`migrations > produces the expected schema 1`] = `
 	\`last_error\` text,
 	\`reconnect_count\` integer DEFAULT 0 NOT NULL,
 	\`entity_count\` integer DEFAULT 0 NOT NULL,
-	\`updated_at_ms\` integer NOT NULL,
+	\`updated_at_ms\` integer NOT NULL, \`notify_directory\` text,
 	CONSTRAINT "ck_integration_status_state" CHECK(state IN ('connecting', 'authenticating', 'syncing', 'subscribed', 'degraded', 'auth_failed', 'disconnected'))
 )",
     "type": "table",

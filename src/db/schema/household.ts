@@ -96,7 +96,7 @@ export const userNotifyDevice = sqliteTable(
       .references(() => user.id, { onDelete: "restrict" }),
     /** "Lucas iPhone" */
     label: text("label").notNull(),
-    /** `notify.mobile_app_lucas_iphone` */
+    /** `notify.mobile_app_fixture_one` */
     notifyService: text("notify_service").notNull(),
     /** For matching the `device_name` of `mobile_app_notification_action` events. */
     haDeviceName: text("ha_device_name"),

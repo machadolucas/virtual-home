@@ -896,6 +896,46 @@ describe("the transport outbox", () => {
     expect(openSlot(w, original.recipientStateId)).toMatchObject({ scheduledAtMs: T[1] });
   });
 
+  it.each(["removed", "reassigned", "retained", "muted"] as const)(
+    "checks the recipient’s destinations after a new phone accepts and the exhausted service was %s",
+    async change => {
+      const w = open("2027-01-04T07:00:00Z");
+      const { occId } = soloTask(w);
+      tick(w);
+      const original = notifyCommands(w)[0]!;
+      lastAttempt(w, original.id);
+      const sender = fakeHaSender();
+      sender.onSend = () => "ha_error";
+      expect((await drain(w, sender)).abandoned).toBe(1);
+      const failure = notifyCommands(w)[0]!;
+      const attempts = attemptsOf(w, failure.id);
+      expect(failure).toMatchObject({ state: "abandoned", lastError: "ha_error", attemptCount: MAX_ATTEMPTS });
+
+      writeTx(w.handle.db, tx => {
+        const old = eq(userNotifyDevice.notifyService, failure.notifyService);
+        if (change === "removed") tx.delete(userNotifyDevice).where(old).run();
+        if (change === "reassigned") tx.update(userNotifyDevice).set({ userId: w.marja.id }).where(old).run();
+        if (change === "muted") tx.update(userNotifyDevice).set({ isActive: false }).where(old).run();
+      });
+      const service = "notify.mobile_app_fixture_new_phone";
+      makeDevice(w, w.lucas.id, { notifyService: service });
+      w.clock.advance(CLAIM_TTL_MS + MINUTE_MS);
+      expect(tick(w)).toMatchObject({ slotsReclaimed: 1, commandsQueued: 1 });
+      expect(stateOf(w, occId, w.lucas.id)).toMatchObject({ lastSentAtMs: null, nextSlotIndex: 0 });
+
+      sender.onSend = undefined;
+      const advances = change === "removed" || change === "reassigned";
+      expect(await drain(w, sender)).toMatchObject({ sent: 1, slotsSent: advances ? 1 : 0 });
+      expect(sender.calls).toMatchObject([{ slotId: original.slotId, notifyService: service }]);
+      expect(notifyCommands(w).find(row => row.id === failure.id)).toEqual(failure);
+      expect(attemptsOf(w, failure.id)).toEqual(attempts);
+      const recipient = stateOf(w, occId, w.lucas.id);
+      expect(recipient.nextSlotIndex).toBe(advances ? 1 : 0);
+      expect(recipient.lastSentAtMs).toBe(advances ? w.clock.now() : null);
+      expect(openSlot(w, recipient.id)).toMatchObject(advances ? { scheduledAtMs: T[1] } : { id: original.slotId });
+    },
+  );
+
   it("replans a slot when its only queued route belonged to a replaced phone", async () => {
     const w = open("2027-01-04T07:00:00Z");
     const { occId } = soloTask(w);

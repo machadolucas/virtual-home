@@ -61,11 +61,17 @@ export const updateDisplayColorInput = z.object({
 });
 
 export const addNotifyDeviceInput = z.object({
+  expectedOwner: z.string().min(1).optional(),
+  checked: z.boolean().optional(),
+  replace: z.object({
+    id: z.string().min(1), service: z.string().min(1), active: z.boolean(),
+  }).optional(),
   userId: z.string().min(1),
   label: z.string().trim().min(1).max(120),
   notifyService: z
     .string()
     .trim()
+    .max(255)
     .regex(/^notify\.[a-z0-9_]+$/, "expected a service like notify.mobile_app_my_phone"),
   haDeviceName: z
     .string()

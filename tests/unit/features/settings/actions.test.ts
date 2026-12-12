@@ -62,6 +62,8 @@ import {
 } from "@/db/schema";
 import { revokeSignedInDevice } from "@/server/actions/settings/sessions";
 import { raiseAlert } from "@/domain/inventory";
+import { writeIntegrationStatus } from "@/server/ha/status";
+import { storePhoneServices } from "@/server/ha/notifyDirectory";
 import { raiseAppAlert } from "@/domain/notify/alerts";
 import { seedUser } from "../../../helpers/db";
 import { systemClock } from "@/domain/time";
@@ -207,12 +209,40 @@ describe("display colours and notify devices", () => {
     }
   });
 
+  it("reconnects a missing phone only to a currently listed free destination for the reviewed recipient", async () => {
+    const { handle, user } = world;
+    const service = "notify.mobile_app_former";
+    const { deviceId } = unwrap(await addNotifyDevice({ userId: user.id, label: "Old phone", notifyService: service, haDeviceName: "Original" }));
+    unwrap(await setNotifyDeviceActive({ deviceId, isActive: false }));
+    const replace = { id: deviceId, active: false, service };
+    const next = { expectedOwner: user.id, userId: user.id, label: "New phone",
+      notifyService: "notify.mobile_app_current", checked: true, replace };
+    const rejected = async (value: typeof next) => expect(expectRefusal(await addNotifyDevice(value))).toBe("notify_directory_changed");
+    await rejected(next);
+    writeIntegrationStatus(handle, { state: "subscribed", heartbeatAtMs: nowMs() });
+    const phones = { mobile_app_current: {}, mobile_app_another: {} };
+    storePhoneServices(handle.db, { notify: { ...phones, mobile_app_former: {} } }, nowMs());
+    await rejected(next);
+    storePhoneServices(handle.db, { notify: phones }, nowMs());
+    await rejected({ ...next, expectedOwner: "other-account" });
+    await rejected({ ...next, replace: { ...replace, active: true } });
+    await rejected({ ...next, notifyService: "notify.mobile_app_gone" });
+    await rejected({ ...next, notifyService: "notify.notify" });
+    const taken = unwrap(await addNotifyDevice({ ...next, replace: undefined, notifyService: "notify.mobile_app_another" }));
+    unwrap(await setNotifyDeviceActive({ deviceId: taken.deviceId, isActive: false }));
+    expect(expectRefusal(await addNotifyDevice({ ...next, notifyService: "notify.mobile_app_another" }))).toBe("notify_service_taken");
+    expect(unwrap(await addNotifyDevice(next)).deviceId).toBe(deviceId);
+    expect(handle.db.select().from(userNotifyDevice).where(eq(userNotifyDevice.id, deviceId)).get())
+      .toMatchObject({ userId: user.id, isActive: false, label: next.label, notifyService: next.notifyService, haDeviceName: null });
+    await rejected({ ...next, notifyService: "notify.mobile_app_absent" });
+  });
+
   it("registers a phone and mutes it without deleting it", async () => {
     const { deviceId } = unwrap(
       await addNotifyDevice({
         userId: world.user.id,
         label: "Lucas iPhone",
-        notifyService: "notify.mobile_app_lucas_iphone",
+        notifyService: "notify.mobile_app_fixture_one",
         haDeviceName: "Lucas iPhone",
       }),
     );
@@ -262,7 +292,7 @@ describe("display colours and notify devices", () => {
       await addNotifyDevice({
         userId: world.user.id,
         label: "Lucas iPhone",
-        notifyService: "notify.mobile_app_lucas_iphone",
+        notifyService: "notify.mobile_app_fixture_one",
       }),
     );
     expect(
@@ -270,7 +300,7 @@ describe("display colours and notify devices", () => {
         await addNotifyDevice({
           userId: world.user.id,
           label: "The same phone again",
-          notifyService: "notify.mobile_app_lucas_iphone",
+          notifyService: "notify.mobile_app_fixture_one",
         }),
       ),
     ).toBe("notify_service_taken");
@@ -282,7 +312,7 @@ describe("display colours and notify devices", () => {
         await addNotifyDevice({
           userId: world.user.id,
           label: "Wrong",
-          notifyService: "mobile_app_lucas_iphone",
+          notifyService: "mobile_app_fixture_one",
         }),
       ),
     ).toBe("invalid_request");

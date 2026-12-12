@@ -83,10 +83,10 @@ describe("parseListLenient", () => {
 
 describe("callServiceCommand", () => {
   it("always pins return_response to false and omits empty parts", () => {
-    expect(callServiceCommand("notify", "mobile_app_lucas_iphone", { message: "hi" })).toEqual({
+    expect(callServiceCommand("notify", "mobile_app_fixture_one", { message: "hi" })).toEqual({
       type: "call_service",
       domain: "notify",
-      service: "mobile_app_lucas_iphone",
+      service: "mobile_app_fixture_one",
       return_response: false,
       service_data: { message: "hi" },
     });

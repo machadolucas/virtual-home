@@ -55,12 +55,12 @@ function command(overrides: Partial<NotifyCommandRow> = {}): NotifyCommandRow {
   return {
     id: "cmd-1",
     kind: "notify",
-    notifyService: "notify.mobile_app_lucas_iphone",
+    notifyService: "notify.mobile_app_fixture_one",
     payloadJson: JSON.stringify({ title: "Filters", message: "Due today", data: { tag: "vh:x" } }),
     tag: "vh:x",
     slotId: "slot-1",
     recipientStateId: "state-1",
-    dedupeKey: "notify:slot-1:notify.mobile_app_lucas_iphone",
+    dedupeKey: "notify:slot-1:notify.mobile_app_fixture_one",
     state: "claimed",
     attemptCount: 1,
     nextAttemptAtMs: null,
@@ -118,7 +118,7 @@ describe("createNotifySender", () => {
       {
         domain: "notify",
         // The `notify.` prefix is stripped: HA's domain and service are separate arguments.
-        service: "mobile_app_lucas_iphone",
+        service: "mobile_app_fixture_one",
         serviceData: { title: "Filters", message: "Due today", data: { tag: "vh:x" } },
       },
     ]);

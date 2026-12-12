@@ -119,6 +119,7 @@ function serverEnv(dataDir: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     VH_DATA_DIR: dataDir,
+    ...(process.env.VH_E2E_PHONE_DIRECTORY === "1" ? { VH_WORKER_HEARTBEAT_MS: "180000" } : {}),
     VH_BASE_URL: BASE_URL,
     VH_TRUSTED_ORIGINS: BASE_URL,
     VH_HOUSEHOLD_TZ: "Europe/Helsinki",
@@ -176,6 +177,26 @@ async function seed(env: NodeJS.ProcessEnv): Promise<void> {
     const { writeTx } = await import("@/db/client");
     const ownerId = writeTx(handle.db, (tx) => bootstrapOwner(tx, E2E_USERS.lucas.username));
     log("seeded household owner");
+
+    // Optional short suite. No live worker, phone or notification service is involved.
+    if (env.VH_E2E_PHONE_DIRECTORY === "1") {
+      const { writeIntegrationStatus } = await import("@/server/ha/status");
+      const { storePhoneServices } = await import("@/server/ha/notifyDirectory");
+      const { userNotifyDevice } = await import("@/db/schema");
+      const now = Date.now();
+      writeIntegrationStatus(handle, { state: "subscribed", heartbeatAtMs: now });
+      const notify: Record<string, object> = {};
+      writeTx(handle.db, tx => {
+        for (const viewport of E2E_HA_FIXTURE_KEYS) {
+          notify[`mobile_app_updated_${viewport}`] = {};
+          tx.insert(userNotifyDevice).values({
+            id: `old-${viewport}`, label: `Former ${viewport}`, userId: ownerId,
+            notifyService: `notify.mobile_app_retired_${viewport}`, isActive: true, createdAtMs: now,
+          }).run();
+        }
+      });
+      storePhoneServices(handle.db, { notify }, now);
+    }
 
     // The test server runs without a worker. Seed the same page cache the PDF job writes.
     const { storeUpload } = await import("@/server/files/store");

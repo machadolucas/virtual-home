@@ -1,0 +1,1 @@
+ALTER TABLE `integration_status` ADD `notify_directory` text;

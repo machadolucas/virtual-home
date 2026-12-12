@@ -8,7 +8,9 @@ import { PageHeader } from "@/ui/shell";
 import { pageContext } from "@/server/queries/settings/household";
 import { claimedNotifyServices, listMembers } from "@/server/queries/settings/users";
 import { readMobileAppDevices } from "@/server/queries/ha/registry";
-import { notifyCandidates, unclaimedCandidates } from "@/features/settings/notify";
+import { nowMs } from "@/db/ids";
+import { phoneServices } from "@/server/ha/notifyDirectory";
+import { phoneChoices } from "@/features/settings/notify";
 import { AddDeviceDialog, ColorEditor, DeviceRow } from "./UsersClient";
 
 export const metadata: Metadata = { title: "Users" };
@@ -18,11 +20,12 @@ export default async function UsersSettingsPage() {
   const { db } = pageContext();
   const members = listMembers(db);
   const owner = readMemberAccess(db, session.user.id)?.role === "owner";
-  const claimed = claimedNotifyServices(db);
-  const candidates = unclaimedCandidates(
-    notifyCandidates(readMobileAppDevices(db)),
-    claimed,
-  );
+  const services = owner ? phoneServices(db, nowMs()) : null;
+  const candidates = services ? phoneChoices(readMobileAppDevices(db), services, claimedNotifyServices(db)) : [];
+  function phonePicker(member: (typeof members)[number]) {
+    return { userId: member.id, userName: member.name, ownerId: session.user.id,
+      candidates, checked: services !== null };
+  }
 
   return (
     <>
@@ -62,13 +65,9 @@ export default async function UsersSettingsPage() {
               <div className="border-t border-line pt-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-xs font-medium uppercase tracking-[0.06em] text-ink-3">
-                    Phones that reach {member.name}
+                    Reminders for {member.name}
                   </h3>
-                  {owner && member.active && <AddDeviceDialog
-                    userId={member.id}
-                    userName={member.name}
-                    candidates={candidates}
-                  />}
+                  {owner && member.active && <AddDeviceDialog {...phonePicker(member)} />}
                 </div>
 
                 {member.devices.length === 0 ? (
@@ -80,7 +79,8 @@ export default async function UsersSettingsPage() {
                 ) : (
                   <ul className="mt-1 flex list-none flex-col divide-y divide-line">
                     {member.devices.map((device) => (
-                      owner ? <DeviceRow key={device.id} device={device} /> : <li key={device.id} className="py-2 text-sm">{device.label} · {device.isActive ? "Enabled" : "Paused"}</li>
+                      owner ? <DeviceRow key={device.id} device={device} picker={member.active ? phonePicker(member) : null}
+                        missing={services !== null && device.notifyService.startsWith("notify.mobile_app_") && !services.includes(device.notifyService)} /> : <li key={device.id} className="py-2 text-sm">{device.label} · {device.isActive ? "Enabled" : "Paused"}</li>
                     ))}
                   </ul>
                 )}

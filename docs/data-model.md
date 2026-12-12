@@ -197,7 +197,7 @@ allowed; that is how a noted discrepancy is represented honestly.
 | `ha_entity_rename` | Paper trail of `entity_id` renames. |
 | `ha_sync_run` | One row per registry sync, with counts. |
 | `ha_connection_state` | Singleton (`id = 'ha'`) written by the worker's socket state machine. |
-| `integration_status` | What both processes read for health; `heartbeat_at_ms` separates "worker alive" from "HA reachable". |
+| `integration_status` | Worker heartbeat and HA connection status. The private `notify_directory` stores mobile service names and their independent check time. |
 | `condition_rule` | A rule turning HA readings into work, with explicit hysteresis. |
 | `condition_signal` | **Latest value only** — no telemetry history is copied into this database. |
 | `condition_episode` | The condition history worth keeping: one row per "went low, then came back". |

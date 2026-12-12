@@ -11,7 +11,9 @@ import { writeTx, type DbHandle } from "@/db/client";
 import { newId } from "@/db/ids";
 import { haControlCommand } from "@/db/schema";
 import { readCursorSeq, readOutboxAfter } from "@/server/events/outbox";
-import { readIntegrationStatus } from "@/server/ha/status";
+import { watchPhoneServices } from "@/worker/notifyDirectory";
+import { phoneServices, storePhoneServices, PHONE_REFRESH_MS } from "@/server/ha/notifyDirectory";
+import { readIntegrationStatus, writeIntegrationStatus } from "@/server/ha/status";
 import { readSnapshot } from "@/server/ha/stateCache";
 import { configureVentilationFeedback } from "@/server/ha/ventilationFeedback";
 import { VENTILATION_POLL_MS } from "@/domain/ventilationFeedback";
@@ -125,6 +127,35 @@ async function subscribed(socket: HaSocket): Promise<void> {
 const settle = <T,>(fn: () => T | Promise<T>) => vi.waitFor(fn, { timeout: 8000, interval: 25 });
 
 describe("ha bridge", { retry: 2 }, () => {
+  it("checks mobile services privately and never treats unavailable or stale lists as missing phones", async () => {
+    const { socket } = start();
+    const stop = watchPhoneServices(handle.db, socket, clock);
+    try {
+      socket.start();
+      await subscribed(socket);
+      const now = clock.now();
+      await settle(() => expect(phoneServices(handle.db, now)).toEqual(server.notifyServices));
+      const first = server.notifyServices[0]!;
+      writeIntegrationStatus(handle, { atMs: now, heartbeatAtMs: now });
+      expect(JSON.stringify(readOutboxAfter(handle.db, 0))).not.toContain(first);
+      expect(JSON.stringify(readIntegrationStatus(handle.db))).not.toContain(first);
+      storePhoneServices(handle.db, { notify: { mobile_app_fixture: { description: "Not retained" }, notify: {}, group: {} } }, now);
+      expect(phoneServices(handle.db, now)).toEqual(["notify.mobile_app_fixture"]);
+      expect(one<{ value: string }>(handle, "SELECT notify_directory AS value FROM integration_status")?.value).not.toContain("Not retained");
+      const later = now + 2 * PHONE_REFRESH_MS;
+      writeIntegrationStatus(handle, { atMs: later, heartbeatAtMs: later });
+      expect(phoneServices(handle.db, later)).toBeNull();
+      for (const malformed of [null, {}, { notify: { mobile_app_fixture: null } }]) {
+        storePhoneServices(handle.db, malformed, later);
+        expect(phoneServices(handle.db, later)).toBeNull();
+      }
+      storePhoneServices(handle.db, { notify: {} }, later);
+      expect(phoneServices(handle.db, later)).toEqual([]);
+      writeIntegrationStatus(handle, { state: "disconnected", atMs: later });
+      expect(phoneServices(handle.db, later)).toBeNull();
+    } finally { stop(); }
+  });
+
   it("persists the registry, the interesting states and the status on connect", async () => {
     seedLocations(handle);
     const { socket } = start();

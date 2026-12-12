@@ -169,7 +169,7 @@ Domain tables reference `user.id` with `ON DELETE RESTRICT` (never lose actor at
 | `id` | TEXT PK | no | |
 | `user_id` | TEXT | no | → `user.id` |
 | `label` | TEXT | no | "Lucas iPhone" |
-| `notify_service` | TEXT | no | `'notify.mobile_app_lucas_iphone'` |
+| `notify_service` | TEXT | no | `'notify.mobile_app_fixture_one'` |
 | `ha_device_name` | TEXT | yes | for matching `mobile_app_notification_action` source fields |
 | `is_active` | INTEGER | no | default 1 |
 | `created_at_ms`, `created_by` | | | |
@@ -951,7 +951,7 @@ CREATE INDEX ix_slot_state_recipient ON reminder_slot(recipient_state_id, slot_i
 |---|---|---|---|
 | `id` | TEXT PK | no | |
 | `kind` | TEXT | no | `CHECK IN ('notify','clear')` |
-| `notify_service` | TEXT | no | `notify.mobile_app_lucas_iphone` |
+| `notify_service` | TEXT | no | `notify.mobile_app_fixture_one` |
 | `payload_json` | TEXT | no | exact HA service data |
 | `tag` | TEXT | no | |
 | `slot_id` | TEXT | yes | → `reminder_slot.id` (for `kind='notify'`) |

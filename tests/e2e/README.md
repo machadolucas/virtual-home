@@ -247,3 +247,10 @@ so no household geometry, database row or render survives the run.
   is a floor on the real per-frame cost. `orbitScripted()` uses `page.keyboard.press()` after a
   single `focus()` for this reason — `locator.press()` re-resolves and re-focuses every call, and
   managed only 11 steps.
+
+### Reminder phone repair
+
+Run `phone-repair.spec.ts` with `VH_E2E_PHONE_DIRECTORY=1` in a separate short run. It seeds a
+time-limited synthetic service directory and one missing phone per project while HA stays
+disabled. The owner follows the repair link and reconnects a phone. An ordinary member
+cannot see the service list. Use the same host guard and browser limits as the other tests.

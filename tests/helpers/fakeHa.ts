@@ -535,8 +535,8 @@ export function buildSampleRegistry(): FakeRegistry {
 
 /** The two notify services the real instance exposes. */
 export const SAMPLE_NOTIFY_SERVICES: readonly string[] = [
-  "notify.mobile_app_lucas_iphone",
-  "notify.mobile_app_marja_helenas_iphone",
+  "notify.mobile_app_fixture_one",
+  "notify.mobile_app_fixture_two",
 ];
 
 /* --------------------------------------------------------------- fake server */
@@ -817,6 +817,10 @@ export class FakeHa {
         const existed = client.subscriptions.delete(subscription);
         if (existed) this.#ok(client, id, null);
         else this.#error(client, id, "not_found", "Subscription not found.");
+        return;
+      }
+      case "get_services": {
+        this.#ok(client, id, { notify: Object.fromEntries(this.notifyServices.map(name => [name.slice("notify.".length), {}])) });
         return;
       }
       case "get_states": {

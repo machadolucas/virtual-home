@@ -14,7 +14,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { readTx, writeTx } from "@/db/client";
 import { completion, maintenanceOccurrence } from "@/db/schema/maintenance";
 import { stockTransaction } from "@/db/schema/inventory";
-import { reminderSlot } from "@/db/schema/notifications";
+import { userNotifyDevice } from "@/db/schema/household";
+import { notificationRecipientState, reminderSlot } from "@/db/schema/notifications";
 import {
   ACTION_DONE,
   ACTION_SNOOZE,
@@ -202,8 +203,9 @@ interface Armed {
 }
 
 /** A solo task whose slot 0 has been sent, so there is a real nonce to tap. */
-async function armed(startIso = "2027-01-04T07:00:00Z"): Promise<Armed> {
+async function armed(startIso = "2027-01-04T07:00:00Z", second = false): Promise<Armed> {
   const w = open(startIso);
+  if (second) makeDevice(w, w.lucas.id, { label: "extra" });
   makeDevice(w, w.lucas.id, { label: "lucas-phone" });
   makeDevice(w, w.marja.id, { label: "marja-phone" });
   const planId = makePlan(w, { rule: SIX_MONTHS, anchorDate: "2026-07-04" });
@@ -293,6 +295,33 @@ describe("inbound action validation", () => {
     const result = send(a, { action: ACTION_SNOOZE });
     expect(result.validation).toBe("expired");
     expect(result.appliedEffect).toBe("noop");
+  });
+
+  it("does not accept an old phone button after a new service replaces it", async () => {
+    const a = await armed();
+    writeTx(a.world.handle.db, tx => tx.update(userNotifyDevice).set({
+      notifyService: "notify.mobile_app_replacement", haDeviceName: null,
+    }).where(eq(userNotifyDevice.userId, a.world.lucas.id)).run());
+    for (const deviceName of [null, "lucas-phone", "replacement"]) {
+      expect(send(a, { action: ACTION_SNOOZE, deviceName }).validation).toBe("device_mismatch");
+    }
+    expect(stateOf(a.world, a.occId, a.world.lucas.id).snoozeCount).toBe(0);
+  });
+
+  it("keeps the identified sibling phone working after another destination is retired", async () => {
+    const a = await armed(undefined, true);
+    writeTx(a.world.handle.db, tx => tx.delete(userNotifyDevice).where(eq(userNotifyDevice.label, "extra")).run());
+    expect(send(a, { action: ACTION_SNOOZE, deviceName: null }).validation).toBe("device_mismatch");
+    expect(send(a, { action: ACTION_SNOOZE }).validation).toBe("accepted");
+  });
+
+  it("rejects ambiguous names and suppressed recipients", async () => {
+    const a = await armed();
+    makeDevice(a.world, a.world.marja.id, { label: "different", haDeviceName: "lucas-phone" });
+    expect(send(a, { action: ACTION_SNOOZE }).validation).toBe("device_mismatch");
+    writeTx(a.world.handle.db, tx => tx.update(notificationRecipientState)
+      .set({ state: "suppressed" }).where(eq(notificationRecipientState.id, a.state.id)).run());
+    expect(send(a, { action: ACTION_SNOOZE, deviceName: null }).validation).toBe("wrong_recipient");
   });
 
   it("logs but never acts on a tap from the other user's phone", async () => {

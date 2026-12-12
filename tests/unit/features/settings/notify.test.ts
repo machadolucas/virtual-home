@@ -1,17 +1,9 @@
-/**
- * Notify-service candidates.
- *
- * These are **derived, not discovered**: the registry cache holds identities, not Home Assistant's
- * service registry, so a phone's notify service is worked out from HA's own slug rules. The tests
- * therefore pin the slug rules, and pin what happens when the derivation cannot produce anything —
- * no candidate, rather than a wrong one.
- */
+/** Registered mobile services determine available destinations. Device names only enrich labels. */
 import { describe, expect, it } from "vitest";
 import {
   isNotifyService,
-  notifyCandidates,
+  phoneChoices,
   slugifyDeviceName,
-  unclaimedCandidates,
   type MobileAppDevice,
 } from "@/features/settings/notify";
 
@@ -39,12 +31,12 @@ describe("slugifyDeviceName", () => {
 
 describe("isNotifyService", () => {
   it("accepts what Home Assistant accepts", () => {
-    expect(isNotifyService("notify.mobile_app_lucas_iphone")).toBe(true);
+    expect(isNotifyService("notify.mobile_app_fixture_one")).toBe(true);
     expect(isNotifyService("notify.persistent_notification")).toBe(true);
   });
 
   it("rejects anything else", () => {
-    expect(isNotifyService("mobile_app_lucas_iphone")).toBe(false);
+    expect(isNotifyService("mobile_app_fixture_one")).toBe(false);
     expect(isNotifyService("notify.Mobile_App")).toBe(false);
     expect(isNotifyService("notify.")).toBe(false);
     expect(isNotifyService("notify.a b")).toBe(false);
@@ -52,61 +44,34 @@ describe("isNotifyService", () => {
   });
 });
 
-describe("notifyCandidates", () => {
-  function device(overrides: Partial<MobileAppDevice> = {}): MobileAppDevice {
-    return { deviceId: "d1", displayName: "Lucas iPhone", model: "iPhone 15", ...overrides };
-  }
-
-  it("derives one candidate per phone", () => {
-    const candidates = notifyCandidates([
-      device(),
-      device({ deviceId: "d2", displayName: "Marja-Helena's iPhone" }),
-    ]);
-    expect(candidates.map((entry) => entry.notifyService)).toEqual([
-      "notify.mobile_app_lucas_iphone",
-      "notify.mobile_app_marja_helena_s_iphone",
+describe("phoneChoices", () => {
+  const phone: MobileAppDevice = { deviceId: "d1", displayName: "Fixture phone", model: "Fixture" };
+  const key = "notify.mobile_app_fixture_phone";
+  it("never proposes a guessed service, even for an exact registry name", () => {
+    expect(phoneChoices([phone], [], [])).toEqual([]);
+  });
+  it("offers a registered address even when a phone was renamed", () => {
+    const service = "notify.mobile_app_second";
+    expect(phoneChoices([phone], [service], [])).toEqual([
+      { label: "Second", haDeviceName: null, model: null, notifyService: service },
     ]);
   });
-
-  it("keeps the device name, so an inbound action can be matched back", () => {
-    const [candidate] = notifyCandidates([device()]);
-    expect(candidate?.haDeviceName).toBe("Lucas iPhone");
-    expect(candidate?.label).toBe("Lucas iPhone");
+  it("labels an exact unique match without changing its address", () => {
+    expect(phoneChoices([phone], [key], [])[0]).toEqual({
+      label: phone.displayName, model: phone.model, notifyService: key, haDeviceName: phone.displayName,
+    });
   });
-
-  it("skips a phone whose name slugifies to nothing", () => {
-    expect(notifyCandidates([device({ displayName: "!!!" })])).toEqual([]);
+  it("declines ambiguous hints, including two names with the same slug", () => {
+    const another = { ...phone, deviceId: "d2", displayName: "Fixture-phone" };
+    expect(phoneChoices([phone, another], [key], [])[0]).toMatchObject({ model: null, haDeviceName: null });
   });
-
-  it("de-duplicates rather than offering the same service twice", () => {
-    const candidates = notifyCandidates([
-      device({ deviceId: "d1", displayName: "Lucas iPhone" }),
-      device({ deviceId: "d2", displayName: "lucas-iphone" }),
-    ]);
-    expect(candidates).toHaveLength(1);
+  it("keeps the assigned destination hidden even without a registry match", () => {
+    expect(phoneChoices([], [key], [key])).toEqual([]);
   });
-
-  it("sorts by label, so the list is stable between renders", () => {
-    const candidates = notifyCandidates([
-      device({ deviceId: "d1", displayName: "Zoe Pixel" }),
-      device({ deviceId: "d2", displayName: "Aino Pixel" }),
-    ]);
-    expect(candidates.map((entry) => entry.label)).toEqual(["Aino Pixel", "Zoe Pixel"]);
+  it("shows a suffixed service and its base separately", () => {
+    expect(phoneChoices([phone], [key, key + "_2"], []).map(item => item.label)).toEqual(["Fixture phone", "Fixture Phone 2"]);
   });
-});
-
-describe("unclaimedCandidates", () => {
-  it("hides a service already registered to somebody", () => {
-    const all = notifyCandidates([
-      { deviceId: "d1", displayName: "Lucas iPhone", model: null },
-      { deviceId: "d2", displayName: "Aino Pixel", model: null },
-    ]);
-    const left = unclaimedCandidates(all, ["notify.mobile_app_lucas_iphone"]);
-    expect(left.map((entry) => entry.label)).toEqual(["Aino Pixel"]);
-  });
-
-  it("returns everything when nothing is claimed", () => {
-    const all = notifyCandidates([{ deviceId: "d1", displayName: "Lucas iPhone", model: null }]);
-    expect(unclaimedCandidates(all, [])).toHaveLength(1);
+  it("keeps readable labels for phone names that cannot be slugified", () => {
+    expect(phoneChoices([{ ...phone, displayName: "!!!" }], [key], [])[0]?.label).toBe("Fixture Phone");
   });
 });

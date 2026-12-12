@@ -16,7 +16,7 @@ describe("normalizeNotifyService", () => {
     for (const service of SAMPLE_NOTIFY_SERVICES) {
       expect(normalizeNotifyService(service)).toBe(service.slice("notify.".length));
     }
-    expect(normalizeNotifyService("mobile_app_lucas_iphone")).toBe("mobile_app_lucas_iphone");
+    expect(normalizeNotifyService("mobile_app_fixture_one")).toBe("mobile_app_fixture_one");
   });
 
   it("rejects anything that is not a service slug", () => {
@@ -29,7 +29,7 @@ describe("normalizeNotifyService", () => {
 describe("buildNotifyServiceCall", () => {
   it("builds the full maintenance-reminder payload", () => {
     const call = buildNotifyServiceCall({
-      service: "notify.mobile_app_lucas_iphone",
+      service: "notify.mobile_app_fixture_one",
       title: "Replace battery: Bedroom door sensor",
       message: "Due today",
       tag: "vh:occ:occ_123:user_lucas",
@@ -45,7 +45,7 @@ describe("buildNotifyServiceCall", () => {
     });
 
     expect(call.domain).toBe("notify");
-    expect(call.service).toBe("mobile_app_lucas_iphone");
+    expect(call.service).toBe("mobile_app_fixture_one");
     expect(call.service_data).toEqual({
       title: "Replace battery: Bedroom door sensor",
       message: "Due today",
@@ -117,12 +117,12 @@ describe("buildClearNotification", () => {
   it("sends the clear_notification sentinel with the tag", () => {
     expect(
       buildClearNotification({
-        service: "notify.mobile_app_marja_helenas_iphone",
+        service: "notify.mobile_app_fixture_two",
         tag: "vh:occ:occ_123:user_marja",
       }),
     ).toEqual({
       domain: "notify",
-      service: "mobile_app_marja_helenas_iphone",
+      service: "mobile_app_fixture_two",
       service_data: {
         message: "clear_notification",
         data: { tag: "vh:occ:occ_123:user_marja" },

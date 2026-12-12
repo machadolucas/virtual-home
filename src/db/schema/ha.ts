@@ -278,6 +278,8 @@ export const integrationStatus = sqliteTable(
     id: text("id").primaryKey(),
     state: text("state").$type<IntegrationState>().notNull(),
     haVersion: text("ha_version"),
+    /** Private worker snapshot of notification service names only. Never published on the event stream. */
+    notifyDirectory: text("notify_directory"),
     lastOkAtMs: integer("last_ok_at_ms"),
     heartbeatAtMs: integer("heartbeat_at_ms").notNull(),
     /** Redacted — never contains the token. */

@@ -257,13 +257,30 @@ export function reconcileAbandonedNotificationAlerts(
   }
 }
 
-function settleSlot(tx: Db, ctx: DomainCtx, settings: HouseholdSettings, slotId: string): boolean {
+function settleSlot(
+  tx: Db, ctx: DomainCtx, settings: HouseholdSettings, slotId: string, accepted?: NotifyCommandRow,
+): boolean {
   const siblings = tx
-    .select({ state: haNotifyCommand.state, error: haNotifyCommand.lastError, sentAtMs: haNotifyCommand.sentAtMs })
+    .select({
+      state: haNotifyCommand.state, error: haNotifyCommand.lastError,
+      sentAtMs: haNotifyCommand.sentAtMs, service: haNotifyCommand.notifyService,
+    })
     .from(haNotifyCommand)
     .where(and(eq(haNotifyCommand.slotId, slotId), eq(haNotifyCommand.kind, "notify")))
     .all();
-  const destinations = siblings.filter((row) => row.state !== "abandoned" || row.error !== SUPERSEDED_COMMAND);
+  const failures = siblings.filter(row => row.state === "abandoned" && row.error !== SUPERSEDED_COMMAND);
+  if (failures.length) {
+    // A reclaimed slot can have both an exhausted old service and a new phone. Only a fresh
+    // acceptance for this recipient can settle it. Keep the failed commands and attempts intact.
+    if (!accepted) return false;
+    const recipient = dueReminderRecipient(tx, accepted);
+    if (!recipient) return false;
+    const assigned = tx.select({ service: userNotifyDevice.notifyService, active: userNotifyDevice.isActive })
+      .from(userNotifyDevice).where(eq(userNotifyDevice.userId, recipient)).all();
+    if (!assigned.some(device => device.active && device.service === accepted.notifyService)) return false;
+    if (failures.some(row => assigned.some(device => device.service === row.service))) return false;
+  }
+  const destinations = siblings.filter(row => row.state !== "abandoned");
   if (destinations.some((row) => row.state !== "sent")) return false;
   const sentAtMs = destinations.reduce<number | null>((latest, row) =>
     row.sentAtMs === null ? latest : Math.max(latest ?? row.sentAtMs, row.sentAtMs),
@@ -447,7 +464,7 @@ export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxR
       result.sent += 1;
       reconcileAbandonedNotificationAlerts(tx, finishedAt, command);
 
-      if (command.kind === "notify" && command.slotId !== null && settleSlot(tx, ctx, settings, command.slotId)) {
+      if (command.kind === "notify" && command.slotId !== null && settleSlot(tx, ctx, settings, command.slotId, command)) {
         result.slotsSent += 1;
       }
     });
