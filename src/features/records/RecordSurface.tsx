@@ -4,7 +4,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { Route } from "next";
 import Link from "next/link";
 import { recordHasUnsavedEdits, subscribeUnsaved } from "@/features/forms/unsaved";
-import { RecordActivityProvider } from "./RecordActivity";
+import { RecordActivityProvider, RecordNameContext } from "./RecordActivity";
 import { deriveNavigation, isRecordPath, matchingNavigation, type RecordNavigation } from "./navigation";
 import { Sheet } from "@/ui/Sheet";
 
@@ -111,6 +111,16 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
   const mounts=useRef(new Map<symbol,{scope:string;intercepted:boolean}>());
   const [entries, setEntries] = useState<Map<string,Entry>>(new Map());
   const [dirtyPaths,setDirtyPaths]=useState<string[]>([]);
+  const [names, setNames] = useState(new Map<string, string>());
+  const nameRecord = useCallback((scope: string, name: string | null) => {
+    setNames(previous => {
+      if ((previous.get(scope) ?? null) === name) return previous;
+      const next = new Map(previous);
+      if (name) next.set(scope, name);
+      else next.delete(scope);
+      return next;
+    });
+  }, []);
   useEffect(() => {
     const update = () => setDirtyPaths([...entries.keys()].filter(href => recordHasUnsavedEdits(href)));
     update();
@@ -176,14 +186,37 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
     });
     return ()=>{mounts.current.delete(token);setEntries(previous=>{const cached=previous.get(scope);if(!cached)return previous;const intercepted=[...mounts.current.values()].some(mount=>mount.scope===scope && mount.intercepted);if(cached.intercepted===intercepted)return previous;const next=new Map(previous);next.set(scope,{...cached,intercepted});return next;});};
   }, [session]);
-  return <RecordOpener.Provider value={rememberOpener}><Records.Provider value={register}><RecordActivityProvider active={![...entries.values()].some(entry=>matchesView(entry,pathname,searchParams))}>{children}</RecordActivityProvider>{dirtyPaths.length>0 && <details className="vh-record-drafts fixed z-20 overflow-y-auto overscroll-contain rounded-lg border border-line bg-surface p-3 text-sm shadow-overlay"><summary className="cursor-pointer">{dirtyPaths.length} unsaved {dirtyPaths.length===1?"draft":"drafts"}</summary><ul>{dirtyPaths.map(href=><li key={href}><Link href={href as Route} scroll={false} className="block py-2 text-accent-text">{entries.get(href)?.title}</Link></li>)}</ul></details>}{[...entries.values()].map(entry => <RetainedRecord key={`${recordScope(entry)}:${entry.generation??0}`} entry={entry} active={matchesView(entry,pathname,searchParams)} close={() => {
+  return <RecordOpener.Provider value={rememberOpener}><Records.Provider value={register}><RecordActivityProvider active={![...entries.values()].some(entry=>matchesView(entry,pathname,searchParams))}>{children}</RecordActivityProvider>
+    {dirtyPaths.length > 0 && <details className="vh-record-drafts fixed z-20 overflow-y-auto overscroll-contain rounded-lg border border-line bg-surface p-3 text-sm shadow-overlay">
+      <summary className="cursor-pointer">{dirtyPaths.length} unsaved {dirtyPaths.length === 1 ? "draft" : "drafts"}</summary>
+      <ul className="mt-1 divide-y divide-line">{dirtyPaths.map((href, index) => {
+        const name = names.get(href);
+        const title = entries.get(href)?.title;
+        const single = name && dirtyPaths.length === 1;
+        return <li key={href}>
+          <Link href={href as Route} scroll={false} aria-label={single ? title : undefined}
+            aria-describedby={single ? `draft-name-${index}` : undefined}
+            className="block min-h-11 py-2 text-accent-text [overflow-wrap:anywhere]">
+            <span className={name ? "block text-xs text-ink-2" : undefined}>{title}</span>
+            {name && <span id={`draft-name-${index}`} className="block font-medium">{name}</span>}
+          </Link>
+        </li>;
+      })}</ul>
+    </details>}
+    {[...entries.values()].map(entry => <RetainedRecord key={`${recordScope(entry)}:${entry.generation??0}`} entry={entry}
+      nameRecord={nameRecord} name={names.get(recordScope(entry))} dirty={dirtyPaths.includes(recordScope(entry))} active={matchesView(entry,pathname,searchParams)} close={() => {
     const navigation=matchingNavigation(history.state?.vhRecord,session,entry.href) ?? entry.navigation;
     if(navigation && !navigation.direct && navigation.depth>0) history.go(-navigation.depth);
     else router.replace((navigation?.origin ?? entry.hub) as Route,{scroll:false});
   }} focusReturnRef={focusReturnRef} />)}</Records.Provider></RecordOpener.Provider>;
 }
-function RetainedRecord({entry,active,close,focusReturnRef}:{entry:Entry;active:boolean;close:()=>void;focusReturnRef:RefObject<FocusReturn|null>}) {
+function RetainedRecord({entry,active,close,focusReturnRef,nameRecord,name,dirty}:{
+  entry:Entry;active:boolean;close:()=>void;focusReturnRef:RefObject<FocusReturn|null>;
+  nameRecord: (scope: string, name: string | null) => void; name?: string; dirty: boolean;
+}) {
   const router = useRouter();
+  const scope = recordScope(entry);
+  const reportName = useCallback((value: string | null) => nameRecord(scope, value), [nameRecord, scope]);
   const returnFocusRef=useRef<HTMLElement|null>(entry.opener);
   const bodyRef = useRef<HTMLDivElement>(null);
   const skipCloseFocus = useRef(false);
@@ -250,12 +283,22 @@ function RetainedRecord({entry,active,close,focusReturnRef}:{entry:Entry;active:
       }
     }}
     onCloseAutoFocus={event => { if (skipCloseFocus.current) event.preventDefault(); }}
-    returnFocusRef={returnFocusRef} title={entry.title} titleAs={entry.compact ? "h1" : "h2"} side="right"
-    description={entry.compact ? "Close keeps your draft in this tab." : "Close to return to your starting view. Unfinished edits are kept until you save or cancel."}
+    returnFocusRef={returnFocusRef} title={entry.compact ? entry.title : (
+      <span className="flex min-w-0 items-center gap-2">
+        <span className={name ? "shrink-0 text-sm font-medium text-ink-2" : undefined}>{entry.title}</span>
+        {name && <span aria-hidden="true" data-record-name className="truncate" title={name}>· {name}</span>}
+        {dirty && <span aria-hidden="true" className="ml-auto shrink-0 rounded bg-accent-soft px-2 py-1 text-xs text-accent-text" title="Closing keeps your draft in this tab">Draft</span>}
+      </span>
+    )} titleAs={entry.compact ? "h1" : "h2"} side="right"
+    description={entry.compact ? "Close keeps your draft in this tab." : <span className="sr-only">
+      {name && `${name}. `}Close returns to your starting view. Unfinished edits stay in this tab.
+    </span>}
     className={`!inset-y-0 !right-0 !max-h-dvh !w-screen !rounded-none ${width}`}>
     <div ref={bodyRef} data-record-scope={recordScope(entry)} className="record-content h-full min-h-0">
       <RecordActivityProvider active={active && sheetReady}>
-        <PreviousView.Provider value={previousView}>{entry.children}</PreviousView.Provider>
+        <RecordNameContext.Provider value={entry.compact ? null : reportName}>
+          <PreviousView.Provider value={previousView}>{entry.children}</PreviousView.Provider>
+        </RecordNameContext.Provider>
       </RecordActivityProvider>
     </div>
   </Sheet>;

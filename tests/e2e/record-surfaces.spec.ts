@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { login, nextClientIp } from "./fixtures";
+import { E2E_PLACEABLE_NAMES, login, nextClientIp } from "./fixtures";
 import { disableServiceWorkerRegistration } from "./helpers/house";
 
 test("canonical record URLs render a closable modal over their hub, including unavailable records",async({page})=>{
@@ -103,6 +103,29 @@ test("equipment editing stays local to its record and has explicit save and disc
   await record.getByRole("button",{name:"Save changes",exact:true}).first().click();
   await expect(record.getByRole("heading",{name:"Saved equipment name",exact:true})).toBeVisible();
   await expect(page).toHaveURL(recordPath);
+});
+
+test("parked edits to two units keep distinct names even when both names are being edited", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment" });
+  const units = E2E_PLACEABLE_NAMES.slice(0, 2);
+  const record = page.getByRole("dialog", { name: "Equipment", exact: true });
+  const field = record.getByRole("textbox", { name: /^Name/ });
+  const parked = page.locator(".vh-record-drafts");
+  for (const unit of units) {
+    await page.getByRole("main").getByRole("link", { name: new RegExp(`^${unit}`) }).press("Enter");
+    await record.getByRole("button", { name: "Edit details", exact: true }).click();
+    await field.fill(`Draft for ${unit}`);
+    await expect(record.locator("[data-record-name]")).toHaveAttribute("title", unit);
+    await record.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(record).toBeHidden();
+  }
+  await parked.getByText("2 unsaved drafts", { exact: true }).click();
+  for (const unit of units) {
+    await expect(parked.getByRole("link", { name: `Equipment ${unit}`, exact: true })).toBeVisible();
+  }
+  await parked.getByRole("link", { name: `Equipment ${units[0]}`, exact: true }).click();
+  await expect(field).toHaveValue(`Draft for ${units[0]}`);
 });
 
 test("parked equipment records stop polling device controls and refresh when reopened", async ({ page }) => {

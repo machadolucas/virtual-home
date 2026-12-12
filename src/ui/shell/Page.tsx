@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { cn } from "../cn";
+import { RecordName } from "@/features/records/RecordActivity";
 
 /**
  * The scrolling wrapper every ordinary page uses, because the shell's `<main>`
@@ -57,6 +58,7 @@ export function PageHeader({
 }) {
   return (
     <header className={cn("flex flex-col gap-3", className)}>
+      {typeof title === "string" && <RecordName name={title} />}
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
         <div className="min-w-0">
           {eyebrow ? (

@@ -11,6 +11,10 @@ Where this document and the code disagree, the code wins — but change both.
 
 ## 1. Navigation
 
+The fixed record header keeps the saved name in view as you scroll and shows **Draft**
+while you have unsaved edits. Close returns to the starting view. Open **Unsaved drafts**
+to return to a named record in this tab. The saved name stays stable while editing it.
+
 Desktop sections are grouped as Work (Today, Projects, Maintenance plans), House (House, Equipment, Supplies, Shopping) and Records (Procedures, Providers, Documents, History). Phones have five fixed destinations: Today, House, Equipment, Shopping and More. More exposes every remaining destination and marks the current section.
 
 | Section | Route | What it answers |

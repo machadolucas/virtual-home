@@ -93,3 +93,30 @@ test("choose two reminders on equipment and safely retry after a lost response",
   await expect(open).toHaveCount(0);
   await expect(card.getByRole("link", { name: /^Existing schedule/ })).toHaveCount(2);
 });
+
+test("a parked equipment draft keeps its name and selected reminder above a scrolled record", async ({ page }, info) => {
+  const { card, name, path } = await openSuggestions(page, info.project.name);
+  const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
+  const caption = unit.locator("[data-record-name]");
+  await expect(caption).toHaveAttribute("title", name);
+  await expect(unit).toHaveAccessibleDescription(new RegExp(name));
+  await card.getByRole("button", { name: "Choose reminders" }).press("Enter");
+  const second = card.getByRole("button", { name: /Every 3 weeks.*First due/ });
+  await second.click();
+  await expect(unit.getByText("Draft", { exact: true })).toBeVisible();
+  await expect(caption).toBeInViewport();
+  expect((await caption.boundingBox())!.y).toBeLessThan(72);
+  await unit.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(unit).toBeHidden();
+  const parked = page.locator(".vh-record-drafts");
+  await parked.locator("summary").click();
+  const link = parked.getByRole("link", { name: "Equipment", exact: true });
+  await expect(link).toHaveAccessibleDescription(name);
+  await expect(link).toHaveAttribute("href", path);
+  await link.click();
+  await expect(caption).toHaveAttribute("title", name);
+  await expect(second).toHaveAttribute("aria-pressed", "true");
+  await card.getByRole("button", { name: "Back to suggestions" }).press("Enter");
+  await expect(unit.getByText("Draft", { exact: true })).toHaveCount(0);
+  await expect(parked).toHaveCount(0);
+});
