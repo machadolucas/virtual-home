@@ -20,7 +20,9 @@ import {
 } from "@/ui";
 import { CATEGORY_LABEL, HA_LINK_ROLE_HELP, HA_LINK_ROLE_LABEL } from "@/features/assets/labels";
 import { useAction } from "@/features/settings/actionClient";
-import { importHaDevice, importHaDevices } from "@/server/actions/ha/import";
+import { ImportSelection } from "./ImportSelection";
+import { chooseReading, deviceReference, duplicateNames, needsReview, suggestedCategory, type PickedDevice } from "./importBatch";
+import { importHaDevice } from "@/server/actions/ha/import";
 
 /**
  * What to say about an entity Home Assistant is not providing. `live` and "not measured yet" say
@@ -34,18 +36,6 @@ const LIVENESS_NOTE: Record<string, string | null> = {
   unavailable: "unavailable right now",
   unknown: "no value (unknown)",
   no_state: "no state object at all",
-};
-
-/**
- * Codes `importHaDevices` can refuse with, as sentences. An unmapped code is still shown verbatim
- * rather than replaced with "something went wrong": an unfamiliar code is a better clue than none.
- */
-const BULK_ERROR: Record<string, string> = {
-  unauthorized: "Your session expired. Reload the page and sign in again.",
-  invalid_request: "The server did not accept that selection. Reload the page and try again.",
-  internal: "The server could not complete the import. Nothing in the failed batch was created.",
-  unknown_category: "That equipment category is not one this app knows.",
-  conflict: "Somebody else changed this at the same time. Reload and try again.",
 };
 
 const NO_LOCATION = "__none";
@@ -156,19 +146,12 @@ export function RegistryBrowser({
 }) {
   const router = useRouter();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
-  const [bulkRoles, setBulkRoles] = useState<Record<string, Record<string, string>>>({});
+  const [selected, setSelected] = useState<Map<string, PickedDevice>>(() => new Map());
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const locked = bulkBusy || unconfirmed;
   const [hideImported, setHideImported] = useState(!!destination);
   const [draftQuery, setDraftQuery] = useState(query);
-  /**
-   * The result of the last bulk import, held here rather than in the bar.
-   *
-   * Finishing a run clears the selection, which unmounts the bar — so a summary owned by the bar
-   * was destroyed in the same tick it was set, and every run reported nothing whatever happened.
-   */
-  const [lastImport, setLastImport] = useState<BulkOutcome | null>(null);
-
   /**
    * The filter values as of *now*, read at the moment the debounced push fires.
    *
@@ -198,33 +181,18 @@ export function RegistryBrowser({
     if (timer.current !== null) clearTimeout(timer.current);
   }, []);
 
-  const toggleSelected = useCallback((deviceId: string, checked: boolean) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (checked) next.add(deviceId);
-      else next.delete(deviceId);
+  function select(devices: BrowserDevice[], checked: boolean) {
+    setSelected(previous => {
+      const next = new Map(previous);
+      for (const device of devices) {
+        if (!checked) next.delete(device.deviceId);
+        else if (!next.has(device.deviceId)) next.set(device.deviceId, {
+          device, reference: deviceReference(device, entitiesByDevice[device.deviceId] ?? []), category: suggestedCategory(device, entitiesByDevice[device.deviceId] ?? []), readings: [],
+        });
+      }
       return next;
     });
-    if (checked) {
-      setBulkRoles((current) =>
-        current[deviceId] === undefined
-          ? { ...current, [deviceId]: emptyRoles(entitiesByDevice[deviceId] ?? []) }
-          : current,
-      );
-    }
-  }, [entitiesByDevice]);
-
-  const clearSelection = useCallback(() => {
-    setSelected(new Set());
-    setBulkRoles({});
-  }, []);
-
-  const selectedDevices = [...selected].map((deviceId) => ({
-    deviceId,
-    entities: Object.entries(bulkRoles[deviceId] ?? {}).flatMap(([registryId, role]) =>
-      role === NO_ROLE ? [] : [{ registryId, role: role as HaLinkRole }],
-    ),
-  }));
+  }
 
   const importedDeviceCount = useMemo(
     () =>
@@ -255,15 +223,10 @@ export function RegistryBrowser({
     if (destination) results.sort((a, b) => Number(b.areas.some(matchesDestination)) - Number(a.areas.some(matchesDestination)));
     return results;
   }, [groups, hideImported, destination]);
-  const visibleDeviceCount = useMemo(
-    () =>
-      visibleGroups.reduce(
-        (count, floor) =>
-          count + floor.areas.reduce((areaCount, area) => areaCount + area.devices.length, 0),
-        0,
-      ),
-    [visibleGroups],
-  );
+  const visible = useMemo(() => new Map(visibleGroups.flatMap(floor =>
+    floor.areas.flatMap(area => area.devices.map(device => [device.deviceId, device] as const)))), [visibleGroups]);
+  const visibleDeviceCount = visible.size;
+  const needsReference = useMemo(() => duplicateNames(visible.values()), [visible]);
 
   const push = useCallback(
     (next: { q?: string; hidden?: boolean; dead?: boolean }) => {
@@ -294,7 +257,7 @@ export function RegistryBrowser({
     [push],
   );
 
-  if (cacheEmpty) {
+  if (cacheEmpty && !selected.size) {
     return (
       <p className="max-w-prose text-sm leading-6 text-ink-2">
         The registry cache is empty. The worker owns the connection to Home Assistant and fills this
@@ -311,6 +274,7 @@ export function RegistryBrowser({
           <span className="sr-only">Search devices</span>
           <Input
             type="search"
+            className="[&::-webkit-search-cancel-button]:hidden"
             disabled={bulkBusy}
             value={draftQuery}
             onChange={(event) => {
@@ -337,8 +301,11 @@ export function RegistryBrowser({
             }
           />
         </label>
-        <details open={destination ? undefined : true} className="max-w-prose">
-          <summary className="cursor-pointer py-2 text-sm font-medium">Device filters</summary>
+        <details className="max-w-prose">
+          <summary className="cursor-pointer py-2 text-sm font-medium">
+            Device filters
+            <span className="ml-2 text-xs font-normal text-ink-2">{visibleDeviceCount} shown{hideImported ? " · New devices" : ""}</span>
+          </summary>
           <div className="flex flex-col gap-3">
           <Switch
             checked={hideImported}
@@ -382,27 +349,6 @@ export function RegistryBrowser({
         </details>
       </div>
 
-      {selected.size > 0 && <IgnoreButton targets={[...selected].map(registryId => ({ kind: "device" as const, registryId }))} label={`Ignore selected (${selected.size})`} onDone={clearSelection}/>}
-      {selected.size > 0 ? (
-        <BulkImportBar
-          devices={selectedDevices}
-          onStarted={() => setLastImport(null)}
-          busy={bulkBusy}
-          onBusyChange={(busy) => {
-            setBulkBusy(busy);
-            if (busy && timer.current !== null) clearTimeout(timer.current);
-          }}
-          onFinished={(outcome) => {
-            setLastImport(outcome);
-            clearSelection();
-            router.refresh();
-          }}
-          onClear={clearSelection}
-        />
-      ) : null}
-
-      {lastImport === null ? null : <BulkImportOutcome outcome={lastImport} />}
-
       {visibleDeviceCount === 0 ? (
         <p className="text-sm text-ink-3">
           {destination ? "No devices match. Clear the search or check Device filters for previously imported or offline devices."
@@ -418,15 +364,19 @@ export function RegistryBrowser({
             </h3>
             {floor.areas.map((area) => (
               <div key={area.areaId ?? "__none"} className="flex flex-col gap-1.5">
-                <h4 className="text-sm font-medium text-ink-2">{area.areaName}</h4>
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <h4 className="text-sm font-medium text-ink-2">{area.areaName}</h4>
+                  {!destination && <SelectArea name={area.areaName} devices={area.devices} disabled={locked}
+                    selected={selected} select={select} />}
+                </div>
                 <ul className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
                   {area.devices.map((device) => (
                     <li
                       key={device.deviceId}
-                      className="grid grid-cols-[2.75rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-2.5"
+                      className="grid scroll-mb-24 grid-cols-[1.5rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2 px-3 py-2.5 sm:grid-cols-[2.75rem_minmax(0,1fr)_auto]"
                     >
-                      <span className="flex w-11 shrink-0 items-center gap-3">
-                        {!destination && device.linkedAssetId === null ? (
+                      <span className="flex w-6 shrink-0 items-center gap-3 sm:w-11">
+                        {!destination && !device.ignored && device.linkedAssetId === null ? (
                           <>
                           {/* The name is the label, but repeating it inline would double every
                               row; an external sr-only label keeps the accessible name. */}
@@ -439,19 +389,20 @@ export function RegistryBrowser({
                           </label>
                           <Checkbox
                             id={`select-${device.deviceId}`}
+                            describedBy={needsReference(device) && !device.matchedReading ? `reference-${device.deviceId}` : undefined}
                             checked={selected.has(device.deviceId)}
-                            disabled={bulkBusy}
+                            disabled={locked}
                             onCheckedChange={(checked) =>
-                              toggleSelected(device.deviceId, checked === true)
+                              select([device], checked === true)
                             }
                           />
                           </>
                         ) : (
                           null
                         )}
-                        <Cpu aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
+                        <Cpu aria-hidden="true" className="hidden size-4 shrink-0 text-ink-3 sm:block" />
                       </span>
-                      <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+                      <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 [overflow-wrap:anywhere]">
                         <span className="min-w-0 text-sm font-medium text-ink">
                           {device.nameByUser ?? device.name ?? device.deviceId}
                         </span>
@@ -482,12 +433,16 @@ export function RegistryBrowser({
                             Already {device.linkedAssetName}
                           </Badge>
                         )}
+                        {needsReference(device) && !device.matchedReading && <span id={`reference-${device.deviceId}`}
+                          className="basis-full font-mono text-xs text-ink-2">
+                          {deviceReference(device, entitiesByDevice[device.deviceId] ?? [])}
+                        </span>}
                         {device.matchedReading && <span className="basis-full text-xs text-ink-2 [overflow-wrap:anywhere]">
                           Matched reading · {device.matchedReading}
                         </span>}
                       </span>
-                      <span className="flex shrink-0 flex-wrap items-center gap-1">
-                        {!destination && <IgnoreButton ignored={device.ignored} targets={[{ kind: "device", registryId: device.deviceId }]}/>}
+                      <span className="col-span-2 flex shrink-0 flex-wrap items-center justify-end gap-1 sm:col-span-1">
+                        {!destination && <IgnoreButton disabled={locked || selected.has(device.deviceId)} accountId={accountId} ignored={device.ignored} targets={[{ kind: "device", registryId: device.deviceId }]}/>}
                         <ImportDialog
                           key={accountId}
                           accountId={accountId}
@@ -496,29 +451,24 @@ export function RegistryBrowser({
                           entities={entitiesByDevice[device.deviceId] ?? []}
                           locations={locations}
                           assets={assets}
-                          disabled={bulkBusy}
+                          disabled={locked || selected.has(device.deviceId)}
                         />
                       </span>
-                      {device.linkedAssetId === null && selected.has(device.deviceId) ? (
-                        <div className="col-span-3 min-w-0 sm:col-span-2 sm:col-start-2">
+                      {selected.has(device.deviceId) && (
+                        <div className="col-span-2 min-w-0 sm:col-start-2">
                           <BulkEntityChoices
                             deviceName={device.nameByUser ?? device.name ?? device.deviceId}
                             entities={entitiesByDevice[device.deviceId] ?? []}
-                            roles={bulkRoles[device.deviceId] ?? {}}
-                            disabled={bulkBusy}
-                            onRoleChange={(registryId, role) =>
-                              setBulkRoles((current) => ({
-                                ...current,
-                                [device.deviceId]: setRole(
-                                  current[device.deviceId] ?? {},
-                                  registryId,
-                                  role,
-                                ),
-                              }))
-                            }
+                            selected={selected.get(device.deviceId)!}
+                            disabled={locked || needsReview(selected.get(device.deviceId)!, device)}
+                            onRoleChange={(entity, role) => {
+                              const next = new Map(selected);
+                              next.set(device.deviceId, chooseReading(selected.get(device.deviceId)!, entity, role));
+                              setSelected(next);
+                            }}
                           />
                         </div>
-                      ) : null}
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -527,145 +477,28 @@ export function RegistryBrowser({
           </div>
         ))
       )}
+      {!destination && <ImportSelection accountId={accountId} selected={selected} current={visible}
+        entities={entitiesByDevice} onChange={setSelected} busy={bulkBusy} onUnconfirmed={setUnconfirmed}
+        onBusy={busy => {
+          setBulkBusy(busy);
+          if (busy && timer.current !== null) clearTimeout(timer.current);
+        }} />}
     </div>
   );
 }
 
-/**
- * Bulk import: one category for the batch and explicit entity roles per selected device.
- *
- * With a registry of a few hundred devices the single-device dialog is the wrong tool. Entity
- * choices are made on the selected rows. Nothing is preselected from names or device
- * classes, so the server receives only choices the person actually made.
- *
- * Sent in chunks of 50 (the action's cap) to keep each write transaction short, with progress
- * across chunks and the three outcomes reported separately at the end.
- *
- * Two things this has to get right, both of which it once got wrong:
- *  - **The idempotency key is per run, not per selection.** It used to be the joined device ids
- *    truncated to 200 characters, which is about five of them: a later import of any set sharing
- *    those first five replayed the earlier stored response and reported "Created 8" while writing
- *    nothing at all.
- *  - **Every path ends with a summary.** A refused chunk used to `return` out of the loop, which
- *    threw away the counts from the chunks that had already committed, left the page showing the
- *    pre-import list, and said nothing about how far it got.
- */
-export interface BulkOutcome {
-  /** Devices in the selection when the run started. */
-  total: number;
-  /** Devices in chunks the server accepted. Less than `total` means it stopped part-way. */
-  attempted: number;
-  created: number;
-  skipped: number;
-  /** The reason it stopped, already turned into a sentence. `null` when it ran to the end. */
-  error: string | null;
-}
-
-function BulkImportBar({
-  devices,
-  busy,
-  onBusyChange,
-  onStarted,
-  onFinished,
-  onClear,
-}: {
-  devices: readonly {
-    deviceId: string;
-    entities: readonly { registryId: string; role: HaLinkRole }[];
-  }[];
-  busy: boolean;
-  onBusyChange: (busy: boolean) => void;
-  onStarted: () => void;
-  onFinished: (outcome: BulkOutcome) => void;
-  onClear: () => void;
+function SelectArea({ name, devices, selected, disabled, select }: {
+  name: string; devices: BrowserDevice[]; selected: Map<string, PickedDevice>; disabled: boolean;
+  select: (devices: BrowserDevice[], checked: boolean) => void;
 }) {
-  const CHUNK = 50;
-  const [category, setCategory] = useState<AssetCategory>("appliance");
-  const [done, setDone] = useState(0);
-  const running = useRef(false);
-
-  const run = async () => {
-    if (running.current) return;
-    running.current = true;
-    onBusyChange(true);
-    setDone(0);
-    onStarted();
-    let created = 0;
-    let skipped = 0;
-    let attempted = 0;
-    let error: string | null = null;
-    // One key per press of the button, extended per chunk. Random, so two runs over overlapping
-    // selections are two runs; stable within the run, so a retried chunk replays rather than
-    // creating a second copy of everything it already wrote. The fallback matches
-    // `features/settings/actionClient`: `randomUUID` needs a secure context.
-    const runId =
-      globalThis.crypto?.randomUUID?.() ??
-      `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    try {
-      for (let i = 0; i < devices.length; i += CHUNK) {
-        const chunk = devices.slice(i, i + CHUNK);
-        const result = await importHaDevices({
-          devices: chunk,
-          category,
-          useMappedLocation: true,
-          idempotencyKey: `bulk-${runId}-${i / CHUNK}`,
-        });
-        if (!result.ok) {
-          error = BULK_ERROR[result.error] ?? `The server refused the import (${result.error}).`;
-          break;
-        }
-        created += result.data.createdCount;
-        skipped += result.data.skipped.length;
-        attempted += chunk.length;
-        setDone(Math.min(i + chunk.length, devices.length));
-      }
-    } catch (err) {
-      // A rejected promise — the action never returned, so nothing is known about the last chunk.
-      // Reported rather than swallowed, and the counts from the chunks that did commit are kept.
-      error =
-        err instanceof Error
-          ? `The import stopped: ${err.message}`
-          : "The import stopped before it could finish.";
-    } finally {
-      running.current = false;
-      onBusyChange(false);
-      // Always, on every path. The rows this run did create are real whether or not the run
-      // finished, so the page has to be refreshed and the outcome stated — leaving the list stale
-      // after a partial import is how somebody imports the same set twice.
-      onFinished({ total: devices.length, attempted, created, skipped, error });
-    }
-  };
-
-  return (
-    <div className="flex flex-wrap items-end gap-3 rounded-md border border-line bg-surface-2 p-3">
-      <p className="text-sm text-ink">
-        <span className="font-medium">{devices.length}</span> selected
-      </p>
-      <Field label="Category for all of them" className="w-56">
-        {({ id, describedBy }) => (
-          <Select
-            id={id}
-            describedBy={describedBy}
-            value={category}
-            disabled={busy}
-            onValueChange={(value) => setCategory(value as AssetCategory)}
-            options={ASSET_CATEGORIES.map((value) => ({ value, label: CATEGORY_LABEL[value] }))}
-          />
-        )}
-      </Field>
-      <Button onClick={() => void run()} disabled={busy}>
-        {busy ? `Importing ${done} of ${devices.length}…` : `Import ${devices.length}`}
-      </Button>
-      <Button variant="ghost" onClick={onClear} disabled={busy}>
-        Clear
-      </Button>
-      <p className="basis-full text-xs leading-5 text-ink-3">
-        Creates one piece of equipment per device, linked to the device row, with the room from a
-        <em> confirmed</em> area mapping only. Entity roles chosen on each selected row are imported
-        with it; unselected entities are left alone.
-      </p>
-    </div>
-  );
+  const available = devices.filter(device => !device.ignored && !device.linkedAssetId);
+  if (available.length < 2) return null;
+  const all = available.every(device => selected.has(device.deviceId));
+  return <Button variant="ghost" size="sm" disabled={disabled}
+    aria-label={`${all ? "Deselect" : "Select"} ${available.length} available devices in ${name}`}
+    onClick={() => select(available, !all)}>
+    {all ? "Deselect" : "Select"} {available.length} available
+  </Button>;
 }
 
 function EntityStatusBadges({ entity }: { entity: BrowserEntity }) {
@@ -678,24 +511,23 @@ function EntityStatusBadges({ entity }: { entity: BrowserEntity }) {
   </span>;
 }
 
-function BulkEntityChoices({
-  deviceName,
-  entities,
-  roles,
-  disabled,
-  onRoleChange,
-}: {
+function BulkEntityChoices({ deviceName, entities, selected, disabled, onRoleChange }: {
   deviceName: string;
   entities: readonly BrowserEntity[];
-  roles: Readonly<Record<string, string>>;
+  selected: PickedDevice;
   disabled: boolean;
-  onRoleChange: (registryId: string, role: string) => void;
+  onRoleChange: (entity: BrowserEntity, role: HaLinkRole | null) => void;
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const roles = new Map(selected.readings.map(reading => [reading.registryId, reading.role]));
   return (
-    <div className="basis-full rounded-sm border border-line bg-surface-2 p-2.5">
+    <details className="rounded-sm bg-surface-2 px-2.5 text-sm" onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary className="cursor-pointer py-2 text-accent-text">
+        {roles.size ? `${roles.size} selected · Edit connections` : "Choose readings or controls"}
+      </summary>
+      {expanded && <div className="pb-2">
       <p className="mb-2 text-xs leading-5 text-ink-2">
-        Choose entities for {deviceName}. Primary and battery level are limited to one each; status
-        / reading may be used for temperature, humidity, illuminance and other readings.
+        {deviceName} is already selected. Add any readings you need. Only one can be primary and one can monitor battery level.
       </p>
       {entities.length === 0 ? (
         <p className="text-xs text-ink-3">No visible entities are available for this device.</p>
@@ -712,9 +544,9 @@ function BulkEntityChoices({
                 <Select
                   ariaLabel={`Role for ${entity.entityId}`}
                   selectSize="sm"
-                  disabled={disabled}
-                  value={roles[entity.registryId] ?? NO_ROLE}
-                  onValueChange={(role) => onRoleChange(entity.registryId, role)}
+                  disabled={disabled || entity.ignored}
+                  value={roles.get(entity.registryId) ?? NO_ROLE}
+                  onValueChange={role => onRoleChange(entity, role === NO_ROLE ? null : role as HaLinkRole)}
                   options={[
                     { value: NO_ROLE, label: "Do not link" },
                     ...HA_LINK_ROLES.map((role) => ({
@@ -729,38 +561,8 @@ function BulkEntityChoices({
           ))}
         </ul>
       )}
-    </div>
-  );
-}
-
-/**
- * What the last bulk import did, stated after the bar has gone.
- *
- * It reports what was attempted as well as what was created, because "Created 8" out of a
- * selection of fifty is a different sentence from "Created 8" out of eight.
- */
-function BulkImportOutcome({ outcome }: { outcome: BulkOutcome }) {
-  const complete = outcome.error === null && outcome.attempted === outcome.total;
-  return (
-    <div className="flex flex-col gap-1 rounded-md border border-line bg-surface-2 p-3">
-      {outcome.error === null ? null : (
-        // `text-overdue`, which is a real token — `text-danger` is not defined anywhere in
-        // globals.css, so this rendered in inherited ink, indistinguishable from the grey note
-        // beside it. The glyph carries the same meaning without relying on the colour.
-        <p role="alert" className="flex items-start gap-1.5 text-xs leading-5 text-overdue">
-          <span aria-hidden="true">&#9650;</span>
-          <span>{outcome.error}</span>
-        </p>
-      )}
-      <p className="text-xs leading-5 text-ink-2">
-        {complete
-          ? `Created ${outcome.created} of ${outcome.total} selected.`
-          : `Stopped after ${outcome.attempted} of ${outcome.total} selected; ${outcome.created} created before it stopped. The rest were not attempted — select them again to retry.`}{" "}
-        {outcome.skipped > 0
-          ? `Skipped ${outcome.skipped} that were already linked or gone from the registry.`
-          : "Nothing skipped."}
-      </p>
-    </div>
+      </div>}
+    </details>
   );
 }
 
@@ -783,6 +585,8 @@ function ImportDialog(props: ImportDialogProps) {
   const [rechecked, setRechecked] = useState(false);
   const { accountId, destination, device, entities, locations, assets, disabled } = review ?? props;
   const [open, setDialogOpen] = useState(false);
+  const [visited, setVisited] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const [refreshing, refresh] = useTransition();
   const isService = device.entryType === "service";
   const [mode, setMode] = useState<"new" | "existing">(
@@ -790,7 +594,7 @@ function ImportDialog(props: ImportDialogProps) {
   );
   const [existingAssetId, setExistingAssetId] = useState("");
   const [name, setName] = useState(device.nameByUser ?? device.name ?? "");
-  const [category, setCategory] = useState<AssetCategory>(isService ? "software" : "appliance");
+  const [category, setCategory] = useState<AssetCategory>(() => suggestedCategory(device, entities));
   const differentRoom = destination && device.suggestedLocationSource === "confirmed" &&
     destination.value !== device.suggestedLocationId;
   const [locationId, setLocationId] = useState(isService ? NO_LOCATION :
@@ -857,6 +661,7 @@ function ImportDialog(props: ImportDialogProps) {
   function setOpen(next: boolean) {
     if (call.pending || refreshing) return;
     setRechecked(false);
+    if (next) setVisited(true);
     setDialogOpen(next);
     if (!next) {
       if (!call.unconfirmed) setReview(null);
@@ -867,33 +672,27 @@ function ImportDialog(props: ImportDialogProps) {
       chooseTarget(device.owners.length ? "existing" : "new",
         device.owners.length === 1 ? device.linkedAssetId ?? "" : "");
       setName(device.nameByUser ?? device.name ?? "");
-      setCategory(isService ? "software" : "appliance");
+      setCategory(suggestedCategory(device, entities));
       setLocationId(isService ? NO_LOCATION :
         differentRoom ? "" : (destination?.value ?? device.suggestedLocationId ?? NO_LOCATION));
     }
     if (!call.unconfirmed) setReview(props);
   }
 
-  return (
-    <Dialog
+  // Hundreds of devices can share this page. Build a device's dialog and all its
+  // reading menus only once someone asks for them. Retain the trigger for focus.
+  return <>
+    <Button ref={trigger} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}
+      variant="secondary" size="sm" disabled={disabled || refreshing}
+      iconTrailing={<ChevronRight aria-hidden="true" />}
+      aria-label={`${device.linkedAssetId === null ? "Import" : "Link more to"} ${device.nameByUser ?? device.name ?? device.deviceId}`}>
+      {device.linkedAssetId === null ? "Import" : "Link more"}
+    </Button>
+    {visited && <Dialog
+      returnFocusRef={trigger}
       open={open}
       onOpenChange={setOpen}
       size="lg"
-      trigger={
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={disabled || refreshing}
-          iconTrailing={<ChevronRight aria-hidden="true" />}
-          // The visible text stays two words; the accessible name names the row, so a list of 483
-          // devices is not 483 buttons all called "Import".
-          aria-label={`${device.linkedAssetId === null ? "Import" : "Link more to"} ${
-            device.nameByUser ?? device.name ?? device.deviceId
-          }`}
-        >
-          {device.linkedAssetId === null ? "Import" : "Link more"}
-        </Button>
-      }
       title={device.nameByUser ?? device.name ?? "Import device"}
       description={[device.manufacturer, device.model].filter(Boolean).join(" · ") || "From Home Assistant"}
       footer={
@@ -1134,8 +933,8 @@ function ImportDialog(props: ImportDialogProps) {
           </div>
         </details>}
       </fieldset>
-    </Dialog>
-  );
+    </Dialog>}
+  </>;
 }
 
 /** Only suggest an unambiguous, eligible percentage sensor. */
@@ -1144,11 +943,6 @@ function defaultRoles(entities: readonly BrowserEntity[]): Record<string, string
     && entity.unitOfMeasurement === "%" && !entity.ignored && !entity.disabledBy && !entity.hiddenBy);
   const battery = batteries.length === 1 ? batteries[0] : undefined;
   return battery && !battery.linkedAssetName ? { [battery.registryId]: "battery_level" } : {};
-}
-
-/** Bulk selection starts empty: choosing an entity in a large batch must be a deliberate act. */
-function emptyRoles(entities: readonly BrowserEntity[]): Record<string, string> {
-  return Object.fromEntries(entities.map((entity) => [entity.registryId, NO_ROLE]));
 }
 
 /** Selecting a unique role moves it instead of leaving the form in a state the server must reject. */

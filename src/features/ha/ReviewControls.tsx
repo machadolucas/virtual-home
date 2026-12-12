@@ -5,15 +5,33 @@ import { useRouter, useSearchParams, usePathname } from "next/navigation";
 import { Button, Switch, toast } from "@/ui";
 import { setHaIgnored } from "@/server/actions/ha/review";
 import type { ReviewTarget } from "@/server/services/haReview";
-export function IgnoreButton({ targets, ignored = false, label, onDone }: { targets: ReviewTarget[]; ignored?: boolean; label?: string; onDone?: () => void }) {
+export function IgnoreButton({ targets, ignored = false, label, onDone, accountId, disabled, onBusyChange }: {
+  targets: ReviewTarget[]; ignored?: boolean; label?: string; onDone?: () => void;
+  accountId?: string; disabled?: boolean; onBusyChange?: (busy: boolean) => void;
+}) {
   const router = useRouter(); const [pending, start] = useTransition();
-  async function change(value: boolean) {
-    const result = await setHaIgnored({ targets, ignored: value });
-    if (!result.ok) { toast({ title: "Could not change import preference", description: result.error, tone: "error" }); return; }
-    router.refresh(); onDone?.();
-    toast({ title: value ? "Ignored in virtual-home" : "Restored to import choices", description: "Home Assistant and existing equipment links are unchanged.", action: { label: "Undo", onClick: () => { void change(!value); } } });
+  async function change(value: boolean, undo = false) {
+    if (!undo) onBusyChange?.(true);
+    try {
+      const result = await setHaIgnored({ targets, accountId, ignored: value });
+      if (!result.ok) {
+        toast({ title: "Could not change import preference", description: result.error === "ha_link_account_changed"
+          ? "Sign in again before changing your selection." : result.error, tone: "error" });
+        return;
+      }
+      router.refresh();
+      // Undo may happen after a completely different set of devices was selected.
+      if (!undo) onDone?.();
+      toast({ title: value ? "Ignored in virtual-home" : "Restored to import choices",
+        description: "Home Assistant and existing equipment links are unchanged.",
+        action: undo ? undefined : { label: "Undo", onClick: () => { void change(!value, true); } } });
+    } catch {
+      toast({ title: "Could not confirm the change", description: "Refresh the device list before trying again.", tone: "error" });
+    } finally {
+      if (!undo) onBusyChange?.(false);
+    }
   }
-  return <Button variant="ghost" size="sm" loading={pending} disabled={!targets.length} onClick={() => start(() => change(!ignored))}>{label ?? (ignored ? "Restore" : "Ignore")}</Button>;
+  return <Button variant="ghost" size="sm" loading={pending} disabled={disabled || !targets.length} onClick={() => start(() => change(!ignored))}>{label ?? (ignored ? "Restore" : "Ignore")}</Button>;
 }
 export function IgnoredItems({ items, showIgnored }: { items: (ReviewTarget & { name: string })[]; showIgnored: boolean }) {
   const [selected, setSelected] = useState<string[]>([]); const router = useRouter(); const params = useSearchParams(); const pathname = usePathname();

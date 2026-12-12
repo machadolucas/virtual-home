@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import { CONDITION_RULE_KINDS, HA_LINK_ROLES, PRIORITIES } from "@/db/schema";
+import { ASSET_CATEGORIES, CONDITION_RULE_KINDS, HA_LINK_ROLES, PRIORITIES } from "@/db/schema";
 
 /** Input shapes for the Home Assistant settings actions. */
 
@@ -51,10 +51,14 @@ const entitySelections = z
  * work; the caller sends chunks and reports progress.
  */
 export const importDevicesInput = z.object({
+  accountId: z.string().min(1).max(240),
   devices: z
     .array(
       z.object({
         deviceId: z.string().min(1),
+        deviceKey: z.string().regex(/^[a-f0-9]{64}$/),
+        mappedLocationId: z.string().min(1).nullable(),
+        category: z.enum(ASSET_CATEGORIES).optional(),
         entities: entitySelections.default([]),
       }),
     )
@@ -73,11 +77,11 @@ export const importDevicesInput = z.object({
         deviceIds.add(device.deviceId);
       }
     }),
-  category: z.string().min(1),
+  category: z.enum(ASSET_CATEGORIES),
   /** Apply each device's confirmed area→room mapping as the equipment location. */
   useMappedLocation: z.boolean().default(true),
-  idempotencyKey: z.string().min(8).max(200).optional(),
-});
+  idempotencyKey: z.string().min(8).max(200),
+}).transform(({ idempotencyKey: requestId, ...selection }) => ({ requestId, selection }));
 
 export const importDeviceInput = z.object({
   deviceId: z.string().min(1),

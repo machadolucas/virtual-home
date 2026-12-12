@@ -1,4 +1,5 @@
 import "server-only";
+import { addressSearch, addressLabel } from "./addressSearch";
 import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
@@ -76,9 +77,9 @@ export function linkedDeviceReadings(tx: Db, assetId: string): LinkedReading[] {
 
 /** Rank by available evidence, never link by a name or model. Search the entire visible registry
  * before pagination. A reading can identify its device even before it has live telemetry. */
-function candidates(tx: Db, target: Target, options: { query?: string; page?: number; deviceId?: string }) {
+function candidates(tx: Db, target: Target, options: { page?: number; deviceId?: string },
+  terms: string[], exact: ReturnType<typeof addressSearch>) {
   const name = sql`coalesce(nullif(trim(d.name_by_user),''),nullif(trim(d.name),''),d.device_id)`;
-  const terms = [...new Set(searchTerms(options.query ?? ""))];
   const visible = sql`e.device_id=d.device_id AND e.removed_at_ms IS NULL AND e.hidden_by IS NULL AND e.disabled_by IS NULL`;
   const filters = [
     sql`d.removed_at_ms IS NULL AND d.disabled_by IS NULL`,
@@ -91,7 +92,9 @@ function candidates(tx: Db, target: Target, options: { query?: string; page?: nu
     const device = sql`vh_search_text(concat_ws(' ',d.name_by_user,d.name,d.manufacturer,d.model,d.device_id,ar.name))`;
     const entity = sql`vh_search_text(concat_ws(' ',e.name,e.original_name,e.entity_id,e.domain,
       CASE WHEN json_valid(s.attributes_json) THEN json_extract(s.attributes_json,'$.friendly_name') END))`;
-    filters.push(...terms.map(term => sql`(instr(${device},${term})>0 OR EXISTS (
+    filters.push(...terms.map(term => exact?.typed === term
+      ? sql`EXISTS (SELECT 1 FROM ha_entity e WHERE ${visible} AND e.registry_id=${exact.registryId})`
+      : sql`(instr(${device},${term})>0 OR EXISTS (
       SELECT 1 FROM ha_entity e LEFT JOIN ha_entity_state s ON s.registry_id=e.registry_id AND s.entity_id=e.entity_id
       WHERE ${visible} AND instr(${entity},${term})>0))`));
   }
@@ -115,7 +118,9 @@ function candidates(tx: Db, target: Target, options: { query?: string; page?: nu
 /** Batch the previews. Never send hardware identifiers, unrelated equipment IDs or raw attributes
  * to the browser. Review scope includes controls and links but deliberately excludes sensor values. */
 export function equipmentDeviceChoices(tx: Db, target: Target, options: { query?: string; page?: number; deviceId?: string } = {}): DeviceChoices {
-  const matches = candidates(tx, target, options);
+  const terms = [...new Set(searchTerms(options.query ?? ""))];
+  const exact = options.deviceId === undefined ? addressSearch(tx, terms) : null;
+  const matches = candidates(tx, target, options, terms, exact);
   const page = matches.slice(0, PAGE_SIZE);
   const result: DeviceChoices = { equipment: target.name, location: target.location, devices: [], hasMore: matches.length > PAGE_SIZE };
   if (!page.length) return result;
@@ -149,6 +154,7 @@ export function equipmentDeviceChoices(tx: Db, target: Target, options: { query?
     const scope = rows.map(r => [r.registryId, r.platform, r.uniqueId, r.domain, r.address, r.name]);
     const reviewKey = createHash("sha256").update(JSON.stringify([target, candidate, links, others, scope, battery?.registryId])).digest("hex");
     const reasons = [];
+    if (exact) reasons.push(addressLabel(exact));
     if (candidate.associated) reasons.push("Already linked by a reading");
     if (candidate.sameName) reasons.push("Same name");
     if (candidate.sameRoom) reasons.push(target.kind === "room" ? "Same room" : "Same area");

@@ -1,4 +1,5 @@
 import "server-only";
+import { addressSearch, addressLabel } from "../ha/addressSearch";
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
@@ -50,6 +51,7 @@ export function readRepairChoices(tx: Db, source: RepairSource, options: { query
   const identity = isDevice ? sql`d.device_id` : sql`e.registry_id`;
   const linkField = isDevice ? sql`l.ha_device_id` : sql`l.ha_entity_registry_id`;
   const terms = searchTerms(options.query ?? "");
+  const exact = options.selectedId === undefined ? addressSearch(tx, terms) : null;
   const eligible = isDevice ? sql`d.removed_at_ms IS NULL AND d.disabled_by IS NULL` : sql`e.removed_at_ms IS NULL
     AND e.disabled_by IS NULL AND e.hidden_by IS NULL AND d.removed_at_ms IS NULL AND d.disabled_by IS NULL`;
   const from = isDevice ? sql`ha_device d LEFT JOIN ha_area ar ON ar.area_id=d.area_id`
@@ -90,7 +92,12 @@ export function readRepairChoices(tx: Db, source: RepairSource, options: { query
       AND (${deviceClass} IS NULL OR ${deviceClass}='power') AND (${unit} IS NULL OR ${watts})))`);
   }
   if (options.selectedId !== undefined) filters.push(sql`${identity}=${options.selectedId}`);
-  else if (terms.length) filters.push(...terms.map(term => sql`instr(vh_search_text(concat_ws(' ',${label},${address},${identity},${context})),${term})>0`));
+  else if (terms.length) filters.push(...terms.map(term => {
+    if (exact?.typed !== term) return sql`instr(vh_search_text(concat_ws(' ',${label},${address},${identity},${context})),${term})>0`;
+    return isDevice ? sql`EXISTS (SELECT 1 FROM ha_entity r WHERE r.registry_id=${exact.registryId}
+      AND r.device_id=d.device_id AND r.removed_at_ms IS NULL AND r.disabled_by IS NULL AND r.hidden_by IS NULL)`
+      : sql`e.registry_id=${exact.registryId}`;
+  }));
   else filters.push(isDevice ? sharedIdentifier : sql`((${integrationMatch}) OR ${addressMatch} OR (${deviceMatch}))`);
   const size = 15;
   const rows = tx.all<{ id: string; label: string; address: string; context: string; priority: number }>(sql`
@@ -107,6 +114,8 @@ export function readRepairChoices(tx: Db, source: RepairSource, options: { query
         : row.priority === 1 ? "address" : row.priority === 2 ? "reading" : row.priority === 3 ? "device" : "search";
       // Reject a review that predates a new missing episode, changed match, target move or an additional equipment association.
       const reviewKey = createHash("sha256").update(JSON.stringify([source, row, others])).digest("hex");
-      return { id: row.id, label: row.label, address: row.address, context: row.context, evidence, otherEquipment: others.map(other => other.name), reviewKey };
+      return { id: row.id, label: row.label, address: row.address,
+        context: exact && (isDevice || exact.typed !== exact.address) ? [addressLabel(exact), row.context].filter(Boolean).join(" · ") : row.context,
+        evidence, otherEquipment: others.map(other => other.name), reviewKey };
     }) };
 }

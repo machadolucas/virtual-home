@@ -178,24 +178,41 @@ export default async function HomeAssistantSettingsPage({
       entity.domain,
   }));
 
+  const connected = alive && status?.state === "subscribed";
+  const setupNeeded = !env.HA_URL || status?.state === "auth_failed";
+  const shortcuts = [
+    ["#device-import", "Devices"], ["#ha-rooms", "Room matches"], ["#ha-rules", "Reminder rules"],
+  ] as const;
+
   return (
     <>
       <PageHeader
         eyebrow="Settings"
         title="Home Assistant"
-        description="Read entity states, send notifications to phones. Everything is bound by registry id, never by display name, so renaming something in Home Assistant cannot silently break a binding."
+        description="Add devices and choose which readings should trigger reminders. Renames update automatically. Your custom names stay as you set them."
         actions={<ConnectionPill state={connectionStateOf(status?.state ?? null, alive)} />}
       />
 
-      <Panel
-        title="Connection"
-        subtitle="Reported by the worker process. This page never talks to Home Assistant itself."
-      >
+      <nav aria-label="Home Assistant sections" className="flex flex-wrap gap-2">
+        {shortcuts.map(([href, label]) => (
+          <a key={href} href={href} className={buttonClasses({ variant: "secondary", size: "sm" })}>{label}</a>
+        ))}
+        <Link prefetch={false} href="/settings/home-assistant/name-changes" className={buttonClasses({ variant: "ghost", size: "sm" })}>
+          Name change history
+        </Link>
+      </nav>
+
+      <details open={!connected && (!setupNeeded || registry.cacheEmpty || status?.state === "auth_failed")}
+        className="rounded-lg border border-line bg-surface px-4 text-sm">
+        <summary className="cursor-pointer py-3 font-medium">
+          Connection details
+          <span className="ml-2 font-normal text-ink-2">
+            {connected ? "Receiving updates" : setupNeeded ? "Setup needed" : "Check the connection"}
+          </span>
+        </summary>
         {status === null ? (
           <p className="max-w-prose text-sm leading-6 text-ink-2">
-            No status has ever been written, which means the worker has not started since this
-            database was created. That is not the same as “disconnected” — we have no report either
-            way, and the app will not show a working link it cannot justify.
+            Waiting for the background service to report its first connection.
           </p>
         ) : (
           <>
@@ -232,71 +249,49 @@ export default async function HomeAssistantSettingsPage({
                   {status.lastError}
                 </p>
                 <p className="mt-1 text-xs text-ink-3">
-                  Scrubbed of the access token before it was stored, so it is safe to read and to
-                  paste into a bug report.
+                  The access token has been removed. Check for private details before sharing.
                 </p>
               </div>
             )}
           </>
         )}
-      </Panel>
-
-      <Panel title="The access token" subtitle="Why there is no field for it here.">
-        <p className="max-w-prose text-sm leading-6 text-ink-2">
-          The long-lived access token lives in the server environment (
-          <code className="font-mono text-xs">HA_TOKEN</code>, read from{" "}
-          <code className="font-mono text-xs">$VH_DATA_DIR/secrets/vh.env</code> at mode 0600) and
-          is loaded once at start-up. It is never entered in a browser, never rendered, and never
-          logged — error messages are scrubbed of it before they are stored.
-        </p>
-        <ol className="mt-3 flex list-decimal flex-col gap-1.5 pl-5 text-sm leading-6 text-ink-2">
-          <li>
-            In Home Assistant, open your profile, scroll to <em>Long-lived access tokens</em> and
-            create one.
-          </li>
-          <li>
-            On the machine running this app, put it in the secrets file as{" "}
-            <code className="font-mono text-xs">HA_TOKEN=…</code> alongside{" "}
-            <code className="font-mono text-xs">HA_URL=…</code>.
-          </li>
-          <li>
-            Restart the worker. Configuration is validated at start-up, so a bad value fails loudly
-            rather than half-working.
-          </li>
-        </ol>
-        <p className="mt-3 text-xs leading-5 text-ink-3">
-          Currently configured to reach{" "}
-          <code className="font-mono">{env.HA_URL ?? "nothing — HA_URL is unset"}</code>
-          {env.HA_URL === undefined
-            ? ". Scheduling and history work perfectly well without Home Assistant; only live state and phone notifications need it."
-            : "."}
-        </p>
-      </Panel>
+        <details open={setupNeeded} className="mt-3 border-t border-line">
+          <summary className="cursor-pointer py-3 font-medium">Server setup</summary>
+          <ol className="mb-3 flex max-w-prose list-decimal flex-col gap-1.5 pl-5 leading-6 text-ink-2">
+            <li>Create a long-lived access token in your Home Assistant profile.</li>
+            <li>
+              On the server, set <code>HA_URL</code> and <code>HA_TOKEN</code> in{" "}
+              <code className="break-all">$VH_DATA_DIR/secrets/vh.env</code> (permissions 0600).
+              Keep the token on the server.
+            </li>
+            <li>Restart the worker and check the connection here.</li>
+          </ol>
+          <p className="mb-4 break-words text-xs leading-5 text-ink-3">
+            {env.HA_URL ? <>Configured server · <code>{env.HA_URL}</code></>
+              : "You can still use schedules and history without connecting Home Assistant."}
+          </p>
+        </details>
+      </details>
 
       <Panel
-        title={<span id="device-import" tabIndex={-1}>Import &amp; link</span>}
-        subtitle="Browse the cached registry by floor and area, then turn a device into equipment."
+        className="overflow-clip!"
+        title={<span id="device-import" className="scroll-mt-24" tabIndex={-1}>Import &amp; link</span>}
+        subtitle="Import one device or select several to review their rooms, categories and readings together."
       >
-        <Link prefetch={false} href="/settings/home-assistant/name-changes" className="inline-block py-2 text-sm text-accent-text underline">Name change history</Link>
         <IgnoredItems items={ignoredItems} showIgnored={showIgnored}/>
         {browser}
       </Panel>
 
       <Panel
-        title="Locations"
-        subtitle="Home Assistant's areas and floors, matched to this app's rooms."
+        title={<span id="ha-rooms" className="scroll-mt-24" tabIndex={-1}>Room matches</span>}
+        subtitle="Confirm a match once to place new equipment in that room and group it in the 3D view."
       >
-        <p className="mb-4 max-w-prose text-sm leading-6 text-ink-2">
-          A confirmed mapping does two things: it defaults the room of any equipment imported from
-          that area, and it groups the 3D view. Nothing is confirmed automatically — the name
-          matcher only ever <em>suggests</em>, because a mapping is a claim about the house.
-        </p>
         <MappingsTable rows={listLocationMappings(db)} locations={locations} />
       </Panel>
 
       <Panel
-        title="Rules"
-        subtitle="What turns a reading into work — and the hysteresis that stops it flapping."
+        title={<span id="ha-rules" className="scroll-mt-24" tabIndex={-1}>Reminder rules</span>}
+        subtitle="Choose when a reading needs attention and when to clear the reminder."
       >
         <RulesPanel
           rules={listConditionRules(db)}

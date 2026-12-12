@@ -24,6 +24,7 @@ export type ActionResult<O> =
 const REPLAY_WINDOW_MS = 86_400_000;
 
 export const DEVICE_LINK_RECEIPT_PREFIX = "equipment.connect-device:";
+export const HA_BULK_IMPORT_RECEIPT_PREFIX = "equipment.import-ha-devices:";
 
 /**
  * Server-action wrapper: requires a session, validates input with zod, and (when the input carries
@@ -54,7 +55,7 @@ function actionWithSession<I extends z.ZodTypeAny, O>(
     const key = (parsed.data as { idempotencyKey?: string }).idempotencyKey;
     // These server-owned keys store operation receipts with a different response shape.
     const normalizedKey = key?.toLowerCase();
-    if (normalizedKey && [DEVICE_LINK_RECEIPT_PREFIX, PART_CREATE_RECEIPT_PREFIX, ENDPOINT_CREATE_RECEIPT_PREFIX, EQUIPMENT_CREATE_RECEIPT_PREFIX, EQUIPMENT_FROM_FILE_RECEIPT_PREFIX, PLAN_FROM_FILE_RECEIPT_PREFIX, PURCHASE_RECEIPT_PREFIX, MANUAL_SHARE_RECEIPT_PREFIX, SERVICE_RECORD_RECEIPT_PREFIX, SHOPPING_REQUEST_RECEIPT_PREFIX, SUPPLIER_CREATE_RECEIPT_PREFIX, SUPPLIER_EDIT_RECEIPT_PREFIX]
+    if (normalizedKey && [DEVICE_LINK_RECEIPT_PREFIX, HA_BULK_IMPORT_RECEIPT_PREFIX, PART_CREATE_RECEIPT_PREFIX, ENDPOINT_CREATE_RECEIPT_PREFIX, EQUIPMENT_CREATE_RECEIPT_PREFIX, EQUIPMENT_FROM_FILE_RECEIPT_PREFIX, PLAN_FROM_FILE_RECEIPT_PREFIX, PURCHASE_RECEIPT_PREFIX, MANUAL_SHARE_RECEIPT_PREFIX, SERVICE_RECORD_RECEIPT_PREFIX, SHOPPING_REQUEST_RECEIPT_PREFIX, SUPPLIER_CREATE_RECEIPT_PREFIX, SUPPLIER_EDIT_RECEIPT_PREFIX]
       .some((prefix) => normalizedKey.startsWith(prefix))) {
       return { ok: false, error: "invalid_request" };
     }

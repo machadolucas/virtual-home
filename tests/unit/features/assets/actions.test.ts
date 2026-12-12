@@ -55,6 +55,7 @@ import {
   haArea,
   haDevice,
   haEntity,
+  haEntityRename,
   haEntityState,
   haReview,
   locationMapping,
@@ -66,7 +67,7 @@ import { GET as controls } from "@/app/api/equipment/[assetId]/controls/route";
 import { GET as devices } from "@/app/api/equipment/[assetId]/ha-devices/route";
 import { equipmentDeviceChoices, linkTarget } from "@/server/queries/ha/equipmentDevices";
 import { connectEquipmentDevice } from "@/server/actions/assets/connectDevice";
-import { listLinkableEntities } from "@/server/queries/ha/registry";
+import { browseRegistry, listLinkableEntities } from "@/server/queries/ha/registry";
 import { missingRepairSource, readRepairChoices } from "@/server/queries/assets/repair";
 import { listEquipment } from "@/server/queries/assets/list";
 import { readAssetDetail } from "@/server/queries/assets/detail";
@@ -1044,6 +1045,59 @@ describe("device and entity role compatibility", () => {
 
 
 describe("equipment entity picker", () => {
+  it("finds the exact reading and its current device before any similar name, including after a rename", async () => {
+    const { db } = world.handle;
+    const assetId = seedAsset(world);
+    const target = linkTarget(db, assetId)!;
+    const missing = seedHaDevice(), wanted = seedHaDevice(), other = seedHaDevice();
+    const { linkId } = unwrap(await linkHaEntity({ assetId, registryId: missing.registryId, role: "primary" }));
+    const address = "sensor.room", old = "sensor.former";
+    writeTx(db, tx => {
+      tx.update(assetHaLink).set({ linkState: "missing" }).where(eq(assetHaLink.id, linkId)).run();
+      tx.update(haEntity).set({ entityId: address }).where(eq(haEntity.registryId, wanted.registryId)).run();
+      tx.update(haEntity).set({ entityId: address + "_2", name: old + "_other" }).where(eq(haEntity.registryId, other.registryId)).run();
+      tx.insert(haEntityRename).values({ id: newId(), registryId: wanted.registryId, oldEntityId: old, newEntityId: address,
+        source: "event", detectedAtMs: 1 }).run();
+    });
+    const source = missingRepairSource(db, assetId, linkId)!;
+    function inspect(query: string) {
+      return {
+        registry: browseRegistry(db, { query, includeHidden: false, hideDead: false }).groups.flatMap(f => f.areas.flatMap(a => a.devices)),
+        devices: equipmentDeviceChoices(db, target, { query }).devices,
+        entities: listLinkableEntities(db, { query, assetId }).entities,
+        repairs: readRepairChoices(db, source, { query }).options,
+      };
+    }
+    for (const query of [old, address.toUpperCase()]) {
+      const match = inspect(query);
+      expect(match.registry.map(r => r.deviceId)).toEqual([wanted.deviceId]);
+      expect(match.devices.map(r => r.id)).toEqual([wanted.deviceId]);
+      expect(match.entities.map(r => r.registryId)).toEqual([wanted.registryId]);
+      expect(match.repairs.map(r => r.id)).toEqual([wanted.registryId]);
+      expect(match.repairs[0]!.reviewKey).toBe(readRepairChoices(db, source, { selectedId: wanted.registryId }).options[0]!.reviewKey);
+      expect(match.devices[0]!.reviewKey).toBe(equipmentDeviceChoices(db, target, { deviceId: wanted.deviceId }).devices[0]!.reviewKey);
+    }
+    expect(inspect(old).entities[0]!.previousAddress).toBe(old);
+    expect(inspect(old).registry[0]!.matchedReading).toContain("Previously sensor.former");
+    expect(inspect(old).devices[0]!.reasons[0]).toContain("Previously sensor.former");
+    const noMatch = { registry: [], devices: [], entities: [], repairs: [] };
+    writeTx(db, tx => {
+      tx.insert(haEntityRename).values({ id: newId(), registryId: other.registryId, oldEntityId: "sensor.other", newEntityId: old,
+        source: "event", detectedAtMs: 2 }).run();
+    });
+    expect(inspect(old)).toEqual(noMatch);
+    writeTx(db, tx => {
+      tx.update(haEntity).set({ hiddenBy: "user" }).where(eq(haEntity.registryId, wanted.registryId)).run();
+    });
+    expect(inspect(address)).toEqual(noMatch);
+    writeTx(db, tx => {
+      tx.update(haEntity).set({ entityId: old }).where(eq(haEntity.registryId, other.registryId)).run();
+    });
+    expect(inspect(old).entities.map(row => row.registryId)).toEqual([other.registryId]);
+    expect(inspect(old).entities[0]!.previousAddress).toBeUndefined();
+  });
+
+
   it("searches across the full eligible registry with stable pages and entity area overrides", async () => {
     const { db } = world.handle;
     const target = seedHaDevice();

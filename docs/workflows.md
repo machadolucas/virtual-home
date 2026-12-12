@@ -164,11 +164,19 @@ to open the device list. If you have already created its equipment record, open 
 device and select **Link device** to include its readings and supported controls. You can also
 choose **One reading or control**. Open **Role and note** to change how that reading is used.
 
+Adding several devices? In **Settings → Home Assistant → Import & link**, select the devices
+you want in each room. Choose **Review** to see the full list and adjust any suggested categories.
+If you changed the search, you can remove the hidden selections together. Choose **Import** once.
+If the connection drops, choose **Confirm import** to check what saved and finish the rest.
+
 Virtual Home follows Home Assistant renames automatically. If you give equipment your own name
 here, it keeps that name. To find a renamed unit, type a previous name or paste a complete
 Home Assistant entity ID in **Search** or **Equipment**. The result shows the current name and
 explains the match. Reused IDs only lead to their current owner. You can also see name changes
 under **Settings → Home Assistant → Name change history**.
+
+**Room matches** and **Reminder rules** at the top of the Home Assistant page jump past the
+device list. Open **Connection details** for diagnostics and server setup.
 
 If a connection goes missing, its alert opens the equipment’s **Connections** tab. A returning
 device with the same identity reconnects automatically. Switching to different hardware needs

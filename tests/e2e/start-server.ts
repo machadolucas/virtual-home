@@ -387,6 +387,21 @@ async function seedHaImportDevices(handle: DbHandle): Promise<void> {
         originalName: "Paging sample " + suffix, domain: "sensor", firstSeenMs: at, lastSeenMs: at }).run();
     }
     for (const viewport of E2E_HA_FIXTURE_KEYS) {
+      for (const suffix of ["", "_backup"]) {
+        const id = `paired-${viewport}${suffix}`;
+        const entityId = `light.twins_${viewport}${suffix}`;
+        tx.insert(haDevice).values({ deviceId: id, name: `Twin ${viewport}-kit`, areaId: room ? "fixture-display-area" : null,
+          firstSeenMs: at, lastSeenMs: at }).run();
+        tx.insert(haEntity).values({ deviceId: id, registryId: id + "-entity", entityId,
+          domain: "light", liveState: "off", liveRestored: false, liveAtMs: at, firstSeenMs: at, lastSeenMs: at }).run();
+      }
+      for (const kind of ["light", "climate"]) {
+        const id = `review-${viewport}-${kind}`;
+        tx.insert(haDevice).values({ deviceId: id, name: `Review ${viewport}-kit ${kind}`, model: "Selection fixture",
+          areaId: room ? "fixture-display-area" : null, firstSeenMs: at, lastSeenMs: at }).run();
+        tx.insert(haEntity).values({ deviceId: id, registryId: id + "-entity", entityId: `${kind}.review_${viewport}`,
+          domain: kind, liveState: "off", liveRestored: false, liveAtMs: at, firstSeenMs: at, lastSeenMs: at }).run();
+      }
       const monitor = `fixture-monitor-${viewport}`;
       tx.insert(haDevice).values({ deviceId: monitor, name: `Fixture ${viewport} monitor`, manufacturer: "Synthetic",
         model: "Enviro unit", areaId: room ? "fixture-display-area" : null, firstSeenMs: at, lastSeenMs: at }).run();

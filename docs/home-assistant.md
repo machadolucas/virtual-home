@@ -417,10 +417,18 @@ Devices in matching areas come first. The selected location follows the search a
 new equipment. If a confirmed area mapping points elsewhere, choose the actual location before
 saving. The choice applies to this unit. Open **Connections** to select individual readings or controls.
 The whole-device link and one unambiguous battery percentage reading are suggested by default.
-The full Home Assistant settings page also offers bulk import with confirmed area mappings.
+For several devices, open **Settings → Home Assistant → Import & link**. Select individual
+devices or the available devices in an area. Open **Review equipment** to check the list, including
+devices hidden by a later filter. The suggested categories are editable. A room is filled in only
+for a confirmed area mapping. Each import checks the selected device, existing links and readings
+against the reviewed details. Changed devices stay in the list for review. If the response is lost,
+**Confirm import** safely repeats the original request for the same account and selection.
 
 Search by device, room, model or part of a reading’s name in any order. Paste a complete entity
-ID to find its current device. **Matched reading** shows which reading led to the result.
+ID to find its current device. The import, connection and repair pickers also accept an old
+address when its history identifies one active reading. A current address takes precedence.
+An ambiguous or retired address cannot select a longer address by prefix.
+**Matched reading** shows which reading led to the result.
 Hidden and ignored readings follow the same filters as the connection choices.
 
 For imported devices, **Link more** opens the available readings with no additions selected.

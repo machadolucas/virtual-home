@@ -162,7 +162,7 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
         <ul aria-label="Home Assistant entities" className="max-h-64 overflow-auto divide-y divide-line">
           {current.data.entities.map(entity => {
             const here = links.find(link => link.haEntityRegistryId === entity.registryId);
-            const context = [entity.belongsToDevice ? "Same device" : null, entity.deviceName, entity.areaName,
+            const context = [entity.previousAddress && `Previously ${entity.previousAddress}`, entity.belongsToDevice ? "Same device" : null, entity.deviceName, entity.areaName,
               entity.state === null ? null : ["unknown", "unavailable"].includes(entity.state) ? "Reading unavailable"
                 : [entity.state, entity.unitOfMeasurement].filter(Boolean).join(" "),
               here ? `Linked here · ${here.linkState === "retired" ? "Retired" : HA_LINK_ROLE_LABEL[here.role]}`
@@ -188,7 +188,7 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
       <DeviceReview selected={selection} includeBattery={includeBattery} setIncludeBattery={setIncludeBattery} locked={locked} changeChoice={changeChoice} />
     </div> : <div className="space-y-3">
       <p className="text-sm [overflow-wrap:anywhere]"><strong>{selection.name}</strong>
-        <span className="block text-xs text-ink-2">{[selection.name !== selection.entityId && selection.entityId, selection.deviceName, selection.areaName].filter(Boolean).join(" · ")}</span>
+        <span className="block text-xs text-ink-2">{[selection.name !== selection.entityId && selection.entityId, selection.previousAddress && `Previously ${selection.previousAddress}`, selection.deviceName, selection.areaName].filter(Boolean).join(" · ")}</span>
       </p>
       <Button disabled={locked} size="sm" variant="secondary" onClick={changeChoice}>Choose another entity</Button>
       <details className="rounded border border-line p-3">

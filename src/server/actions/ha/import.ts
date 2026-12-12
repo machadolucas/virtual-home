@@ -1,5 +1,6 @@
 "use server";
 
+import { createHash } from "node:crypto";
 import { isHaIgnored } from "@/server/services/haReview";
 import { revalidatePath } from "next/cache";
 import { and, eq, inArray } from "drizzle-orm";
@@ -11,17 +12,19 @@ import {
   assetHaLink,
   haDevice,
   haEntity,
+  idempotencyKey,
   location,
   type AssetCategory,
 } from "@/db/schema";
 import { NotFoundError, ValidationError } from "@/domain/errors";
 import { resolveAlert, writeAudit } from "@/domain/inventory";
-import { action } from "@/server/api/action";
+import { action, HA_BULK_IMPORT_RECEIPT_PREFIX } from "@/server/api/action";
+import { HttpError } from "@/server/api/handler";
 import { insertDeviceLink, insertEntityLink } from "@/server/actions/assets/linkWrites";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import { userContext } from "@/server/queries/settings/household";
 import { readAreaMappings } from "@/server/queries/ha/registry";
-import { importOwners, importReviewKey, importTargets } from "@/server/queries/ha/importReview";
+import { importOwners, importReadings, importReviewKey, importTargets } from "@/server/queries/ha/importReview";
 import { importDeviceInput, importDevicesInput } from "./schemas";
 
 /**
@@ -73,9 +76,9 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
 
       // Check the whole set, even when adding a reading to existing equipment. A second owner
       // can arrive without changing the owner that happens to be listed first.
-      const owners = importOwners(tx, device.deviceId).get(device.deviceId) ?? [];
+      const owners = importOwners(tx, [device.deviceId]).get(device.deviceId) ?? [];
       if (input.review?.deviceKey) {
-        if (input.review.deviceKey !== importReviewKey(device, owners)) {
+        if (input.review.deviceKey !== importReviewKey(device, owners, importReadings(tx, [device.deviceId]))) {
           throw new ValidationError("ha_import_changed", "Check the current device and equipment links.");
         }
       } else if (owners.length > 1 || (owners[0]?.id ?? null) !== (input.review?.linkedAssetId ?? null)) {
@@ -195,37 +198,41 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
   return result;
 });
 
-/**
- * Bulk "import & link" for a registry with hundreds of devices.
- *
- * Entity roles come from explicit choices on each selected device. Nothing here infers a role from
- * an entity name, domain or device class.
- *
- * Already-linked devices are skipped rather than duplicated, and the result reports the three
- * outcomes separately so the caller can state them instead of claiming "imported 50".
- */
-export const importHaDevices = action(importDevicesInput, async (input, session) => {
-  const category = mapDomainErrors((): AssetCategory => {
-    if (!isAssetCategory(input.category)) {
-      throw new ValidationError("unknown_category", `unknown equipment category ${input.category}`);
-    }
-    return input.category;
-  });
+type ImportResult = { createdCount: number; skipped: { deviceId: string; reason: string }[] };
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
+/** Recheck the reviewed chunk and record its receipt in the same transaction. A lost response
+ * replays the original counts, even when the new equipment now owns all selected devices. */
+export const importHaDevices = action(importDevicesInput, async ({ requestId, selection }, session) => {
+  const userId = session.user.id;
+  if (selection.accountId !== userId) throw new HttpError(403, "ha_link_account_changed");
+  const key = HA_BULK_IMPORT_RECEIPT_PREFIX + digest([userId, requestId]);
+  const payload = digest(selection);
   const { db } = getDb();
   const result = mapDomainErrors(() =>
     writeTx(db, (tx) => {
+      const prior = tx.select().from(idempotencyKey)
+        .where(and(eq(idempotencyKey.key, key), eq(idempotencyKey.userId, userId))).get();
+      if (prior) {
+        const receipt = JSON.parse(prior.responseJson) as { payload: string; result: ImportResult };
+        if (receipt.payload !== payload) throw new HttpError(409, "ha_import_request_conflict");
+        return receipt.result;
+      }
+
       const ctx = userContext(session, tx);
       const at = nowMs();
-      const mappings = input.useMappedLocation ? readAreaMappings(tx) : new Map();
+      const mappings = readAreaMappings(tx);
+      const ids = selection.devices.map(device => device.deviceId);
+      const owners = importOwners(tx, ids);
+      const readings = importReadings(tx, ids);
+      const devices = new Map(tx.select().from(haDevice).where(inArray(haDevice.deviceId, ids)).all()
+        .map(row => [row.deviceId, row]));
+      const saved: ImportResult = { createdCount: 0, skipped: [] };
+      const { skipped } = saved;
 
-      const created: string[] = [];
-      const skipped: { deviceId: string; reason: string }[] = [];
-
-      for (const selectedDevice of input.devices) {
+      for (const selectedDevice of selection.devices) {
         const { deviceId } = selectedDevice;
-        if (isHaIgnored(tx, "device", deviceId) || selectedDevice.entities.some(entity => isHaIgnored(tx, "entity", entity.registryId))) { skipped.push({ deviceId, reason: "ignored" }); continue; }
-        const device = tx.select().from(haDevice).where(eq(haDevice.deviceId, deviceId)).get();
+        const device = devices.get(deviceId);
         if (!device) {
           skipped.push({ deviceId, reason: "not_in_registry" });
           continue;
@@ -234,8 +241,14 @@ export const importHaDevices = action(importDevicesInput, async (input, session)
           skipped.push({ deviceId, reason: "removed_in_ha" });
           continue;
         }
-        if (linkedAssetIdFor(tx, deviceId) !== null) {
+        if (owners.has(deviceId)) {
           skipped.push({ deviceId, reason: "already_linked" });
+          continue;
+        }
+        const options = readings.get(deviceId) ?? [];
+        if (isHaIgnored(tx, "device", deviceId) || selectedDevice.entities.some(entity =>
+          options.some(row => row.registryId === entity.registryId && row.ignored))) {
+          skipped.push({ deviceId, reason: "ignored" });
           continue;
         }
 
@@ -243,20 +256,27 @@ export const importHaDevices = action(importDevicesInput, async (input, session)
         // Only a *confirmed* mapping sets a location in bulk. A suggestion is the name matcher's
         // guess, and applying it to a batch would turn a guess into recorded fact.
         const mapping = device.areaId === null ? undefined : mappings.get(device.areaId);
-        const locationId =
-          !isVirtual && mapping?.source === "confirmed" ? mapping.locationId : null;
+        const mappedLocationId = !isVirtual && mapping?.source === "confirmed" ? mapping.locationId : null;
+        if (selectedDevice.deviceKey !== importReviewKey(device, [], readings)
+          || selectedDevice.mappedLocationId !== mappedLocationId) {
+          skipped.push({ deviceId, reason: "ha_import_changed" });
+          continue;
+        }
+        if (selectedDevice.entities.some(entity => !options.some(row => row.registryId === entity.registryId))) {
+          throw new ValidationError("entity_device_mismatch", "The chosen reading does not belong to this device.");
+        }
 
         const assetId = newId();
         tx.insert(asset)
           .values({
             id: assetId,
             name: device.nameByUser ?? device.name ?? deviceId,
-            category,
+            category: selectedDevice.category ?? selection.category,
             manufacturer: device.manufacturer,
             modelName: device.model,
             serialNumber: null,
             productCode: null,
-            locationId,
+            locationId: selection.useMappedLocation ? mappedLocationId : null,
             parentAssetId: null,
             isVirtual,
             status: "installed",
@@ -275,23 +295,6 @@ export const importHaDevices = action(importDevicesInput, async (input, session)
           assetId, deviceId, role: "primary", atMs: at, importedTitle: device.nameByUser ?? device.name ?? undefined,
         });
         for (const selectedEntity of selectedDevice.entities) {
-          const entity = tx
-            .select({ deviceId: haEntity.deviceId, removedAtMs: haEntity.removedAtMs })
-            .from(haEntity)
-            .where(eq(haEntity.registryId, selectedEntity.registryId))
-            .get();
-          if (!entity || entity.removedAtMs !== null) {
-            throw new ValidationError(
-              "entity_not_linkable",
-              `entity ${selectedEntity.registryId} is no longer linkable`,
-            );
-          }
-          if (entity.deviceId !== deviceId) {
-            throw new ValidationError(
-              "entity_device_mismatch",
-              `entity ${selectedEntity.registryId} does not belong to device ${deviceId}`,
-            );
-          }
           insertEntityLink(tx, ctx, {
             assetId,
             registryId: selectedEntity.registryId,
@@ -307,12 +310,15 @@ export const importHaDevices = action(importDevicesInput, async (input, session)
           summary:
             `created from Home Assistant device ${device.nameByUser ?? device.name ?? deviceId} ` +
             `with ${selectedDevice.entities.length} entity link(s) ` +
-            `in a bulk import of ${input.devices.length}`,
+            `in a bulk import of ${selection.devices.length}`,
         });
-        created.push(assetId);
+        saved.createdCount += 1;
       }
 
-      return { createdCount: created.length, skipped };
+      tx.insert(idempotencyKey).values({
+        key, userId, createdAtMs: at, responseJson: JSON.stringify({ payload, result: saved }),
+      }).run();
+      return saved;
     }),
   );
 
@@ -320,25 +326,6 @@ export const importHaDevices = action(importDevicesInput, async (input, session)
   revalidatePath("/settings/home-assistant");
   return result;
 });
-
-/** Any active link for this device, entity links included — the "already imported" test. */
-function linkedAssetIdFor(tx: Db, deviceId: string): string | null {
-  const byDevice = tx
-    .select({ assetId: assetHaLink.assetId })
-    .from(assetHaLink)
-    .where(and(eq(assetHaLink.haDeviceId, deviceId), inArray(assetHaLink.linkState, ACTIVE_LINKS)))
-    .get();
-  if (byDevice) return byDevice.assetId;
-  const byEntity = tx
-    .select({ assetId: assetHaLink.assetId })
-    .from(assetHaLink)
-    .innerJoin(haEntity, eq(haEntity.registryId, assetHaLink.haEntityRegistryId))
-    .where(and(eq(haEntity.deviceId, deviceId), inArray(assetHaLink.linkState, ACTIVE_LINKS)))
-    .get();
-  return byEntity?.assetId ?? null;
-}
-
-const ACTIVE_LINKS = ["active", "renamed"] as const;
 
 /** Does this asset already hold the `primary` role? The partial unique index allows exactly one. */
 function hasPrimary(tx: Db, assetId: string): boolean {

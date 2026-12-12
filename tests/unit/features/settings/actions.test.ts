@@ -53,6 +53,7 @@ import {
   haDevice,
   haEntity,
   haFloor,
+  idempotencyKey,
   householdSetting,
   memberAccess,
   location,
@@ -80,6 +81,7 @@ import {
   refreshMappingSuggestions,
 } from "@/server/actions/ha/mappings";
 import { importHaDevice, importHaDevices } from "@/server/actions/ha/import";
+import { changeHaReview } from "@/server/services/haReview";
 import {
   deleteConditionRule,
   setConditionRuleEnabled,
@@ -707,18 +709,31 @@ describe("importHaDevice", () => {
     expect(primaries).toHaveLength(1);
   });
 
+  function bulkChoice(deviceId: string, query = "") {
+    const row = browseRegistry(world.handle.db, { query, includeHidden: true, hideDead: false }).groups
+      .flatMap(floor => floor.areas.flatMap(area => area.devices)).find(device => device.deviceId === deviceId)!;
+    return { deviceId, deviceKey: row.reviewKey, mappedLocationId: row.entryType !== "service" &&
+      row.suggestedLocationSource === "confirmed" ? row.suggestedLocationId : null };
+  }
+
+  function batch(...ids: string[]) {
+    return { accountId: world.user.id, idempotencyKey: newId(), category: "other",
+      devices: ids.map(id => bulkChoice(id)) };
+  }
+
   it("bulk imports the entity roles explicitly selected for each device", async () => {
     const first = seedDevice();
     const second = seedDevice();
     const result = unwrap(
       await importHaDevices({
+        accountId: world.user.id, idempotencyKey: newId(),
         devices: [
           {
-            deviceId: first.deviceId,
+            ...bulkChoice(first.deviceId),
             entities: [{ registryId: first.registryId, role: "status" }],
           },
           {
-            deviceId: second.deviceId,
+            ...bulkChoice(second.deviceId), category: "electrical",
             entities: [{ registryId: second.registryId, role: "power" }],
           },
         ],
@@ -729,6 +744,7 @@ describe("importHaDevice", () => {
 
     expect(result.createdCount).toBe(2);
     expect(result.skipped).toEqual([]);
+    expect(world.handle.db.select().from(asset).all().map(row => row.category).sort()).toEqual(["electrical", "hvac"]);
     const entityLinks = world.handle.db
       .select()
       .from(assetHaLink)
@@ -750,9 +766,11 @@ describe("importHaDevice", () => {
     expect(
       expectRefusal(
         await importHaDevices({
+          accountId: world.user.id, idempotencyKey: newId(),
           devices: [
+            bulkChoice(second.deviceId),
             {
-              deviceId: first.deviceId,
+              ...bulkChoice(first.deviceId),
               entities: [{ registryId: second.registryId, role: "status" }],
             },
           ],
@@ -762,6 +780,94 @@ describe("importHaDevice", () => {
       ),
     ).toBe("entity_device_mismatch");
     expect(world.handle.db.select().from(asset).all()).toHaveLength(assetsBefore);
+    expect(world.handle.db.select().from(idempotencyKey).all()).toHaveLength(0);
+  });
+
+  it("rejects unknown categories and missing reviews before any device is imported", async () => {
+    const first = seedDevice(), second = seedDevice();
+    const input = batch(first.deviceId, second.deviceId);
+    for (const patch of [{ category: "invalid" }, { deviceKey: undefined }, { mappedLocationId: undefined }]) {
+      expect(expectRefusal(await importHaDevices({ ...input,
+        devices: [input.devices[0], { ...input.devices[1], ...patch }],
+      }))).toBe("invalid_request");
+    }
+    expect(expectRefusal(await importHaDevices({ ...input, accountId: undefined }))).toBe("invalid_request");
+    expect(expectRefusal(await importHaDevices({ ...input, idempotencyKey: undefined }))).toBe("invalid_request");
+    expect(world.handle.db.select().from(asset).all()).toHaveLength(0);
+  });
+
+  it("stores the exact chunk outcome atomically and refuses a different account or edited replay", async () => {
+    const db = world.handle.db;
+    const first = seedDevice(), second = seedDevice();
+    writeTx(db, tx => tx.update(haDevice).set({ identifiersJson: '["fixture-hardware"]' }).run());
+    const input = batch(first.deviceId, second.deviceId);
+    const secondUser = seedUser(world.handle, { username: "fixture-member", name: "Other Member" });
+    const listing = browseRegistry(db, { query: "", includeHidden: false });
+    expect(JSON.stringify(listing)).not.toMatch(/fixture-hardware|unique-\d/);
+    writeTx(db, tx => tx.update(haDevice).set({ nameByUser: "Changed name" })
+      .where(eq(haDevice.deviceId, second.deviceId)).run());
+    const result = unwrap(await importHaDevices(input));
+    expect(result).toEqual({ createdCount: 1, skipped: [{ deviceId: second.deviceId, reason: "ha_import_changed" }] });
+    const before = db.select().from(auditLog).all();
+    writeTx(db, tx => tx.update(haDevice).set({ removedAtMs: nowMs() }).run());
+    expect(unwrap(await importHaDevices(input))).toEqual(result);
+    expect(expectRefusal(await importHaDevices({ ...input, category: "hvac" }))).toBe("ha_import_request_conflict");
+    const receipt = db.select().from(idempotencyKey).get()!;
+    expect(receipt.responseJson).not.toContain("fixture-hardware");
+    expect(receipt.responseJson).not.toContain(input.devices[0]!.deviceKey);
+    expect(expectRefusal(await importHaDevice({ deviceId: first.deviceId, category: "other", name: "Other",
+      idempotencyKey: receipt.key }))).toBe("invalid_request");
+    mocks.userId.current = secondUser.id;
+    expect(expectRefusal(await importHaDevices(input))).toBe("ha_link_account_changed");
+    expect(unwrap(await importHaDevices({ ...input, accountId: secondUser.id }))).toEqual({
+      createdCount: 0, skipped: input.devices.map(({ deviceId }) => ({ deviceId, reason: "removed_in_ha" })),
+    });
+    expect(db.select().from(auditLog).all()).toEqual(before);
+  });
+
+  it("requires another look at changed confirmed rooms, preserving software and stable choices", async () => {
+    const areaId = newId(), db = world.handle.db;
+    writeTx(db, tx => tx.insert(haArea).values({ areaId, name: "Studio", lastSeenMs: nowMs() }).run());
+    const first = seedDevice({ areaId }), second = seedDevice({ areaId, entryType: "service" });
+    const initial = batch(first.deviceId, second.deviceId);
+    unwrap(await decideLocationMapping({ haKind: "area", haId: areaId, locationId: world.locationId, decision: "confirm" }));
+    expect(unwrap(await importHaDevices(initial))).toEqual({
+      createdCount: 1, skipped: [{ deviceId: first.deviceId, reason: "ha_import_changed" }],
+    });
+    expect(db.select().from(asset).get()).toMatchObject({ isVirtual: true, locationId: null });
+    const refreshed = batch(first.deviceId);
+    expect(refreshed.devices[0]?.mappedLocationId).toBe(world.locationId);
+    writeTx(db, tx => tx.update(haEntity).set({ liveState: "unavailable", liveAtMs: nowMs() }).run());
+    expect(bulkChoice(first.deviceId, "parmair")).toEqual(refreshed.devices[0]);
+    expect(unwrap(await importHaDevices(refreshed))).toEqual({ createdCount: 1, skipped: [] });
+    expect(db.select().from(asset).where(eq(asset.isVirtual, false)).get()?.locationId).toBe(world.locationId);
+  });
+
+  it("rechecks the full device scope even for filtered choices and leaves unrelated devices alone", async () => {
+    const db = world.handle.db;
+    const first = seedDevice(), second = seedDevice(), third = seedDevice(), fourth = seedDevice();
+    const shared = seedDevice(), ignored = seedDevice(), stable = seedDevice();
+    const input = batch(first.deviceId, second.deviceId, third.deviceId, fourth.deviceId,
+      shared.deviceId, ignored.deviceId, stable.deviceId);
+    const selected = bulkChoice(first.deviceId, "filter");
+    expect(selected).toEqual(input.devices[0]);
+    const at = nowMs();
+    writeTx(db, tx => {
+      tx.insert(haEntity).values({ deviceId: first.deviceId, registryId: newId(), entityId: "switch.auxiliary",
+        domain: "switch", firstSeenMs: at, lastSeenMs: at }).run();
+      tx.update(haEntity).set({ uniqueId: "changed-identity" }).where(eq(haEntity.registryId, second.registryId)).run();
+      tx.update(haDevice).set({ canonicalBatteryEntityId: third.registryId }).where(eq(haDevice.deviceId, third.deviceId)).run();
+      tx.update(haEntity).set({ hiddenBy: "user" }).where(eq(haEntity.registryId, fourth.registryId)).run();
+      changeHaReview(tx, world.user.id, [{ kind: "device", registryId: ignored.deviceId }], true);
+    });
+    unwrap(await importHaDevice({ deviceId: shared.deviceId, name: "Other", category: "other", linkDevice: false,
+      entities: [{ registryId: shared.registryId, role: "status" }] }));
+    expect(unwrap(await importHaDevices(input))).toEqual({ createdCount: 1, skipped: [
+      ...[first, second, third, fourth].map(({ deviceId }) => ({ deviceId, reason: "ha_import_changed" })),
+      { deviceId: shared.deviceId, reason: "already_linked" }, { deviceId: ignored.deviceId, reason: "ignored" },
+    ] });
+    expect(db.select().from(assetHaLink).where(eq(assetHaLink.linkKind, "device")).all()
+      .map(row => row.haDeviceId)).toEqual([stable.deviceId]);
   });
 
   it("refuses an empty import, a moved reading, or an expired destination before creating equipment", async () => {

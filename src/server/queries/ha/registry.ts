@@ -1,8 +1,9 @@
 import "server-only";
+import { addressSearch, addressLabel } from "./addressSearch";
 import { and, asc, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { matchesSearchTerms, normaliseSearchText, searchTerms } from "@/features/search/terms";
-import { importOwners, importReviewKey } from "./importReview";
+import { importOwners, importReadings, importReviewKey } from "./importReview";
 import {
   asset,
   assetHaLink,
@@ -194,23 +195,11 @@ export function browseRegistry(
     string,
     { total: number; visible: number; live: number; dead: number; unmeasured: number }
   >();
-  for (const row of tx
-    .select({
-      deviceId: haEntity.deviceId,
-      disabledBy: haEntity.disabledBy,
-      hiddenBy: haEntity.hiddenBy,
-      liveState: haEntity.liveState,
-      liveRestored: haEntity.liveRestored,
-      liveAtMs: haEntity.liveAtMs,
-    })
-    .from(haEntity)
-    .where(and(isNull(haEntity.removedAtMs), inArray(haEntity.deviceId, deviceIds)))
-    .all()) {
-    if (row.deviceId === null) continue;
-    const current =
-      entityCounts.get(row.deviceId) ?? { total: 0, visible: 0, live: 0, dead: 0, unmeasured: 0 };
-    current.total += 1;
-    if (isVisibleEntity(row)) {
+  const reviewReadings = importReadings(tx, deviceIds);
+  for (const [deviceId, rows] of reviewReadings) {
+    const current = { total: rows.length, visible: 0, live: 0, dead: 0, unmeasured: 0 };
+    for (const row of rows) {
+      if (!isVisibleEntity(row)) continue;
       current.visible += 1;
       // Liveness is counted over the *visible* entities only: a disabled or hidden entity being
       // dead says nothing about whether the device is worth importing. Diagnostic readings are
@@ -220,11 +209,13 @@ export function browseRegistry(
       else if (liveness === "live") current.live += 1;
       else current.dead += 1;
     }
-    entityCounts.set(row.deviceId, current);
+    entityCounts.set(deviceId, current);
   }
 
   const linkedByDevice = importOwners(tx);
-  const terms = searchTerms(options.query);
+  const typed = searchTerms(options.query);
+  const exact = addressSearch(tx, typed);
+  const terms = typed.map(term => exact?.typed === term ? exact.address : term);
   const readings = readingMatches(tx, options, terms);
   const address = terms.find(term => /^[a-z_]+\.[a-z0-9_]+$/.test(term));
   const hideDead = options.hideDead !== false;
@@ -270,11 +261,12 @@ export function browseRegistry(
     let matchedReading: string | null = null;
     if (terms.length) {
       const fields = [device.nameByUser, device.name, device.manufacturer, device.model, area?.name ?? null];
-      if (!matchesSearchTerms(terms, fields)) {
+      if (exact && !exact.registryId) continue;
+      if (exact || !matchesSearchTerms(terms, fields)) {
         const match = readings.get(device.deviceId)?.find(row =>
           (!address || address === row.entityId) && matchesSearchTerms(terms, [...fields, row.text]));
         if (!match) continue;
-        matchedReading = match.label;
+        matchedReading = exact && exact.address !== exact.typed ? addressLabel(exact) : match.label;
       }
     }
 
@@ -301,7 +293,7 @@ export function browseRegistry(
       livenessUnmeasured: counts.visible > 0 && counts.unmeasured === counts.visible,
       linkedAssetId: owners[0]?.id ?? null,
       linkedAssetName: owners.map(owner => owner.name).join(", ") || null,
-      owners, reviewKey: importReviewKey(device, owners), matchedReading,
+      owners, reviewKey: importReviewKey(device, owners, reviewReadings), matchedReading,
       suggestedLocationId: mapping?.locationId ?? null,
       suggestedLocationName: mapping?.locationName ?? null,
       suggestedLocationSource: mapping?.source ?? null,
@@ -615,6 +607,7 @@ export interface LinkableEntity {
   state: string | null;
   linkedAssetName: string | null;
   belongsToDevice: boolean;
+  previousAddress?: string;
 }
 
 /**
@@ -631,6 +624,7 @@ export function listLinkableEntities(
   const name = entityDisplayName();
   const { deviceClass, unitOfMeasurement: unit } = readingMetadata();
   const terms = [...new Set(searchTerms(options.query ?? ""))];
+  const exact = addressSearch(tx, terms);
   const searchable = sql`vh_search_text(concat_ws(' ', ${haEntity.name}, ${stateAttribute("friendly_name")}, ${haEntity.originalName}, ${haEntity.entityId}, ${haEntity.registryId},
     ${haDevice.nameByUser}, ${haDevice.name}, ${haDevice.manufacturer}, ${haDevice.model}, ${haArea.name}, ${deviceClass}, ${haEntity.domain}, ${unit}))`;
   const deviceIds = options.assetId === undefined ? [] : tx.select({
@@ -662,7 +656,8 @@ export function listLinkableEntities(
     .where(
       and(
         isNull(haEntity.removedAtMs), isNull(haDevice.removedAtMs),
-        ...terms.map(term => sql`instr(${searchable}, ${term}) > 0`),
+        ...terms.map(term => exact?.typed === term
+          ? sql`${haEntity.registryId} = ${exact.registryId}` : sql`instr(${searchable}, ${term}) > 0`),
         options.includeHidden
           ? undefined
           : and(
@@ -693,6 +688,7 @@ export function listLinkableEntities(
     truncated,
     entities: rows.slice(0, limit).map((row) => ({
       registryId: row.registryId, name: row.name ?? row.entityId, canonicalBattery: row.registryId === row.canonicalBatteryId,
+      ...(exact && exact.address !== exact.typed ? { previousAddress: exact.typed } : {}),
       belongsToDevice: row.deviceId !== null && deviceIds.includes(row.deviceId),
       entityId: row.entityId,
       domain: row.domain,
