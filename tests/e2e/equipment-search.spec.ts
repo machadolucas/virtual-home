@@ -151,3 +151,30 @@ test("equipment combines search clues and selects only the filtered rows", async
   await expect(page.getByRole("checkbox", { name: "Select Eave spot", exact: true })).not.toBeChecked();
   await expect(remove).toBeDisabled();
 });
+
+test("an earlier equipment name still opens the right unit from the directory and global search", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/new" });
+  const old = `Fán label ${Date.now()}`;
+  const name = `New unit ${Date.now()}`;
+  const form = page.getByRole("dialog", { name: "New equipment", exact: true });
+  await form.getByRole("textbox", { name: /^Name/ }).fill(old);
+  await form.getByRole("button", { name: "Add the equipment", exact: true }).click();
+  const record = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await expect(record.getByRole("heading", { name: old, exact: true })).toBeVisible();
+  const path = new URL(page.url()).pathname;
+  await record.getByRole("button", { name: "Edit details", exact: true }).click();
+  await record.getByRole("textbox", { name: /^Name/ }).fill(name);
+  await record.getByRole("group", { name: "Equipment form actions" }).getByRole("button", { name: "Save changes" }).click();
+  await expect(record.getByRole("heading", { name, exact: true })).toBeVisible();
+  const query = old.replace("Fán", "FAN");
+  await page.goto("/equipment");
+  await page.getByRole("searchbox", { name: "Filter equipment", exact: true }).fill(query);
+  const match = page.getByRole("main").getByRole("link", { name: new RegExp(name) });
+  await expect(match).toContainText(`Previously “${old}”`);
+  await expect(match).toHaveAttribute("href", path);
+  await page.goto(`/search?q=${encodeURIComponent(query)}`);
+  await expect(match).toContainText(`Previously “${old}”`);
+  await match.click();
+  await expect(record.getByRole("heading", { name, exact: true })).toBeVisible();
+});

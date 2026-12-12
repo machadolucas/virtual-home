@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import type { EquipmentGroup, EquipmentListRow } from "@/server/queries/assets/list";
 import { bulkRemoveEquipment } from "@/server/actions/assets/bulk";
 import { permanentlyDeleteEquipment } from "@/server/actions/assets/trash";
+import { equipmentMatchReason } from "@/features/assets/searchNames";
 import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 import { useAction } from "@/features/settings/actionClient";
 import {
@@ -45,14 +46,13 @@ export function EquipmentList({
   const filteredGroups = useMemo(
     () =>
       groups.flatMap((group) => {
-        const rows = group.rows.filter((row) => matchesSearchTerms(terms, [
-          row.name,
-          row.manufacturer,
-          row.modelName,
-          row.locationName,
-          row.locationPath,
-          CATEGORY_LABEL[row.category],
-        ]));
+        const rows = group.rows.flatMap((row) => {
+          const direct = matchesSearchTerms(terms, [
+            row.name, row.manufacturer, row.modelName, row.locationName, row.locationPath, CATEGORY_LABEL[row.category],
+          ]);
+          const reason = direct ? null : equipmentMatchReason(row.searchNames, terms);
+          return direct || reason ? [{ ...row, reason }] : [];
+        });
         return rows.length === 0 ? [] : [{ ...group, rows }];
       }),
     [groups, terms],
@@ -144,7 +144,7 @@ export function EquipmentList({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             disabled={pending}
-            placeholder="Name or room"
+            placeholder="Name, old name, room or entity ID"
             aria-label="Filter equipment"
             icon={<Search aria-hidden="true" />}
             className="w-full sm:max-w-sm"
@@ -270,6 +270,7 @@ export function EquipmentList({
                           <Badge tone="neutral" size="sm">Software</Badge>
                         ) : null}
                       </span>
+                      {row.reason && <span className="text-xs leading-5 text-ink-2 [overflow-wrap:anywhere]">{row.reason}</span>}
                       {(row.manufacturer || row.modelName) && (
                         <span className="text-xs leading-5 text-ink-3">
                           {[row.manufacturer, row.modelName].filter(Boolean).join(" ")}

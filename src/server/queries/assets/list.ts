@@ -14,9 +14,12 @@ import {
   type HaLinkState,
 } from "@/db/schema";
 import { batteryDisplay, type BatteryDisplay } from "@/features/assets/battery";
+import { equipmentSearchNames } from "./searchNames";
+import type { EquipmentSearchNames } from "@/features/assets/searchNames";
 import { equipmentDirectoryLocationId } from "../equipmentHouse";
 
 export interface EquipmentListRow {
+  searchNames?: EquipmentSearchNames;
   id: string;
   name: string;
   category: AssetCategory;
@@ -108,6 +111,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
 
   if (rows.length === 0) return { groups: [], total: 0, isEmpty: true };
 
+  const names = equipmentSearchNames(tx, true);
   const assetIds = rows.map((row) => row.id);
   const parentNames = new Map(
     tx.select({ id: location.id, name: location.name }).from(location).all().map((r) => [r.id, r.name]),
@@ -200,6 +204,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       row.parentLocationId === null ? null : (parentNames.get(row.parentLocationId) ?? null);
     return {
       id: row.id,
+      searchNames: names.get(row.id),
       name: row.name,
       category: row.category,
       status: row.status,

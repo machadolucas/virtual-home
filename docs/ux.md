@@ -631,6 +631,11 @@ from the device follow it automatically until edited locally. History stays in S
 stays quiet. A missing connection needs review only while its identity is absent or uncertain.
 Returning stable IDs restore their links automatically. A different device requires confirmation.
 
+Search and the equipment directory also recognize previous equipment names from the change
+history. Paste a full Home Assistant entity ID to find the connected equipment. A previous ID
+is a search clue only while it has a single recorded owner and no current owner. Search shows
+the current equipment title and explains historical matches. It never changes links.
+
 ### 10.6 `/history`
 
 One table, with the row type labelled: completions, voided completions, skipped, cancelled,
@@ -714,14 +719,6 @@ code path that produces `0 %` from a missing reading (CLAUDE.md rule 8):
 
 `stale` and `unknown` stay distinct on screen, because "we have an old reading" and "we have no
 reading" call for different actions.
-
-### 10.5 HA link states are not all failures
-
-`renamed` gets a **neutral** badge and a sentence saying nothing broke: every link stores the
-entity registry id, so a rename in Home Assistant only makes the label we cached stale. `missing`
-is the one that gets an `overdue` badge, and the only state a relink can repair. Relinking is
-always a button and never automatic — repointing a link asserts that two registry entries are the
-same physical device, and only the household can say that (§7.2).
 
 ### 10.6 Writes that never overwrite
 

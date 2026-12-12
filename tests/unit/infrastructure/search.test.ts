@@ -109,12 +109,15 @@ describe("global search", () => {
 
   it("skips document text search when browsing another category", () => {
     seedAsset(h.handle, "Fan");
-    const documentQuery = vi.spyOn(h.handle.db, "all");
+    const queries = vi.spyOn(h.handle.sqlite, "prepare");
     try {
       expect(searchRecords(h.handle.db, "fan", { kind: "equipment" })[0]?.hits).toHaveLength(1);
-      expect(documentQuery).not.toHaveBeenCalled();
+      const statements = () => queries.mock.calls.map(([statement]) => statement).join("\n");
+      expect(statements()).not.toMatch(/attachment|ha_entity_rename/i);
+      searchRecords(h.handle.db, "fan", { kind: "documents" });
+      expect(statements()).toMatch(/attachment/i);
     } finally {
-      documentQuery.mockRestore();
+      queries.mockRestore();
     }
   });
 

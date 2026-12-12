@@ -15,7 +15,7 @@ import "server-only";
  *    would need a second count query per table to be true, and "there are more" is the only part
  *    the reader can act on.
  */
-import { and, asc, desc, eq, isNotNull, isNull, like, not, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, like, not, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { findSectionDestination } from "@/ui/shell/sectionDestinations";
 import type { Db } from "@/db/client";
@@ -29,6 +29,9 @@ import { householdTimezone } from "@/server/queries/settings/household";
 import { recordedOutcome, recordedWhen, recordedWho } from "@/features/maintenance/recordedWork";
 import { formatDate } from "@/features/maintenance/dueDate";
 import { system } from "@/db/schema/assets";
+import { equipmentSearchNames } from "./assets/searchNames";
+import { equipmentMatchReason } from "@/features/assets/searchNames";
+import { searchTerms } from "@/features/search/terms";
 import { ASSET_STATUS_LABEL } from "@/features/assets/labels";
 import { HOUSE_DOCUMENT_LABELS, HOUSE_DOCUMENT_TERMS, HOUSE_DOCUMENT_TYPES, type HouseDocumentType } from "@/domain/houseDocuments";
 import { asset, location, maintenancePlan, maintenanceOccurrence, completion, part, partLot, procedure, project, serviceProvider, storagePlace } from "@/db/schema";
@@ -111,10 +114,18 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
 
   // Equipment: the nameplate fields, because "which humidifier was it" is usually answered by a
   // model number rather than by the name someone typed a year ago.
-  collect("equipment", () =>
-    db
+  collect("equipment", () => {
+    const reasons = new Map<string, string>();
+    const words = searchTerms(query);
+    for (const [id, names] of equipmentSearchNames(db, words.length === 1 && query.includes("."))) {
+      const match = equipmentMatchReason(names, words);
+      if (match) reasons.set(id, match);
+    }
+    const direct = matchesFields(asset.name, asset.manufacturer, asset.modelName, asset.serialNumber, asset.productCode, location.name);
+    return db
       .select({
         id: asset.id,
+        direct: reasons.size ? sql<number>`case when ${direct} then 1 else 0 end` : sql<number>`1`,
         name: asset.name,
         manufacturer: asset.manufacturer,
         modelName: asset.modelName,
@@ -126,7 +137,7 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
       })
       .from(asset)
       .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
-      .where(matchesFields(asset.name, asset.manufacturer, asset.modelName, asset.serialNumber, asset.productCode, location.name))
+      .where(or(direct, reasons.size ? inArray(asset.id, [...reasons.keys()]) : undefined))
       .orderBy(
         sql`case when ${asset.name} = ${query} collate nocase then 0 when ${contains(asset.name, query)} then 1 else 2 end`,
         asc(asset.name),
@@ -142,13 +153,14 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
         label: row.name,
         secondary: [
           row.replacedByAssetId ? "Replaced" : ASSET_STATUS_LABEL[row.status],
+          row.direct ? null : reasons.get(row.id),
           row.locationName && !row.assignedLocationId
             ? `${row.locationKind === "floor" ? "Map level" : "Mapped room"} · ${row.locationName}` : row.locationName,
           [row.manufacturer, row.modelName].filter(Boolean).join(" "),
         ].filter(Boolean).join(" · "),
         href: `/equipment/${row.id}`,
-      })),
-  );
+      }));
+  });
 
   collect("supplies", () => {
     const fields = [part.name, part.manufacturer, part.productCode, part.ean, part.spec, storagePlace.name, location.name];

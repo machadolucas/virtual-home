@@ -5,9 +5,13 @@
  * be visible rather than silent, the same registry id coming back must resurrect its row, and the
  * canonical battery entity must be the `%` one and not the `AAA` battery-type sensor.
  */
+import { searchRecords } from "@/server/queries/search";
+import { equipmentSearchNames } from "@/server/queries/assets/searchNames";
 import { readFileSync } from "node:fs";
 import { auditLog, appAlert } from "@/db/schema";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
 import { eq } from "drizzle-orm";
 import { writeTx, type DbHandle } from "@/db/client";
 import { haEntityState } from "@/db/schema/ha";
@@ -222,6 +226,44 @@ describe("registry cache", () => {
     expect(rows(handle, "SELECT id FROM audit_log WHERE entity_table='asset' AND actor_kind='worker'")).toHaveLength(2);
     applyRegistryList(handle, "device", [{ id: "east", name: "Window" }, { id: "west", name: "East" }], T0 + 4);
     expect(one(handle, "SELECT name FROM asset WHERE id='one'")).toEqual({ name: "Window" });
+    const results = searchRecords(handle.db, "east", { kind: "equipment" })[0]!.hits;
+    expect(results[0]!.label).toBe("East");
+    expect(results.find(hit => hit.id === "one")).toMatchObject({
+      label: "Window", secondary: expect.stringContaining("Previously “East”"), href: "/equipment/one",
+    });
+    expect(equipmentSearchNames(handle.db, true).get("one")?.previous).toEqual(["West", "East"]);
+  });
+
+  it("finds linked equipment by a prior address but never points a reused address at the old unit", () => {
+    const old = "sensor.previous_office";
+    const current = "sensor.current_office";
+    const original = fixtureEntity("first", old);
+    applyRegistryList(handle, "entity", [original], T0);
+    const id = seedAsset(handle, { name: "Air monitor" });
+    linkEntity(handle, { assetId: id, registryId: "first", entityIdSnapshot: old });
+    original.entity_id = current;
+    applyRegistryList(handle, "entity", [original], T0 + 1);
+    const search = (query: string) => searchRecords(handle.db, query, { kind: "equipment" })[0]?.hits ?? [];
+    expect(search(old.toUpperCase())).toEqual([expect.objectContaining({
+      label: "Air monitor", secondary: expect.stringContaining("Previous Home Assistant ID · " + old),
+    })]);
+    expect(search("previous_office")).toEqual([]);
+    expect(search(current)[0]?.id).toBe(id);
+    const next = fixtureEntity("other", old);
+    applyRegistryList(handle, "entity", [original, next], T0 + 2);
+    expect(search(old)).toEqual([]);
+    applyRegistryList(handle, "entity", [original], T0 + 2);
+    expect(search(old)).toEqual([]); // The other owner was removed without a rename.
+    applyRegistryList(handle, "entity", [original, next], T0 + 2);
+    const nextId = seedAsset(handle, { name: "New monitor" });
+    linkEntity(handle, { assetId: nextId, registryId: "other", entityIdSnapshot: old });
+    expect(search(old).map(hit => hit.id)).toEqual([nextId]);
+    next.entity_id = "sensor.other_office";
+    applyRegistryList(handle, "entity", [original, next], T0 + 3);
+    expect(search(old)).toEqual([]);
+    applyRegistryList(handle, "entity", [next], T0 + 4);
+    expect(search(current)).toEqual([]);
+    expect(rows(handle, "SELECT id FROM app_alert WHERE kind='ha_entity_renamed'")).toEqual([]);
   });
 
   it("resolves only historic informational notices covered by registry history", () => {
