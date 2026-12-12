@@ -80,6 +80,14 @@ a booking or completed work. Both entry points offer all six record types. A fil
 **More details** contains the provider, dates, cost and currency.
 Open the original PDF or photo to find **Service records using this file**. Choose a saved invoice
 or report to see its details. If the file covers a second visit, choose **Use in another service record**.
+When the original is filed with just one installed unit, **Use this equipment** saves a search.
+You can still choose a different unit. Selecting a booking or completed visit carries its equipment
+into the form and offers **Use as issuer** for the booked provider or performer. The issuer stays
+your choice. Removing a visit releases its suggested unit and keeps any unit you chose yourself.
+
+New links must refer to the same work and equipment. Cancelled or superseded bookings, missed
+appointments and voided work stay visible on existing paperwork only. If a link changes during
+filing, **Refresh choices** updates the picker while keeping your invoice details and attachment.
 
 `/history?completion=<id>` isolates a completion, including a voided entry belonging to a task
 that has since reopened. This avoids navigating to a newer completion on the same task. The

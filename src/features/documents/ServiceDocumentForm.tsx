@@ -5,18 +5,24 @@ import { useRouter } from "next/navigation";
 import type { z } from "zod";
 import { Button, Field, Select, focusRing } from "@/ui";
 import { editServiceDocument, removeServiceDocument } from "@/server/actions/documents";
-import type { serviceDocumentInput } from "@/server/documents/service";
+import type { serviceDocumentInput, serviceRecordTargets, serviceSelection } from "@/server/documents/service";
 import { SERVICE_DOCUMENT_KINDS, type ServiceDocumentKind, type serviceDocument } from "@/db/schema/maintenance";
 import { useAction } from "@/features/settings/actionClient";
 import { AssetUploader } from "@/features/assets/AssetUploader";
 import { confirmDiscardEdits, markEditorDirty } from "@/features/forms/unsaved";
 import { readPrice } from "@/features/inventory/units";
 import type { visitPaperwork } from "@/server/queries/documents";
-import type { DocumentTargets } from "./LibraryControls";
 
-export type ServiceTargets = Omit<DocumentTargets, "projects"> & { accountId: string; expectedVisit?: SaveValues["expectedVisit"] };
+export type ServiceTargets = ReturnType<typeof serviceRecordTargets> & { accountId: string };
+export async function loadServiceTargets(fileId: string | undefined, signal: AbortSignal): Promise<ServiceTargets> {
+  const query = fileId ? "?file=" + encodeURIComponent(fileId) : "";
+  const reply = await fetch("/api/service-record/targets" + query, { signal, cache: "no-store" });
+  if (!reply.ok) throw new Error("Cannot read service choices");
+  return reply.json();
+}
+
 type RecordData = typeof serviceDocument.$inferSelect;
-type SaveValues = z.input<typeof serviceDocumentInput>;
+type SaveValues = z.input<typeof serviceDocumentInput> & { selection?: z.input<typeof serviceSelection> };
 const field = "block min-h-11 w-full rounded border border-line bg-surface px-3";
 const relationships = [
   ["assetId", "equipment", "Equipment"], ["bookingId", "bookings", "Booking"], ["completionId", "completions", "Completed work"],
@@ -32,47 +38,92 @@ interface Props {
   onCancel?: () => void;
 }
 
-export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAttachment, defaultEquipmentId, onSaved, onCancel }: Props) {
+export function ServiceDocumentForm({ targets: opened, initial: original, attachmentId: defaultAttachment, defaultEquipmentId, onSaved, onCancel }: Props) {
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const pickerId = useId();
   const amountId = useId();
-  const [accountId] = useState(targets.accountId);
+  // Freeze the choices that the person saw. A parked form must not silently
+  // switch to a new visit revision when its server component refreshes.
+  const [targets, setTargets] = useState(opened);
+  const [initial] = useState(original);
+  const accountId = targets.accountId;
+  const [stale, setStale] = useState<"file" | "visit" | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshMessage, setRefreshMessage] = useState("");
   const visit = targets.expectedVisit;
-  const suggested = visit && targets.providers.find(item => item.id === visit.providerId);
   const [issuer, setIssuer] = useState(initial?.providerId ?? "");
   const initialLinks = visit ? {
     assetId: visit.assetId, bookingId: visit.type === "booking" ? visit.id : null,
     completionId: visit.type === "completion" ? visit.id : null,
   } : { assetId: initial ? initial.assetId : defaultEquipmentId ?? null,
     bookingId: initial?.bookingId ?? null, completionId: initial?.completionId ?? null };
-  const [links, setLinks] = useState(initialLinks);
+  const [chosen, setChosen] = useState(initialLinks);
+  const [fromFile, setFromFile] = useState(false);
+  const booking = targets.bookings.find(item => item.id === chosen.bookingId);
+  const work = targets.completions.find(item => item.id === chosen.completionId);
+  const picked = [work?.visit, booking?.visit].filter(item => item != null);
+  const hasHistoricalLink = Boolean((booking && !booking.visit) || (work && !work.visit));
+  const newVisit = (work && work.id !== initial?.completionId) || (booking && booking.id !== initial?.bookingId);
+  // Derive a unit for a newly chosen visit only. Removing the visit also releases
+  // its unit, but never removes equipment picked separately or an existing filing.
+  const unitId = work?.assetId ?? booking?.assetId ?? null;
+  const links = { ...chosen, assetId: chosen.assetId ?? (newVisit ? unitId : null) };
+  const providers = visit ? [visit] : picked;
+  const suggestions = providers.flatMap((source, index) => {
+    const provider = targets.providers.find(item => item.id === source.providerId);
+    return provider && !providers.slice(0, index).some(item => item.providerId === provider.id)
+      ? [{ ...provider, type: source.type }] : [];
+  });
   const [linkError, setLinkError] = useState("");
   const [amountError, setAmountError] = useState("");
   const [attachmentId, setAttachmentId] = useState(initial?.attachmentId ?? defaultAttachment ?? null);
   const [uploading, setUploading] = useState(false);
   const submitted = useRef<SaveValues | null>(null);
+  const fileUnit = !visit && !initial && defaultAttachment && defaultAttachment === attachmentId &&
+    !links.assetId && !unitId && targets.equipment.find(item => item.id === targets.fileEquipmentId);
+  function choose(key: typeof relationships[number][0], id: string | null, file = false) {
+    setChosen(previous => ({ ...previous, [key]: id }));
+    if (key === "assetId") setFromFile(file);
+    setLinkError("");
+    setRefreshMessage("");
+    if (formRef.current) markEditorDirty(formRef.current);
+  }
   const selected = relationships.flatMap(([key, group, label]) => {
     const id = links[key];
     if (!id) return [];
     const target = targets[group].find(item => item.id === id);
-    return [{ key, label, name: target?.name ?? "Unavailable record", detail: visit && key === "assetId" && target?.statusLabel
-      ? [target.detail, target.statusLabel].filter(Boolean).join(" · ") : target?.detail }];
+    const detail = target && "statusLabel" in target ? [target.detail, target.statusLabel].filter(Boolean).join(" · ")
+      : !links.assetId ? target?.detail : undefined;
+    return [{ key, label, name: target?.name ?? "Unavailable record", detail }];
   });
-  const options = visit ? [] : relationships.flatMap(([key, group, label]) => links[key] ? [] :
-    targets[group].map(item => ({ value: `${key}:${item.id}`, label: item.name, hint: [label, item.detail].filter(Boolean).join(" · "), key, id: item.id })));
-  const save = useAction(editServiceDocument, {
+  const options = visit || hasHistoricalLink ? [] : relationships.flatMap(([key, group, label]) => links[key] ? [] :
+    targets[group].filter(item => {
+      if (!("visit" in item)) return !unitId || item.id === unitId;
+      return item.visit && (!links.assetId || !item.assetId || links.assetId === item.assetId) &&
+        picked.every(other => other.occurrenceId === item.visit?.occurrenceId &&
+          (!other.assetId || !item.assetId || other.assetId === item.assetId));
+    }).map(item => ({ value: `${key}:${item.id}`, label: item.name, hint: [label, item.detail].filter(Boolean).join(" · "), key, id: item.id })));
+  const save = useAction(async (input: unknown) => {
+    const reply = await editServiceDocument(input);
+    if (!reply.ok && !visit && (reply.error === "service_visit_changed" || reply.error === "service_file_changed")) {
+      setStale(reply.error === "service_visit_changed" ? "visit" : "file");
+    }
+    return reply;
+  }, {
     successTitle: visit ? "Saved to this visit" : initial ? "Service record saved" : undefined, showErrorToast: false,
     messages: { service_record_request_conflict: "This save already recorded different service details. Reopen the record before editing it.",
       filing_account_changed: "Sign back in to the account that opened this form to save your document.",
-      service_visit_changed: "This visit changed or was voided. Check the latest task before filing. Your entries are still here.",
+      service_file_changed: "This file’s equipment links changed. Refresh the choices and check the equipment. Your entries are still here.",
+      service_visit_changed: visit ? "This visit changed or was voided. Check the latest task before filing. Your entries are still here."
+        : "This visit changed. Refresh the choices and check the visit. Your entries are still here.",
       document_changed: "This service record changed elsewhere. Reload before editing it again.",
       document_relationship_not_found: "A linked record is no longer available. Review the links and provider before saving." },
     onSuccess: result => {
       if (!initial) {
         formRef.current?.reset();
-        setLinks(initialLinks);
+        setChosen(initialLinks);
         setAttachmentId(defaultAttachment ?? null);
       }
       onSaved?.(result.id, "papers" in result ? result.papers : undefined);
@@ -83,7 +134,34 @@ export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAtt
     onError: () => { if (detailsRef.current) detailsRef.current.open = true; },
   });
   const remove = useAction(removeServiceDocument, { successTitle: "Service record removed. Original file retained.", onSuccess: () => router.push("/documents") });
-  const writing = save.pending || remove.pending;
+  const writing = save.pending || remove.pending || refreshing;
+
+  async function refreshChoices() {
+    setRefreshing(true);
+    setRefreshMessage("");
+    try {
+      const next = await loadServiceTargets(defaultAttachment, AbortSignal.timeout(12_000));
+      if (next.accountId !== accountId) {
+        setRefreshMessage("Sign back in to the account that opened this form.");
+        return;
+      }
+      setTargets(next);
+      if (stale === "file") {
+        if (fromFile) choose("assetId", null);
+        setRefreshMessage("Equipment updated. Choose the correct unit.");
+      } else {
+        setChosen(current => ({ ...current,
+          bookingId: current.bookingId === initial?.bookingId ? current.bookingId : null,
+          completionId: current.completionId === initial?.completionId ? current.completionId : null,
+        }));
+        setRefreshMessage("Visit choices updated. Choose the current booking or completed work.");
+      }
+      setStale(null);
+      save.reset();
+    } catch {
+      setRefreshMessage("Couldn’t update the choices. Try again when connected.");
+    } finally { setRefreshing(false); }
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -108,6 +186,10 @@ export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAtt
     }
     submitted.current = {
       id: initial?.id, expectedUpdatedAtMs: initial?.updatedAtMs, kind: data.get("kind") as ServiceDocumentKind,
+      selection: !visit && (fromFile || picked.length) ? {
+        fileEquipmentId: fromFile ? links.assetId ?? undefined : undefined,
+        booking: booking?.visit ?? undefined, completion: work?.visit ?? undefined,
+      } : undefined,
       expectedVisit: visit, attachmentId, ...links, providerId: val("providerId"), documentNo: val("documentNo"), notes: val("notes"),
       issuedOn: val("issuedOn"), validUntil: val("validUntil"), amountCents: price.cents, currency: val("currency") ?? undefined,
     };
@@ -119,15 +201,23 @@ export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAtt
       <fieldset disabled={writing || save.unconfirmed} className="grid min-w-0 gap-3 sm:grid-cols-2">
         <legend className="mb-3 text-base font-semibold">{initial ? "Edit service record" : "New service record"}</legend>
         <div className="min-w-0 space-y-2 sm:col-span-2">
+          {refreshMessage && <p role="status" className="text-sm">{refreshMessage}</p>}
           {selected.length > 0 && <ul aria-label="Linked records" className="space-y-1">
             {selected.map(item => <li key={item.key} className="flex items-center justify-between gap-2 rounded-md bg-surface-2 px-2">
               <span className="min-w-0 break-words py-1 text-sm"><span className="text-ink-2">{item.label} · </span>{item.name}
                 {item.detail && (!visit || item.key === "assetId") && <span className="block text-xs text-ink-2">{item.detail}</span>}
               </span>
-              {!visit && <Button size="sm" variant="ghost" aria-label={`Remove ${item.label.toLowerCase()} link to ${item.name}`}
-                onClick={() => { setLinks({ ...links, [item.key]: null }); if (formRef.current) markEditorDirty(formRef.current); }}>Remove</Button>}
+              {!visit && (item.key === "assetId" && !chosen.assetId
+                ? <span className="shrink-0 text-xs text-ink-2">From visit</span>
+                : <Button size="sm" variant="ghost" aria-label={`Remove ${item.label.toLowerCase()} link to ${item.name}`}
+                  onClick={() => choose(item.key, null)}>Remove</Button>)}
             </li>)}
           </ul>}
+          {fileUnit && <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line px-3 py-2 text-sm">
+            <span className="min-w-0 [overflow-wrap:anywhere]">Filed with <strong>{fileUnit.name}</strong>
+              {fileUnit.detail && <span className="block text-xs text-ink-2">{fileUnit.detail}</span>}</span>
+            <Button size="sm" variant="secondary" onClick={() => choose("assetId", fileUnit.id, true)}>Use this equipment</Button>
+          </div>}
           {(options.length > 0 || !selected.length) && <Field id={pickerId} label={selected.length ? "Add another related record" : "Equipment, booking or completed work"}
             required={!selected.length} error={linkError || undefined}
             help={!selected.length && !options.length ? "Add equipment or record a booking or completed work first." : undefined}>
@@ -135,7 +225,7 @@ export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAtt
               invalid={invalid} describedBy={describedBy} placeholder="Choose a record"
               onValueChange={value => {
                 const target = options.find(item => item.value === value);
-                if (target) { setLinks({ ...links, [target.key]: target.id }); setLinkError(""); }
+                if (target) choose(target.key, target.id);
               }} />}
           </Field>}
         </div>
@@ -150,18 +240,24 @@ export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAtt
           <AssetUploader accept="application/pdf,image/*" label={attachmentId ? "Replace attached file" : "Attach file"}
             inputLabel="Choose service document file" disabled={writing || save.unconfirmed} onUploadStateChange={setUploading}
             onUploaded={file => {
-              if (formRef.current) { setAttachmentId(file.id); markEditorDirty(formRef.current); }
+              if (!formRef.current) return;
+              if (fromFile && file.id !== attachmentId) choose("assetId", null);
+              setAttachmentId(file.id);
+              markEditorDirty(formRef.current);
             }} />
           <span role="status" className="text-sm">{uploading ? "Uploading file. You can save when it finishes." : attachmentId ? "File attached" : ""}</span>
         </div>
-        {suggested && <div className="flex flex-wrap items-center gap-2 text-sm sm:col-span-2">
-          <span className="min-w-0 [overflow-wrap:anywhere]">{visit.type === "booking" ? "Booked with" : "Work by"} {suggested.name}</span>
+        {suggestions.map(suggested => <div key={suggested.id} className="flex flex-wrap items-center gap-2 text-sm sm:col-span-2">
+          <span className="min-w-0 [overflow-wrap:anywhere]">{suggested.type === "booking" ? "Booked with" : "Work by"} {suggested.name}</span>
           <Button type="button" size="sm" variant="secondary" aria-pressed={issuer === suggested.id}
             onClick={() => {
               setIssuer(issuer === suggested.id ? "" : suggested.id);
               if (formRef.current) markEditorDirty(formRef.current);
             }}>{issuer === suggested.id ? "Remove as issuer" : "Use as issuer"}</Button>
-        </div>}
+        </div>)}
+        {issuer && !suggestions.some(item => item.id === issuer) && <span className="text-sm sm:col-span-2">
+          Issuer · {targets.providers.find(item => item.id === issuer)?.name}
+        </span>}
         <details ref={detailsRef} open={initial ? true : undefined} onInvalidCapture={event => { event.currentTarget.open = true; }}
           className="rounded-lg border border-line sm:col-span-2">
           <summary className={`cursor-pointer rounded-lg px-3 py-2.5 text-sm font-medium ${focusRing}`}>{visit ? "Provider, dates and amount" : "More details"}</summary>
@@ -184,14 +280,16 @@ export function ServiceDocumentForm({ targets, initial, attachmentId: defaultAtt
         </details>
       </fieldset>
       {(save.error || remove.error) && <p role="alert" className="text-sm text-overdue">{save.error ?? remove.error}</p>}
+      {stale && <Button variant="secondary" disabled={writing || uploading || save.unconfirmed}
+        onClick={() => void refreshChoices()}>Refresh choices</Button>}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" variant="primary" loading={save.pending} disabled={uploading || remove.pending || (!selected.length && !options.length)}>
+        <Button type="submit" variant="primary" loading={save.pending} disabled={uploading || refreshing || remove.pending || (!selected.length && !options.length)}>
           {save.unconfirmed ? "Confirm previous save" : "Save service record"}
         </Button>
         {onCancel && <Button type="button" variant="ghost" disabled={writing || uploading || save.unconfirmed} onClick={() => {
           if (!initial || confirmDiscardEdits(formRef.current)) onCancel();
         }}>{initial ? "Cancel editing" : "Cancel service record"}</Button>}
-        {initial && <Button variant="danger" loading={remove.pending} disabled={uploading || save.pending || save.unconfirmed} onClick={() => {
+        {initial && <Button variant="danger" loading={remove.pending} disabled={uploading || refreshing || save.pending || save.unconfirmed} onClick={() => {
           if (window.confirm("Remove this service record? Its original file will be kept.")) remove.run({ id: initial.id });
         }}>Remove record</Button>}
       </div>

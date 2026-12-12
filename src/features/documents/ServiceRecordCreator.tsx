@@ -5,7 +5,7 @@ import type { visitPaperwork } from "@/server/queries/documents";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/ui";
 import { confirmDiscardEdits } from "@/features/forms/unsaved";
-import { ServiceDocumentForm, type ServiceTargets } from "./ServiceDocumentForm";
+import { loadServiceTargets, ServiceDocumentForm, type ServiceTargets } from "./ServiceDocumentForm";
 
 /** Fetch the household's choices only when someone actually starts a service record. */
 export function ServiceRecordCreator({ visitTargets, onFiled, equipmentId, attachmentId, hasServiceRecords, disabled, children }: {
@@ -28,9 +28,7 @@ export function ServiceRecordCreator({ visitTargets, onFiled, equipmentId, attac
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
     void (async () => {
       try {
-        const reply = await fetch("/api/service-record/targets", { signal, cache: "no-store" });
-        if (!reply.ok) throw new Error();
-        const data = await reply.json();
+        const data = await loadServiceTargets(attachmentId, signal);
         if (!controller.signal.aborted) {
           moveFocus.current = Boolean(container.current?.contains(document.activeElement));
           setChoices(data);
@@ -40,7 +38,7 @@ export function ServiceRecordCreator({ visitTargets, onFiled, equipmentId, attac
       }
     })();
     return () => controller.abort();
-  }, [open, attempt, visitTargets]);
+  }, [open, attempt, visitTargets, attachmentId]);
 
   useEffect(() => {
     if (choices && moveFocus.current) {

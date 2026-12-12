@@ -13,7 +13,7 @@ import { equipmentWithFiledDocuments } from "@/server/queries/assets/fileInstruc
 import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
 import { documentText } from "@/db/schema/documentText";
 import { action, freshAction } from "@/server/api/action";
-import { changeHouseFiling, houseFilingInput } from "@/server/documents/service";
+import { changeHouseFiling, checkServiceSelection, houseFilingInput, serviceSelection } from "@/server/documents/service";
 import { equipmentFileTypeInput, changeEquipmentFileType, documentMetadataInput, documentLinkInput, serviceDocumentInput, updateDocumentMetadata, linkDocument, saveServiceDocument,detachDocumentRecord,removeServiceDocumentRecord } from "@/server/documents/service";
 import { serviceRecordsUsingFile, visitPaperwork } from "@/server/queries/documents";
 
@@ -85,6 +85,7 @@ export const setEquipmentFileType = action(equipmentFileTypeInput, (input, sessi
 });
 const requestIdInput = z.string().min(8).max(200).optional();
 const serviceFormInput = serviceDocumentInput.safeExtend({
+  selection: serviceSelection.optional(),
   expectedAccountId: z.string().min(1).max(200).optional(),
   requestId: requestIdInput,
   idempotencyKey: requestIdInput,
@@ -107,7 +108,9 @@ export const editServiceDocument = action(serviceFormInput, ({ values, requestId
         return { id: saved.id, updatedAtMs: saved.updatedAtMs };
       }
     }
-    const { id } = saveServiceDocument(tx, session.user.id, values);
+    const { selection, ...record } = values;
+    checkServiceSelection(tx, record, selection);
+    const { id } = saveServiceDocument(tx, session.user.id, record);
     const { updatedAtMs } = tx.select({ updatedAtMs: serviceDocument.updatedAtMs }).from(serviceDocument)
       .where(eq(serviceDocument.id, id)).get()!;
     if (key) tx.insert(idempotencyKey).values({

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
 import type { Db } from "@/db/client";
@@ -32,6 +32,11 @@ export type EquipmentFileTypeChange = z.infer<typeof equipmentFileTypeInput>;
 const expectedVisit = z.strictObject({
   type: z.enum(["booking", "completion"]), id, updatedAtMs: z.number().int(),
   assetId: id.nullable(), providerId: id.nullable(), occurrenceId: id,
+});
+const pickedVisit = expectedVisit.extend({ occurrenceId: id.nullable() });
+type PickedVisit = z.infer<typeof pickedVisit>;
+export const serviceSelection = z.strictObject({
+  fileEquipmentId: id.optional(), booking: pickedVisit.optional(), completion: pickedVisit.optional(),
 });
 export type ServiceVisit = { type: "booking" | "completion"; id: string };
 export const serviceDocumentInput = z.strictObject({ expectedVisit: expectedVisit.optional(), id: id.optional(), expectedUpdatedAtMs: z.number().int().optional(), kind: z.enum(SERVICE_DOCUMENT_KINDS), attachmentId: id.nullable(), providerId: id.nullable(), assetId: id.nullable(), bookingId: id.nullable(), completionId: id.nullable(), documentNo: nullableText, notes: nullableText, issuedOn: z.iso.date().nullable().optional(), validUntil: z.iso.date().nullable().optional(), amountCents: z.number().int().min(0).nullable().optional(), currency: z.string().regex(/^[A-Z]{3}$/).optional() }).refine(v => v.assetId || v.bookingId || v.completionId, "Choose equipment, a booking or a completion for this service document.");
@@ -127,6 +132,59 @@ export function changeEquipmentFileType(db: Db, userId: string, raw: z.input<typ
   auditDocument(db, userId, "attachment_link", source.id, "updated");
   return { id: source.id };
 }
+/** Only suggest an unambiguous original. An older filing on a replaced unit counts
+ * as another unit too, since an invoice can apply to the previous equipment. */
+function fileEquipment(db: Db, fileId: string) {
+  const rows = db.selectDistinct({ id: asset.id, status: asset.status, replacedBy: asset.replacedByAssetId })
+    .from(attachmentLink).innerJoin(asset, eq(asset.id, attachmentLink.entityId))
+    .where(and(eq(attachmentLink.attachmentId, fileId), eq(attachmentLink.entityKind, "asset"),
+      or(isNull(attachmentLink.role), inArray(attachmentLink.role, ASSET_DOCUMENT_ROLES)))).limit(2).all();
+  const unit = rows.length === 1 ? rows[0] : null;
+  return unit?.status === "installed" && !unit.replacedBy ? unit.id : null;
+}
+
+function assertVisit(db: Db, visit: PickedVisit) {
+  const current = visit.type === "completion"
+    ? db.select(workFields).from(completion)
+      .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, completion.occurrenceId))
+      .where(eq(completion.id, visit.id)).get()
+    : db.select({ ...bookingFields, currentBookingId: maintenanceOccurrence.serviceBookingId }).from(serviceBooking)
+      .leftJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, serviceBooking.occurrenceId))
+      .where(eq(serviceBooking.id, visit.id)).get();
+  if (!current || current.updatedAtMs !== visit.updatedAtMs || current.providerId !== visit.providerId ||
+      current.occurrenceId !== visit.occurrenceId || current.assetId !== visit.assetId ||
+      ("voidedAtMs" in current ? current.voidedAtMs !== null :
+        (current.occurrenceId !== null && current.currentBookingId !== visit.id) ||
+        current.status === "cancelled" || current.status === "no_show")) {
+    throw new HttpError(409, "service_visit_changed");
+  }
+}
+
+/** Recheck the picker after receipt lookup in the same transaction as the filing.
+ * A correction to a historical invoice may retain or detach its original links. */
+export function checkServiceSelection(db: Db, values: z.infer<typeof serviceDocumentInput>, selection?: z.infer<typeof serviceSelection>) {
+  if (selection?.fileEquipmentId && (!values.attachmentId || values.assetId !== selection.fileEquipmentId ||
+      fileEquipment(db, values.attachmentId) !== selection.fileEquipmentId)) {
+    throw new HttpError(409, "service_file_changed");
+  }
+  if (values.expectedVisit || (!values.bookingId && !values.completionId)) return;
+  if (values.id) {
+    const old = db.select().from(serviceDocument).where(eq(serviceDocument.id, values.id)).get();
+    if (old && (!values.assetId || old.assetId === values.assetId) &&
+        (!values.bookingId || old.bookingId === values.bookingId) &&
+        (!values.completionId || old.completionId === values.completionId)) return;
+  }
+  const { booking, completion: work } = selection ?? {};
+  if (booking && work && booking.occurrenceId !== work.occurrenceId) throw new HttpError(409, "service_visit_changed");
+  for (const [type, visitId, visit] of [["booking", values.bookingId, booking], ["completion", values.completionId, work]] as const) {
+    if (!visitId) continue;
+    if (!visit || visit.type !== type || visit.id !== visitId || (visit.assetId && values.assetId !== visit.assetId)) {
+      throw new HttpError(409, "service_visit_changed");
+    }
+    assertVisit(db, visit);
+  }
+}
+
 export function saveServiceDocument(db: Db, userId: string, raw: z.input<typeof serviceDocumentInput>) {
   const input = serviceDocumentInput.parse(raw);
   // An invoice can arrive long after the booking changed or work was corrected.
@@ -134,21 +192,11 @@ export function saveServiceDocument(db: Db, userId: string, raw: z.input<typeof 
   const { expectedVisit: visit, id: existingId, expectedUpdatedAtMs, ...values } = input;
   if (visit) {
     const work = visit.type === "completion";
-    const current = work
-      ? db.select(workFields).from(completion)
-          .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, completion.occurrenceId))
-          .where(eq(completion.id, visit.id)).get()
-      : db.select({ ...bookingFields, currentBookingId: maintenanceOccurrence.serviceBookingId }).from(serviceBooking)
-          .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, serviceBooking.occurrenceId))
-          .where(eq(serviceBooking.id, visit.id)).get();
-    if (!current || existingId || values.assetId !== visit.assetId ||
-        values.completionId !== (work ? visit.id : null) || values.bookingId !== (work ? null : visit.id) ||
-        current.updatedAtMs !== visit.updatedAtMs || current.providerId !== visit.providerId ||
-        current.occurrenceId !== visit.occurrenceId || current.assetId !== visit.assetId ||
-        ("voidedAtMs" in current ? current.voidedAtMs !== null :
-          current.currentBookingId !== visit.id || current.status === "cancelled" || current.status === "no_show")) {
+    if (existingId || values.assetId !== visit.assetId ||
+        values.completionId !== (work ? visit.id : null) || values.bookingId !== (work ? null : visit.id)) {
       throw new HttpError(409, "service_visit_changed");
     }
+    assertVisit(db, visit);
   }
   const checks = [
     input.attachmentId === null || !!db.select().from(attachment).where(eq(attachment.id, input.attachmentId)).get(),
@@ -197,10 +245,10 @@ const workFields = {
   assetId: sql<string | null>`coalesce(${completion.assetId}, ${maintenanceOccurrence.assetId})`,
 };
 
-export function serviceRecordTargets(db: Db, visit?: ServiceVisit) {
+export function serviceRecordTargets(db: Db, visit?: ServiceVisit, fileId?: string) {
   const tz = loadHousehold(db).timezone;
   const bookings = visit?.type === "completion" ? [] : db.select({
-    ...bookingFields, title: maintenanceOccurrence.title, provider: serviceProvider.name,
+    ...bookingFields, currentBookingId: maintenanceOccurrence.serviceBookingId, title: maintenanceOccurrence.title, provider: serviceProvider.name,
     reference: serviceBooking.reference, date: serviceBooking.scheduledLocalDate, atMs: serviceBooking.scheduledStartMs,
   }).from(serviceBooking)
     .innerJoin(serviceProvider, eq(serviceProvider.id, serviceBooking.providerId))
@@ -220,20 +268,27 @@ export function serviceRecordTargets(db: Db, visit?: ServiceVisit) {
     const unit = assetId && units.get(assetId);
     return unit ? [unit.name, unit.detail, unit.statusLabel].filter(Boolean).join(" · ") : undefined;
   }
+  function snapshot(type: PickedVisit["type"], row: typeof bookings[number] | typeof completions[number]): PickedVisit | null {
+    if ("voidedAtMs" in row ? row.voidedAtMs !== null : row.status === "cancelled" || row.status === "no_show" ||
+      (row.occurrenceId !== null && row.currentBookingId !== row.id)) return null;
+    return { type, id: row.id, occurrenceId: row.occurrenceId, providerId: row.providerId, assetId: row.assetId, updatedAtMs: row.updatedAtMs };
+  }
   return {
     equipment,
-    expectedVisit: visit && selected?.occurrenceId ? {
+    fileEquipmentId: fileId ? fileEquipment(db, fileId) : null,
+    expectedVisit: visit && selected?.occurrenceId && snapshot(visit.type, selected) ? {
       ...visit, occurrenceId: selected.occurrenceId, assetId: selected.assetId, providerId: selected.providerId,
       updatedAtMs: selected.updatedAtMs,
     } : undefined,
     providers: db.select({ id: serviceProvider.id, name: serviceProvider.name }).from(serviceProvider).orderBy(asc(serviceProvider.name)).all(),
     bookings: bookings.map(b => ({
-      id: b.id, assetId: b.assetId, detail: detail(b.assetId),
+      id: b.id, assetId: b.assetId, detail: detail(b.assetId), visit: snapshot("booking", b),
       name: [b.title, b.provider, b.reference, b.atMs !== null ? formatInstant(b.atMs, tz) : b.date ? formatDate(b.date) : "Date not set",
         b.status.replaceAll("_", " ")].filter(Boolean).join(" · "),
     })),
     completions: completions.map(c => ({
-      id: c.id, assetId: c.assetId, detail: detail(c.assetId), name: [c.title, recordedWhen(c.precision, c.date, c.atMs, tz), recordedOutcome(c.outcome, c.voidedAtMs)].join(" · "),
+      id: c.id, assetId: c.assetId, detail: detail(c.assetId), visit: snapshot("completion", c),
+      name: [c.title, recordedWhen(c.precision, c.date, c.atMs, tz), recordedOutcome(c.outcome, c.voidedAtMs)].join(" · "),
     })),
   };
 }
