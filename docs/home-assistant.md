@@ -410,12 +410,33 @@ browser. `browseRegistry()`, `readDeviceEntities()` and `listLinkableEntities()`
 boundary so the device count, import choices, condition-rule picker and equipment link modal cannot
 disagree about whether an entity is available.
 
+## Product details on equipment
+
+The worker caches optional `model_id` and `serial_number` from the HA device registry. These
+are descriptive fields. Only a single, active, unshared physical device link in the primary
+or status role can supply missing details on current equipment. A conflicting primary reading,
+manufacturer or model suppresses the suggestion. A reading alone cannot identify the unit.
+The overview distinguishes live values from recorded details. A model code can help find
+equipment but is never copied into the household’s product code. Search accepts a complete
+reported serial without including it in results. Registry previews and the equipment directory
+exclude serials. Copying missing identification details into the editor is optional. Saving checks
+for concurrent edits.
+
 ## Equipment link roles
 
 From a location’s equipment list or its **New equipment** form, choose **Import from Home Assistant**.
 Devices in matching areas come first. The selected location follows the search and is filled in for
 new equipment. If a confirmed area mapping points elsewhere, choose the actual location before
 saving. The choice applies to this unit. Open **Connections** to select individual readings or controls.
+A single matching reading can go directly from device search to **Choose only this reading**.
+The server rechecks the match, including former addresses, before linking just that reading.
+
+An import can suggest an existing unlinked unit if the manufacturer and model each identify
+the same product in a confirmed room, with exactly one candidate on each side before search
+filters. This is a hint, never a link by name. Batch import requires an explicit choice on
+each match. The worker does not make that decision. The save transaction rechecks the reviewed
+targets, preserves existing records and records separate counts for creations and links.
+
 The whole-device link and one unambiguous battery percentage reading are suggested by default.
 For several devices, open **Settings → Home Assistant → Import & link**. Select individual
 devices or the available devices in an area. Open **Review equipment** to check the list, including

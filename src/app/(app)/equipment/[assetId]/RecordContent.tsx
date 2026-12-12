@@ -37,6 +37,7 @@ import { manualsForModel } from "@/server/documents/manualSharing";
 import { NewProcedureButton } from "@/features/maintenance/NewProcedureButton";
 import { AssetDocuments } from "@/features/assets/AssetDocuments";
 import { ServiceRecordCreator } from "@/features/documents/ServiceRecordCreator";
+import { reportedProducts } from "@/server/queries/assets/haProduct";
 import type { EquipmentFormInitial } from "../EquipmentForm";
 import { EquipmentEditButton, EquipmentEditContent, EquipmentEditMode } from "../EquipmentEditMode";
 import { EquipmentTabs, EquipmentTabShortcut } from "../EquipmentTabs";
@@ -87,6 +88,7 @@ export default async function EquipmentDetailPage({
   if (detail === null) return <p role="status">This record is unavailable. It may have been removed. Close this view to continue.</p>;
 
   const { asset } = detail;
+  const reported = reportedProducts(db, asset.id).get(asset.id);
   const mapDestination = equipmentHouseDestinations(db, [asset.id]).get(asset.id);
 
   const combinesRecordedRoom = mapDestination?.recordedRoomLocationId === asset.locationId && Boolean(detail.locationPath);
@@ -121,7 +123,7 @@ export default async function EquipmentDetailPage({
     ? manualsForModel(db, asset.id) : [];
   const hasKnownDetails = asset.installedOn !== null || asset.installedOnPrecision === "unknown" ||
     asset.removedOn !== null || asset.warrantyUntil !== null || asset.expectedLifeYears !== null ||
-    asset.purchasePriceCents !== null || asset.serialNumber !== null;
+    asset.purchasePriceCents !== null || asset.serialNumber !== null || !!asset.productCode || !!reported;
   const hasLocationNotes = Boolean(asset.notes) || detail.closeUpPhotos.length > 0;
   const photos = (
     <AssetCloseUpPhotos
@@ -134,6 +136,7 @@ export default async function EquipmentDetailPage({
 
   const editForm = {
     initial: toFormInitial(detail),
+    reported,
     mappedLocation: detail.mappedLocation,
     locations: listLocationOptions(db).map((location) => ({
       value: location.id,
@@ -331,8 +334,20 @@ export default async function EquipmentDetailPage({
                 )}
                 {asset.expectedLifeYears !== null && <Detail term="Expected life" value={`${asset.expectedLifeYears} years`} />}
                 {asset.purchasePriceCents !== null && <Detail term="Purchase price" value={`${(asset.purchasePriceCents / 100).toFixed(2)} ${asset.currency ?? "EUR"}`} />}
-                {asset.serialNumber !== null && <Detail term="Serial number" value={asset.serialNumber} />}
+                {asset.productCode && <Detail term="Product code" value={asset.productCode} />}
+                {asset.serialNumber && <Detail term="Serial number" value={asset.serialNumber} />}
               </dl>
+              {reported && (
+                <section aria-label="Product details from Home Assistant" className="space-y-2 rounded-md bg-surface-2 p-3">
+                  <h3 className="text-xs font-medium text-ink-2">From Home Assistant</h3>
+                  <dl className="grid gap-x-8 gap-y-3 sm:grid-cols-2">
+                    {reported.manufacturer && <Detail term="Manufacturer" value={reported.manufacturer} />}
+                    {reported.modelName && <Detail term="Model" value={reported.modelName} />}
+                    {reported.modelCode && <Detail term="Model code" value={reported.modelCode} />}
+                    {reported.serialNumber && <Detail term="Serial number" value={reported.serialNumber} />}
+                  </dl>
+                </section>
+              )}
             </Panel>
           )}
 
@@ -725,7 +740,7 @@ function Detail({
   return (
     <div className="flex flex-col gap-0.5">
       <dt className="text-xs font-medium uppercase tracking-[0.06em] text-ink-3">{term}</dt>
-      <dd className="text-sm text-ink">{value}</dd>
+      <dd className="select-text text-sm wrap-anywhere text-ink">{value}</dd>
       {children === undefined ? null : (
         <dd className="max-w-prose text-xs leading-5 text-ink-3">{children}</dd>
       )}

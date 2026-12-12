@@ -3,7 +3,7 @@ import { addressSearch, addressLabel } from "./addressSearch";
 import { and, asc, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { matchesSearchTerms, normaliseSearchText, searchTerms } from "@/features/search/terms";
-import { importOwners, importReadings, importReviewKey } from "./importReview";
+import { importOwners, importReadings, importReviewKey, possibleEquipment, type PossibleEquipment } from "./importReview";
 import {
   asset,
   assetHaLink,
@@ -71,6 +71,7 @@ export interface RegistryDeviceRow {
   linkedAssetName: string | null;
   owners: { id: string; name: string; wholeDevice: boolean }[];
   reviewKey: string;
+  possible?: PossibleEquipment;
   matchedReading: string | null;
   /** The location a confirmed mapping (or a suggestion) puts this device's area in. */
   suggestedLocationId: string | null;
@@ -213,6 +214,7 @@ export function browseRegistry(
   }
 
   const linkedByDevice = importOwners(tx);
+  const possibleByDevice = possibleEquipment(tx);
   const typed = searchTerms(options.query);
   const exact = addressSearch(tx, typed);
   const terms = typed.map(term => exact?.typed === term ? exact.address : term);
@@ -272,6 +274,7 @@ export function browseRegistry(
 
     const mapping = device.areaId === null ? undefined : mappings.get(device.areaId);
     const owners = linkedByDevice.get(device.deviceId) ?? [];
+    const possible = owners.length || ignoredDevices.has(device.deviceId) ? undefined : possibleByDevice.get(device.deviceId);
 
     rows.push({
       deviceId: device.deviceId,
@@ -293,7 +296,7 @@ export function browseRegistry(
       livenessUnmeasured: counts.visible > 0 && counts.unmeasured === counts.visible,
       linkedAssetId: owners[0]?.id ?? null,
       linkedAssetName: owners.map(owner => owner.name).join(", ") || null,
-      owners, reviewKey: importReviewKey(device, owners, reviewReadings), matchedReading,
+      owners, possible, reviewKey: importReviewKey(device, owners, reviewReadings, possible), matchedReading,
       suggestedLocationId: mapping?.locationId ?? null,
       suggestedLocationName: mapping?.locationName ?? null,
       suggestedLocationSource: mapping?.source ?? null,
@@ -578,7 +581,7 @@ export function deviceCountsByArea(tx: Db): Map<string, number> {
   );
 }
 
-function stateAttribute(key: "friendly_name" | "device_class" | "unit_of_measurement") {
+export function stateAttribute(key: "friendly_name" | "device_class" | "unit_of_measurement") {
   return sql<string | null>`case when json_valid(${haEntityState.attributesJson}) then nullif(trim(json_extract(${haEntityState.attributesJson}, ${"$." + key})), '') end`;
 }
 

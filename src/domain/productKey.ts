@@ -1,5 +1,5 @@
 // Preserve punctuation and internal spacing. Even a small model suffix can distinguish two products.
-function identifier(value: string | null) {
+export function productIdentifier(value: string | null) {
   const text = value?.trim().toLowerCase();
   if (!text || !/[\p{L}\p{N}]/u.test(text)) return null;
   const label = text.replace(/[^\p{L}\p{N}]/gu, "");
@@ -7,7 +7,7 @@ function identifier(value: string | null) {
 }
 
 export function productKey(make: string | null, model: string | null): string | null {
-  const maker = identifier(make);
-  const variant = identifier(model);
+  const maker = productIdentifier(make);
+  const variant = productIdentifier(model);
   return maker && variant ? JSON.stringify([maker, variant]) : null;
 }

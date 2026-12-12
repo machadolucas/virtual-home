@@ -233,16 +233,18 @@ export const createEquipmentFromFile = action(createEquipmentFromFileInput, (inp
   return result;
 });
 
-type EquipmentIdentifiers = Pick<typeof asset.$inferSelect, "modelName" | "serialNumber">;
+type EquipmentIdentifiers = Pick<typeof asset.$inferSelect, "modelName" | "serialNumber"> & { manufacturer?: string | null };
 
 /** An untouched field follows the unit. An edited field may replace only the value the member reviewed. */
 function reviewedIdentifiers(current: EquipmentIdentifiers, edits: Partial<EquipmentIdentifiers>, expected: EquipmentIdentifiers) {
-  for (const field of ["modelName", "serialNumber"] as const) {
+  for (const field of ["manufacturer", "modelName", "serialNumber"] as const) {
+    if (field === "manufacturer" && expected.manufacturer === undefined) continue;
     // Older imports may store an unfilled identifier as an empty string.
     const savedValue = current[field] || null;
     if (edits[field] !== undefined && savedValue !== (expected[field] || null) && savedValue !== edits[field]) {
       throw new ConflictError("equipment_identifiers_changed", "Review the identifiers currently on the equipment.", {
         modelName: current.modelName, serialNumber: current.serialNumber,
+        ...(expected.manufacturer !== undefined ? { manufacturer: current.manufacturer ?? null } : {}),
       });
     }
   }
@@ -322,7 +324,8 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
       const next = {
         name,
         category: input.category,
-        manufacturer: input.manufacturer ?? null,
+        manufacturer: input.expectedIdentifiers?.manufacturer !== undefined && input.manufacturer === undefined
+          ? before.manufacturer : input.manufacturer ?? null,
         ...(input.expectedIdentifiers
           ? reviewedIdentifiers(before, input, input.expectedIdentifiers)
           : { modelName: input.modelName ?? null, serialNumber: input.serialNumber ?? null }),

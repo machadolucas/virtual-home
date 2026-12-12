@@ -133,6 +133,7 @@ export default async function HomeAssistantSettingsPage({
             linkedAssetName: device.linkedAssetName,
             owners: device.owners,
             reviewKey: device.reviewKey,
+            possible: device.possible,
             matchedReading: device.matchedReading,
             suggestedLocationId: device.suggestedLocationId,
             suggestedLocationName: device.suggestedLocationName,

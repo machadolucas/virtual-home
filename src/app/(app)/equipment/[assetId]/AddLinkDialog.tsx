@@ -19,9 +19,11 @@ import type { LinkRow } from "./LinksPanel";
 type Mode = "devices" | "entities";
 type Search = { mode: Mode; query: string; page: number };
 type Results = DeviceChoices | { entities: LinkableEntity[]; hasMore: boolean };
+type DeviceOrigin = { deviceId: string; reviewKey: string; lookup: string };
+type ReadingChoice = LinkableEntity & { fromDevice?: DeviceOrigin };
 type LinkInput = { assetId: string; expectedAccountId: string; idempotencyKey: string } & (
   | { deviceId: string; reviewKey: string; includeBattery: boolean }
-  | { registryId: string; role: HaLinkRole; notes: string; replaceDevicePrimaryId: string | undefined }
+  | { registryId: string; fromDevice?: DeviceOrigin; role: HaLinkRole; notes: string; replaceDevicePrimaryId: string | undefined }
 );
 const accountChanged = "Sign back into the account that opened this equipment.";
 
@@ -35,7 +37,7 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState<Search>({ mode: "devices", query: "", page: 1 });
   const [reply, setReply] = useState<{ search: Search; data?: Results; error?: string } | null>(null);
-  const [choice, setChoice] = useState<LinkableEntity | null>(null);
+  const [choice, setChoice] = useState<ReadingChoice | null>(null);
   const [device, setDevice] = useState<SelectedDevice | null>(null);
   const [includeBattery, setIncludeBattery] = useState(false);
   const deviceMode = search.mode === "devices";
@@ -105,6 +107,12 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
     if (mode !== search.mode) call.reset();
     setSearch(value => mode === value.mode ? { ...value } : { mode, query: "", page: 1 });
   }
+  function chooseReading(entity: ReadingChoice) {
+    setChoice(entity);
+    setReplaceDevicePrimaryId(undefined);
+    setRole(defaultEquipmentEntityRole(entity, links));
+  }
+
   function changeChoice() {
     if (deviceMode) setDevice(null);
     else { setChoice(null); setRole("status"); }
@@ -135,7 +143,7 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
           const target = { assetId, expectedAccountId: accountId, idempotencyKey: call.idempotencyKey };
           if ("device" in selection) {
             call.run({ ...target, deviceId: selection.device.id, reviewKey: selection.device.reviewKey, includeBattery });
-          } else call.run({ ...target, registryId: selection.registryId, role, notes, replaceDevicePrimaryId });
+          } else call.run({ ...target, registryId: selection.registryId, fromDevice: selection.fromDevice, role, notes, replaceDevicePrimaryId });
         }}>{uncertain ? "Confirm link" : deviceMode ? "Link device" : "Link it"}</Button>
     </>}>
     {!selection ? <div className="space-y-3">
@@ -169,9 +177,7 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
                 : entity.linkedAssetName && `Also linked to ${entity.linkedAssetName}`].filter(Boolean).join(" · ");
             return <li key={entity.registryId}><button type="button" disabled={Boolean(here)}
               className="flex min-h-11 w-full flex-col items-start gap-0.5 rounded px-2 py-2 text-left text-sm hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ring disabled:text-ink-3"
-              onClick={() => {
-                setChoice(entity); setReplaceDevicePrimaryId(undefined); setRole(defaultEquipmentEntityRole(entity, links));
-              }}>
+              onClick={() => chooseReading(entity)}>
               <span className="font-medium [overflow-wrap:anywhere]">{entity.name}</span>
               <span className="text-xs text-ink-2 [overflow-wrap:anywhere]">{[entity.name !== entity.entityId && entity.entityId, context].filter(Boolean).join(" · ")}</span>
             </button></li>;
@@ -185,11 +191,25 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
         </div>}
       </>}
     </div> : "device" in selection ? <div ref={preview} tabIndex={-1} aria-label="Review this device" role="group">
-      <DeviceReview selected={selection} includeBattery={includeBattery} setIncludeBattery={setIncludeBattery} locked={locked} changeChoice={changeChoice} />
+      <DeviceReview selected={selection} includeBattery={includeBattery} setIncludeBattery={setIncludeBattery} locked={locked} changeChoice={changeChoice}
+        onlyMatch={() => {
+          const { matchedReading: match, id, reviewKey } = selection.device;
+          if (!match || locked) return;
+          const lookup = match.previousAddress ?? match.entityId;
+          setSearch({ mode: "entities", query: lookup, page: 1 });
+          setDevice(null);
+          setIncludeBattery(false);
+          setNotes("");
+          call.reset();
+          chooseReading({ ...match, fromDevice: { deviceId: id, reviewKey, lookup } });
+        }} />
     </div> : <div className="space-y-3">
       <p className="text-sm [overflow-wrap:anywhere]"><strong>{selection.name}</strong>
         <span className="block text-xs text-ink-2">{[selection.name !== selection.entityId && selection.entityId, selection.previousAddress && `Previously ${selection.previousAddress}`, selection.deviceName, selection.areaName].filter(Boolean).join(" · ")}</span>
       </p>
+      {selection.fromDevice && <p className="rounded-md bg-accent-soft p-3 text-sm [overflow-wrap:anywhere]">
+        Only this {["light", "switch"].includes(selection.domain) ? "control" : "reading"} from {selection.deviceName} will be linked.
+      </p>}
       <Button disabled={locked} size="sm" variant="secondary" onClick={changeChoice}>Choose another entity</Button>
       <details className="rounded border border-line p-3">
         <summary className="cursor-pointer text-sm font-medium">Role and note · {HA_LINK_ROLE_LABEL[role]}</summary>

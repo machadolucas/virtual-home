@@ -192,7 +192,7 @@ allowed; that is how a noted discrepancy is represented honestly.
 | table | purpose |
 |---|---|
 | `ha_floor`, `ha_area` | Registry cache of HA's spatial model. |
-| `ha_device` | Device registry cache, plus the chosen `canonical_battery_entity_id`. |
+| `ha_device` | Device registry cache, including optional `model_code`, `serial_number` and the chosen `canonical_battery_entity_id`. |
 | `ha_entity` | Entity registry cache keyed by the stable registry entry id. |
 | `ha_entity_rename` | Paper trail of `entity_id` renames. |
 | `ha_sync_run` | One row per registry sync, with counts. |

@@ -119,7 +119,7 @@ export const updateAssetInput = assetFields.extend({
   expectedStatus: z.enum(ASSET_STATUSES).optional(),
   expectedName: z.string().optional(),
   expectedNotes: z.string().nullable().optional(),
-  expectedIdentifiers: equipmentIdentifiers.optional(),
+  expectedIdentifiers: equipmentIdentifiers.extend({ manufacturer: z.string().nullable().optional() }).optional(),
   expectedInstallationDate: z.object({
     installedOn: localDate.nullable(),
     installedOnPrecision: z.enum(DATE_PRECISIONS).nullable(),
@@ -188,6 +188,10 @@ export const replaceAssetInput = z
   );
 
 export const linkHaEntityInput = z.object({
+  fromDevice: z.strictObject({
+    deviceId: z.string().min(1).max(240), reviewKey: z.string().regex(/^[a-f0-9]{64}$/),
+    lookup: z.string().min(1).max(255),
+  }).optional(),
   replaceDevicePrimaryId: z.string().min(1).optional(),
   expectedAccountId: z.string().min(1).optional(),
   idempotencyKey: z.string().min(8).max(200).optional(),

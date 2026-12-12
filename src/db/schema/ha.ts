@@ -60,6 +60,9 @@ export const haDevice = sqliteTable(
     nameByUser: text("name_by_user"),
     manufacturer: text("manufacturer"),
     model: text("model"),
+    /** Descriptive fields from the registry, never link identities or local nameplate edits. */
+    modelCode: text("model_code"),
+    serialNumber: text("serial_number"),
     swVersion: text("sw_version"),
     hwVersion: text("hw_version"),
     areaId: text("area_id").references(() => haArea.areaId, { onDelete: "set null" }),

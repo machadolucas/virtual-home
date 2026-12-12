@@ -1330,13 +1330,43 @@ describe("Connect a whole device from the equipment record", () => {
       { headers: { "x-vh-account": account } }), { params: Promise.resolve({ assetId }) });
     const response = await get(world.user.id);
     expect(response.headers.get("cache-control")).toContain("no-store");
-    expect(await response.json()).toEqual({ ...page, devices: [page.devices[0]], hasMore: false });
+    expect(await response.json()).toEqual(read("beacon"));
+    expect(read("beacon").devices[0]?.matchedReading).toMatchObject({ registryId: "light-control", entityId: "light.beacon" });
     expect(JSON.stringify(page)).not.toContain("private-identifier");
     expect((await get("another-account")).status).toBe(403);
     writeTx(db, tx => tx.update(haEntity).set({ hiddenBy: "user" }).where(eq(haEntity.registryId, "light-control")).run());
     expect(read("beacon").devices).toEqual([]);
     mocks.userId.current = null;
     expect((await get(world.user.id)).status).toBe(401);
+  });
+
+  it("pins a matching reading beyond the sample and checks old addresses again before linking only it", async () => {
+    const { read, db, assetId, deviceId, registryId } = prepare();
+    const lookup = "sensor.former_probe";
+    writeTx(db, tx => {
+      for (let index = 0; index < 6; index++) tx.insert(haEntity).values({
+        deviceId, registryId: `probe-${index}`, entityId: `sensor.probe_${index}`, domain: "sensor",
+        firstSeenMs: 1, lastSeenMs: 1,
+      }).run();
+      tx.insert(haEntityRename).values({ id: newId(), registryId: "probe-5", oldEntityId: lookup,
+        newEntityId: "sensor.probe_5", source: "event", detectedAtMs: 1 }).run();
+    });
+    expect(read("probe").devices[0]?.matchedReading).toBeUndefined();
+    expect(read().devices[0]!.readings.map(row => row.address)).not.toContain("sensor.probe_5");
+    const result = read(lookup).devices[0]!;
+    expect(result.readings[0]?.address).toBe("sensor.probe_5");
+    expect(result.reviewKey).toBe(read().devices[0]!.reviewKey);
+    expect(result.matchedReading).toMatchObject({ previousAddress: lookup, registryId: "probe-5", entityId: "sensor.probe_5" });
+    const fromDevice = { deviceId, reviewKey: result.reviewKey, lookup };
+    const input = { assetId, expectedAccountId: world.user.id, role: "status", registryId: "probe-5", fromDevice };
+    expect(expectRefusal(await linkHaEntity({ ...input, registryId }))).toBe("ha_device_changed");
+    writeTx(db, tx => tx.insert(haEntityRename).values({ id: newId(), registryId, oldEntityId: "sensor.another",
+      newEntityId: lookup, source: "event", detectedAtMs: 2 }).run());
+    expect(expectRefusal(await linkHaEntity(input))).toBe("ha_device_changed");
+    expect(db.select().from(assetHaLink).all()).toHaveLength(0);
+    unwrap(await linkHaEntity({ ...input, fromDevice: { ...fromDevice, lookup: "sensor.probe_5" } }));
+    expect(db.select().from(assetHaLink).all()).toMatchObject([{ haEntityRegistryId: "probe-5", haDeviceId: null, role: "status" }]);
+    expect(read("sensor.probe_5").devices[0]?.matchedReading).toBeUndefined();
   });
 
   it("links battery and device atomically, accepting normal telemetry changes but never reusing a receipt for a changed selection", async () => {

@@ -363,6 +363,19 @@ describe("equipment identifiers from an attached nameplate", () => {
     expect(savedUnit(photo.assetId)).toMatchObject({ modelName: "Legacy model", serialNumber: null });
   });
 
+  it("preserves a manufacturer saved while an equipment form is parked and reviews an explicit replacement", async () => {
+    const photo = await filedPhoto();
+    const ordinary = { assetId: photo.assetId, name: "Fixture pump", category: "plumbing" as const };
+    const expectedIdentifiers = { modelName: null, serialNumber: null, manufacturer: null };
+    unwrap(await updateEquipment({ ...ordinary, expectedIdentifiers, manufacturer: "First make" }));
+    unwrap(await updateEquipment({ ...ordinary, expectedIdentifiers, modelName: "One" }));
+    expect(savedUnit(photo.assetId)).toMatchObject({ manufacturer: "First make", modelName: "One" });
+    expect(await updateEquipment({ ...ordinary, expectedIdentifiers, manufacturer: "Other" }))
+      .toMatchObject({ ok: false, error: "equipment_identifiers_changed",
+        details: { manufacturer: "First make", modelName: "One", serialNumber: null } });
+    expect(savedUnit(photo.assetId).manufacturer).toBe("First make");
+  });
+
   it("reviews both saved identifiers, refuses a second stale clear, and can keep the model while clearing only the serial", async () => {
     const photo = await filedPhoto();
     const original = { modelName: "M0", serialNumber: "S0" };

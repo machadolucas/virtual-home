@@ -24,7 +24,7 @@ import { insertDeviceLink, insertEntityLink } from "@/server/actions/assets/link
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import { userContext } from "@/server/queries/settings/household";
 import { readAreaMappings } from "@/server/queries/ha/registry";
-import { importOwners, importReadings, importReviewKey, importTargets } from "@/server/queries/ha/importReview";
+import { importOwners, importReadings, importReviewKey, importTargets, possibleEquipment } from "@/server/queries/ha/importReview";
 import { importDeviceInput, importDevicesInput } from "./schemas";
 
 /**
@@ -78,7 +78,8 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
       // can arrive without changing the owner that happens to be listed first.
       const owners = importOwners(tx, [device.deviceId]).get(device.deviceId) ?? [];
       if (input.review?.deviceKey) {
-        if (input.review.deviceKey !== importReviewKey(device, owners, importReadings(tx, [device.deviceId]))) {
+        const possible = owners.length ? undefined : possibleEquipment(tx).get(device.deviceId);
+        if (input.review.deviceKey !== importReviewKey(device, owners, importReadings(tx, [device.deviceId]), possible)) {
           throw new ValidationError("ha_import_changed", "Check the current device and equipment links.");
         }
       } else if (owners.length > 1 || (owners[0]?.id ?? null) !== (input.review?.linkedAssetId ?? null)) {
@@ -198,7 +199,7 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
   return result;
 });
 
-type ImportResult = { createdCount: number; skipped: { deviceId: string; reason: string }[] };
+type ImportResult = { createdCount: number; linkedCount?: number; skipped: { deviceId: string; reason: string }[] };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 /** Recheck the reviewed chunk and record its receipt in the same transaction. A lost response
@@ -224,6 +225,7 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
       const mappings = readAreaMappings(tx);
       const ids = selection.devices.map(device => device.deviceId);
       const owners = importOwners(tx, ids);
+      const possibleByDevice = possibleEquipment(tx);
       const readings = importReadings(tx, ids);
       const devices = new Map(tx.select().from(haDevice).where(inArray(haDevice.deviceId, ids)).all()
         .map(row => [row.deviceId, row]));
@@ -257,7 +259,9 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
         // guess, and applying it to a batch would turn a guess into recorded fact.
         const mapping = device.areaId === null ? undefined : mappings.get(device.areaId);
         const mappedLocationId = !isVirtual && mapping?.source === "confirmed" ? mapping.locationId : null;
-        if (selectedDevice.deviceKey !== importReviewKey(device, [], readings)
+        const possible = possibleByDevice.get(deviceId);
+        if (selectedDevice.deviceKey !== importReviewKey(device, [], readings, possible)
+          || !!selectedDevice.matchChoice !== !!possible
           || selectedDevice.mappedLocationId !== mappedLocationId) {
           skipped.push({ deviceId, reason: "ha_import_changed" });
           continue;
@@ -266,8 +270,11 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
           throw new ValidationError("entity_device_mismatch", "The chosen reading does not belong to this device.");
         }
 
-        const assetId = newId();
-        tx.insert(asset)
+        // The key above binds this explicit choice to the exact unit, including its room.
+        // Never apply category, room or product defaults to equipment the household already filed.
+        const existing = selectedDevice.matchChoice === "existing" ? possible : undefined;
+        const assetId = existing?.id ?? newId();
+        if (!existing) tx.insert(asset)
           .values({
             id: assetId,
             name: device.nameByUser ?? device.name ?? deviceId,
@@ -292,7 +299,8 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
           .run();
 
         insertDeviceLink(tx, ctx, {
-          assetId, deviceId, role: "primary", atMs: at, importedTitle: device.nameByUser ?? device.name ?? undefined,
+          assetId, deviceId, role: "primary", atMs: at,
+          importedTitle: existing ? undefined : device.nameByUser ?? device.name ?? undefined,
         });
         for (const selectedEntity of selectedDevice.entities) {
           insertEntityLink(tx, ctx, {
@@ -306,13 +314,14 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
         writeAudit(tx, ctx, {
           entityTable: "asset",
           entityId: assetId,
-          action: "created",
+          action: existing ? "updated" : "created",
           summary:
-            `created from Home Assistant device ${device.nameByUser ?? device.name ?? deviceId} ` +
+            `${existing ? "linked to" : "created from"} Home Assistant device ${device.nameByUser ?? device.name ?? deviceId} ` +
             `with ${selectedDevice.entities.length} entity link(s) ` +
             `in a bulk import of ${selection.devices.length}`,
         });
-        saved.createdCount += 1;
+        if (existing) saved.linkedCount = (saved.linkedCount ?? 0) + 1;
+        else saved.createdCount += 1;
       }
 
       tx.insert(idempotencyKey).values({
@@ -323,6 +332,7 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
   );
 
   revalidatePath("/equipment");
+  if (result.linkedCount) revalidatePath("/equipment/[assetId]", "page");
   revalidatePath("/settings/home-assistant");
   return result;
 });

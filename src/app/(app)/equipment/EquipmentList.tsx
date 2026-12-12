@@ -50,7 +50,10 @@ export function EquipmentList({
           const direct = matchesSearchTerms(terms, [
             row.name, row.manufacturer, row.modelName, row.locationName, row.locationPath, CATEGORY_LABEL[row.category],
           ]);
-          const reason = direct ? null : equipmentMatchReason(row.searchNames, terms);
+          const code = !direct && [row.modelCode, row.productCode].find(value => value && matchesSearchTerms(terms,
+            [value, row.name, row.locationName, row.locationPath, row.manufacturer, row.modelName]));
+          const reason = direct ? null : code ? `${code === row.modelCode ? "Home Assistant model" : "Product code"} · ${code}`
+            : equipmentMatchReason(row.searchNames, terms);
           return direct || reason ? [{ ...row, reason }] : [];
         });
         return rows.length === 0 ? [] : [{ ...group, rows }];

@@ -1,0 +1,43 @@
+import { expect, test } from "@playwright/test";
+import { haFixtureKey, login, nextClientIp } from "./fixtures";
+
+test.use({ serviceWorkers: "block" });
+
+test("find a model and keep its live details without retyping the nameplate", async ({ page }, info) => {
+  const key = haFixtureKey(info.project.name);
+  const name = new RegExp(`Test ${key} air cleaner`);
+  const code = `AX-23-${key}`;
+  const serial = `SN-804-${key}`;
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment" });
+  await page.getByRole("searchbox", { name: "Filter equipment" }).fill(`cleaner ${code}`);
+  const item = page.getByRole("link", { name });
+  await expect(item).toContainText(`Home Assistant model · ${code}`);
+  await expect(page.locator("body")).not.toContainText(serial);
+  await item.click();
+  const record = page.getByRole("dialog", { name: "Equipment", exact: true });
+  const live = record.getByRole("region", { name: "Product details from Home Assistant" });
+  for (const value of ["Demo make", "Airplus", code, serial]) await expect(live).toContainText(value);
+  const edit = record.getByRole("button", { name: "Edit details", exact: true });
+  const field = (name: string) => record.getByRole("textbox", { name, exact: true });
+  await edit.click();
+  const fill = record.getByRole("button", { name: "Fill empty fields" });
+  await expect(field("Manufacturer")).toHaveValue("");
+  await field("Manufacturer").fill("My own make");
+  await expect(fill).toHaveCount(0);
+  await field("Manufacturer").clear();
+  await fill.click();
+  await expect(field("Manufacturer")).toHaveValue("Demo make");
+  await expect(field("Model")).toHaveValue("Airplus");
+  await expect(field("Serial number")).toHaveValue(serial);
+  await expect(field("Product code")).toHaveValue("");
+  await field("Serial number").fill("001-CORRECTED");
+  await record.getByRole("group", { name: "Equipment form actions" }).getByRole("button", { name: "Save changes" }).click();
+  await expect(edit).toBeVisible();
+  await page.reload();
+  await expect(record).toContainText("001-CORRECTED");
+  await expect(live).toContainText(code);
+  await expect(record).not.toContainText(serial);
+  await page.goto(`/search?q=cleaner%20${code}`);
+  await expect(page.getByRole("main").getByRole("link", { name })).toBeVisible();
+});

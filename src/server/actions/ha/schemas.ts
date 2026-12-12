@@ -57,6 +57,7 @@ export const importDevicesInput = z.object({
       z.object({
         deviceId: z.string().min(1),
         deviceKey: z.string().regex(/^[a-f0-9]{64}$/),
+        matchChoice: z.enum(["existing", "separate"]).optional(),
         mappedLocationId: z.string().min(1).nullable(),
         category: z.enum(ASSET_CATEGORIES).optional(),
         entities: entitySelections.default([]),

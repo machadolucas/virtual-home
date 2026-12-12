@@ -749,6 +749,73 @@ describe("importHaDevice", () => {
       devices: ids.map(id => bulkChoice(id)) };
   }
 
+  function possibleUnit() {
+    const db = world.handle.db;
+    const areaId = "test-area";
+    const assetId = seedAsset(world, { name: "My unit" });
+    writeTx(db, tx => {
+      tx.update(location).set({ kind: "room" }).where(eq(location.id, world.locationId)).run();
+      tx.update(asset).set({ manufacturer: "PARMAIR", modelName: "mac 120" }).where(eq(asset.id, assetId)).run();
+      tx.insert(haArea).values({ areaId, name: "Bench", lastSeenMs: 1 }).run();
+      tx.insert(locationMapping).values({ id: "unit-room", haKind: "area", haId: areaId, locationId: world.locationId,
+        source: "confirmed", createdAtMs: 1, updatedAtMs: 1 }).run();
+    });
+    const { deviceId, registryId } = seedDevice({ areaId });
+    const current = (query = "") => browseRegistry(db, { query, includeHidden: true, hideDead: false }).groups
+      .flatMap(floor => floor.areas.flatMap(area => area.devices)).find(device => device.deviceId === deviceId)!;
+    return { db, assetId, areaId, deviceId, registryId, current };
+  }
+
+  it("only hints at unique, real product matches in a confirmed room, even when filters hide a twin", () => {
+    const { db, areaId, assetId, current } = possibleUnit();
+    expect(current().possible).toMatchObject({ id: assetId, name: "My unit", roomId: world.locationId });
+    writeTx(db, tx => tx.update(locationMapping).set({ source: "suggested" }).run());
+    expect(current().possible).toBeUndefined();
+    writeTx(db, tx => {
+      tx.update(locationMapping).set({ source: "confirmed" }).run();
+      tx.update(asset).set({ modelName: "unknown" }).run();
+      tx.update(haDevice).set({ model: "unknown" }).run();
+    });
+    expect(current().possible).toBeUndefined();
+    writeTx(db, tx => {
+      tx.update(asset).set({ modelName: "MAC 120" }).run();
+      tx.update(haDevice).set({ model: "MAC 120", nameByUser: "Needle" }).run();
+    });
+    expect(current("Needle").possible?.id).toBe(assetId);
+    seedDevice({ areaId });
+    expect(current("Needle").possible).toBeUndefined();
+  });
+
+  it("rechecks the exact equipment choice, preserves saved details and replays the batch receipt", async () => {
+    const { db, deviceId, registryId, assetId, current } = possibleUnit();
+    const stale = current().reviewKey;
+    const choose = () => ({ ...batch(deviceId), devices: [{ ...bulkChoice(deviceId), matchChoice: "existing",
+      entities: [{ registryId, role: "status" }] }] });
+    const changed = { createdCount: 0, skipped: [{ deviceId, reason: "ha_import_changed" }] };
+    expect(unwrap(await importHaDevices(batch(deviceId)))).toEqual(changed);
+    const input = choose();
+    writeTx(db, tx => tx.update(asset).set({ name: "Handwritten name" }).run());
+    expect(current().reviewKey).not.toBe(stale);
+    expect(unwrap(await importHaDevices(input))).toEqual(changed);
+    expect(db.select().from(assetHaLink).all()).toHaveLength(0);
+    const retry = choose();
+    const saved = unwrap(await importHaDevices(retry));
+    expect(saved).toEqual({ createdCount: 0, linkedCount: 1, skipped: [] });
+    expect(unwrap(await importHaDevices(retry))).toEqual(saved);
+    expect(db.select().from(asset).all()).toMatchObject([{ id: assetId, category: "hvac", name: "Handwritten name" }]);
+    expect(db.select().from(assetHaLink).all()).toHaveLength(2);
+    expect(current().possible).toBeUndefined();
+  });
+
+  it("lets a reviewed device stay separate without changing the existing unit", async () => {
+    const { db, deviceId, assetId } = possibleUnit();
+    const result = unwrap(await importHaDevices({ ...batch(deviceId),
+      devices: [{ ...bulkChoice(deviceId), matchChoice: "separate" }] }));
+    expect(result).toEqual({ createdCount: 1, skipped: [] });
+    expect(db.select().from(asset).all()).toHaveLength(2);
+    expect(db.select().from(assetHaLink).all()[0]?.assetId).not.toBe(assetId);
+  });
+
   it("bulk imports the entity roles explicitly selected for each device", async () => {
     const first = seedDevice();
     const second = seedDevice();

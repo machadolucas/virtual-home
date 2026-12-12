@@ -9,6 +9,7 @@
  * References: docs/design-notes/domain-scheduling-inventory.md §6.2 (battery selection),
  * §6.3 (reading validity), §7.1 (cache columns), §7.2 (identity precedence).
  */
+import { productIdentifier } from "@/domain/productKey";
 import type {
   HaAreaRegistryEntry,
   HaDeviceRegistryEntry,
@@ -89,6 +90,8 @@ export interface NormalizedDevice extends HaNormalizedRecord {
   nameByUser: string | null;
   manufacturer: string | null;
   model: string | null;
+  modelCode: string | null;
+  serialNumber: string | null;
   swVersion: string | null;
   hwVersion: string | null;
   areaId: string | null;
@@ -173,6 +176,13 @@ export function normalizeEntity(entry: HaEntityRegistryEntry): NormalizedEntity 
   };
 }
 
+// HA integrations sometimes send placeholders or multiline diagnostics in optional fields.
+function productField(input: string | null | undefined): string | null {
+  const value = input?.trim();
+  if (!value || value.length > 200 || /[\p{Cc}\p{Cf}]/u.test(value) || !productIdentifier(value)) return null;
+  return /^(unknown|unavailable|not set|unspecified|serial number|n\/a)$/i.test(value) ? null : value;
+}
+
 export function normalizeDevice(entry: HaDeviceRegistryEntry): NormalizedDevice {
   const deprecated = entry.config_entries?.find((id) => typeof id === "string" && id.length > 0);
   return {
@@ -183,6 +193,8 @@ export function normalizeDevice(entry: HaDeviceRegistryEntry): NormalizedDevice 
     nameByUser: str(entry.name_by_user),
     manufacturer: str(entry.manufacturer),
     model: str(entry.model),
+    modelCode: productField(entry.model_id),
+    serialNumber: productField(entry.serial_number),
     swVersion: str(entry.sw_version),
     hwVersion: str(entry.hw_version),
     areaId: str(entry.area_id),

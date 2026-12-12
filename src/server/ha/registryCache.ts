@@ -127,6 +127,8 @@ interface DeviceRecord extends HaNormalizedRecord {
   nameByUser: string | null;
   manufacturer: string | null;
   model: string | null;
+  modelCode: string | null;
+  serialNumber: string | null;
   swVersion: string | null;
   hwVersion: string | null;
   areaId: string | null;
@@ -509,6 +511,8 @@ function toDeviceRecord(
     nameByUser: normalized.nameByUser,
     manufacturer: normalized.manufacturer,
     model: normalized.model,
+    modelCode: normalized.modelCode,
+    serialNumber: normalized.serialNumber,
     swVersion: normalized.swVersion,
     hwVersion: normalized.hwVersion,
     areaId: normalized.areaId && knownAreas.has(normalized.areaId) ? normalized.areaId : null,
@@ -573,6 +577,8 @@ function syncDevices(
       nameByUser: row.nameByUser,
       manufacturer: row.manufacturer,
       model: row.model,
+      modelCode: row.modelCode,
+      serialNumber: row.serialNumber,
       swVersion: row.swVersion,
       hwVersion: row.hwVersion,
       areaId: row.areaId,
@@ -594,6 +600,8 @@ function syncDevices(
       nameByUser: record.nameByUser,
       manufacturer: record.manufacturer,
       model: record.model,
+      modelCode: record.modelCode,
+      serialNumber: record.serialNumber,
       swVersion: record.swVersion,
       hwVersion: record.hwVersion,
       areaId: record.areaId,

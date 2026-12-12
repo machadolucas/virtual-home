@@ -40,7 +40,9 @@ export function DeviceResults({ result, onSelect }: { result: DeviceChoices; onS
             <span className="text-sm font-medium text-ink">{device.name}</span>
             {device.reasons.length > 0 && <span className="font-medium text-accent-text">{device.reasons.join(" · ")}</span>}
             <span>{[description(device), countLabel(device)].filter(Boolean).join(" · ")}</span>
-            <span className="text-ink-3">{device.readings[0]?.address ?? device.id}</span>
+            {device.matchedReading && !device.reasons[0]?.startsWith(device.matchedReading.entityId)
+              ? <span className="text-ink-2">Matched reading · {device.matchedReading.name} · {device.matchedReading.entityId}</span>
+              : !device.matchedReading && <span className="text-ink-3">{device.readings[0]?.address ?? device.id}</span>}
             {device.otherEquipment.length > 0 && <span className="text-stale">Also linked to {device.otherEquipment.join(", ")}</span>}
           </span>
           <ChevronRight className="size-4 shrink-0" aria-hidden="true" />
@@ -50,9 +52,9 @@ export function DeviceResults({ result, onSelect }: { result: DeviceChoices; onS
   </>;
 }
 
-export function DeviceReview({ selected, includeBattery, setIncludeBattery, locked, changeChoice }: {
+export function DeviceReview({ selected, includeBattery, setIncludeBattery, locked, changeChoice, onlyMatch }: {
   selected: SelectedDevice; includeBattery: boolean; setIncludeBattery: (checked: boolean) => void;
-  locked: boolean; changeChoice: () => void;
+  locked: boolean; changeChoice: () => void; onlyMatch: () => void;
 }) {
   const { device, equipment, location } = selected;
   return <div className="space-y-3 [overflow-wrap:anywhere]">
@@ -67,6 +69,13 @@ export function DeviceReview({ selected, includeBattery, setIncludeBattery, lock
     </div>
     <section aria-label="Device preview">
       <p className="font-medium text-ink">{countLabel(device)}</p>
+      {device.matchedReading && <div className="mt-2 space-y-1 rounded-md bg-accent-soft p-3 text-sm">
+        <p>Matched reading · {device.matchedReading.entityId}</p>
+        {device.matchedReading.previousAddress && <p className="text-xs">Previously {device.matchedReading.previousAddress}</p>}
+        <Button size="sm" variant="secondary" disabled={locked} onClick={onlyMatch}>
+          {["light", "switch"].includes(device.matchedReading.domain) ? "Choose only this control" : "Choose only this reading"}
+        </Button>
+      </div>}
       <ul className="mt-1 divide-y divide-line">
         {device.readings.map(reading => <li key={reading.address} className="flex items-start justify-between gap-3 py-1">
           <span className="min-w-0">{reading.name}

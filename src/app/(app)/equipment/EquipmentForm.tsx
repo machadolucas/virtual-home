@@ -29,6 +29,7 @@ import { useAction } from "@/features/settings/actionClient";
 import { confirmDiscardEdits, markEditorDirty } from "@/features/forms/unsaved";
 import { createdEquipmentHubHref, equipmentDirectoryHref, equipmentImportHref } from "./new/links";
 import { EquipmentDraftAttachment, submitNewEquipment, type EquipmentDraftFile, type EquipmentSubmission } from "@/features/assets/EquipmentDraftFile";
+import type { ReportedProduct } from "@/server/queries/assets/haProduct";
 import { updateEquipment } from "@/server/actions/assets/equipment";
 
 const NONE = "__none";
@@ -63,7 +64,7 @@ export interface EquipmentFormInitial {
   systemIds: string[];
 }
 
-const identifierFields = ["modelName", "serialNumber"] as const;
+const identifierFields = ["manufacturer", "modelName", "serialNumber"] as const;
 type IdentifierField = typeof identifierFields[number];
 type Identifiers = Record<IdentifierField, string | null>;
 type EditorValues = EquipmentFormInitial & { expectedIdentifiers: Identifiers; identifierConflicts: Partial<Identifiers> };
@@ -78,7 +79,8 @@ function readIdentifierConflict(details: unknown): Identifiers | null {
   if (!details || typeof details !== "object" || !("modelName" in details) || !("serialNumber" in details) ||
     !(typeof details.modelName === "string" || details.modelName === null) ||
     !(typeof details.serialNumber === "string" || details.serialNumber === null)) return null;
-  return { modelName: details.modelName, serialNumber: details.serialNumber };
+  if (!("manufacturer" in details) || !(typeof details.manufacturer === "string" || details.manufacturer === null)) return null;
+  return { manufacturer: details.manufacturer, modelName: details.modelName, serialNumber: details.serialNumber };
 }
 
 function reviewIdentifiers(form: EditorValues, current: Identifiers): EditorValues {
@@ -147,12 +149,14 @@ export function EquipmentForm({
   directCreate = false,
   createLocationId,
   createAccountId,
+  reported,
 }: {
   initial: EquipmentFormInitial;
   locations: readonly Option[];
   parents: readonly Option[];
   parts: readonly Option[];
   systems: readonly Option[];
+  reported?: ReportedProduct;
   mappedLocation?: { name: string; levelOnly: boolean } | null;
   directCreate?: boolean;
   createLocationId?: string;
@@ -168,7 +172,7 @@ export function EquipmentForm({
   const [form, setForm] = useState<EditorValues>(() => ({
     ...initial,
     locationId: !editing && createLocationId ? createLocationId : initial.locationId,
-    expectedIdentifiers: { modelName: initial.modelName || null, serialNumber: initial.serialNumber || null },
+    expectedIdentifiers: { manufacturer: initial.manufacturer || null, modelName: initial.modelName || null, serialNumber: initial.serialNumber || null },
     identifierConflicts: {},
   }));
   const [savedName, setSavedName] = useState(initial.name);
@@ -250,7 +254,7 @@ export function EquipmentForm({
         // A slow upload may finish after Close parked this sheet. Leave the member on their chosen screen.
         setSavedWhileAway({ id: data.assetId, name: submitted.current?.equipment.name ?? "Equipment" });
         setAttachment(null);
-        setForm({ ...EMPTY_EQUIPMENT, locationId: createLocationId ?? "", expectedIdentifiers: { modelName: null, serialNumber: null }, identifierConflicts: {} });
+        setForm({ ...EMPTY_EQUIPMENT, locationId: createLocationId ?? "", expectedIdentifiers: { manufacturer: null, modelName: null, serialNumber: null }, identifierConflicts: {} });
         setInstallation(startInstallationDate({ installedOn: null, installedOnPrecision: null }));
         submitted.current = null;
         if (uploaded && current.pathname === "/equipment") router.refresh();
@@ -324,7 +328,6 @@ export function EquipmentForm({
     const base = {
       name: form.name,
       category: form.category,
-      manufacturer: form.manufacturer,
       productCode: form.productCode,
       locationId: form.locationId === "" ? null : form.locationId,
       parentAssetId: form.parentAssetId === "" ? null : form.parentAssetId,
@@ -337,6 +340,7 @@ export function EquipmentForm({
     };
 
     if (editing) {
+      const manufacturer = identifierChange(form.manufacturer, form.expectedIdentifiers.manufacturer);
       const modelName = identifierChange(form.modelName, form.expectedIdentifiers.modelName);
       const serialNumber = identifierChange(form.serialNumber, form.expectedIdentifiers.serialNumber);
       update.run({
@@ -346,6 +350,7 @@ export function EquipmentForm({
         expectedInstallationDate: savedInstallation,
         expectedStatus: openedStatus,
         expectedIdentifiers: form.expectedIdentifiers,
+        ...(manufacturer === undefined ? {} : { manufacturer }),
         ...(modelName === undefined ? {} : { modelName }),
         ...(serialNumber === undefined ? {} : { serialNumber }),
         expectedName: savedName,
@@ -358,6 +363,7 @@ export function EquipmentForm({
     if (!createAccountId) return;
     const equipment = {
       ...base,
+      manufacturer: form.manufacturer,
       modelName: form.modelName,
       serialNumber: form.serialNumber,
       ...installationDate.value,
@@ -542,25 +548,42 @@ export function EquipmentForm({
     </Panel>
   );
 
+  // Show live values without copying them when unrelated fields are saved. The optional
+  // shortcut is a draft edit. Never replace typed text or a user's deliberate deletion.
+  const consistent = (["manufacturer", "modelName"] as const).every(field => {
+    const source = reported?.[field] ?? initial[field];
+    return !source || !form[field] || source.trim().toLowerCase() === form[field].trim().toLowerCase();
+  });
+  const offered = editing && consistent && reported ? identifierFields.filter(field =>
+    !form[field] && !form.expectedIdentifiers[field] && reported[field] && form.identifierConflicts[field] === undefined
+  ) : [];
   const detailFields = (
     <>
       <Panel title={editing ? "What it is" : "Identification"}>
         <div className="grid gap-4 sm:grid-cols-2">
           {editing ? basics : null}
 
-          <Field label="Manufacturer">
-            {({ id }) => (
-              <Input
-                id={id}
-                value={form.manufacturer}
-                onChange={(event) => set("manufacturer", event.target.value)}
-              />
-            )}
-          </Field>
+          {reported && offered.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface-2 p-3 sm:col-span-2">
+              <div className="min-w-0 flex-1 text-sm wrap-anywhere">
+                <p className="font-medium">From Home Assistant</p>
+                <p>{offered.map(field => field === "serialNumber" ? `Serial ${reported[field]}` : reported[field]).join(" · ")}</p>
+                <p className="text-xs text-ink-2">Already visible on Overview. Save a copy here to keep it if the device disconnects.</p>
+              </div>
+              <Button type="button" size="sm" variant="secondary" onClick={() => {
+                if (formRef.current) markEditorDirty(formRef.current);
+                setForm(previous => {
+                  const draft = { ...previous };
+                  for (const field of offered) if (!draft[field]) draft[field] = reported[field]!;
+                  return draft;
+                });
+              }}>Fill empty fields</Button>
+            </div>
+          )}
 
           {identifierFields.map(field => {
             const serial = field === "serialNumber";
-            const label = serial ? "Serial number" : "Model";
+            const label = serial ? "Serial number" : field === "manufacturer" ? "Manufacturer" : "Model";
             const current = form.identifierConflicts[field];
             return <Field key={field} label={label} error={fieldError(field)}
               help={serial ? "On the nameplate. Worth a photo as well." : undefined}>

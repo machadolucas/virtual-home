@@ -14,6 +14,7 @@ import {
   type HaLinkState,
 } from "@/db/schema";
 import { batteryDisplay, type BatteryDisplay } from "@/features/assets/battery";
+import { reportedProducts } from "./haProduct";
 import { equipmentSearchNames } from "./searchNames";
 import type { EquipmentSearchNames } from "@/features/assets/searchNames";
 import { equipmentDirectoryLocationId } from "../equipmentHouse";
@@ -26,6 +27,8 @@ export interface EquipmentListRow {
   status: AssetStatus;
   manufacturer: string | null;
   modelName: string | null;
+  modelCode?: string;
+  productCode?: string | null;
   isVirtual: boolean;
   locationId: string | null;
   locationName: string | null;
@@ -90,6 +93,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       status: asset.status,
       manufacturer: asset.manufacturer,
       modelName: asset.modelName,
+      productCode: asset.productCode,
       isVirtual: asset.isVirtual,
       assignedLocationId: asset.locationId,
       locationId: location.id,
@@ -112,6 +116,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
   if (rows.length === 0) return { groups: [], total: 0, isEmpty: true };
 
   const names = equipmentSearchNames(tx, true);
+  const products = reportedProducts(tx);
   const assetIds = rows.map((row) => row.id);
   const parentNames = new Map(
     tx.select({ id: location.id, name: location.name }).from(location).all().map((r) => [r.id, r.name]),
@@ -194,6 +199,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
   }
 
   const listRows: EquipmentListRow[] = rows.map((row) => {
+    const reported = products.get(row.id);
     const mappedKind = row.assignedLocationId === null && (row.locationKind === "room" || row.locationKind === "floor")
       ? row.locationKind : null;
     const registryId = batteryLinks.get(row.id);
@@ -208,8 +214,10 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       name: row.name,
       category: row.category,
       status: row.status,
-      manufacturer: row.manufacturer,
-      modelName: row.modelName,
+      manufacturer: row.manufacturer || reported?.manufacturer || null,
+      modelName: row.modelName || reported?.modelName || null,
+      modelCode: reported?.modelCode,
+      productCode: row.productCode,
       isVirtual: row.isVirtual,
       locationId: row.locationId,
       locationName: row.locationName,

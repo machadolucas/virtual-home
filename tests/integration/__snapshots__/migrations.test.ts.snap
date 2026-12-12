@@ -1699,7 +1699,7 @@ exports[`migrations > produces the expected schema 1`] = `
 	\`canonical_battery_entity_id\` text,
 	\`first_seen_ms\` integer NOT NULL,
 	\`last_seen_ms\` integer NOT NULL,
-	\`removed_at_ms\` integer,
+	\`removed_at_ms\` integer, \`model_code\` text, \`serial_number\` text,
 	FOREIGN KEY (\`area_id\`) REFERENCES \`ha_area\`(\`area_id\`) ON UPDATE no action ON DELETE set null,
 	FOREIGN KEY (\`via_device_id\`) REFERENCES \`ha_device\`(\`device_id\`) ON UPDATE no action ON DELETE set null,
 	FOREIGN KEY (\`canonical_battery_entity_id\`) REFERENCES \`ha_entity\`(\`registry_id\`) ON UPDATE no action ON DELETE set null

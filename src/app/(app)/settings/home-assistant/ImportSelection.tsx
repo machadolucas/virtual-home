@@ -41,7 +41,9 @@ function Category({ label, value, disabled, onChange }: {
 
 function Summary({ result }: { result: ImportProgress }) {
   return <div className="min-w-0 text-sm text-ink-2">
-    <p role="status">{result.created} {result.uncertain ? "confirmed" : "added to Equipment"}{result.skipped.length ? ` · ${result.skipped.length} skipped` : ""}
+    <p role="status">{result.created || !result.linked ? `${result.created} ${result.uncertain ? "confirmed" : "added to Equipment"}` : ""}
+      {result.linked ? `${result.created ? " · " : ""}${result.linked} linked to existing equipment` : ""}
+      {result.skipped.length ? ` · ${result.skipped.length} skipped` : ""}
       {result.remaining.length ? ` · ${result.remaining.length} still selected` : ""}</p>
     {result.skipped.length > 0 && <details>
       <summary className="cursor-pointer text-accent-text">Why devices were skipped</summary>
@@ -75,6 +77,7 @@ export function ImportSelection({
   const uncertain = result?.uncertain;
   const needsReference = duplicateNames(picks.map(row => row.device));
   const changed = picks.filter(row => needsReview(row, current.get(row.device.deviceId)));
+  const undecided = picks.filter(row => row.device.possible && !row.matchChoice);
   const outside = picks.filter(row => !current.has(row.device.deviceId)).length;
   const locked = busy || !!uncertain;
 
@@ -93,7 +96,7 @@ export function ImportSelection({
   }
 
   async function save() {
-    if (running.current || busy || (!uncertain && changed.length)) return;
+    if (running.current || busy || (!uncertain && (changed.length || undecided.length))) return;
     running.current = true;
     onBusy(true);
     setDone(0);
@@ -119,7 +122,7 @@ export function ImportSelection({
     <div className="sticky bottom-1 z-10 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-line-strong bg-surface px-3 py-2 shadow-pop">
       {noPicks && result ? <>
         <Summary result={result} />
-        <IconButton label="Dismiss import summary" icon={<X />} onClick={() => setLast(null)} />
+        <IconButton ref={returnTo} label="Dismiss import summary" icon={<X />} onClick={() => setLast(null)} />
       </> : <>
         <div className="min-w-0 flex-1 text-sm">
           <p className="font-semibold">{busy ? `Importing ${done}…` : uncertain ? "Check import" : `${picks.length} selected`}</p>
@@ -132,11 +135,11 @@ export function ImportSelection({
       </>}
     </div>
     <Sheet side="right" title="Review equipment" open={open} returnFocusRef={returnTo}
-      description="One equipment record per device. Only confirmed rooms are filled in."
+      description="Only confirmed rooms are filled in. Check possible matches before adding new equipment."
       onOpenChange={setOpen}
       footer={<>
         {busy && <p role="status" className="mr-auto text-sm">Checked {done} devices</p>}
-        {!busy && result && <div className="basis-full"><Summary result={result} /></div>}
+        {!busy && !noPicks && result && <div className="basis-full"><Summary result={result} /></div>}
         {!busy && result?.failure && <p role="alert" className="basis-full text-sm text-overdue">
           {uncertain && "No confirmation came back. Retry the same batch to check what was saved before continuing. "}
           {errors[result.failure] ?? (!uncertain && "Import stopped. Review the remaining devices and retry.")}
@@ -144,10 +147,12 @@ export function ImportSelection({
         {!busy && !uncertain && changed.length > 0 && <p role="alert" className="basis-full text-sm text-overdue">
           Check the changed devices or remove them before importing.
         </p>}
+        {!busy && !uncertain && !changed.length && undecided.length > 0 &&
+          <p role="status" className="basis-full text-sm text-due">Choose whether to use existing equipment for {undecided.length === 1 ? deviceTitle(undecided[0]!.device) : `${undecided.length} devices`}.</p>}
         {uncertain
           ? <Button variant="ghost" disabled={busy} onClick={() => edit(new Map())}>Stop and clear</Button>
           : <Button variant="secondary" disabled={busy} onClick={() => setOpen(false)}>Keep choosing</Button>}
-        <Button variant="primary" disabled={busy || (!uncertain && changed.length > 0)} onClick={() => void save()} loading={busy}>
+        <Button variant="primary" disabled={busy || (!uncertain && (changed.length > 0 || undecided.length > 0))} onClick={() => void save()} loading={busy}>
           {uncertain ? "Confirm import" : `Import ${picks.length}`}
         </Button>
       </>}>
@@ -179,11 +184,23 @@ export function ImportSelection({
               </div>
               <IconButton icon={<X />} label={`Remove ${title} from selection`} disabled={locked} onClick={() => changeOne(id)} />
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            {device.possible && !stale && <div role="group" aria-label={`Possible match for ${title}`}
+              className="space-y-2 rounded-md bg-accent-soft p-3 text-sm">
+              <p><strong>{device.possible.name}</strong> has the same make and model in {device.possible.room}.</p>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" disabled={locked} aria-pressed={row.matchChoice === "existing"}
+                  variant={row.matchChoice === "existing" ? "primary" : "secondary"}
+                  onClick={() => changeOne(id, { ...row, matchChoice: "existing" })}>Link existing</Button>
+                <Button size="sm" disabled={locked} aria-pressed={row.matchChoice === "separate"}
+                  variant={row.matchChoice === "separate" ? "primary" : "secondary"}
+                  onClick={() => changeOne(id, { ...row, matchChoice: "separate" })}>Create separate</Button>
+              </div>
+            </div>}
+            {row.matchChoice !== "existing" && <div className="flex flex-wrap items-center justify-between gap-2">
               <p>{device.entryType === "service" ? "Software" : room ?? "No room assigned"}</p>
               <Category label={`Category for ${title}`} value={row.category} disabled={locked || stale}
                 onChange={category => changeOne(id, { ...row, category })} />
-            </div>
+            </div>}
             <p className="flex items-center gap-1 text-xs"><Check className="size-4 shrink-0 text-accent-text" aria-hidden="true" />
               {row.readings.length ? "Whole device and selected connections" : "Whole device only"}</p>
             {row.readings.map(reading => <div key={reading.registryId} className="flex items-center justify-between gap-2 rounded-md bg-surface-2 px-2">

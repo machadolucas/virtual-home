@@ -62,6 +62,7 @@ export interface BrowserDevice {
   linkedAssetName: string | null;
   owners: { id: string; name: string; wholeDevice: boolean }[];
   reviewKey: string;
+  possible?: { id: string; name: string; room: string };
   matchedReading: string | null;
   suggestedLocationId: string | null;
   suggestedLocationName: string | null;
@@ -437,6 +438,9 @@ export function RegistryBrowser({
                           className="basis-full font-mono text-xs text-ink-2">
                           {deviceReference(device, entitiesByDevice[device.deviceId] ?? [])}
                         </span>}
+                        {device.possible && <span className="basis-full text-xs font-medium text-accent-text [overflow-wrap:anywhere]">
+                          Already recorded? {device.possible.name} · {device.possible.room}
+                        </span>}
                         {device.matchedReading && <span className="basis-full text-xs text-ink-2 [overflow-wrap:anywhere]">
                           Matched reading · {device.matchedReading}
                         </span>}
@@ -602,6 +606,7 @@ function ImportDialog(props: ImportDialogProps) {
   const [linkDevice, setLinkDevice] = useState(false);
   const [roles, setRoles] = useState<Record<string, string>>({});
   const target = mode === "existing" && existingAssetId ? assets.find(asset => asset.value === existingAssetId) : undefined;
+  const possible = !differentRoom && device.possible && assets.some(unit => unit.value === device.possible?.id) ? device.possible : undefined;
   const wholeLinked = device.owners.some(owner => owner.id === target?.value && owner.wholeDevice);
 
   function chooseTarget(nextMode: "new" | "existing", id: string) {
@@ -734,7 +739,7 @@ function ImportDialog(props: ImportDialogProps) {
               })
             }
           >
-            {call.unconfirmed ? "Confirm import" : mode === "new" ? "Create and link" : "Link it"}
+            {call.unconfirmed ? "Confirm import" : mode === "new" ? (possible ? "Create separate" : "Create and link") : "Link it"}
           </Button>
         </>
       }
@@ -749,6 +754,15 @@ function ImportDialog(props: ImportDialogProps) {
           {(mode === "new" || (target && !device.owners.some(owner => owner.id === target.value))) &&
             " Adding another unit will share this device."}
         </p>}
+        {possible && <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-accent-soft p-3 text-sm [overflow-wrap:anywhere]">
+          <div className="min-w-0">
+            <p className="font-semibold">{possible.name}</p>
+            <p>Same make and model in {possible.room}. Is it the same unit?</p>
+          </div>
+          {target?.value === possible.id
+            ? <span className="font-medium">Selected · Keeps your details</span>
+            : <Button size="sm" variant="secondary" onClick={() => chooseTarget("existing", possible.id)}>Use existing</Button>}
+        </div>}
         <RadioGroup
           ariaLabel="What to do with this device"
           value={mode}

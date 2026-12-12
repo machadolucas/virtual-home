@@ -6,6 +6,7 @@ export type PickedDevice = {
   category: AssetCategory;
   readings: { registryId: string; address: string; role: HaLinkRole }[];
   changed?: boolean;
+  matchChoice?: "existing" | "separate";
   reference?: string;
 };
 
@@ -65,7 +66,8 @@ export function importChunks(accountId: string, picks: PickedDevice[], key: stri
   const chunks = [];
   for (let i = 0; i < picks.length; i += 50) {
     const rows = picks.slice(i, i + 50);
-    const devices = rows.map(({ device, category, readings }) => ({
+    const devices = rows.map(({ device, category, readings, matchChoice }) => ({
+      ...(matchChoice && { matchChoice }),
       deviceId: device.deviceId, deviceKey: device.reviewKey, mappedLocationId: confirmedRoom(device),
       category, entities: readings.map(({ registryId, role }) => ({ registryId, role })),
     }));
@@ -76,10 +78,11 @@ export function importChunks(accountId: string, picks: PickedDevice[], key: stri
 }
 
 type Chunk = ReturnType<typeof importChunks>[number];
-type Receipt = { ok: true; data: { createdCount: number; skipped: { deviceId: string; reason: string }[] } }
+type Receipt = { ok: true; data: { createdCount: number; linkedCount?: number; skipped: { deviceId: string; reason: string }[] } }
   | { ok: false; error: string };
 export type ImportProgress = {
   created: number;
+  linked?: number;
   skipped: { device: BrowserDevice; reason: string }[];
   remaining: PickedDevice[];
   failure?: string;
@@ -96,6 +99,7 @@ export async function saveChunks(
 ): Promise<ImportProgress> {
   const result: ImportProgress = {
     created: previous?.created ?? 0,
+    ...(previous?.linked && { linked: previous.linked }),
     skipped: [...(previous?.skipped ?? [])],
     remaining: (previous?.remaining ?? []).filter(row => row.changed),
   };
@@ -115,12 +119,13 @@ export async function saveChunks(
     }
     const skipped = new Map(reply.data.skipped.map(item => [item.deviceId, item.reason]));
     result.created += reply.data.createdCount;
+    if (reply.data.linkedCount) result.linked = (result.linked ?? 0) + reply.data.linkedCount;
     for (const row of chunk.rows) {
       const reason = skipped.get(row.device.deviceId);
       if (reason === "ha_import_changed") result.remaining.push({ ...row, changed: true });
       else if (reason) result.skipped.push({ device: row.device, reason });
     }
-    progress(result.created + result.skipped.length + result.remaining.length);
+    progress(result.created + (result.linked ?? 0) + result.skipped.length + result.remaining.length);
   }
   return result;
 }

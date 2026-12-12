@@ -15,6 +15,8 @@ import "server-only";
  *    would need a second count query per table to be true, and "there are more" is the only part
  *    the reader can act on.
  */
+import { reportedProducts } from "./assets/haProduct";
+import { matchesSearchTerms } from "@/features/search/terms";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, like, not, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { findSectionDestination } from "@/ui/shell/sectionDestinations";
@@ -121,6 +123,25 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
       const match = equipmentMatchReason(names, words);
       if (match) reasons.set(id, match);
     }
+    const products = reportedProducts(db);
+    // Allow mixed searches such as "kitchen M123" without including a serial in the text index.
+    const context = new Map<string, (string | null)[]>();
+    if (products.size && words.length > 1) {
+      const equipment = db.select({ id: asset.id, name: asset.name, room: location.name, make: asset.manufacturer,
+        model: asset.modelName, code: asset.productCode }).from(asset)
+        .leftJoin(location, eq(location.id, equipmentDirectoryLocationId)).all();
+      for (const row of equipment) context.set(row.id, [row.name, row.room, row.make, row.model, row.code]);
+    }
+    for (const [id, product] of products) {
+      // Only a complete serial can locate equipment. Keep the actual value out of result lists.
+      if (product.serialNumber && query.toLowerCase() === product.serialNumber.toLowerCase()) {
+        reasons.set(id, "Serial number from Home Assistant");
+      } else if (matchesSearchTerms(words, [
+        product.manufacturer ?? null, product.modelName ?? null, product.modelCode ?? null, ...(context.get(id) ?? []),
+      ])) {
+        reasons.set(id, product.modelCode ? `Home Assistant model · ${product.modelCode}` : "Product details from Home Assistant");
+      }
+    }
     const direct = matchesFields(asset.name, asset.manufacturer, asset.modelName, asset.serialNumber, asset.productCode, location.name);
     return db
       .select({
@@ -156,7 +177,7 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
           row.direct ? null : reasons.get(row.id),
           row.locationName && !row.assignedLocationId
             ? `${row.locationKind === "floor" ? "Map level" : "Mapped room"} · ${row.locationName}` : row.locationName,
-          [row.manufacturer, row.modelName].filter(Boolean).join(" "),
+          [row.manufacturer || products.get(row.id)?.manufacturer, row.modelName || products.get(row.id)?.modelName].filter(Boolean).join(" "),
         ].filter(Boolean).join(" · "),
         href: `/equipment/${row.id}`,
       }));

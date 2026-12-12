@@ -2,7 +2,8 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { asset, assetHaLink, haDevice, haEntity, haReview, location } from "@/db/schema";
+import { asset, assetHaLink, haArea, haDevice, haEntity, haReview, location, locationMapping } from "@/db/schema";
+import { productKey } from "@/domain/productKey";
 import { equipmentDirectoryLocationId } from "../equipmentHouse";
 
 type Owner = { id: string; name: string; wholeDevice: boolean };
@@ -56,13 +57,58 @@ export function importReadings(tx: Db, deviceIds: string[]) {
   return grouped;
 }
 
+export type PossibleEquipment = { id: string; name: string; room: string; roomId: string };
+
+function uniqueProducts<T extends { manufacturer: string | null; model: string | null; roomId: string }>(rows: T[]) {
+  const unique = new Map<string, T | null>();
+  for (const row of rows) {
+    const product = productKey(row.manufacturer, row.model);
+    if (!product) continue;
+    const key = JSON.stringify([row.roomId, product]);
+    unique.set(key, unique.has(key) ? null : row);
+  }
+  return unique;
+}
+
+/** A hint only. Count siblings before filters, including ignored devices and units already linked.
+ * Never confuse a search with evidence that the hardware is unique. */
+export function possibleEquipment(tx: Db) {
+  const pairs = new Map<string, PossibleEquipment>();
+  const units = uniqueProducts(tx.select({
+    id: asset.id, name: asset.name, room: location.name, roomId: location.id,
+    manufacturer: asset.manufacturer, model: asset.modelName,
+    links: sql<number>`count(${assetHaLink.id})`,
+  }).from(asset)
+    .innerJoin(location, eq(location.id, equipmentDirectoryLocationId))
+    .leftJoin(assetHaLink, eq(assetHaLink.assetId, asset.id))
+    .where(and(inArray(asset.status, ["installed", "planned"]), isNull(asset.replacedByAssetId),
+      eq(asset.isVirtual, false), eq(location.kind, "room"), eq(location.needsReconciliation, false)))
+    .groupBy(asset.id).all());
+  if (!units.size) return pairs;
+  const devices = uniqueProducts(tx.select({
+    id: haDevice.deviceId, manufacturer: haDevice.manufacturer, model: haDevice.model,
+    disabled: haDevice.disabledBy, roomId: locationMapping.locationId,
+  }).from(haDevice)
+    .innerJoin(haArea, eq(haArea.areaId, haDevice.areaId))
+    .innerJoin(locationMapping, eq(locationMapping.haId, haArea.areaId))
+    .where(and(eq(locationMapping.haKind, "area"), eq(locationMapping.source, "confirmed"),
+      isNull(haArea.removedAtMs), isNull(haDevice.removedAtMs), sql`coalesce(${haDevice.entryType}, '') <> 'service'`))
+    .all());
+  for (const [key, unit] of units) {
+    const device = devices.get(key);
+    if (!unit || unit.links || !device || device.disabled) continue;
+    pairs.set(device.id, { id: unit.id, name: unit.name, room: unit.room, roomId: unit.roomId });
+  }
+  return pairs;
+}
+
 /** Keep hardware identifiers on the server. Ordinary readings and sync timestamps are irrelevant. */
-export function importReviewKey(device: Device, owners: Owner[], readings: ReturnType<typeof importReadings>) {
+export function importReviewKey(device: Device, owners: Owner[], readings: ReturnType<typeof importReadings>, possible?: PossibleEquipment) {
   const scope = (readings.get(device.deviceId) ?? []).map(r => [r.registryId, r.address, r.platform, r.uniqueId, r.domain, r.areaId,
     r.name, r.original, r.deviceClass, r.originalClass, r.unit, r.category, r.disabledBy, r.hiddenBy, r.ignored]);
   return hash([device.deviceId, device.name, device.nameByUser, device.manufacturer, device.model,
     device.areaId, device.entryType, device.disabledBy, device.identifiersJson, device.connectionsJson,
-    device.canonicalBatteryEntityId, owners, scope]);
+    device.canonicalBatteryEntityId, owners, scope, ...(possible ? [possible] : [])]);
 }
 
 /** Offer only current equipment. Preserve the reviewed primary and check a renamed or moved target. */

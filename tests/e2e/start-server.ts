@@ -338,6 +338,14 @@ async function seedMissingEquipmentLinks(handle: DbHandle): Promise<void> {
   const at = Date.now();
   writeTx(handle.db, tx => {
     for (const viewport of E2E_HA_FIXTURE_KEYS) {
+      const product = `fixture-product-${viewport}`;
+      tx.insert(asset).values({ id: product, name: `Test ${viewport} air cleaner`, status: "installed", category: "other",
+        createdAtMs: at, updatedAtMs: at }).run();
+      tx.insert(haDevice).values({ deviceId: product, name: "Synthetic cleaner", manufacturer: "Demo make",
+        model: "Airplus", modelCode: `AX-23-${viewport}`, serialNumber: `SN-804-${viewport}`, firstSeenMs: at, lastSeenMs: at }).run();
+      tx.insert(assetHaLink).values({ id: product, assetId: product, linkKind: "device", haDeviceId: product,
+        role: "status", linkState: "active", createdAtMs: at, updatedAtMs: at }).run();
+
       const id = `fixture-repair-${viewport}`;
       tx.insert(asset).values({ id, name: `Fixture ${viewport} energy meter`, status: "installed", category: "other", createdAtMs: at, updatedAtMs: at }).run();
       tx.insert(haDevice).values({ deviceId: id, name: `Fixture ${viewport} meter device`, firstSeenMs: at, lastSeenMs: at }).run();
@@ -366,7 +374,7 @@ async function seedMissingEquipmentLinks(handle: DbHandle): Promise<void> {
 }
 
 async function seedHaImportDevices(handle: DbHandle): Promise<void> {
-  const { haArea, haDevice, haEntity, haEntityState, location, locationMapping } = await import("@/db/schema");
+  const { haArea, haDevice, haEntity, haEntityRename, haEntityState, location, locationMapping } = await import("@/db/schema");
   const { eq } = await import("drizzle-orm");
   const { writeTx } = await import("@/db/client");
   const at = Date.now();
@@ -387,6 +395,20 @@ async function seedHaImportDevices(handle: DbHandle): Promise<void> {
         originalName: "Paging sample " + suffix, domain: "sensor", firstSeenMs: at, lastSeenMs: at }).run();
     }
     for (const viewport of E2E_HA_FIXTURE_KEYS) {
+      for (const kind of ["probe", "logger"]) {
+        const unit = `inspector-${viewport}-${kind}`;
+        tx.insert(haDevice).values({ deviceId: unit, name: `Inspector ${viewport} ${kind}`, areaId: room ? "fixture-display-area" : null,
+          manufacturer: "Synthetic", model: `Series ${viewport} ${kind}`, firstSeenMs: at, lastSeenMs: at }).run();
+        const address = `sensor.inspector_${viewport}_${kind}`;
+        tx.insert(haEntity).values({ deviceId: unit, registryId: unit, entityId: address, domain: "sensor", name: "Probe reading",
+          liveState: "14", liveRestored: false, liveAtMs: at, firstSeenMs: at, lastSeenMs: at }).run();
+        if (kind === "probe") {
+          tx.insert(haEntityRename).values({ id: unit, registryId: unit, newEntityId: address,
+            oldEntityId: `sensor.former_probe_${viewport}`, source: "event", detectedAtMs: at }).run();
+          tx.insert(haEntity).values({ deviceId: unit, registryId: unit + "-switch", entityId: `switch.inspector_${viewport}`,
+            domain: "switch", name: "Probe switch", liveState: "on", liveAtMs: at, firstSeenMs: at, lastSeenMs: at }).run();
+        }
+      }
       for (const suffix of ["", "_backup"]) {
         const id = `paired-${viewport}${suffix}`;
         const entityId = `light.twins_${viewport}${suffix}`;

@@ -4,10 +4,12 @@ import { createContext, useContext, useState, useTransition, type ReactNode } fr
 import { useRouter } from "next/navigation";
 import { Pencil } from "lucide-react";
 import { Button } from "@/ui";
+import type { ReportedProduct } from "@/server/queries/assets/haProduct";
 import { EquipmentForm, type EquipmentFormInitial, type Option } from "./EquipmentForm";
 
 type FormProps = {
   initial: EquipmentFormInitial;
+  reported?: ReportedProduct;
   locations: readonly Option[];
   parents: readonly Option[];
   parts: readonly Option[];

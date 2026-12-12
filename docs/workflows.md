@@ -164,6 +164,17 @@ to open the device list. If you have already created its equipment record, open 
 device and select **Link device** to include its readings and supported controls. You can also
 choose **One reading or control**. Open **Role and note** to change how that reading is used.
 
+If a search finds one matching reading on a device, **Choose only this reading** lets you
+connect it without adding other controls. A complete former entity ID works too. When importing
+a device with a single matching make and model in the same confirmed room, choose **Use existing**
+to keep the equipment you already set up. In a batch, choose **Link existing** or create a
+separate unit for each possible match.
+
+On the equipment overview, **From Home Assistant** shows available details as soon as the
+device is connected. You can search by model code without saving anything. In **Edit details**,
+**Fill empty fields** copies missing manufacturer, model or serial information into your draft.
+Check it against the label and save if you want to keep those details after unlinking.
+
 Adding several devices? In **Settings → Home Assistant → Import & link**, select the devices
 you want in each room. Choose **Review** to see the full list and adjust any suggested categories.
 If you changed the search, you can remove the hidden selections together. Choose **Import** once.

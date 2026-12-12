@@ -4,10 +4,10 @@ import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset, assetHaLink, haDevice, haEntity, haEntityState, haReview, location } from "@/db/schema";
-import { normaliseSearchText, searchTerms } from "@/features/search/terms";
+import { matchesSearchTerms, normaliseSearchText, searchTerms } from "@/features/search/terms";
 import { equipmentDirectoryLocationId } from "../equipmentHouse";
 import { measurementDomains } from "@/domain/haReadings";
-import { entityDisplayName, readingMetadata } from "./registry";
+import { entityDisplayName, readingMetadata, stateAttribute, type LinkableEntity } from "./registry";
 
 export interface Reading {
   name: string;
@@ -24,6 +24,7 @@ export interface DeviceChoice {
   area: string | null;
   reasons: string[];
   readings: Reading[];
+  matchedReading?: LinkableEntity;
   readingCount: number;
   controlCount: number;
   battery: Omit<Reading, "unit"> | null;
@@ -81,6 +82,7 @@ function candidates(tx: Db, target: Target, options: { page?: number; deviceId?:
   terms: string[], exact: ReturnType<typeof addressSearch>) {
   const name = sql`coalesce(nullif(trim(d.name_by_user),''),nullif(trim(d.name),''),d.device_id)`;
   const visible = sql`e.device_id=d.device_id AND e.removed_at_ms IS NULL AND e.hidden_by IS NULL AND e.disabled_by IS NULL`;
+  const searchable = sql`${visible} AND NOT EXISTS (SELECT 1 FROM ha_review ir WHERE ir.kind='entity' AND ir.registry_id=e.registry_id AND ir.ignored=1)`;
   const filters = [
     sql`d.removed_at_ms IS NULL AND d.disabled_by IS NULL`,
     sql`NOT EXISTS (SELECT 1 FROM ha_review r WHERE r.kind='device' AND r.registry_id=d.device_id AND r.ignored=1)`,
@@ -93,10 +95,10 @@ function candidates(tx: Db, target: Target, options: { page?: number; deviceId?:
     const entity = sql`vh_search_text(concat_ws(' ',e.name,e.original_name,e.entity_id,e.domain,
       CASE WHEN json_valid(s.attributes_json) THEN json_extract(s.attributes_json,'$.friendly_name') END))`;
     filters.push(...terms.map(term => exact?.typed === term
-      ? sql`EXISTS (SELECT 1 FROM ha_entity e WHERE ${visible} AND e.registry_id=${exact.registryId})`
+      ? sql`EXISTS (SELECT 1 FROM ha_entity e WHERE ${searchable} AND e.registry_id=${exact.registryId})`
       : sql`(instr(${device},${term})>0 OR EXISTS (
       SELECT 1 FROM ha_entity e LEFT JOIN ha_entity_state s ON s.registry_id=e.registry_id AND s.entity_id=e.entity_id
-      WHERE ${visible} AND instr(${entity},${term})>0))`));
+      WHERE ${searchable} AND instr(${entity},${term})>0))`));
   }
   const maker = normaliseSearchText(target.manufacturer ?? "");
   const model = normaliseSearchText(target.model ?? "");
@@ -128,7 +130,8 @@ export function equipmentDeviceChoices(tx: Db, target: Target, options: { query?
   const readings = tx.select({
     deviceId: haEntity.deviceId, registryId: haEntity.registryId, address: haEntity.entityId,
     domain: haEntity.domain, category: haEntity.entityCategory, platform: haEntity.platform, uniqueId: haEntity.uniqueId,
-    name: entityDisplayName(), ...readingMetadata(), ignored: haReview.ignored,
+    name: entityDisplayName(), original: haEntity.originalName, friendly: stateAttribute("friendly_name"),
+    ...readingMetadata(), ignored: haReview.ignored,
     state: haEntityState.state, snapshot: haEntity.liveState, restored: haEntity.liveRestored,
   }).from(haEntity)
     .leftJoin(haEntityState, and(eq(haEntityState.registryId, haEntity.registryId), eq(haEntityState.entityId, haEntity.entityId)))
@@ -151,7 +154,8 @@ export function equipmentDeviceChoices(tx: Db, target: Target, options: { query?
     const battery = rows.find(r => r.registryId === candidate.canonicalBattery && !r.ignored && r.domain === "sensor"
       && r.deviceClass === "battery" && r.unitOfMeasurement === "%"
       && !links.some(l => l.role === "battery_level" || l.registryId === r.registryId));
-    const scope = rows.map(r => [r.registryId, r.platform, r.uniqueId, r.domain, r.address, r.name]);
+    const scope = rows.map(r => [r.registryId, r.platform, r.uniqueId, r.domain, r.address, r.name,
+      r.deviceClass, r.unitOfMeasurement, !!r.ignored]);
     const reviewKey = createHash("sha256").update(JSON.stringify([target, candidate, links, others, scope, battery?.registryId])).digest("hex");
     const reasons = [];
     if (exact) reasons.push(addressLabel(exact));
@@ -162,10 +166,24 @@ export function equipmentDeviceChoices(tx: Db, target: Target, options: { query?
     const preview = (r: typeof rows[number]) => ({
       name: r.name || r.address, address: r.address, state: r.state ?? (r.restored ? null : r.snapshot),
     });
+    // Keep the search explanation separate from the review key. A match can sit well
+    // beyond the preview limit. Ordinary device-name searches must not suggest a reading.
+    const extra = terms.filter(term => !matchesSearchTerms([term], [name, manufacturer, model, area, id]));
+    const hits = rows.filter(r => !r.ignored && (exact ? r.registryId === exact.registryId :
+      extra.length > 0 && matchesSearchTerms(extra, [r.name, r.original, r.friendly, r.address, r.domain])));
+    const hit = hits[0];
+    const sample = hit ? [hit, ...rows.filter(r => r !== hit)] : rows;
+    const matchedReading = hit && hits.length === 1 && !links.some(l => l.registryId === hit.registryId) ? {
+      registryId: hit.registryId, entityId: hit.address, name: hit.name || hit.address, domain: hit.domain,
+      deviceClass: hit.deviceClass, unitOfMeasurement: hit.unitOfMeasurement, canonicalBattery: hit.registryId === candidate.canonicalBattery,
+      deviceName: name, areaName: area, state: preview(hit).state, belongsToDevice: !!candidate.associated,
+      linkedAssetName: null,
+      ...(exact && exact.address !== exact.typed ? { previousAddress: exact.typed } : {}),
+    } : undefined;
     result.devices.push({
       id, name, manufacturer, model, area, reasons, reviewKey,
       role: links.some(l => l.role === "primary") ? "status" : "primary",
-      readings: rows.slice(0, 4).map(r => ({ ...preview(r), unit: r.unitOfMeasurement })),
+      matchedReading, readings: sample.slice(0, 4).map(r => ({ ...preview(r), unit: r.unitOfMeasurement })),
       readingCount: rows.length, controlCount: rows.filter(r => r.domain === "light" || r.domain === "switch").length,
       battery: battery ? preview(battery) : null, otherEquipment: others.map(r => r.name),
     });

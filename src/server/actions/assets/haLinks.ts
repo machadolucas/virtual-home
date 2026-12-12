@@ -11,7 +11,7 @@ import { action } from "@/server/api/action";
 import { HttpError } from "@/server/api/handler";
 import { userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
-import { linkTarget } from "@/server/queries/ha/equipmentDevices";
+import { equipmentDeviceChoices, linkTarget } from "@/server/queries/ha/equipmentDevices";
 import { missingRepairSource, readRepairChoices } from "@/server/queries/assets/repair";
 import { insertDeviceLink, insertEntityLink } from "./linkWrites";
 import { linkHaDeviceInput, linkHaEntityInput, relinkHaInput, setLinkStateInput, unlinkHaInput } from "./schemas";
@@ -46,7 +46,17 @@ export const linkHaEntity = action(linkHaEntityInput, async (input, session) => 
   const linkId = mapDomainErrors(() =>
     writeTx(db, (tx) => {
       const ctx = userContext(session, tx);
-      if (!linkTarget(tx, input.assetId)) throw new ValidationError("ha_target_inactive", "Choose active equipment.");
+      const target = linkTarget(tx, input.assetId);
+      if (!target) throw new ValidationError("ha_target_inactive", "Choose active equipment.");
+      if (input.fromDevice) {
+        const { lookup, deviceId, reviewKey } = input.fromDevice;
+        const reviewed = equipmentDeviceChoices(tx, target, { query: lookup }).devices[0];
+        if (!input.expectedAccountId || reviewed?.id !== deviceId || reviewed.reviewKey !== reviewKey ||
+            reviewed.matchedReading?.registryId !== input.registryId ||
+            (reviewed.matchedReading.previousAddress ?? reviewed.matchedReading.entityId) !== lookup) {
+          throw new ValidationError("ha_device_changed", "Check the selected reading again.");
+        }
+      }
       if (input.expectedAccountId) {
         const selected = tx.select({ hidden: haEntity.hiddenBy, disabled: haEntity.disabledBy, removed: haEntity.removedAtMs,
           deviceDisabled: haDevice.disabledBy, deviceRemoved: haDevice.removedAtMs }).from(haEntity)
