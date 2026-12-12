@@ -38,7 +38,7 @@ import { notificationActionEvent, notificationRecipientState, reminderSlot } fro
 import { procedure } from "@/db/schema/procedures";
 import { exactInstallationDay } from "./installationDate";
 import { ConflictError, NotFoundError, ValidationError } from "./errors";
-import { clearRecipients, rearmRecipientStates } from "./notify/recipients";
+import { clearRecipients, enqueueManualClears, rearmRecipientStates } from "./notify/recipients";
 import {
   computeNextDue,
   isCompletionAnchored,
@@ -1012,6 +1012,7 @@ export function snooze(
     .where(eq(notificationRecipientState.id, state.id))
     .run();
 
+  enqueueManualClears(tx, ctx, state);
   writeOccurrenceEvent(tx, ctx, {
     occurrenceId,
     kind: "snoozed",

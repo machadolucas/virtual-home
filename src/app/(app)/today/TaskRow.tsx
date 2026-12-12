@@ -1,6 +1,6 @@
 import type { Route } from "next";
 import Link from "next/link";
-import { BatteryLow, CalendarClock, HardHat, MapPin } from "lucide-react";
+import { BatteryLow, CalendarClock, ChevronRight, HardHat, MapPin } from "lucide-react";
 import { Avatar, Badge, StatusDot } from "@/ui";
 import { addDaysLocal, localTimeOf, type LocalDate } from "@/domain/time";
 import {
@@ -35,6 +35,7 @@ export interface TaskRowProps {
   /** Rows in "Upcoming" get quieter chrome and no quick actions. */
   compact?: boolean;
   visit?: boolean;
+  showUnit?: boolean;
 }
 
 /**
@@ -53,7 +54,9 @@ export function TaskRow({
   maxPostponeDays,
   compact = false,
   visit = false,
+  showUnit = false,
 }: TaskRowProps) {
+  const title = showUnit ? [task.title, task.target?.name, task.target?.context].filter(Boolean).join(" · ") : task.title;
   const kind = occurrenceStatusKind(task, today);
   const timing = relativeDue(task.dueDate, today, { approximate: task.approximateAnchor });
   const assignees =
@@ -89,6 +92,7 @@ export function TaskRow({
             <Link
               href={`/tasks/${task.id}`}
               className="text-sm font-medium text-ink hover:text-accent-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              aria-label={showUnit ? title : undefined}
             >
               {task.title}
             </Link>
@@ -205,7 +209,7 @@ export function TaskRow({
           <TaskQuickActions
             canRecord={canRecordFromToday(task, today)}
             occurrenceId={task.id}
-            title={task.title}
+            title={title}
             dueDate={task.dueDate}
             originalDueDate={task.originalDueDate}
             today={today}
@@ -216,4 +220,57 @@ export function TaskRow({
       )}
     </li>
   );
+}
+
+/** Keep the first task's place in the queue. Every unit still has its own record. */
+export function TaskRows({ tasks, routines, ...props }: Omit<TaskRowProps, "task"> & {
+  tasks: readonly TaskRowData[];
+  routines: ReadonlyMap<string, string>;
+}) {
+  const sets = new Map<string, TaskRowData[]>();
+  for (const task of tasks) {
+    const key = routines.get(task.id) ?? task.id;
+    const set = sets.get(key);
+    if (set) set.push(task);
+    else sets.set(key, [task]);
+  }
+  return <ul>{Array.from(sets, ([key, rows]) => {
+    const first = rows[0]!;
+    if (rows.length === 1) return <TaskRow key={key} task={first} {...props} />;
+    const places = new Map<string, number>();
+    for (const { target } of rows) {
+      const label = target?.placeName || target?.name;
+      if (label) places.set(label, (places.get(label) ?? 0) + 1);
+    }
+    const preview = [...places].slice(0, 3).map(([label, count]) => count > 1 ? `${label} × ${count}` : label);
+    if (places.size > 3) preview.push(`+${places.size - 3} more`);
+    const assignees = first.assignmentMode === "shared" ? props.members :
+      props.members.filter(member => member.id === first.assigneeUserId);
+    return (
+      <li key={key} className="border-b border-line last:border-b-0">
+        <details className="group">
+          <summary className="flex cursor-pointer list-none items-start gap-3 px-4 py-3 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+            <ChevronRight className="mt-0.5 size-4 shrink-0 text-accent-text group-open:rotate-90" aria-hidden="true" />
+            <span className="min-w-0 flex-1 text-sm wrap-anywhere">
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="font-medium">{first.title}</span>
+                <span className="rounded-full bg-surface-2 px-2 py-0.5 text-xs font-medium">{rows.length} units</span>
+              </span>
+              <span className="mt-1 block text-xs text-ink-2">{preview.join(" · ")}</span>
+              <span className={first.dueDate < props.today ? "text-xs font-medium text-overdue" : "text-xs text-ink-3"}>
+                {relativeDue(first.dueDate, props.today) || "Due"} · {formatDate(first.dueDate)}
+              </span>
+            </span>
+            <span className="flex shrink-0 gap-1">
+              {assignees.map(member => <Avatar key={member.id} name={member.name} color={member.displayColor} size="sm" labelled />)}
+            </span>
+          </summary>
+          <p className="border-y border-line bg-surface-2 px-4 py-2 text-xs text-ink-2">
+            Each unit has its own schedule. Record work only for the ones you finish.
+          </p>
+          <ul>{rows.map(task => <TaskRow key={task.id} task={task} {...props} showUnit />)}</ul>
+        </details>
+      </li>
+    );
+  })}</ul>;
 }

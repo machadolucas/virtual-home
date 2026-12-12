@@ -15,7 +15,9 @@ import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { writeTx } from "@/db/client";
 import { newId } from "@/db/ids";
-import { completion, maintenanceOccurrence } from "@/db/schema/maintenance";
+import { asset } from "@/db/schema/assets";
+import { attachment, attachmentLink } from "@/db/schema/attachments";
+import { completion, maintenanceOccurrence, maintenancePlan, planFileCitation } from "@/db/schema/maintenance";
 import { haNotifyCommand, notificationRecipientState, reminderSlot } from "@/db/schema/notifications";
 import { userNotifyDevice } from "@/db/schema/household";
 import { appAlert, stockTransaction } from "@/db/schema/inventory";
@@ -27,7 +29,7 @@ import { loadOccurrence, markCompleted, postpone, snooze } from "@/domain/occurr
 import { instantOf, localTimeOf } from "@/domain/time";
 import type { RecurrenceRule } from "@/domain/recurrence";
 import { DAY_MS, HOUR_MS, MINUTE_MS } from "../../helpers/clock";
-import { makeCompletion, makeDevice, makeOccurrence, makePlan, makeWorld, type TestWorld } from "./fixtures";
+import { makeAsset, makeCompletion, makeDevice, makeOccurrence, makePlan, makeWorld, type TestWorld } from "./fixtures";
 import {
   alerts,
   at,
@@ -567,6 +569,8 @@ describe("restart catch-up", () => {
     expect(digest).toBeDefined();
     expect(JSON.parse(digest!.payloadJson)).toMatchObject({ message });
     expect(JSON.parse(digest!.payloadJson)).not.toHaveProperty("digestSlotIds");
+    expect(payloadOf(digest!).data.url).toMatch(/\/today\?scope=mine$/);
+    expect(payloadOf(digest!).data.actions[0]?.uri).toBe(payloadOf(digest!).data.url);
   });
 });
 
@@ -1192,5 +1196,133 @@ describe("re-anchoring and failures", () => {
         .where(eq(maintenanceOccurrence.id, occId))
         .all()[0]!.status,
     ).toBe("due");
+  });
+});
+
+describe("same-day manual routines", () => {
+  function family(w: TestWorld, count: number, shared = false) {
+    makeDevice(w, w.lucas.id);
+    if (shared) makeDevice(w, w.marja.id);
+    const attachmentId = newId();
+    const now = w.clock.now();
+    writeTx(w.handle.db, tx => tx.insert(attachment).values({
+      id: attachmentId, kind: "manual", mime: "application/pdf", byteSize: 1, sha256: "a".repeat(64),
+      storagePath: "fixture.pdf", originalFilename: "fixture.pdf", createdAtMs: now, updatedAtMs: now,
+    }).run());
+    return Array.from({ length: count }, (_, i) => {
+      const assetId = makeAsset(w, { name: `Fan ${i + 1}` });
+      const assignment = shared ? {} : { assignmentMode: "user" as const, assigneeUserId: w.lucas.id };
+      const planId = makePlan(w, { ...assignment, assetId, rule: SIX_MONTHS, anchorDate: "2026-07-04" });
+      writeTx(w.handle.db, tx => {
+        tx.update(asset).set({ manufacturer: "Example", modelName: "FV-2" }).where(eq(asset.id, assetId)).run();
+        tx.insert(planFileCitation).values({ planId, attachmentId, page: 8 }).run();
+        tx.insert(attachmentLink).values({
+          id: newId(), attachmentId, entityKind: "asset", entityId: assetId, role: "manual",
+        }).run();
+      });
+      const id = makeOccurrence(w, { ...assignment, planId, assetId, dueDate: "2027-01-04" });
+      return { id, assetId, planId };
+    });
+  }
+
+  it("sends one URI-only summary per recipient across the drain limit and keeps independent slots", async () => {
+    const w = open("2027-01-04T07:00:00Z");
+    const units = family(w, 32, true);
+    const sender = fakeHaSender();
+    tick(w);
+    expect((await drain(w, sender, "w1", 1)).slotsSent).toBe(32);
+    expect((await drain(w, sender, "w1", 1)).slotsSent).toBe(32);
+    expect(sender.calls).toHaveLength(2);
+    expect(new Set(sender.calls.map(row => row.tag)).size).toBe(2);
+    for (const command of sender.calls) {
+      expect(command.tag).toMatch(/^vh:manual:/);
+      const { data, message } = payloadOf(command);
+      expect(message).toBe("32 units · Due today");
+      expect(data.url).toMatch(/\/today\?scope=mine$/);
+      expect(data.actions).toEqual([{ action: "URI", title: "Review", uri: data.url }]);
+      expect(data.action_data).toBeUndefined();
+    }
+    for (const { id } of units) {
+      for (const state of statesOf(w, id)) {
+        const [sent, next] = slotsOf(w, state.id);
+        expect(sent).toMatchObject({ state: "sent", offeredActionsJson: '["URI"]' });
+        expect(next).toMatchObject({ state: "pending", slotIndex: 1 });
+      }
+      expect(notifiedEvents(w, id)).toHaveLength(2);
+    }
+    expect(w.handle.db.select().from(completion).all()).toHaveLength(0);
+  });
+
+  it("rechecks a failed summary, clears only after the last unit leaves and fires a snooze individually", async () => {
+    const w = open("2027-01-04T07:00:00Z");
+    const units = family(w, 3);
+    const sender = fakeHaSender();
+    sender.connected = false;
+    tick(w);
+    expect((await drain(w, sender)).requeued).toBe(3);
+    const tag = notifyCommands(w)[0]!.tag;
+    expect(statesOf(w, units[0]!.id)[0]!.lastSentAtMs).toBeNull();
+    complete(w, units[0]!.id);
+    w.clock.advance(CLAIM_TTL_MS + 1);
+    tick(w);
+    sender.connected = true;
+    expect((await drain(w, sender)).slotsSent).toBe(2);
+    const summaries = sender.calls.filter(row => row.tag === tag);
+    expect(summaries).toHaveLength(1);
+    expect(payloadOf(summaries[0]!).message).toBe("2 units · Due today");
+    complete(w, units[1]!.id);
+    expect(clearCommands(w).some(row => row.tag === tag)).toBe(false);
+    const until = w.clock.now() + HOUR_MS;
+    writeTx(w.handle.db, tx => snooze(tx, w.ctx, units[2]!.id, w.lucas.id, until));
+    expect(clearCommands(w).filter(row => row.tag === tag)).toHaveLength(1);
+    await drain(w, sender);
+    w.clock.set(until);
+    await tickAndDrain(w, sender);
+    const last = sender.calls.at(-1)!;
+    expect(last.tag).toBe(tagFor(units[2]!.id, w.lucas.id));
+    expect(payloadOf(last).message).toContain("Fan 3");
+    expect(payloadOf(last).data.actions.some(action => action.action === "vh_done")).toBe(true);
+  });
+
+  it("keeps a single failed summary alert until every affected unit is resolved", async () => {
+    const w = open("2027-01-04T07:00:00Z");
+    const units = family(w, 2);
+    tick(w);
+    const sender = fakeHaSender();
+    sender.connected = false;
+    writeTx(w.handle.db, tx => tx.update(haNotifyCommand).set({ attemptCount: MAX_ATTEMPTS - 1 }).run());
+    expect((await drain(w, sender)).abandoned).toBe(2);
+    expect(alerts(w)).toHaveLength(1);
+    complete(w, units[0]!.id);
+    tick(w);
+    expect(alerts(w)[0]?.resolvedAtMs).toBeNull();
+    complete(w, units[1]!.id);
+    tick(w);
+    expect(alerts(w)[0]?.resolvedAtMs).toBe(w.clock.now());
+  });
+
+  it("keeps ambiguous, different-page, professional, high-priority and newly blocked tasks separate", async () => {
+    const w = open("2027-01-04T07:00:00Z");
+    const units = family(w, 7);
+    writeTx(w.handle.db, tx => {
+      tx.update(asset).set({ modelName: "unknown" }).where(eq(asset.id, units[0]!.assetId)).run();
+      tx.update(planFileCitation).set({ page: 9 }).where(eq(planFileCitation.planId, units[1]!.planId)).run();
+      tx.update(maintenancePlan).set({ requiresProfessional: true }).where(eq(maintenancePlan.id, units[2]!.planId)).run();
+      tx.update(maintenanceOccurrence).set({ priority: "high" }).where(eq(maintenanceOccurrence.id, units[3]!.id)).run();
+    });
+    tick(w);
+    writeTx(w.handle.db, tx => tx.update(maintenanceOccurrence).set({ blockedReason: "Needs access" })
+      .where(eq(maintenanceOccurrence.id, units[4]!.id)).run());
+    const sender = fakeHaSender();
+    await drain(w, sender);
+    await drain(w, sender);
+    const individual = sender.calls.filter(row => row.tag.startsWith("vh:occ:"));
+    expect(individual).toHaveLength(5);
+    expect(sender.calls.filter(row => row.tag.startsWith("vh:manual:")).map(row => payloadOf(row).message))
+      .toEqual(["2 units · Due today"]);
+    expect(individual.map(row => payloadOf(row).message).sort())
+      .toEqual([1, 2, 3, 4, 5].map(i => `Fan ${i} · Due today`));
+    const professional = individual.find(row => row.tag === tagFor(units[2]!.id, w.lucas.id))!;
+    expect(payloadOf(professional).data.actions[2]!.uri).toContain("?view=record-work");
   });
 });

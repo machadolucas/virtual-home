@@ -10,10 +10,12 @@
  *    regardless of who acted, and enqueue one `clear` command per active device so the phone's
  *    notification disappears even if HA is currently unreachable.
  */
-import { and, eq, inArray, ne } from "drizzle-orm";
+import { and, eq, gt, inArray, like, ne, or } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { newId } from "@/db/ids";
 import { activeMemberIds, isActiveMember } from "@/domain/memberAccess";
+import { maintenanceOccurrence } from "@/db/schema/maintenance";
+import { MANUAL_TAG_PREFIX } from "./manualGroup";
 import { userNotifyDevice } from "@/db/schema/household";
 import {
   SLOT_OPEN_STATES,
@@ -169,33 +171,48 @@ export function cancelOpenSlot(tx: Db, recipientStateId: string, reason: string)
     .run();
 }
 
-/** Enqueue one `clear` command per active device of `userId`. Survives an HA outage. */
-export function enqueueClearCommands(
-  tx: Db,
-  ctx: DomainCtx,
-  state: RecipientStateRow,
-): number {
-  const now = ctx.clock.now();
-  const devices = activeDevices(tx, state.recipientUserId);
+function enqueueClearTag(tx: Db, now: number, stateId: string, service: string, tag: string) {
+  return tx.insert(haNotifyCommand).values({
+    id: newId(), kind: "clear", notifyService: service,
+    payloadJson: JSON.stringify({ message: "clear_notification", data: { tag } }),
+    tag, slotId: null, recipientStateId: stateId,
+    dedupeKey: `clear:${tag}:${now}:${service}`,
+    state: "queued", createdAtMs: now,
+  }).onConflictDoNothing().run().changes;
+}
+
+/** Do not remove the other units' reminder when one unit leaves a summary. Include
+ * attempts in flight or timed out, since the phone may still have the banner. */
+export function enqueueManualClears(tx: Db, ctx: DomainCtx, state: RecipientStateRow): number {
+  const cmd = haNotifyCommand;
+  const banners = tx.selectDistinct({ tag: cmd.tag, service: cmd.notifyService }).from(cmd)
+    .innerJoin(userNotifyDevice, eq(userNotifyDevice.notifyService, cmd.notifyService))
+    .where(and(eq(cmd.recipientStateId, state.id), eq(cmd.kind, "notify"), gt(cmd.attemptCount, 0),
+      like(cmd.tag, MANUAL_TAG_PREFIX + "%"), eq(userNotifyDevice.userId, state.recipientUserId),
+      eq(userNotifyDevice.isActive, true))).all();
   let queued = 0;
-  for (const device of devices) {
-    const result = tx
-      .insert(haNotifyCommand)
-      .values({
-        id: newId(),
-        kind: "clear",
-        notifyService: device.notifyService,
-        payloadJson: JSON.stringify({ message: "clear_notification", data: { tag: state.tag } }),
-        tag: state.tag,
-        slotId: null,
-        recipientStateId: state.id,
-        dedupeKey: `clear:${state.tag}:${now}:${device.notifyService}`,
-        state: "queued",
-        createdAtMs: now,
-      })
-      .onConflictDoNothing()
-      .run();
-    queued += result.changes;
+  for (const { tag, service } of banners) {
+    const recipient = notificationRecipientState;
+    const remaining = tx.select({ id: cmd.id }).from(cmd)
+      .innerJoin(recipient, eq(recipient.id, cmd.recipientStateId))
+      .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, recipient.occurrenceId))
+      .innerJoin(reminderSlot, eq(reminderSlot.id, cmd.slotId))
+      .where(and(eq(cmd.kind, "notify"), eq(cmd.tag, tag), eq(cmd.notifyService, service),
+        gt(cmd.attemptCount, 0), ne(recipient.id, state.id), eq(recipient.state, "active"),
+        eq(recipient.recipientUserId, state.recipientUserId), eq(maintenanceOccurrence.status, "due"),
+        eq(recipient.anchorDate, maintenanceOccurrence.dueDate),
+        or(inArray(reminderSlot.state, [...SLOT_OPEN_STATES]),
+          and(eq(reminderSlot.state, "sent"), eq(reminderSlot.sentAtMs, recipient.lastSentAtMs))))).get();
+    if (!remaining) queued += enqueueClearTag(tx, ctx.clock.now(), state.id, service, tag);
+  }
+  return queued;
+}
+
+/** Enqueue a clear per active device. Survives an HA outage. */
+export function enqueueClearCommands(tx: Db, ctx: DomainCtx, state: RecipientStateRow): number {
+  let queued = enqueueManualClears(tx, ctx, state);
+  for (const device of activeDevices(tx, state.recipientUserId)) {
+    queued += enqueueClearTag(tx, ctx.clock.now(), state.id, device.notifyService, state.tag);
   }
   return queued;
 }

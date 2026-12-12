@@ -49,7 +49,9 @@ test("a member follows an open household alert from Today and resolves it by cou
 
   await page.goto("/today");
   const openAlerts = page.getByRole("region", { name: "Household alerts", exact: true });
-  const openCount = await openAlerts.getByRole("heading").innerText();
+  const openCount = parseInt(await openAlerts.getByRole("heading").innerText(), 10);
+  expect(openCount).toBeGreaterThan(0);
+  await expect(openAlerts.getByRole("link", { name: /unseen household/ })).toHaveAttribute("href", "/notifications");
   await expect(page.getByRole("heading", { name: "Work queue", exact: true })).toBeInViewport();
   await openAlerts.getByRole("link", { name: "Review all open alerts", exact: true }).press("Enter");
   await expect(page).toHaveURL(openAlertsPath);
@@ -82,7 +84,8 @@ test("a member follows an open household alert from Today and resolves it by cou
   await expect(alert).toHaveCount(0);
 
   await page.goto("/today");
-  await expect(openAlerts.getByRole("heading")).toHaveText(openCount);
+  if (openCount === 1) await expect(openAlerts.getByRole("heading")).toHaveCount(0);
+  else await expect(openAlerts.getByRole("heading")).toHaveText(new RegExp(`^${openCount - 1} unseen household`));
   await openAlerts.getByRole("link", { name: "Review all open alerts", exact: true }).press("Enter");
   await expect(alert.getByText("Seen by Marja", { exact: true })).toBeVisible();
   await destination.press("Enter");

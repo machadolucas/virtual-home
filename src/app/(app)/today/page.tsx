@@ -9,11 +9,13 @@ import { PageHeader, PageScroll } from "@/ui/shell";
 import { groupToday, ownerBucketLabel } from "@/features/maintenance/grouping";
 import { formatDate } from "@/features/maintenance/dueDate";
 import { loadMembers, maintenanceContext, partnerOf } from "@/server/queries/maintenance/context";
+import { manualReminderGroups } from "@/domain/notify/manualGroup";
+import { countBellGroups } from "@/server/queries/settings/system";
 import { countOpenAlerts } from "@/server/queries/notifications";
 import { loadMaintenanceHealth } from "@/server/queries/maintenance/status";
 import { loadPlansNeedingSetup, loadTodayWork } from "@/server/queries/maintenance/today";
 import { HealthBanner } from "./HealthBanner";
-import { TaskRow } from "./TaskRow";
+import { TaskRow, TaskRows } from "./TaskRow";
 import { WorkFilters } from "./WorkFilters";
 
 export const metadata: Metadata = { title: "Today" };
@@ -47,7 +49,12 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
   const scheduledIds = new Set(visits.map(visit => visit.task.id));
   const groups = groupToday(tasks.filter(task => !scheduledIds.has(task.id)), today, viewerId);
   const health = loadMaintenanceHealth(db, nowMs);
-  const openAlerts = countOpenAlerts(db);
+  const unseen = countBellGroups(db, true);
+  const hasOlderAlerts = unseen === 0 && countOpenAlerts(db) > 0;
+  const routines = manualReminderGroups(db, tasks.filter(task =>
+    task.target?.kind === "asset" && !task.viewerSnoozedUntilMs && !task.missedSeriesDates.length &&
+    !task.approximateAnchor && !task.procedureCounts && !task.booking && !task.blockedReason
+  ).map(task => task.id));
   const needsSetup = loadPlansNeedingSetup(db);
 
   const rowProps = {
@@ -83,9 +90,13 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
       />
 
       <HealthBanner health={health} tz={tz} />
-      {openAlerts > 0 ? (
+      {unseen > 0 ? (
         <section aria-label="Household alerts" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface px-4 py-2">
-          <h2 className="text-sm font-semibold text-ink">{openAlerts} open household {openAlerts === 1 ? "alert" : "alerts"}</h2>
+          <h2 className="text-sm font-semibold text-ink">
+            <Link href="/notifications" className="text-accent-text hover:underline">
+              {unseen} unseen household {unseen === 1 ? "update" : "updates"}
+            </Link>
+          </h2>
           <Link href="/notifications?includeAcknowledged=1" className={buttonClasses({ variant: "secondary", size: "sm" })}>
             Review all open alerts
           </Link>
@@ -105,11 +116,7 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
               <h3 className="border-b border-line bg-surface-2 px-4 py-1.5 text-xs font-semibold uppercase tracking-[0.06em] text-ink-3">
                 {ownerBucketLabel(group.bucket, partner?.name ?? null)}
               </h3>
-              <ul>
-                {group.tasks.map((task) => (
-                  <TaskRow key={task.id} task={task} {...rowProps} />
-                ))}
-              </ul>
+              <TaskRows tasks={group.tasks} routines={routines} {...rowProps} />
             </section>
           ))}
         </Panel>
@@ -123,11 +130,7 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
 
       {groups.ready.length > 0 ? (
         <Panel title="Ready to do" subtitle="Due inside the next seven days, nothing in the way." flush>
-          <ul>
-            {groups.ready.map((task) => (
-              <TaskRow key={task.id} task={task} {...rowProps} />
-            ))}
-          </ul>
+          <TaskRows tasks={groups.ready} routines={routines} {...rowProps} />
         </Panel>
       ) : null}
 
@@ -165,19 +168,13 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
           subtitle="Nothing to do yet — just so it is not a surprise."
           flush
         >
-          <ul>
-            {groups.upcoming.map((task) => (
-              <TaskRow key={task.id} task={task} {...rowProps} compact />
-            ))}
-          </ul>
+          <TaskRows tasks={groups.upcoming} routines={routines} {...rowProps} compact />
         </Panel>
       ) : null}
 
       {groups.later.length > 0 && (
         <Panel title="Later work" subtitle={`Due after ${formatDate(horizon)}.`} flush>
-          <ul>
-            {groups.later.map(task => <TaskRow key={task.id} task={task} {...rowProps} compact />)}
-          </ul>
+          <TaskRows tasks={groups.later} routines={routines} {...rowProps} compact />
         </Panel>
       )}
 
@@ -211,6 +208,9 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
         </Panel>
       ) : null}
 
+      {hasOlderAlerts && <section aria-label="Household alerts" className="text-xs">
+        <Link href="/notifications?includeAcknowledged=1" className="text-ink-3 hover:underline">Review all open alerts</Link>
+      </section>}
       <p className="flex flex-wrap items-center gap-3 text-xs text-ink-3">
         <ListChecks aria-hidden="true" className="size-3.5" />
         <span>

@@ -11,7 +11,8 @@
  */
 import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { assetConsumable } from "@/db/schema/assets";
+import { location } from "@/db/schema/model";
+import { asset, assetConsumable } from "@/db/schema/assets";
 import { part, partLot, partStock } from "@/db/schema/inventory";
 import { maintenancePlan, planMaterial } from "@/db/schema/maintenance";
 import { procedureChecklistItem, procedureMaterial } from "@/db/schema/procedures";
@@ -168,13 +169,13 @@ export function allowQuickDone(tx: Db, occ: OccurrenceRow): boolean {
 /** The actions offered on a notification, in the order the phone shows them. */
 export function decideActions(occ: OccurrenceRow, baseUrl: string, quickDone: boolean): HaNotifyAction[] {
   const actions: HaNotifyAction[] = [
-    { action: ACTION_URI, title: "Open", uri: `${baseUrl}/tasks/${occ.id}` },
+    { action: ACTION_URI, title: "Open", uri: `${baseUrl}/tasks/${encodeURIComponent(occ.id)}` },
     { action: ACTION_SNOOZE, title: "Snooze 1 day" },
   ];
   actions.push(
     quickDone
       ? { action: ACTION_DONE, title: "Done" }
-      : { action: ACTION_URI, title: "Complete…", uri: `${baseUrl}/tasks/${occ.id}/complete` },
+      : { action: ACTION_URI, title: "Complete…", uri: `${baseUrl}/tasks/${encodeURIComponent(occ.id)}?view=record-work` },
   );
   return actions;
 }
@@ -184,6 +185,14 @@ export function offeredActionIds(actions: HaNotifyAction[]): string[] {
   return [...new Set(actions.map((a) => a.action))];
 }
 
+/** Equipment labels distinguish identical tasks on a phone. Keep optional location secondary. */
+export function equipmentLabel(tx: Db, occ: OccurrenceRow): string | null {
+  if (!occ.assetId) return null;
+  const row = tx.select({ name: asset.name, room: location.name }).from(asset)
+    .leftJoin(location, eq(location.id, asset.locationId)).where(eq(asset.id, occ.assetId)).get();
+  return row ? [row.name, row.room].filter(Boolean).join(" · ") : null;
+}
+
 /** The exact HA service data for one reminder. */
 export function buildNotifyPayload(
   slot: ReminderSlotRow,
@@ -191,13 +200,14 @@ export function buildNotifyPayload(
   occ: OccurrenceRow,
   baseUrl: string,
   actions: HaNotifyAction[],
+  equipment?: string | null,
 ): HaNotifyPayload {
   return {
     title: occ.title,
-    message: bodyFor(slot, state),
+    message: [equipment, bodyFor(slot, state)].filter(Boolean).join(" · "),
     data: {
       tag: state.tag,
-      url: `${baseUrl}/tasks/${occ.id}`,
+      url: `${baseUrl}/tasks/${encodeURIComponent(occ.id)}`,
       group: NOTIFY_GROUP,
       push: { "thread-id": NOTIFY_THREAD_ID },
       actions,
@@ -231,14 +241,29 @@ export function buildDigestPayload(
     message: digestMessage(count),
     data: {
       tag: `vh:digest:${userId}`,
-      url: `${baseUrl}/tasks`,
+      url: `${baseUrl}/today?scope=mine`,
       group: NOTIFY_GROUP,
       push: { "thread-id": NOTIFY_THREAD_ID },
-      actions: [{ action: ACTION_URI, title: "Open", uri: `${baseUrl}/tasks` }],
+      actions: [{ action: ACTION_URI, title: "Open", uri: `${baseUrl}/today?scope=mine` }],
     },
   };
 }
 
 export function digestMessage(count: number): string {
   return `${count} ${count === 1 ? "task is" : "tasks are"} overdue`;
+}
+
+/** A summary never contains an individual nonce or an action that can change multiple units. */
+export function buildManualPayload(
+  tag: string, title: string, count: number, when: string, baseUrl: string,
+) {
+  const url = `${baseUrl}/today?scope=mine`;
+  return {
+    title,
+    message: `${count} ${count === 1 ? "unit" : "units"} · ${when}`,
+    data: {
+      tag, url, group: NOTIFY_GROUP, push: { "thread-id": NOTIFY_THREAD_ID },
+      actions: [{ action: ACTION_URI, title: "Review", uri: url }],
+    },
+  };
 }

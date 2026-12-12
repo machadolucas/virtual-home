@@ -20,6 +20,8 @@ export interface TaskTarget {
   name: string;
   /** Where it sits, e.g. `Kitchen · Ground floor`. `null` when the target has no place. */
   context: string | null;
+  /** Short place label for a group of similar units. */
+  placeName?: string;
   /** The button is offered only for a verified destination; a room can stand in for an unplaced unit. */
   locateHref: string;
   locateLabel?: string;
@@ -128,6 +130,7 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
       kind: "asset",
       id: row.id,
       name: row.name,
+      placeName: row.locationId ? locationById.get(row.locationId)?.name : undefined,
       context: [equipmentPlace(locationById, row), model, row.status === "removed" ? "removed" : null]
         .filter((part): part is string => part !== null && part.length > 0)
         .join(" · ") || null,

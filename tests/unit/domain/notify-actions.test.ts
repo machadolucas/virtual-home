@@ -159,7 +159,7 @@ describe("allow_quick_done", () => {
     const no = decideActions(occRow(w, checklist), "https://vh.example", false);
     expect(no.map((a) => a.action)).toEqual([ACTION_URI, ACTION_SNOOZE, ACTION_URI]);
     expect(no[2]!.title).toBe("Complete…");
-    expect(no[2]!.uri).toBe(`https://vh.example/tasks/${checklist}/complete`);
+    expect(no[2]!.uri).toBe(`https://vh.example/tasks/${checklist}?view=record-work`);
     expect(offeredActionIds(no)).toEqual([ACTION_URI, ACTION_SNOOZE]);
   });
 

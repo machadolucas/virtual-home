@@ -101,6 +101,14 @@ test("project links and booking changes work by named records, without copied ID
   await page.getByRole("button", { name: "Cancel the booking", exact: true }).click();
   await expect(page.getByRole("button", { name: "Book a professional", exact: true })).toBeVisible();
 
+  // Paperwork may reference a current booking, never the cancelled visit.
+  await page.getByRole("button", { name: "Book a professional", exact: true }).click();
+  await choose(page, /^Provider/, provider);
+  await booking.getByRole("radio", { name: "Appointment agreed", exact: true }).check();
+  await booking.getByLabel(/^Appointment date/).fill("2030-01-22");
+  await booking.getByRole("button", { name: "Record appointment", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Change or cancel the booking" })).toBeVisible();
+
   await page.getByRole("button", { name: "Complete…", exact: true }).click();
   await page.getByRole("button", { name: "Record completion", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(1);
@@ -110,8 +118,12 @@ test("project links and booking changes work by named records, without copied ID
   await page.getByRole("button", { name: "New service record", exact: true }).click();
   await page.getByLabel("Document number", { exact: true }).fill(doc);
   await choose(page, /^Equipment, booking or completed work/, /^Yard lamp Equipment\b/);
-  await choose(page, "Add another related record", new RegExp(`^${task}.*Booking$`));
-  await choose(page, "Add another related record", new RegExp(`^${task}.*Completed work$`));
+  await page.getByRole("combobox", { name: "Add another related record" }).click();
+  const activeVisit = page.getByRole("option", { name: new RegExp(`^${task}.*22 Jan 2030.*Booking.*Yard lamp`) });
+  await expect(activeVisit).toBeVisible();
+  await expect(page.getByRole("option", { name: new RegExp(`^${task}.*cancelled`) })).toHaveCount(0);
+  await activeVisit.click();
+  await choose(page, "Add another related record", new RegExp(`^${task}.*Completed work.*Yard lamp`));
   await page.getByRole("button", { name: "Save service record", exact: true }).click();
   await expect(page).toHaveURL(/\/documents\/[0-9a-f-]+$/);
 
@@ -190,7 +202,15 @@ for (const surface of surfaces) test(`route/layout audit: ${surface.name}`, asyn
         await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), { message: `${route} must not horizontally scroll the document` }).toBeLessThanOrEqual(1);
         await expect(page.getByText(/Application error: a (client|server)-side exception/)).toHaveCount(0);
         if (route === "/supplies/shopping") await expect(page.getByText("Nothing to buy", { exact: true })).toBeVisible();
-        if (route === "/notifications") await expect(page.getByRole("main").getByRole("link", { name: /another_old power link missing/ }).first()).toBeVisible();
+        if (route === "/notifications") {
+          const main = page.getByRole("main");
+          const link = main.locator("a").filter({ hasText: /another_old power link missing/ }).first();
+          await expect(link).toBeAttached();
+          if (!await link.isVisible()) {
+            await main.locator("details").filter({ hasText: /another_old power link missing/ }).first().locator("summary").click();
+          }
+          await expect(link).toBeVisible();
+        }
         if (route === "/settings/system/integrity") {
           await expect(page.getByText("All registered attachment files are present.", { exact: true })).toBeVisible();
           await expect(page.getByText("No unreferenced files found.", { exact: true })).toBeVisible();

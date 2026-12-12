@@ -108,6 +108,8 @@ export const installPackageInput = z.object({
 
 export const acknowledgeAlertInput = z.union([
   z.strictObject({ alertId: z.string().min(1) }),
+  // The visible routine-connection card in the bell or on the Unseen page.
+  z.strictObject({ routineConnections: z.literal(true), page: z.number().int().min(1).max(100000).optional(), alertIds: z.array(z.string().min(1)).min(2).max(64) }),
   // Only the warnings visible in one expanded equipment group in the bell.
   z.strictObject({ assetId: z.string().min(1), alertIds: z.array(z.string().min(1)).min(2).max(8) }),
 ]);

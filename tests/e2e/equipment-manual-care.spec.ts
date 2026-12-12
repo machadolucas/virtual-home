@@ -218,4 +218,15 @@ test("reuse the saved guide on a new unit, then link and schedule a matching set
     plans.add(await plan.getAttribute("href"));
   }
   expect(plans.size).toBe(3);
+  await page.goto("/today?scope=mine");
+  const routine = page.locator("details").filter({ has: page.locator("summary", { hasText: "3 units" }), hasText: model });
+  await expect(routine).toHaveCount(1);
+  await expect(routine.locator("summary")).toContainText("Room A × 2");
+  await expect(routine.locator("summary")).not.toContainText(model);
+  await expect(routine.locator("summary")).toContainText("Room B");
+  await routine.locator("summary").press("Enter");
+  await expect(routine.getByRole("link", { name: /Twin filter.*Room A/ })).toBeVisible();
+  await expect(routine.getByRole("link", { name: /Twin filter.*Room B/ })).toBeVisible();
+  const tasks = await routine.locator('a[href^="/tasks/"]').evaluateAll(links => links.map(link => link.getAttribute("href")));
+  expect(new Set(tasks).size).toBe(3);
 });

@@ -129,6 +129,28 @@ Every line carries `role: "worker"` and `pid` from `src/server/log.ts`. Beyond t
 Secrets are redacted by `src/server/log.ts` as a last line of defence; the first line of defence is
 that nothing here logs a token or a payload body.
 
+## Mobile reminders
+
+The worker uses the origin of `VH_BASE_URL` when queuing a reminder and again when sending
+it. This also repairs links in queued retries after a host change. Individual reminders name
+the equipment and room when available. Open goes to the task, and Complete opens its record
+work form. Catch-up and routine summaries open `/today?scope=mine`.
+
+Identical installed units can share one routine banner per phone when the task, manual,
+page, due date, schedule, assignment and delivery slot match. An ambiguous model, duplicate
+unit, blocked task, professional visit, exceptional priority, condition or personal snooze
+keeps its individual reminder. Summaries offer only Review. Each unit still needs a separate
+decision, with its own history and next reminder.
+
+The outbox stores one command per unit and phone. For a common `vh:manual:` tag, the drain
+rechecks the current recipient, device and eligible work and combines all ready commands on
+that phone into one HA call, even across a batch limit. Attempt and send counters count
+commands. The call outcome is recorded against each command and the slot advances only after
+acceptance, as for individual reminders. A changed task can leave the summary before a
+retry. The last member leaving queues a clear for the common banner. Exhausted retries for a
+single summary call raise one alert while any affected unit still needs it. Catch-up after an outage
+retains its own digest policy and excludes slots already waiting on a transport retry.
+
 ## When notifications do not arrive
 
 Work down this list; each step distinguishes a different box.

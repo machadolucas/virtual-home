@@ -138,7 +138,7 @@ export function NotificationBell() {
 }
 export function NotificationsPageContent({ includeAcknowledged }: { includeAcknowledged: boolean }) {
   const [page, setPage] = useState(1);
-  const notifications = useNotifications(page, includeAcknowledged, 50);
+  const notifications = useNotifications(page, includeAcknowledged, 50, !includeAcknowledged);
   return <NotificationList {...notifications} includeAcknowledged={includeAcknowledged} onPageChange={setPage} />;
 }
 function NotificationList({ data, error, refreshing, retry, includeAcknowledged, onIncludeChange, compact = false, onNavigate, onPageChange }: {
@@ -157,7 +157,7 @@ function NotificationList({ data, error, refreshing, retry, includeAcknowledged,
     else grouped.set(key, [alert]);
   }
   const groups = [...grouped.values()];
-  async function markSeen(key: string, input: { alertId: string } | { assetId: string; alertIds: string[] }) {
+  async function markSeen(key: string, input: { alertId: string } | { assetId: string; alertIds: string[] } | { routineConnections: true; alertIds: string[]; page?: number }) {
     if (pending !== null) return;
     setPending(key);
     setFailure(null);
@@ -211,6 +211,7 @@ function NotificationList({ data, error, refreshing, retry, includeAcknowledged,
   const repairs = groups.filter(group => (group[0]?.connectionUnits ?? 0) > 1);
   const individual = groups.filter(group => (group[0]?.connectionUnits ?? 0) <= 1);
   const repairCount = repairs[0]?.[0]?.connectionUnits ?? 0;
+  const routineIds = repairs.flat().map(alert => alert.id);
   const cards = individual.length + (repairCount ? 1 : 0);
   return <div className="space-y-3">
     {error ? <div className="flex flex-wrap items-center gap-2">
@@ -232,9 +233,16 @@ function NotificationList({ data, error, refreshing, retry, includeAcknowledged,
     {repairCount > 1 && (
       <section aria-label="Home Assistant connections" className="rounded-lg border border-line p-3">
         <h3 className="font-semibold">Check connections on {repairCount} devices</h3>
-        <p className="mt-1 text-sm text-ink-2">Renames update automatically. These connections went missing. Choose a device to review it.</p>
+        <p className="mt-1 text-sm text-ink-2">Renames update automatically. These connections are missing. Select a device to review it.</p>
+        {!includeAcknowledged && routineIds.length > 1 && <div className="mt-2 space-y-1">
+          <Button size="sm" variant="secondary" disabled={pending !== null || error} loading={pending === "connections"}
+            onClick={() => void markSeen("connections", { routineConnections: true, alertIds: routineIds, page: compact ? undefined : data?.page })}>
+            Mark {routineIds.length} connection warnings as seen
+          </Button>
+          <p className="text-xs text-ink-3">Only the warnings listed below. They stay in All open alerts until repaired.</p>
+        </div>}
         <ul className="mt-2 divide-y divide-line">{repairs.map(renderGroup)}</ul>
-        {repairCount > repairs.length && <Link href={includeAcknowledged ? "/notifications?includeAcknowledged=1" : "/notifications"} onClick={onNavigate} className="mt-2 block text-sm underline">Show all {repairCount} devices in Notifications</Link>}
+        {repairCount > repairs.length && <Link href="/notifications?includeAcknowledged=1" onClick={onNavigate} className="mt-2 block text-sm underline">Show all {repairCount} devices in Notifications</Link>}
       </section>
     )}
     {data && !compact && onPageChange && (data.hasPrevious || data.hasNext) ? <nav aria-label="Notification pages" className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">

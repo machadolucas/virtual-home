@@ -39,13 +39,18 @@ import {
 } from "../occurrence";
 import { instantOf, localDateOf, type Clock } from "../time";
 import { raiseAppAlert, resolveMissingNotifyDeviceAlerts } from "./alerts";
+import { MANUAL_TAG_PREFIX, manualReminderGroups, manualTagFor } from "./manualGroup";
 import { reconcileAbandonedNotificationAlerts } from "./outbox";
 import { DEFAULT_LEASE_TTL_MS, LEASE_NOTIFICATION_TICK, acquireLease } from "./lease";
 import {
+  ACTION_URI,
   allowQuickDone,
+  bodyFor,
+  buildManualPayload,
   buildDigestPayload,
   buildNotifyPayload,
   decideActions,
+  equipmentLabel,
   offeredActionIds,
 } from "./payload";
 import {
@@ -95,6 +100,42 @@ interface ReadySlot {
   slot: ReminderSlotRow;
   state: RecipientStateRow;
   occ: OccurrenceRow;
+}
+
+/**
+ * A phone gets one banner per routine. Each member still owns its claim, retries,
+ * completion and next reminder. Reclaiming a slot must preserve the original offer.
+ */
+function manualBanners(db: Db, userId: string, entries: ReadySlot[]) {
+  const groups = new Map<string, { tag: string; count: number }>();
+  const fresh = entries.filter(({ slot, state }) =>
+    !slot.isSnooze && state.state === "active" && slot.offeredActionsJson === null);
+  const keys = manualReminderGroups(db, fresh.map(entry => entry.occ.id));
+  const members = new Map<string, ReadySlot[]>();
+  for (const entry of fresh) {
+    const key = keys.get(entry.occ.id);
+    if (!key) continue;
+    const peers = members.get(key) ?? [];
+    peers.push(entry);
+    members.set(key, peers);
+  }
+  for (const [key, peers] of members) {
+    const first = peers[0]!.slot;
+    if (peers.length < 2 || peers.some(({ slot }) => slot.slotIndex !== first.slotIndex ||
+      slot.scheduledLocalDate !== first.scheduledLocalDate || slot.consolidatedCount !== first.consolidatedCount)) continue;
+    const tag = manualTagFor(userId, key);
+    for (const peer of peers) groups.set(peer.slot.id, { tag, count: peers.length });
+  }
+  const reclaimed = entries.filter(({ slot }) => slot.offeredActionsJson === JSON.stringify([ACTION_URI]));
+  if (reclaimed.length) {
+    const previous = db.select({ slotId: haNotifyCommand.slotId, tag: haNotifyCommand.tag }).from(haNotifyCommand)
+      .where(inArray(haNotifyCommand.slotId, reclaimed.map(({ slot }) => slot.id))).all();
+    for (const { slotId, tag } of previous) {
+      // Provisional only. Drain rebuilds the summary against actual eligible rows per phone.
+      if (slotId && tag.startsWith(MANUAL_TAG_PREFIX)) groups.set(slotId, { tag, count: 1 });
+    }
+  }
+  return groups;
 }
 
 function ctxFor(clock: Clock, settings: HouseholdSettings): DomainCtx {
@@ -372,12 +413,15 @@ export function runNotificationTick(input: RunTickInput): TickResult {
   }
 
   for (const [userId, entries] of byRecipient) {
-    const digest = result.inCatchUp && entries.length > settings.catchupDigestThreshold;
-    if (digest) {
+    // A reclaimed outbox retry already owns its slot. A catch-up digest must not
+    // race that retry or consume its cadence before the phone service accepts it.
+    const fresh = entries.filter(entry => entry.slot.offeredActionsJson === null);
+    let remaining = entries;
+    if (result.inCatchUp && fresh.length > settings.catchupDigestThreshold) {
       const handledAsDigest = writeTx(db, (tx) => {
         const devices = activeDevices(tx, userId);
         if (devices.length === 0) return false;
-        const digestSlotIds = entries.flatMap((entry) => {
+        const digestSlotIds = fresh.flatMap((entry) => {
           if (!claimSlot(tx, entry.slot.id, workerId, fence, now, null)) return [];
           // Keep the cadence, and retain the source slots so the drain can check the count later.
           advanceSeriesAfterSend(tx, ctx, settings, entry.slot.id, "digest");
@@ -412,20 +456,21 @@ export function runNotificationTick(input: RunTickInput): TickResult {
         result.digestsSent += 1;
         return true;
       });
-      if (handledAsDigest) continue;
+      if (handledAsDigest) remaining = entries.filter(entry => entry.slot.offeredActionsJson !== null);
     }
 
-    for (const entry of entries) {
+    const banners = manualBanners(db, userId, remaining);
+    for (const entry of remaining) {
       writeTx(db, (tx) => {
-        const quickDone = allowQuickDone(tx, entry.occ);
-        const actions = decideActions(entry.occ, settings.appBaseUrl, quickDone);
+        const banner = banners.get(entry.slot.id);
+        const actions = banner ? [] : decideActions(entry.occ, settings.appBaseUrl, allowQuickDone(tx, entry.occ));
         const claimed = claimSlot(
           tx,
           entry.slot.id,
           workerId,
           fence,
           now,
-          JSON.stringify(offeredActionIds(actions)),
+          entry.slot.offeredActionsJson ?? JSON.stringify(banner ? [ACTION_URI] : offeredActionIds(actions)),
         );
         if (!claimed) return; // someone else took it — `changes !== 1` is the whole guard
         result.slotsClaimed += 1;
@@ -450,6 +495,9 @@ export function runNotificationTick(input: RunTickInput): TickResult {
           return;
         }
 
+        const payload = banner
+          ? buildManualPayload(banner.tag, entry.occ.title, banner.count, bodyFor(entry.slot, entry.state), settings.appBaseUrl)
+          : buildNotifyPayload(entry.slot, entry.state, entry.occ, settings.appBaseUrl, actions, equipmentLabel(tx, entry.occ));
         for (const device of devices) {
           const inserted = tx
             .insert(haNotifyCommand)
@@ -457,16 +505,8 @@ export function runNotificationTick(input: RunTickInput): TickResult {
               id: newId(),
               kind: "notify",
               notifyService: device.notifyService,
-              payloadJson: JSON.stringify(
-                buildNotifyPayload(
-                  { ...entry.slot, offeredActionsJson: JSON.stringify(offeredActionIds(actions)) },
-                  entry.state,
-                  entry.occ,
-                  settings.appBaseUrl,
-                  actions,
-                ),
-              ),
-              tag: entry.state.tag,
+              payloadJson: JSON.stringify(payload),
+              tag: payload.data.tag,
               slotId: entry.slot.id,
               recipientStateId: entry.state.id,
               dedupeKey: `notify:${entry.slot.id}:${device.notifyService}`,

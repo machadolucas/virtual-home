@@ -190,6 +190,17 @@ restore apply to explicit selections. Removed cache entries remain restorable in
 
 ## Today and supplies
 
+Today counts unseen updates the same way as the bell. Routine renames follow Home Assistant
+automatically. **Review all open alerts** keeps previously seen issues and background battery
+warnings available without repeating the count. In the bell you can mark the listed routine
+connection warnings as seen together. If the set changes, review the refreshed list first.
+This leaves the links, warnings that need individual review and maintenance history untouched.
+
+When multiple units of the same model have the same routine work from the same manual page,
+due date, schedule and assignment, expand the row on Today to see each unit and room. Work,
+snoozes and history stay separate. A grouped phone reminder opens Today with your own and shared
+work. Open an individual reminder to go directly to that task.
+
 Today opens with household health and a 30-day work overview. Choose **Everyone** or **Mine and shared**
 to see that scope across the work filters. The optional guide below the queue and recent work
 explains how the records fit together and remembers whether it was open on this device.

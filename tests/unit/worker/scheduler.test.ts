@@ -21,7 +21,7 @@ import type { TickResult } from "@/domain/notify/tick";
 import type { RecurrenceRule } from "@/domain/recurrence";
 import { firstRunDelayMs, startScheduler, type Scheduler } from "@/worker/scheduler";
 import { makeDevice, makeOccurrence, makePlan, makeWorld, type TestWorld } from "../domain/fixtures";
-import { fakeHaSender, leaseOf, notifyCommands } from "../domain/notify-helpers";
+import { fakeHaSender, leaseOf, notifyCommands, payloadOf } from "../domain/notify-helpers";
 
 const SIX_MONTHS: RecurrenceRule = {
   v: 1,
@@ -235,6 +235,7 @@ describe("wiring", () => {
       clock: w.clock,
       workerId: "w1",
       sender: (command) => ha.sender(command),
+      appBaseUrl: "https://home.example",
       releaseLeasesOnStop: false,
       deps: { random: () => 0, logger: silent },
     });
@@ -250,6 +251,11 @@ describe("wiring", () => {
     expect(drained?.attempted).toBe(2);
     expect(drained?.sent).toBe(2);
     expect(ha.calls).toHaveLength(2);
+    for (const command of [...notifyCommands(w), ...ha.calls]) {
+      const { data } = payloadOf(command);
+      expect(data.url).toBe(`https://home.example/tasks/${tick!.becameDue[0]}`);
+      expect(data.actions[0]?.uri).toBe(data.url);
+    }
   });
 
   it("hands both leases back on stop so a restart takes over immediately", () => {

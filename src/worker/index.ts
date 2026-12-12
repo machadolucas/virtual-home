@@ -236,6 +236,7 @@ export function startWorker(options: StartWorkerOptions): WorkerRuntime {
     handle,
     clock,
     workerId,
+    appBaseUrl: new URL(env.VH_BASE_URL).origin,
     sender: createNotifySender({ socket: () => socket }),
   });
 

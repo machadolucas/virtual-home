@@ -361,6 +361,34 @@ describe("acknowledgeAlert", () => {
     expect(row?.resolvedAtMs).toBeNull();
   });
 
+  it("acknowledges one exact routine card and refuses a stale or unsafe selection", async () => {
+    const db = world.handle.db;
+    const add = (id: string, role: "power" | "control" = "power") => {
+      const assetId = seedAsset(world);
+      writeTx(db, tx => {
+        const linkId = newId();
+        tx.insert(assetHaLink).values({ id: linkId, assetId, linkKind: "entity", role, linkState: "missing",
+          createdAtMs: 1, updatedAtMs: 1 }).run();
+        tx.insert(appAlert).values({ id, title: "Removed connection", kind: "ha_link_missing",
+          severity: "warning", entityTable: "asset_ha_link", entityId: linkId,
+          dedupeKey: `ha_link_missing:${linkId}`, firstSeenAtMs: 1, lastSeenAtMs: 1 }).run();
+      });
+    };
+    add("one"); add("two"); add("control", "control"); add("newer");
+    const mark = (...alertIds: string[]) => acknowledgeAlert({ routineConnections: true, alertIds });
+    for (const ids of [["one", "two"], ["one", "two", "control"], ["one", "two", "two"]]) {
+      expect(expectRefusal(await mark(...ids))).toBe("alert_group_changed");
+    }
+    const seen = () => db.select().from(appAlert).all().filter(a => a.acknowledgedBy !== null);
+    expect(seen()).toHaveLength(0);
+    const page = { routineConnections: true, alertIds: ["one", "two", "newer"] } as const;
+    expect(expectRefusal(await acknowledgeAlert({ ...page, page: 2 }))).toBe("alert_group_changed");
+    unwrap(await mark(...page.alertIds));
+    expect(seen().map(a => a.id).sort()).toEqual(["newer", "one", "two"]);
+    expect(seen().every(a => a.resolvedAtMs === null)).toBe(true);
+    expect(db.select().from(auditLog).where(eq(auditLog.action, "acknowledged")).all()).toHaveLength(3);
+  });
+
   it("marks only the displayed warnings on one unit, once, without resolving them or hiding later warnings", async () => {
     const db = world.handle.db;
     const assetId = seedAsset(world);

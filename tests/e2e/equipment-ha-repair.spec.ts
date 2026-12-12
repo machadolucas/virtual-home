@@ -8,11 +8,16 @@ test("review two possible readings from the exact missing-link warning and leave
   const oldAddress = `sensor.fixture_${key}_old_power`;
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/notifications" });
+  const summary = page.getByRole("main").getByRole("region", { name: "Home Assistant connections" });
+  await expect(summary.getByRole("button", { name: /Mark \d+ connection warnings as seen/ })).toBeVisible();
   await page.getByRole("button", { name: /^Notifications,/ }).click();
   const bell = page.getByRole("dialog", { name: "Notifications", exact: true });
   const connections = bell.getByRole("region", { name: "Home Assistant connections" });
   await expect(connections.getByRole("heading", { name: /Check connections on \d+ devices/ })).toBeVisible();
   await expect(connections).toContainText("Renames update automatically");
+  const markConnections = connections.getByRole("button", { name: /Mark \d+ connection warnings as seen/ });
+  await expect(markConnections).toBeEnabled();
+  await expect(markConnections).toBeInViewport();
   const unit = bell.locator("details").filter({ hasText: name });
   await expect(unit.locator("summary")).toContainText("2 missing Home Assistant connections");
   await expect(unit.getByRole("link")).toHaveCount(0);
@@ -24,6 +29,7 @@ test("review two possible readings from the exact missing-link warning and leave
   await unit.getByRole("button", { name: "Mark 2 as seen" }).press("Enter");
   await expect(unit).toHaveCount(0);
   await bell.getByLabel("Show all open alerts").check();
+  await expect(markConnections).toHaveCount(0);
   await unit.locator("summary").click();
   await expect(unit.getByText(/^Seen by /)).toHaveCount(2);
   await expect(unit.getByRole("button")).toHaveCount(0);

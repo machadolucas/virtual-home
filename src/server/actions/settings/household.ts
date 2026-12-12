@@ -22,6 +22,7 @@ import { MOBILE_SERVICE_PATTERN, phoneChoices } from "@/features/settings/notify
 import { readMobileAppDevices } from "@/server/queries/ha/registry";
 import { ownerAction } from "@/server/auth/owner";
 import { action } from "@/server/api/action";
+import { readAlerts } from "@/server/queries/settings/system";
 import { readHouseholdRow, userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import { DEFAULT_HOUSE_BACKGROUND, sameBackground } from "@/house/model/background";
@@ -323,6 +324,20 @@ export const acknowledgeAlert = action(acknowledgeAlertInput, async (input, sess
         alert.severity !== "warning" || alert.entityTable !== "asset_ha_link"
       ))) throw new ValidationError("alert_group_changed");
 
+      if ("routineConnections" in input) {
+        // Recompute the same bounded card inside this transaction. A new condition rule,
+        // a new warning or a different page can change which links are routine.
+        const limit = input.page ? 50 : 8;
+        const offset = ((input.page ?? 1) - 1) * limit;
+        const current = readAlerts(tx, limit, { bell: true, unseenOnly: true, offset })
+          .filter(row => (row.connectionUnits ?? 0) > 1);
+        const expected = new Set(ids);
+        if (expected.size !== ids.length || current.length !== ids.length ||
+            current.some(row => !expected.has(row.id))) {
+          throw new ValidationError("alert_group_changed");
+        }
+      }
+
       // Do not swallow a new warning on the same unit or reassign another reader's acknowledgement.
       const at = nowMs();
       for (const { alert } of rows) {
@@ -340,6 +355,7 @@ export const acknowledgeAlert = action(acknowledgeAlertInput, async (input, sess
       }
     }),
   );
+  revalidatePath("/today");
   revalidatePath("/settings/system");
   return { ok: true as const };
 });

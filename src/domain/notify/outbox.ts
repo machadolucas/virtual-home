@@ -24,10 +24,15 @@ import {
   type DeliveryOutcome,
 } from "@/db/schema/notifications";
 import { loadHousehold, type DomainCtx, type HouseholdSettings } from "../occurrence";
+import { isActiveMember } from "../memberAccess";
 import type { Clock } from "../time";
 import { raiseAppAlert } from "./alerts";
 import { DEFAULT_LEASE_TTL_MS, LEASE_OUTBOX_DRAIN, acquireLease, holdsLease } from "./lease";
-import { digestMessage } from "./payload";
+import { MANUAL_TAG_PREFIX, manualReminderGroups, manualTagFor } from "./manualGroup";
+import {
+  ACTION_DONE, allowQuickDone, bodyFor, buildDigestPayload, buildManualPayload, buildNotifyPayload,
+  decideActions, equipmentLabel, offeredActionIds,
+} from "./payload";
 import { activeDevices, LIVE_RECIPIENT_STATES } from "./recipients";
 import type { NotifyCommandRow } from "./recipients";
 import { advanceSeriesAfterSend } from "./series";
@@ -80,7 +85,7 @@ function ctxFor(clock: Clock, settings: HouseholdSettings): DomainCtx {
 }
 
 /** Queued commands that are due for an attempt, clears first, then oldest first. */
-function claimable(tx: Db, now: number, limit: number): NotifyCommandRow[] {
+function claimable(tx: Db, now: number, limit: number, group?: NotifyCommandRow): NotifyCommandRow[] {
   const pendingClear = alias(haNotifyCommand, "pending_clear");
   return tx
     .select()
@@ -88,6 +93,8 @@ function claimable(tx: Db, now: number, limit: number): NotifyCommandRow[] {
     .where(
       and(
         eq(haNotifyCommand.state, "queued"),
+        group && and(eq(haNotifyCommand.kind, "notify"), eq(haNotifyCommand.tag, group.tag),
+          eq(haNotifyCommand.notifyService, group.notifyService)),
         or(isNull(haNotifyCommand.nextAttemptAtMs), lte(haNotifyCommand.nextAttemptAtMs, now)),
         or(
           eq(haNotifyCommand.kind, "clear"),
@@ -108,20 +115,24 @@ function claimable(tx: Db, now: number, limit: number): NotifyCommandRow[] {
     .all();
 }
 
-function dueReminderRecipient(tx: Db, command: NotifyCommandRow): string | null {
-  if (command.kind !== "notify" || command.slotId === null) return null;
-  return tx.select({ userId: notificationRecipientState.recipientUserId }).from(reminderSlot)
+function dueReminder(tx: Db, command: NotifyCommandRow) {
+  if (command.kind !== "notify" || !command.slotId || !command.recipientStateId) return null;
+  const entry = tx.select({ state: notificationRecipientState, occ: maintenanceOccurrence, slot: reminderSlot })
+    .from(reminderSlot)
     .innerJoin(notificationRecipientState, eq(notificationRecipientState.id, reminderSlot.recipientStateId))
     .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, notificationRecipientState.occurrenceId))
     .where(and(
       eq(reminderSlot.id, command.slotId),
       inArray(reminderSlot.state, [...SLOT_OPEN_STATES]),
-      eq(notificationRecipientState.tag, command.tag),
+      eq(notificationRecipientState.id, command.recipientStateId),
       inArray(notificationRecipientState.state, [...LIVE_RECIPIENT_STATES]),
       eq(maintenanceOccurrence.status, "due"),
       eq(notificationRecipientState.anchorDate, maintenanceOccurrence.dueDate),
-    ))
-    .get()?.userId ?? null;
+      or(eq(maintenanceOccurrence.assignmentMode, "shared"),
+        eq(maintenanceOccurrence.assigneeUserId, notificationRecipientState.recipientUserId)),
+    )).get();
+  if (!entry || !isActiveMember(tx, entry.state.recipientUserId)) return null;
+  return command.tag === entry.state.tag || command.tag.startsWith(MANUAL_TAG_PREFIX) ? entry : null;
 }
 
 /**
@@ -129,10 +140,10 @@ function dueReminderRecipient(tx: Db, command: NotifyCommandRow): string | null 
  * retry can reflect the work that still belongs to this recipient. Older commands carry only a
  * link and a count, so they can be sent with generic copy while overdue work exists.
  */
-function currentDigestPayload(tx: Db, command: NotifyCommandRow): string | null | undefined {
+function currentDigestPayload(tx: Db, command: NotifyCommandRow, baseUrl = ""): string | null | undefined {
   const prefix = "vh:digest:";
   const userId = command.tag.slice(prefix.length);
-  if (!activeDevices(tx, userId).some((device) => device.notifyService === command.notifyService)) return null;
+  if (!isActiveMember(tx, userId) || !activeDevices(tx, userId).some((device) => device.notifyService === command.notifyService)) return null;
 
   let stored: unknown;
   try {
@@ -142,9 +153,11 @@ function currentDigestPayload(tx: Db, command: NotifyCommandRow): string | null 
     return command.payloadJson;
   }
   if (!stored || typeof stored !== "object" || Array.isArray(stored)) return command.payloadJson;
-  const { digestSlotIds, ...payload } = stored as Record<string, unknown>;
+  const { digestSlotIds } = stored as Record<string, unknown>;
+  const payload = buildDigestPayload(userId, 0, baseUrl);
   const dueForRecipient = and(
     eq(notificationRecipientState.recipientUserId, userId),
+    or(eq(maintenanceOccurrence.assignmentMode, "shared"), eq(maintenanceOccurrence.assigneeUserId, userId)),
     eq(notificationRecipientState.state, "active"),
     eq(maintenanceOccurrence.status, "due"),
     eq(notificationRecipientState.anchorDate, maintenanceOccurrence.dueDate),
@@ -171,17 +184,66 @@ function currentDigestPayload(tx: Db, command: NotifyCommandRow): string | null 
       dueForRecipient,
     ))
     .all().length;
-  return count > 0 ? JSON.stringify({ ...payload, message: digestMessage(count) }) : null;
+  return count > 0 ? JSON.stringify(buildDigestPayload(userId, count, baseUrl)) : null;
 }
 
-function currentPayload(tx: Db, command: NotifyCommandRow, recipient: string | null): string | null {
-  if (command.kind === "clear") return command.payloadJson;
-  if (command.slotId === null && command.tag.startsWith("vh:digest:")) {
-    return currentDigestPayload(tx, command) ?? null;
+/**
+ * A manual banner spans the entire ready group on one phone, even across a drain's
+ * usual 20-row limit. Every member is fenced and settled through the normal slot path.
+ * Rebuild links on retries too, including commands queued before a change of origin.
+ */
+function currentCommands(
+  tx: Db, current: NotifyCommandRow, ctx: DomainCtx, settings: HouseholdSettings, result: DrainOutboxResult,
+): NotifyCommandRow[] {
+  const baseUrl = settings.appBaseUrl;
+  if (current.kind === "clear") return [current];
+  function supersede(command: NotifyCommandRow, live: boolean) {
+    tx.update(haNotifyCommand)
+      .set({ state: "abandoned", nextAttemptAtMs: null, lastError: SUPERSEDED_COMMAND })
+      .where(eq(haNotifyCommand.id, command.id)).run();
+    if (live && command.slotId && settleSlot(tx, ctx, settings, command.slotId)) result.slotsSent += 1;
   }
-  return recipient !== null && activeDevices(tx, recipient).some((device) =>
-    device.notifyService === command.notifyService,
-  ) ? command.payloadJson : null;
+  if (!current.slotId && current.tag.startsWith("vh:digest:")) {
+    const payloadJson = currentDigestPayload(tx, current, baseUrl);
+    if (payloadJson) return [{ ...current, payloadJson }];
+    supersede(current, false);
+    return [];
+  }
+  const grouped = current.tag.startsWith(MANUAL_TAG_PREFIX);
+  const candidates = grouped ? claimable(tx, ctx.clock.now(), -1, current) : [current];
+  const live = candidates.flatMap(command => {
+    const entry = dueReminder(tx, command);
+    if (!entry || !activeDevices(tx, entry.state.recipientUserId).some(d => d.notifyService === command.notifyService)) {
+      supersede(command, !!entry);
+      return [];
+    }
+    return [{ command, ...entry }];
+  });
+  const keys = grouped ? manualReminderGroups(tx, live.map(row => row.occ.id)) : null;
+  const peers = live.filter(({ command, occ, slot, state }) => {
+    const key = keys?.get(occ.id);
+    return key && !slot.isSnooze && state.state === "active" &&
+      manualTagFor(state.recipientUserId, key) === command.tag;
+  });
+  for (const row of live) {
+    if (peers.includes(row)) continue;
+    const { slot, occ, state, command } = row;
+    const quick = grouped ? allowQuickDone(tx, occ) : slot.offeredActionsJson?.includes(ACTION_DONE) === true;
+    const actions = decideActions(occ, baseUrl, quick);
+    const payloadJson = JSON.stringify(buildNotifyPayload(slot, state, occ, baseUrl, actions, equipmentLabel(tx, occ)));
+    if (!grouped) return [{ ...command, payloadJson }];
+
+    // A changed task (e.g. a booking) needs its own actions again. Returning it to
+    // the queue also honours any outstanding clear for its individual tag.
+    tx.update(reminderSlot).set({ offeredActionsJson: JSON.stringify(offeredActionIds(actions)) })
+      .where(eq(reminderSlot.id, slot.id)).run();
+    tx.update(haNotifyCommand).set({ tag: state.tag, payloadJson }).where(eq(haNotifyCommand.id, command.id)).run();
+  }
+  const first = peers[0];
+  if (!first) return [];
+  const payloadJson = JSON.stringify(buildManualPayload(current.tag, first.occ.title, peers.length,
+    bodyFor(first.slot, first.state), baseUrl));
+  return peers.map(({ command }) => ({ ...command, payloadJson }));
 }
 
 function abandonedAlertText(tx: Db, command: NotifyCommandRow) {
@@ -191,7 +253,8 @@ function abandonedAlertText(tx: Db, command: NotifyCommandRow) {
     title: "An old task reminder may still be visible",
     body: `Home Assistant did not confirm clearing the reminder on ${phone}. If it is still there, dismiss it on the phone. You can mark this alert seen here.`,
   };
-  const subject = command.tag.startsWith("vh:digest:") ? "Overdue task summary" : "Task reminder";
+  const subject = command.tag.startsWith("vh:digest:") ? "Overdue task summary"
+    : command.tag.startsWith(MANUAL_TAG_PREFIX) ? "Routine summary" : "Task reminder";
   return {
     title: `${subject} could not be confirmed`,
     body: `Home Assistant did not confirm the notification to ${phone} after ${command.attemptCount} attempts. Check the phone’s notification service in System settings.`,
@@ -200,6 +263,19 @@ function abandonedAlertText(tx: Db, command: NotifyCommandRow) {
 
 function reminderIsObsolete(tx: Db, command: NotifyCommandRow): boolean {
   if (command.kind === "clear") return false;
+  if (command.tag.startsWith(MANUAL_TAG_PREFIX)) {
+    // One alert represents the failed banner. Closing the first unit alone must
+    // not hide a phone problem that still affects another member of that group.
+    const failures = tx.select().from(haNotifyCommand).where(and(
+      eq(haNotifyCommand.tag, command.tag), eq(haNotifyCommand.notifyService, command.notifyService),
+      eq(haNotifyCommand.kind, "notify"), eq(haNotifyCommand.state, "abandoned"),
+    )).all();
+    return failures.every(row => memberIsObsolete(tx, row));
+  }
+  return memberIsObsolete(tx, command);
+}
+
+function memberIsObsolete(tx: Db, command: NotifyCommandRow): boolean {
   if (command.lastError === SUPERSEDED_COMMAND || command.lastError === "member_deactivated") return true;
   if (command.slotId === null && command.tag.startsWith("vh:digest:")) {
     return currentDigestPayload(tx, command) === null;
@@ -209,7 +285,9 @@ function reminderIsObsolete(tx: Db, command: NotifyCommandRow): boolean {
     state: notificationRecipientState.state, task: maintenanceOccurrence.status,
   }).from(notificationRecipientState)
     .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, notificationRecipientState.occurrenceId))
-    .where(eq(notificationRecipientState.tag, command.tag)).get();
+    .where(command.tag.startsWith(MANUAL_TAG_PREFIX) && command.recipientStateId
+      ? eq(notificationRecipientState.id, command.recipientStateId)
+      : eq(notificationRecipientState.tag, command.tag)).get();
   if (!recipient || (command.recipientStateId !== null && command.recipientStateId !== recipient.id)) return false;
   if (recipient.task === "completed" || recipient.task === "skipped" || recipient.task === "cancelled" ||
       recipient.state === "cleared" || recipient.state === "suppressed") return true;
@@ -273,7 +351,7 @@ function settleSlot(
     // A reclaimed slot can have both an exhausted old service and a new phone. Only a fresh
     // acceptance for this recipient can settle it. Keep the failed commands and attempts intact.
     if (!accepted) return false;
-    const recipient = dueReminderRecipient(tx, accepted);
+    const recipient = dueReminder(tx, accepted)?.state.recipientUserId;
     if (!recipient) return false;
     const assigned = tx.select({ service: userNotifyDevice.notifyService, active: userNotifyDevice.isActive })
       .from(userNotifyDevice).where(eq(userNotifyDevice.userId, recipient)).all();
@@ -337,64 +415,45 @@ export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxR
 
   const batch = writeTx(db, (tx) => claimable(tx, clock.now(), limit));
 
-  for (const { id } of batch) {
+  for (const { id, tag } of batch) {
     const now = clock.now();
-    const command = writeTx(db, (tx) => {
-      if (!holdsLease(tx, LEASE_OUTBOX_DRAIN, workerId, fence)) return null;
+    const claimed = writeTx(db, (tx) => {
+      if (!holdsLease(tx, LEASE_OUTBOX_DRAIN, workerId, fence)) return [];
       const current = tx.select().from(haNotifyCommand).where(eq(haNotifyCommand.id, id)).get();
-      if (!current || current.state !== "queued") return null;
-      const recipient = dueReminderRecipient(tx, current);
-      const payloadJson = currentPayload(tx, current, recipient);
-      if (payloadJson === null) {
-        tx.update(haNotifyCommand)
-          .set({ state: "abandoned", nextAttemptAtMs: null, lastError: SUPERSEDED_COMMAND })
-          .where(eq(haNotifyCommand.id, id))
-          .run();
-        if (recipient !== null && current.slotId !== null && settleSlot(tx, ctx, settings, current.slotId)) {
-          result.slotsSent += 1;
-        }
-        return null;
-      }
-      const attemptNo = current.attemptCount + 1;
-      tx.update(haNotifyCommand)
-        .set({
-          state: "claimed",
-          claimedBy: workerId,
-          claimFence: fence,
-          claimExpiresAtMs: now + 120_000,
-          attemptCount: attemptNo,
-        })
-        .where(eq(haNotifyCommand.id, id))
-        .run();
-      tx.insert(deliveryAttempt)
-        .values({
-          id: newId(),
-          commandId: id,
-          attemptNo,
-          startedAtMs: now,
-          workerId,
-        })
-        .onConflictDoNothing()
-        .run();
-      return { ...current, payloadJson, attemptCount: attemptNo };
+      if (!current || current.tag !== tag || current.state !== "queued" || (current.nextAttemptAtMs ?? 0) > now) return [];
+      return currentCommands(tx, current, ctx, settings, result).map(command => {
+        const attemptNo = command.attemptCount + 1;
+        tx.update(haNotifyCommand).set({
+          state: "claimed", claimedBy: workerId, claimFence: fence,
+          claimExpiresAtMs: now + 120_000, attemptCount: attemptNo,
+          // Preserve digestSlotIds in the catch-up ledger for future retries.
+          ...(command.slotId ? { payloadJson: command.payloadJson } : {}),
+        }).where(eq(haNotifyCommand.id, command.id)).run();
+        tx.insert(deliveryAttempt).values({
+          id: newId(), commandId: command.id, attemptNo, startedAtMs: now, workerId,
+        }).onConflictDoNothing().run();
+        return { ...command, attemptCount: attemptNo };
+      });
     });
-    if (!command) continue;
-    const attemptNo = command.attemptCount;
+    const first = claimed[0];
+    if (!first) continue;
 
-    result.attempted += 1;
-    result.order.push(command.id);
+    result.attempted += claimed.length;
+    result.order.push(...claimed.map(command => command.id));
 
     let outcome: SendOutcome;
     let error: string | null = null;
     try {
-      outcome = await sender(command);
+      outcome = await sender(first);
     } catch (err) {
       outcome = "ha_error";
       error = err instanceof Error ? err.message : String(err);
     }
 
     const finishedAt = clock.now();
-    writeTx(db, (tx) => {
+    let alerted = false;
+    writeTx(db, (tx) => claimed.forEach(command => {
+      const attemptNo = command.attemptCount;
       tx.update(deliveryAttempt)
         .set({ finishedAtMs: finishedAt, outcome: outcome satisfies DeliveryOutcome, error })
         .where(
@@ -434,6 +493,8 @@ export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxR
         if (changed.changes !== 1) return;
         if (abandon) {
           result.abandoned += 1;
+          if (alerted) return;
+          alerted = true;
           raiseAppAlert(tx, ctx, {
             kind: "worker_outage",
             severity: "error",
@@ -467,7 +528,7 @@ export async function drainOutbox(input: DrainOutboxInput): Promise<DrainOutboxR
       if (command.kind === "notify" && command.slotId !== null && settleSlot(tx, ctx, settings, command.slotId, command)) {
         result.slotsSent += 1;
       }
-    });
+    }));
   }
 
   return result;

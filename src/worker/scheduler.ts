@@ -75,6 +75,7 @@ export interface StartSchedulerOptions {
   clock: Clock;
   workerId: string;
   sender: NotifySender;
+  appBaseUrl?: string;
   tickMs?: number;
   drainMs?: number;
   drainLimit?: number;
@@ -205,6 +206,7 @@ function makeLoop<T>(options: LoopOptions<T>): Loop<T> {
  */
 export function startScheduler(options: StartSchedulerOptions): Scheduler {
   const { handle, clock, workerId, sender } = options;
+  const settings = options.appBaseUrl ? { appBaseUrl: options.appBaseUrl } : undefined;
   const deps = options.deps ?? {};
   const logger = deps.logger ?? log;
   const random = deps.random ?? Math.random;
@@ -232,7 +234,7 @@ export function startScheduler(options: StartSchedulerOptions): Scheduler {
   const tickLoop = makeLoop<TickResult>({
     name: "tick",
     intervalMs: tickMs,
-    run: async () => runTick({ handle, clock, workerId }),
+    run: async () => runTick({ handle, clock, workerId, settings }),
     onResult: (result) => {
       stats.ticks += 1;
       // One line a human would actually want to read, only when something happened.
@@ -280,7 +282,7 @@ export function startScheduler(options: StartSchedulerOptions): Scheduler {
   const drainLoop = makeLoop<DrainOutboxResult>({
     name: "drain",
     intervalMs: drainMs,
-    run: async () => runDrain({ handle, clock, workerId, sender, limit: drainLimit }),
+    run: async () => runDrain({ handle, clock, workerId, sender, limit: drainLimit, settings }),
     onResult: (result) => {
       stats.drains += 1;
       if (result.attempted > 0 || result.abandoned > 0 || result.reclaimed > 0) {
