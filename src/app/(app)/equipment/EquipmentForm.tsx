@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Radio, Trash2 } from "lucide-react";
 import {
   ASSET_CATEGORIES,
   ASSET_STATUSES,
@@ -27,7 +27,7 @@ import {
 import { readPrice, readRowQuantity } from "@/features/inventory/units";
 import { useAction } from "@/features/settings/actionClient";
 import { confirmDiscardEdits, markEditorDirty } from "@/features/forms/unsaved";
-import { createdEquipmentHubHref, equipmentDirectoryHref } from "./new/links";
+import { createdEquipmentHubHref, equipmentDirectoryHref, equipmentImportHref } from "./new/links";
 import { EquipmentDraftAttachment, submitNewEquipment, type EquipmentDraftFile, type EquipmentSubmission } from "@/features/assets/EquipmentDraftFile";
 import { updateEquipment } from "@/server/actions/assets/equipment";
 
@@ -959,6 +959,13 @@ export function EquipmentForm({
         submit();
       }}
     >
+      {!editing && !create.pending && !confirming && <Link
+        href={equipmentImportHref(form.locationId)}
+        className="inline-flex w-fit items-center gap-2 text-sm text-accent-text underline decoration-line-strong underline-offset-2 hover:decoration-current"
+      >
+        <Radio aria-hidden="true" className="size-4" />
+        Import from Home Assistant
+      </Link>}
       {savedWhileAway && <p role="status" className="text-sm">Equipment added · <Link href={`/equipment/${savedWhileAway.id}`}
         className="text-accent-text underline">{savedWhileAway.name}</Link></p>}
       <fieldset disabled={!editing && (create.pending || confirming)} className="contents">

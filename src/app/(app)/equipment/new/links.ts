@@ -7,3 +7,9 @@ export function equipmentDirectoryHref(locationId?: string) {
 export function createdEquipmentHubHref(id: string, locationId?: string) {
   return `${equipmentDirectoryHref(locationId)}${createdEquipmentMarker}${encodeURIComponent(id)}` as const;
 }
+
+export function equipmentImportHref(locationId?: string) {
+  return locationId
+    ? `/settings/home-assistant?importLocation=${encodeURIComponent(locationId)}` as const
+    : "/settings/home-assistant#device-import";
+}

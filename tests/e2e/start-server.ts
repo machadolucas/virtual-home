@@ -334,10 +334,20 @@ async function seedMissingEquipmentLinks(handle: DbHandle): Promise<void> {
 }
 
 async function seedHaImportDevices(handle: DbHandle): Promise<void> {
-  const { haDevice, haEntity, haEntityState } = await import("@/db/schema");
+  const { haArea, haDevice, haEntity, haEntityState, location, locationMapping } = await import("@/db/schema");
+  const { eq } = await import("drizzle-orm");
   const { writeTx } = await import("@/db/client");
   const at = Date.now();
   writeTx(handle.db, (tx) => {
+    const room = tx.select({ id: location.id }).from(location).where(eq(location.name, "Room B")).get();
+    if (room) {
+      const areaId = "fixture-display-area";
+      tx.insert(haArea).values({ areaId, name: "Display area", lastSeenMs: at }).run();
+      tx.insert(locationMapping).values({ id: "fixture-display-map", haKind: "area", haId: areaId, locationId: room.id,
+        source: "confirmed", createdAtMs: at, updatedAtMs: at }).run();
+      tx.insert(haDevice).values({ deviceId: "fixture-display", name: "Mapped fixture display", areaId,
+        firstSeenMs: at, lastSeenMs: at }).run();
+    }
     // Standalone entities stay out of device import while exercising the equipment picker's old 400-row cutoff.
     for (let index = 0; index < 405; index++) {
       const suffix = String(index).padStart(3, "0");

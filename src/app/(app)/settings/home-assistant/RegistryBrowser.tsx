@@ -1,6 +1,7 @@
 "use client";
 
 import { IgnoreButton } from "@/features/ha/ReviewControls";
+import { createdEquipmentHubHref } from "../../equipment/new/links";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, Cpu, Search, X } from "lucide-react";
@@ -116,6 +117,8 @@ export interface Choice {
  * that hides.
  */
 export function RegistryBrowser({
+  accountId,
+  destination,
   groups,
   deviceCount,
   hiddenDeviceCount,
@@ -129,6 +132,8 @@ export function RegistryBrowser({
   assets,
   entitiesByDevice,
 }: {
+  accountId: string;
+  destination?: Choice;
   groups: readonly BrowserFloor[];
   deviceCount: number;
   hiddenDeviceCount: number;
@@ -149,7 +154,7 @@ export function RegistryBrowser({
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [bulkRoles, setBulkRoles] = useState<Record<string, Record<string, string>>>({});
   const [bulkBusy, setBulkBusy] = useState(false);
-  const [hideImported, setHideImported] = useState(false);
+  const [hideImported, setHideImported] = useState(!!destination);
   const [draftQuery, setDraftQuery] = useState(query);
   /**
    * The result of the last bulk import, held here rather than in the bar.
@@ -230,19 +235,21 @@ export function RegistryBrowser({
       ),
     [groups],
   );
-  const visibleGroups = useMemo(
-    () =>
-      hideImported
-        ? groups.flatMap((floor) => {
-            const areas = floor.areas.flatMap((area) => {
-              const devices = area.devices.filter((device) => device.linkedAssetId === null);
-              return devices.length === 0 ? [] : [{ ...area, devices }];
-            });
-            return areas.length === 0 ? [] : [{ ...floor, areas }];
-          })
-        : groups,
-    [groups, hideImported],
-  );
+  const visibleGroups = useMemo(() => {
+    const matchesDestination = (area: BrowserFloor["areas"][number]) =>
+      destination && area.devices.some(device => device.suggestedLocationId === destination.value);
+    const results = groups.flatMap(floor => {
+      const areas = floor.areas.flatMap(area => {
+        const devices = area.devices.filter(device =>
+          (!hideImported || device.linkedAssetId === null) && (!destination || device.entryType !== "service"));
+        return devices.length ? [{ ...area, devices }] : [];
+      });
+      if (destination) areas.sort((a, b) => Number(matchesDestination(b)) - Number(matchesDestination(a)));
+      return areas.length ? [{ ...floor, areas }] : [];
+    });
+    if (destination) results.sort((a, b) => Number(b.areas.some(matchesDestination)) - Number(a.areas.some(matchesDestination)));
+    return results;
+  }, [groups, hideImported, destination]);
   const visibleDeviceCount = useMemo(
     () =>
       visibleGroups.reduce(
@@ -325,7 +332,9 @@ export function RegistryBrowser({
             }
           />
         </label>
-        <div className="flex flex-col gap-3">
+        <details open={destination ? undefined : true} className="max-w-prose">
+          <summary className="cursor-pointer py-2 text-sm font-medium">Device filters</summary>
+          <div className="flex flex-col gap-3">
           <Switch
             checked={hideImported}
             disabled={bulkBusy}
@@ -364,7 +373,8 @@ export function RegistryBrowser({
                   : "Every device listed has at least one live entity."
             }
           />
-        </div>
+          </div>
+        </details>
       </div>
 
       {selected.size > 0 && <IgnoreButton targets={[...selected].map(registryId => ({ kind: "device" as const, registryId }))} label={`Ignore selected (${selected.size})`} onDone={clearSelection}/>}
@@ -390,7 +400,8 @@ export function RegistryBrowser({
 
       {visibleDeviceCount === 0 ? (
         <p className="text-sm text-ink-3">
-          {deviceCount > 0 && hideImported
+          {destination ? "No devices match. Clear the search or check Device filters for previously imported or offline devices."
+            : deviceCount > 0 && hideImported
             ? "Every matching device is already imported. Turn off Hide already imported to see them."
             : "No device matches. Clear the search, or turn on disabled and hidden things."}
         </p>
@@ -410,7 +421,7 @@ export function RegistryBrowser({
                       className="grid grid-cols-[2.75rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-2.5"
                     >
                       <span className="flex w-11 shrink-0 items-center gap-3">
-                        {device.linkedAssetId === null ? (
+                        {!destination && device.linkedAssetId === null ? (
                           <>
                           {/* The name is the label, but repeating it inline would double every
                               row; an external sr-only label keeps the accessible name. */}
@@ -431,7 +442,7 @@ export function RegistryBrowser({
                           />
                           </>
                         ) : (
-                          <span className="w-4 shrink-0" />
+                          null
                         )}
                         <Cpu aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
                       </span>
@@ -468,8 +479,10 @@ export function RegistryBrowser({
                         )}
                       </span>
                       <span className="flex shrink-0 flex-wrap items-center gap-1">
-                        <IgnoreButton ignored={device.ignored} targets={[{ kind: "device", registryId: device.deviceId }]}/>
+                        {!destination && <IgnoreButton ignored={device.ignored} targets={[{ kind: "device", registryId: device.deviceId }]}/>}
                         <ImportDialog
+                          accountId={accountId}
+                          destination={destination}
                           device={device}
                           entities={entitiesByDevice[device.deviceId] ?? []}
                           locations={locations}
@@ -743,12 +756,16 @@ function BulkImportOutcome({ outcome }: { outcome: BulkOutcome }) {
 }
 
 function ImportDialog({
+  accountId,
+  destination,
   device,
   entities,
   locations,
   assets,
   disabled,
 }: {
+  accountId: string;
+  destination?: Choice;
   device: BrowserDevice;
   entities: readonly BrowserEntity[];
   locations: readonly Choice[];
@@ -764,13 +781,25 @@ function ImportDialog({
   const [existingAssetId, setExistingAssetId] = useState(device.linkedAssetId ?? "");
   const [name, setName] = useState(device.nameByUser ?? device.name ?? "");
   const [category, setCategory] = useState<AssetCategory>(isService ? "software" : "appliance");
-  const [locationId, setLocationId] = useState(
-    isService ? NO_LOCATION : (device.suggestedLocationId ?? NO_LOCATION),
-  );
+  const differentRoom = destination && device.suggestedLocationSource === "confirmed" &&
+    destination.value !== device.suggestedLocationId;
+  const [locationId, setLocationId] = useState(isService ? NO_LOCATION :
+    differentRoom ? "" : (destination?.value ?? device.suggestedLocationId ?? NO_LOCATION));
   const [linkDevice, setLinkDevice] = useState(true);
   const [roles, setRoles] = useState<Record<string, string>>(() => defaultRoles(entities));
 
+  const chosen = Object.entries(roles).flatMap(([registryId, role]) =>
+    role === NO_ROLE ? [] : [{ registryId, role: role as HaLinkRole }]);
   const call = useAction(importHaDevice, {
+    showErrorToast: false,
+    messages: {
+      ha_import_changed: "This device or its room changed in Home Assistant. Reopen the import to check the latest details.",
+      ha_import_in_use: "Someone has already imported this device. Open its equipment record to add more readings.",
+      ha_link_account_changed: "Sign back into the account that started this import.",
+      entity_device_mismatch: "A reading moved to another device. Review your selection before linking.",
+      ha_target_inactive: "This equipment is no longer in use. Choose another unit.",
+      item_ignored: "Restore ignored items in Home Assistant settings before importing them.",
+    },
     successTitle: "Linked",
     successDescription: (data) =>
       data.created
@@ -778,14 +807,18 @@ function ImportDialog({
         : `Added ${data.linkCount} link(s) to the existing unit.`,
     onSuccess: (data) => {
       setOpen(false);
-      router.push(`/equipment/${data.assetId}`);
+      if (destination && data.created) {
+        router.replace(createdEquipmentHubHref(data.assetId, locationId === NO_LOCATION ? undefined : locationId));
+      } else {
+        router.push(`/equipment/${data.assetId}`);
+      }
     },
   });
 
   return (
     <Dialog
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={next => { if (!call.pending) setOpen(next); }}
       size="lg"
       trigger={
         <Button
@@ -803,7 +836,7 @@ function ImportDialog({
         </Button>
       }
       title={device.nameByUser ?? device.name ?? "Import device"}
-      description="Create a piece of equipment from this device, or attach it to one that already exists. Everything shown comes from the cached registry, so this works while Home Assistant is down."
+      description={[device.manufacturer, device.model].filter(Boolean).join(" · ") || "From Home Assistant"}
       footer={
         <>
           <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>
@@ -812,12 +845,15 @@ function ImportDialog({
           <Button
             loading={call.pending}
             disabled={
-              (mode === "new" && name.trim() === "") ||
+              (!linkDevice && !chosen.length) ||
+              (mode === "new" && (!name.trim() || !locationId)) ||
               (mode === "existing" && existingAssetId === "")
             }
             onClick={() =>
               call.run({
                 deviceId: device.deviceId,
+                review: { accountId, linkedAssetId: device.linkedAssetId, locationId: device.suggestedLocationId,
+                  source: device.suggestedLocationSource, service: isService },
                 existingAssetId: mode === "existing" ? existingAssetId : null,
                 name: mode === "new" ? name : (device.nameByUser ?? device.name ?? "Device"),
                 category,
@@ -826,28 +862,21 @@ function ImportDialog({
                 locationId: locationId === NO_LOCATION ? null : locationId,
                 isVirtual: isService,
                 linkDevice,
-                entities: Object.entries(roles).flatMap(([registryId, role]) =>
-                  role === NO_ROLE ? [] : [{ registryId, role: role as HaLinkRole }],
-                ),
+                entities: chosen,
                 idempotencyKey: call.idempotencyKey,
               })
             }
           >
-            {mode === "new" ? "Create and link" : "Link it"}
+            {call.unconfirmed ? "Confirm import" : mode === "new" ? "Create and link" : "Link it"}
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-5">
-        {isService ? (
-          <p className="rounded-md border border-line bg-surface-2 p-3 text-sm leading-6 text-ink-2">
-            Home Assistant marks this as a <span className="font-mono text-xs">service</span> device
-            — an integration rather than a thing you can touch. It will be recorded as software,
-            with no room, which is exactly right: it is real and it needs maintaining, but it is not
-            in the kitchen.
-          </p>
-        ) : null}
-
+      <fieldset disabled={call.pending || call.unconfirmed} className="flex min-w-0 flex-col gap-4">
+        {isService && <p className="text-sm text-ink-2">This software integration has no physical location.</p>}
+        {mode === "new" && device.linkedAssetId && <p className="text-sm text-stale">
+          This device is already linked to {device.linkedAssetName}. Creating another unit will share the device.
+        </p>}
         <RadioGroup
           ariaLabel="What to do with this device"
           value={mode}
@@ -911,7 +940,11 @@ function ImportDialog({
             <Field
               label="Location"
               help={
-                isService
+                differentRoom
+                  ? `You started in ${destination.label}. Home Assistant maps this device to ${device.suggestedLocationName}. Choose where this unit belongs.`
+                  : destination
+                    ? `From your selection in ${destination.label}. You can change it for this unit.`
+                    : isService
                   ? "A software unit has no room."
                   : device.suggestedLocationSource === "confirmed"
                     ? `From the confirmed mapping for the “${device.areaName}” area.`
@@ -926,34 +959,35 @@ function ImportDialog({
                   describedBy={describedBy}
                   disabled={isService}
                   value={locationId}
+                  placeholder="Choose a location…"
                   onValueChange={setLocationId}
                   options={[{ value: NO_LOCATION, label: "No location" }, ...locations]}
                 />
               )}
             </Field>
-            <div className="sm:col-span-2 text-xs leading-5 text-ink-3">
-              No install date is recorded. Home Assistant knows when it first <em>saw</em> the
-              device, which is not when it was installed — and inventing that date would be
-              fabricating history.
-            </div>
           </div>
         )}
 
-        <div className="flex flex-col gap-3 border-t border-line pt-4">
+        {!linkDevice && !chosen.length && <p className="text-sm text-stale" role="status">Choose the device or at least one reading to link.</p>}
+        <details className="min-w-0 border-t border-line pt-3">
+          <summary className="cursor-pointer py-2 text-sm font-medium">
+            Connections · {[linkDevice && "Whole device", chosen.length === 1 && chosen[0]?.role === "battery_level"
+              ? "Battery level" : chosen.length > 0 && `${chosen.length} selected`].filter(Boolean).join(" + ") || "Choose readings"}
+          </summary>
+          <div className="flex flex-col gap-3 pt-2">
           <Checkbox
             checked={linkDevice}
             onCheckedChange={(checked) => setLinkDevice(checked === true)}
-            label="Link the device itself as well as its entities"
-            hint="A device-level link survives an entity being replaced, and is what lets a battery be found through the device's canonical battery entity."
+            label="Link the whole device"
+            hint="Includes supported readings and controls even if individual readings change."
           />
 
           <h3 className="text-xs font-medium uppercase tracking-[0.06em] text-ink-3">
-            Which entities, and as what
+            Individual readings and controls
           </h3>
           {entities.length === 0 ? (
             <p className="text-sm text-ink-3">
-              This device exposes nothing worth linking because everything it has is disabled or
-              hidden in Home Assistant.
+              No individual readings or controls are available with these filters.
             </p>
           ) : (
             <ul className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
@@ -1017,43 +1051,22 @@ function ImportDialog({
             </ul>
           )}
           <p className="text-xs leading-5 text-ink-3">
-            The role matters: <strong className="font-semibold">battery level</strong> is what the
-            low-battery rule watches, and <strong className="font-semibold">primary</strong> is the
-            one entity that best represents the unit. Both are limited to one per unit, so the app
-            never has to guess which of three sensors it meant.
+            Choose one primary reading to represent the unit. Battery alerts use the selected battery level.
           </p>
-        </div>
-
-        {call.error === null ? null : (
-          <p role="alert" className="text-sm font-medium text-overdue">
-            {call.error}
-          </p>
-        )}
-      </div>
+          </div>
+        </details>
+      </fieldset>
+      {call.error && <p role="alert" className="mt-3 text-sm font-medium text-overdue">{call.error}</p>}
     </Dialog>
   );
 }
 
-/**
- * Pre-select the obvious roles and nothing else.
- *
- * An unlinked `battery` device class is unambiguous, so it is pre-set. An existing link stays at
- * "do not link" when this dialog is opened through "Link more"; submitting the same entity again
- * would only produce a duplicate-link refusal. Everything else is left unset because a guessed
- * role can quietly point a rule at the wrong sensor.
- */
+/** Only suggest an unambiguous, eligible percentage sensor. */
 function defaultRoles(entities: readonly BrowserEntity[]): Record<string, string> {
-  const out: Record<string, string> = {};
-  let batteryTaken = false;
-  for (const entity of entities) {
-    if (!batteryTaken && entity.deviceClass === "battery" && entity.domain === "sensor") {
-      out[entity.registryId] = entity.linkedAssetName === null ? "battery_level" : NO_ROLE;
-      batteryTaken = true;
-      continue;
-    }
-    out[entity.registryId] = NO_ROLE;
-  }
-  return out;
+  const batteries = entities.filter(entity => entity.deviceClass === "battery" && entity.domain === "sensor"
+    && entity.unitOfMeasurement === "%" && !entity.ignored && !entity.disabledBy && !entity.hiddenBy);
+  const battery = batteries.length === 1 ? batteries[0] : undefined;
+  return battery && !battery.linkedAssetName ? { [battery.registryId]: "battery_level" } : {};
 }
 
 /** Bulk selection starts empty: choosing an entity in a large batch must be a deliberate act. */

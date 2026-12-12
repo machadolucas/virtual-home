@@ -6,7 +6,7 @@ vi.mock("@/server/auth/session", () => {
   return { UnauthorizedError, requireSession: async () => { if (!auth.allowed) throw new UnauthorizedError(); return { user: { id: "first-user" } }; } };
 });
 import { setDbForTests, writeTx, type DbHandle } from "@/db/client";
-import { appAlert, asset, assetHaLink, haEntity, haEntityRename, mcpConnection, mcpRequest } from "@/db/schema";
+import { appAlert, asset, assetHaLink, haDevice, conditionRule, haEntity, haEntityRename, mcpConnection, mcpRequest } from "@/db/schema";
 import { countOpenAlerts, notificationSnapshot } from "@/server/queries/notifications";
 import { readNameChanges } from "@/server/queries/ha/registry";
 import { readAlerts } from "@/server/queries/settings/system";
@@ -59,6 +59,54 @@ describe("notification paging and filtering", () => {
     expect(readNameChanges(handle.db, 1).changes[0]?.current).toBe("sensor.new_27");
     expect(readNameChanges(handle.db, 9)).toMatchObject({ page: 2, pages: 2, total: 28, changes: [{id:"2"}, {id:"1"}, {id:"0"}] });
   });
+  it("counts a missing unit once in the bell, keeps each connection actionable and pages by unit", () => {
+    writeTx(handle.db, tx => {
+      for (const id of ["first", "second"]) {
+        tx.insert(asset).values({ id, name: "Identical name", category: "other", status: "installed", createdAtMs: now, updatedAtMs: now }).run();
+        for (let n = 0; n < (id === "first" ? 11 : 1); n++) {
+          const key = id + n;
+          tx.insert(haEntity).values({ registryId: key, entityId: "sensor." + key, domain: "sensor", firstSeenMs: now, lastSeenMs: now }).run();
+          tx.insert(assetHaLink).values({ id: key, assetId: id, linkKind: "entity", role: "status", haEntityRegistryId: key,
+            linkState: "missing", createdAtMs: now, updatedAtMs: now }).run();
+          tx.insert(appAlert).values({ id: key, title: key, kind: "ha_link_missing", severity: "warning", entityTable: "asset_ha_link",
+            entityId: key, dedupeKey: key, firstSeenAtMs: now, lastSeenAtMs: now + n, acknowledgedAtMs: key === "first0" ? now : null }).run();
+        }
+      }
+    });
+    const first = notificationSnapshot({ bell: true, limit: 1 });
+    expect(first).toMatchObject({ total: 2, unseen: 2, hasNext: true });
+    expect(first.alerts).toHaveLength(8);
+    expect(first.alerts[0]).toMatchObject({ groupSize: 10, linkedAssetName: "Identical name", href: "/equipment/first?tab=connections&link=first10" });
+    expect(notificationSnapshot({ bell: true, limit: 1, page: 2 }).alerts.map(a => a.id)).toEqual(["second0"]);
+    expect(notificationSnapshot({ bell: true, includeAcknowledged: true }).alerts[0]?.groupSize).toBe(11);
+    expect(notificationSnapshot().alerts).toHaveLength(11);
+    expect(notificationSnapshot({ includeAcknowledged: true }).alerts).toHaveLength(12);
+  });
+
+  it("keeps background battery diagnostics in All open and promotes them when the home relies on that device", () => {
+    writeTx(handle.db, tx => {
+      tx.insert(haDevice).values({ deviceId: "detector", firstSeenMs: now, lastSeenMs: now }).run();
+      tx.insert(haEntity).values({ registryId: "battery", entityId: "sensor.charge", deviceId: "detector",
+        domain: "sensor", firstSeenMs: now, lastSeenMs: now }).run();
+      tx.update(haDevice).set({ canonicalBatteryEntityId: "battery" }).run();
+      tx.insert(appAlert).values({ id: "gap", title: "Unknown", kind: "stale_sensor", severity: "warning", entityTable: "ha_entity",
+        entityId: "battery", dedupeKey: "stale_sensor:entity:battery", firstSeenAtMs: now, lastSeenAtMs: now }).run();
+    });
+    expect(notificationSnapshot({ bell: true })).toMatchObject({ total: 0, unseen: 0, alerts: [] });
+    expect(notificationSnapshot({ includeAcknowledged: true })).toMatchObject({ total: 1, unseen: 0, alerts: [{ acknowledgedAtMs: null }] });
+    writeTx(handle.db, tx => tx.insert(conditionRule).values({ id: "rule", kind: "low_battery", scope: "all_batteries",
+      titleTemplate: "Check", name: "Rule", createdAtMs: now, updatedAtMs: now }).run());
+    expect(notificationSnapshot({ bell: true }).unseen).toBe(1);
+    writeTx(handle.db, tx => tx.update(conditionRule).set({ enabled: false }).run());
+    expect(notificationSnapshot({ bell: true }).unseen).toBe(0);
+    writeTx(handle.db, tx => {
+      tx.insert(asset).values({ id: "meter", name: "Meter", category: "other", status: "installed", createdAtMs: now, updatedAtMs: now }).run();
+      tx.insert(assetHaLink).values({ id: "link", assetId: "meter", linkKind: "device", role: "status", haDeviceId: "detector",
+        linkState: "active", createdAtMs: now, updatedAtMs: now }).run();
+    });
+    expect(notificationSnapshot({ bell: true }).unseen).toBe(1);
+  });
+
   it("finds old unseen alerts behind more than a hundred newer acknowledged alerts", () => {
     alerts(120, { seen: true, prefix: "seen" });
     alerts(3, { prefix: "unseen", timestamp: now - 100000 });

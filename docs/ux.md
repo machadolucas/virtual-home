@@ -999,6 +999,16 @@ alongside the pages they use.
 For work that needs its own checklist, **Create instructions** carries the open PDF
 page into a draft. The reader also links to current published instructions citing the document.
 
+When a page contains a clear repeat instruction, **Suggested reminders** lets you review it
+without selecting text. For example, “Vaihda suodattimet kuuden kuukauden välein” offers
+**Vaihda suodattimet** every six months after completion. You can edit the task and interval,
+choose the equipment and set the starting point before saving. An existing draft offers a choice
+to keep your work or use the suggested task and interval. The reader checks the open page locally
+for a limited set of Finnish and English phrases. When a Finnish instruction gives a short range,
+choose an interval to review. The reader flags approximate intervals before you start the draft.
+On a scan, use **Read text** first and check
+the result against the original.
+
 To reuse the manual's own wording, highlight a short task in the PDF and choose **Schedule selected
 text**. Open **Page text** to select wording with the keyboard. On a scan or photo,
 first read the image text and select the words there. The schedule opens with an editable title.
@@ -1068,7 +1078,7 @@ Equipment Overview links directly to the earliest open task and a saved manual. 
 manuals are linked, the shortcut opens Documents. Recorded values and location notes appear
 on Overview. Edit details gives access to the full record, and replacement and retirement
 actions sit under a disclosure at the bottom. Device
-controls pause polling when their record is parked and refresh when it reopens. The notification bell shows unseen alerts and pending AI review requests. Today links to all open household alerts, including alerts someone has already seen. Mark seen records that a household member has read an alert. Resolution is tracked separately. Event refresh and polling keep the bell current on visible pages. Connection status and the last successful reminder check do not establish phone delivery.
+controls pause polling when their record is parked and refresh when it reopens. The notification bell shows unseen alerts and pending AI review requests. Missing connections on the same unit share one bell entry. Expand it to open or mark each alert seen. Today links to all open household alerts, including alerts someone has already seen and stale battery readings for devices without equipment links, applicable rules or open incidents. Those background readings appear in the bell if the household starts using the device. Mark seen records that a household member has read an alert. Resolution is tracked separately. Event refresh and polling keep the bell current on visible pages. Connection status and the last successful reminder check do not establish phone delivery.
 
 Phone workspace sheets use `keepMounted`: their content is kept in an inert, hidden parking element
 and moved back through a stable portal when opened. Radix's actual modal content still unmounts, so

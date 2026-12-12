@@ -389,8 +389,20 @@ export function readDeviceEntities(
   deviceId: string,
   options: { includeHidden: boolean; includeIgnored?: boolean },
 ): RegistryEntityRow[] {
+  return readEntitiesByDevice(tx, [deviceId], options).get(deviceId) ?? [];
+}
+
+/** Fetch all visible device readings and their links in one batch during an import search. */
+export function readEntitiesByDevice(
+  tx: Db,
+  deviceIds: string[],
+  options: { includeHidden: boolean; includeIgnored?: boolean },
+): Map<string, RegistryEntityRow[]> {
+  const grouped = new Map<string, RegistryEntityRow[]>();
+  if (!deviceIds.length) return grouped;
   const rows = tx
     .select({
+      deviceId: haDevice.deviceId,
       registryId: haEntity.registryId,
       entityId: haEntity.entityId,
       domain: haEntity.domain,
@@ -412,10 +424,10 @@ export function readDeviceEntities(
     })
     .from(haEntity)
     .innerJoin(haDevice, eq(haDevice.deviceId, haEntity.deviceId))
-    .leftJoin(haEntityState, eq(haEntityState.registryId, haEntity.registryId))
+    .leftJoin(haEntityState, and(eq(haEntityState.registryId, haEntity.registryId), eq(haEntityState.entityId, haEntity.entityId)))
     .where(
       and(
-        eq(haEntity.deviceId, deviceId),
+        inArray(haEntity.deviceId, deviceIds),
         isNull(haEntity.removedAtMs),
         options.includeHidden ? undefined : isNull(haDevice.disabledBy),
       ),
@@ -442,15 +454,19 @@ export function readDeviceEntities(
   }
 
   const ignored = new Set(tx.select().from(haReview).where(and(eq(haReview.kind, "entity"), eq(haReview.ignored, true))).all().map(row => row.registryId));
-  return rows
-    .filter(row => options.includeIgnored || !ignored.has(row.registryId))
-    .filter((row) => options.includeHidden || isVisibleEntity(row))
-    .map((row) => ({
+  for (const { deviceId, ...row } of rows) {
+    if (!options.includeIgnored && ignored.has(row.registryId)) continue;
+    if (!options.includeHidden && !isVisibleEntity(row)) continue;
+    const items = grouped.get(deviceId) ?? [];
+    items.push({
       ...row,
       liveness: livenessOf(row),
       linkedAssetId: linked.get(row.registryId)?.id ?? null,
       linkedAssetName: linked.get(row.registryId)?.name ?? null,
-    }));
+    });
+    grouped.set(deviceId, items);
+  }
+  return grouped;
 }
 
 export function readDevice(tx: Db, deviceId: string) {

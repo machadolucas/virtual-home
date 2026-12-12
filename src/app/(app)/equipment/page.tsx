@@ -9,6 +9,7 @@ import { listEquipment } from "@/server/queries/assets/list";
 import { listTrashEquipment } from "@/server/queries/assets/trash";
 import { equipmentLocationScope } from "@/server/queries/houseLocations";
 import { OpenCreatedEquipment } from "./OpenCreatedEquipment";
+import { equipmentImportHref } from "./new/links";
 import { EquipmentList } from "./EquipmentList";
 
 export const metadata: Metadata = { title: "Equipment" };
@@ -49,6 +50,12 @@ export default async function EquipmentPage({
       Add equipment
     </Link>
   );
+  const importEquipment = (
+    <Link href={equipmentImportHref(scope ? placeId : undefined)} className={buttonClasses({ variant: "secondary" })}>
+      <Radio aria-hidden="true" className="size-4" />
+      Import from Home Assistant
+    </Link>
+  );
   const directoryTools = (
     <>
       <Link href="/equipment/systems" className={buttonClasses({ variant: "secondary" })}>
@@ -61,10 +68,7 @@ export default async function EquipmentPage({
         <Trash2 aria-hidden="true" className="size-4" />
         Trash
       </Link>
-      <Link href="/settings/home-assistant#device-import" className={buttonClasses({ variant: "secondary" })}>
-        <Radio aria-hidden="true" className="size-4" />
-        Import from Home Assistant
-      </Link>
+      {importEquipment}
     </>
   );
 
@@ -89,6 +93,7 @@ export default async function EquipmentPage({
                   <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">Add equipment in {scope.name}</span>
                 </Link>
               )}
+              {scope && !trash && importEquipment}
               <Link href="/equipment" className={buttonClasses({ variant: "secondary" })}>All equipment</Link>
             </>
           ) : trash ? (

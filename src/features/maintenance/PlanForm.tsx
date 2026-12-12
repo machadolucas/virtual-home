@@ -62,6 +62,7 @@ import {
   DEFAULT_SCHEDULE_FORM,
   FILE_SCHEDULE_FORM,
   SEED_EXPLANATIONS,
+  describeInterval,
   explanationFor,
   toRecurrenceRule,
   type ScheduleFormState,
@@ -216,6 +217,7 @@ export function PlanForm({
   const titleTouched = useRef(false);
   const [suggestedTitle, setSuggestedTitle] = useState<string | null>(null);
   const [suggestedInterval, setSuggestedInterval] = useState<ExcerptInterval | null>(null);
+  const [proposedReminder, setProposedReminder] = useState<{ text: string; interval: ExcerptInterval } | null>(null);
   const frequencyTouched = useRef(false);
   const excerpt = useScheduleExcerpt();
   const active = useRecordActivity();
@@ -467,14 +469,30 @@ export function PlanForm({
       setStartingDates(dates => ({ ...dates, first_due_date: dueDate }));
     }
     if (fileStart) {
+      setProposedReminder(null);
       frequencyTouched.current = true;
       setSuggestedInterval(null);
       if (formScope.current) markEditorDirty(formScope.current);
     }
     setSchedule(next);
   }
-  const receiveExcerpt = useEffectEvent(({ text: words, interval }: SelectedScheduleText) => {
+  function applyReminder(words: string, interval: ExcerptInterval) {
+    applyExcerptTitle(words);
+    editSchedule({ ...schedule, ...interval });
+  }
+  const receiveExcerpt = useEffectEvent(({ text: words, interval, reminder }: SelectedScheduleText) => {
     if (submitting.current || savedFilePlan.current || excerptLocked) return;
+    setProposedReminder(null);
+    if (reminder && interval && schedule.kind === "interval_from_completion") {
+      setSuggestedTitle(null);
+      setSuggestedInterval(null);
+      if (!title && !titleTouched.current && !frequencyTouched.current && schedule.every === null) {
+        applyReminder(words, interval);
+      } else if (title !== words || schedule.every !== interval.every || schedule.unit !== interval.unit) {
+        setProposedReminder({ text: words, interval });
+      }
+      return;
+    }
     if (!frequencyTouched.current && schedule.kind === "interval_from_completion" && schedule.every === null) {
       setSuggestedInterval(interval);
     }
@@ -740,6 +758,14 @@ export function PlanForm({
               />
             )}
           </Field>
+          {proposedReminder && <div role="group" aria-label="Suggested reminder" className="space-y-2 rounded-md border border-line p-3">
+            <p className="text-sm">This page already has a draft. Use the new task and interval?</p>
+            <p className="break-words font-medium">{proposedReminder.text} · {describeInterval(proposedReminder.interval.every, proposedReminder.interval.unit)} after each completion</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" onClick={() => applyReminder(proposedReminder.text, proposedReminder.interval)}>Use task and interval</Button>
+              <Button size="sm" variant="ghost" onClick={() => setProposedReminder(null)}>Keep my draft</Button>
+            </div>
+          </div>}
           {suggestedTitle && <div role="group" aria-label="Selected text for the schedule title" className="space-y-2 rounded-md border border-line p-3">
             <p className="text-sm">Selected text from the file</p>
             <p className="break-words font-medium">{suggestedTitle}</p>

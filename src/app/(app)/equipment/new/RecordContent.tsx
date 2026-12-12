@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { Radio } from "lucide-react";
 import { requireSessionPage } from "@/server/auth/session";
 import { PageScroll } from "@/ui/shell";
 import { buttonClasses, EmptyState } from "@/ui";
@@ -46,41 +45,32 @@ export default async function NewEquipmentRecord({ searchParams, intercepted = f
       }
     />
   ) : (
-    <>
-      <Link
-        href="/settings/home-assistant#device-import"
-        className="inline-flex w-fit items-center gap-2 text-sm text-accent-text underline decoration-line-strong underline-offset-2 hover:decoration-current"
-      >
-        <Radio aria-hidden="true" className="size-4" />
-        Import from Home Assistant
-      </Link>
-      <EquipmentForm
-        initial={EMPTY_EQUIPMENT}
-        createAccountId={session.user.id}
-        directCreate={!intercepted}
-        createLocationId={selected?.id}
-        locations={locations.map((location) => ({
-          value: location.id,
-          label: location.name,
-          hint: location.parentName ?? location.kind,
-        }))}
-        parents={listAssetOptions(db).map((asset) => ({
-          value: asset.id,
-          label: asset.name,
-          hint: asset.locationName ?? undefined,
-        }))}
-        parts={listPartOptions(db).map((part) => ({
-          value: part.id,
-          label: part.name,
-          hint: part.spec ?? part.unit,
-        }))}
-        systems={listSystems(db).map((system) => ({
-          value: system.id,
-          label: system.name,
-          hint: SYSTEM_KIND_LABEL[system.kind],
-        }))}
-      />
-    </>
+    <EquipmentForm
+      initial={EMPTY_EQUIPMENT}
+      createAccountId={session.user.id}
+      directCreate={!intercepted}
+      createLocationId={selected?.id}
+      locations={locations.map((location) => ({
+        value: location.id,
+        label: location.name,
+        hint: location.parentName ?? location.kind,
+      }))}
+      parents={listAssetOptions(db).map((asset) => ({
+        value: asset.id,
+        label: asset.name,
+        hint: asset.locationName ?? undefined,
+      }))}
+      parts={listPartOptions(db).map((part) => ({
+        value: part.id,
+        label: part.name,
+        hint: part.spec ?? part.unit,
+      }))}
+      systems={listSystems(db).map((system) => ({
+        value: system.id,
+        label: system.name,
+        hint: SYSTEM_KIND_LABEL[system.kind],
+      }))}
+    />
   );
   return (
     <>

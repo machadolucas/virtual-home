@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { intervalForExcerpt } from "@/features/maintenance/excerptInterval";
+import { intervalForExcerpt, manualReminders } from "@/features/maintenance/excerptInterval";
 
 describe("an explicitly selected interval from a manual", () => {
   it.each([
@@ -47,4 +47,62 @@ describe("an explicitly selected interval from a manual", () => {
     expect(intervalForExcerpt(phrase, "Care instructions.\nClean the filter\nevery 3 months.\nInspect the housing."))
       .toEqual({ every: 3, unit: "month" });
   });
+});
+
+describe("reminders found on an open page", () => {
+  it.each([
+    ["Vaihda suodattimet kuuden kuukauden välein.", "Vaihda suodattimet", 6, "month"],
+    ["Puhdista rasvasuodatin kerran kuukaudessa.", "Puhdista rasvasuodatin", 1, "month"],
+    ["Testaa palovaroitin viikoittain.", "Testaa palovaroitin", 1, "week"],
+    ["Tarkista venttiilit 14 päivän välein.", "Tarkista venttiilit", 14, "day"],
+    ["Change the air filters once a year.", "Change the air filters", 1, "year"],
+    ["Every month, clean the grille.", "Clean the grille", 1, "month"],
+  ] as const)("reads a complete instruction in %s", (instruction, text, every, unit) => {
+    expect(manualReminders(instruction)).toEqual([{ text, interval: { every, unit }, instruction }]);
+    expect(intervalForExcerpt(instruction, instruction)).toEqual({ every, unit });
+  });
+
+  it("handles wrapped lines and keeps the source wording for review", () => {
+    expect(manualReminders("Service. Clean the filter\nevery two weeks. Inspect the valve every month.").map(row => row.instruction))
+      .toEqual(["Clean the filter every two weeks.", "Inspect the valve every month."]);
+  });
+
+  it.each([
+    "Every 30 days.",
+    "Vaihda suodattimet 3–6 kuukauden välein.",
+    "Vaihda suodattimet kuuden kuukauden välein tai tarvittaessa.",
+    "Älä puhdista suodatinta kerran kuukaudessa.",
+    "Testaa palovaroitin viikoittain. Vain tarvittaessa.",
+    "Vain kesällä. Puhdista suodatin kerran kuukaudessa.",
+    "Only for dusty rooms. Change the filter every week.",
+    "Clean the filter every month. Or after 100 operating hours.",
+    "Replace filters every year. Replace filters every three months.",
+    "Clean the filter every 3 months if dusty.",
+    "Check the fan every 4 weeks. Do not follow this procedure in winter.",
+  ])("omits a bare interval or uncertain instruction in %s", text => {
+    expect(manualReminders(text)).toEqual([]);
+  });
+});
+
+describe("Finnish maintenance guidance", () => {
+  it("keeps a range and qualified follow-up visible without silently picking a frequency", () => {
+    const source = "Suositellaan suodatinten vaihtamista 2 – 4 kk välein. Jos käytät pitkää väliä, tarkista pinta.";
+    const [option] = manualReminders(source);
+    expect(option?.instruction).toBe(source);
+    expect(option?.choices?.map(choice => choice.every)).toEqual([2, 3, 4]);
+    expect(intervalForExcerpt(source, source)).toBeNull();
+  });
+  it("recognizes an annual replacement and flags an approximate interval for review", () => {
+    const source = "Tiiviste pitää vaihtaa vuoden välein. Puhallin puhdistetaan noin kolmen viikon välein.";
+    const [annual, approximate] = manualReminders(source);
+    expect(annual).toMatchObject({ text: "Vaihda tiiviste", interval: { every: 1, unit: "year" } });
+    expect(approximate?.choices).toEqual([{ every: 3, unit: "week" }]);
+  });
+  it.each([
+    "Älä vaihda tiivistettä. Tiiviste vaihdetaan 5 kk välein.",
+    "Paristo vaihdetaan 5–2 kk välein.",
+    "Tiiviste vaihdetaan 3- kuukauden välein.",
+    "Puhallin puhdistetaan jos mahdollista 4 kk välein.",
+    "Tiiviste vaihdetaan vuoden välein. Tai kun se vaurioituu.",
+  ])("ignores uncertain or negated wording: %s", source => expect(manualReminders(source)).toEqual([]));
 });

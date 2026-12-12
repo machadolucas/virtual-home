@@ -8,6 +8,15 @@ test("review two possible readings from the exact missing-link warning and leave
   const oldAddress = `sensor.fixture_${key}_old_power`;
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/notifications" });
+  await page.getByRole("button", { name: /^Notifications,/ }).click();
+  const bell = page.getByRole("dialog", { name: "Notifications", exact: true });
+  const unit = bell.locator("details").filter({ hasText: name });
+  await expect(unit.locator("summary")).toContainText("2 missing Home Assistant connections");
+  await expect(unit.getByRole("link")).toHaveCount(0);
+  await unit.locator("summary").click();
+  await expect(unit.getByRole("link")).toHaveCount(2);
+  await expect(unit.getByRole("button", { name: "Mark seen" })).toHaveCount(2);
+  await bell.getByRole("button", { name: "Close", exact: true }).click();
   const warning = page.getByRole("link", { name: title, exact: true });
   await expect(warning).toHaveAttribute("href", `/equipment/fixture-repair-${key}?tab=connections&link=fixture-repair-${key}-old-link`);
   await warning.click();

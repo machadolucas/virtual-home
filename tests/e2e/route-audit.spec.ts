@@ -190,7 +190,7 @@ for (const surface of surfaces) test(`route/layout audit: ${surface.name}`, asyn
         await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), { message: `${route} must not horizontally scroll the document` }).toBeLessThanOrEqual(1);
         await expect(page.getByText(/Application error: a (client|server)-side exception/)).toHaveCount(0);
         if (route === "/supplies/shopping") await expect(page.getByText("Nothing to buy", { exact: true })).toBeVisible();
-        if (route === "/notifications") await expect(page.getByText(/^No unseen alerts\./)).toBeVisible();
+        if (route === "/notifications") await expect(page.getByRole("main").getByRole("link", { name: /another_old power link missing/ }).first()).toBeVisible();
         if (route === "/settings/system/integrity") {
           await expect(page.getByText("All registered attachment files are present.", { exact: true })).toBeVisible();
           await expect(page.getByText("No unreferenced files found.", { exact: true })).toBeVisible();

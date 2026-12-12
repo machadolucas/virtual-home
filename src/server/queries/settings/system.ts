@@ -1,10 +1,11 @@
 import "server-only";
 import fs from "node:fs";
-import { and, asc, desc, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { type SQL, and, asc, countDistinct, desc, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { getDb, type Db } from "@/db/client";
 import { loadEnv } from "@/env";
 import {
   appAlert,
+  asset,
   assetHaLink,
   backupRun,
   haNotifyCommand,
@@ -121,6 +122,8 @@ export interface AlertRow {
   entityTable: string | null;
   entityId: string | null;
   linkedAssetId: string | null;
+  linkedAssetName: string | null;
+  groupSize: number;
   firstSeenAtMs: number;
   lastSeenAtMs: number;
   seenCount: number;
@@ -257,42 +260,79 @@ export function readSystemHealth(tx: Db, nowMs = Date.now()): SystemHealth {
   };
 }
 
-/** Unresolved alerts, worst and freshest first. */
-/** Earlier releases also wrote an informational alert for every registry rename.
- * The durable rename history covers those changes. Other informational alerts still belong here.
- */
+// Keep background battery telemetry available in System and All open alerts. Only suppress a
+// known, unreferenced battery warning. Missing metadata and errors stay visible by default.
+const unusedBattery = sql`CASE WHEN ${appAlert.kind} = 'stale_sensor' AND ${appAlert.severity} = 'warning'
+  AND ${appAlert.entityTable} = 'ha_entity' AND ${appAlert.dedupeKey} = 'stale_sensor:entity:' || ${appAlert.entityId}
+  THEN EXISTS (
+    SELECT 1 FROM ha_entity e JOIN ha_device d ON d.device_id=e.device_id
+    WHERE e.registry_id=${appAlert.entityId} AND d.canonical_battery_entity_id=e.registry_id
+      AND NOT EXISTS (SELECT 1 FROM asset_ha_link l LEFT JOIN ha_entity linked ON linked.registry_id=l.ha_entity_registry_id
+        WHERE l.link_state IN ('active','renamed','missing') AND (l.ha_device_id=d.device_id OR linked.device_id=d.device_id))
+      AND NOT EXISTS (SELECT 1 FROM condition_rule r WHERE r.enabled=1 AND r.kind='low_battery'
+        AND (r.scope='all_batteries' OR r.ha_entity_registry_id=e.registry_id))
+      AND NOT EXISTS (SELECT 1 FROM condition_episode ep WHERE ep.ha_entity_registry_id=e.registry_id AND ep.closed_at_ms IS NULL)
+  ) ELSE 0 END`;
+
 export function openAlertFilter(unseenOnly = false) {
   return and(isNull(appAlert.resolvedAtMs),
     or(ne(appAlert.kind, "ha_entity_renamed"), ne(appAlert.severity, "info")),
-    unseenOnly ? isNull(appAlert.acknowledgedAtMs) : undefined);
+    unseenOnly ? and(isNull(appAlert.acknowledgedAtMs), sql`NOT (${unusedBattery})`) : undefined);
 }
 
-export function readAlerts(tx: Db, limit = 25, options: { offset?: number; unseenOnly?: boolean } = {}): AlertRow[] {
-  const severityRank = sql`CASE ${appAlert.severity} WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END`;
-  return tx
-    .select({
-      id: appAlert.id,
-      kind: appAlert.kind,
-      severity: appAlert.severity,
-      title: appAlert.title,
-      body: appAlert.body,
-      entityTable: appAlert.entityTable,
-      entityId: appAlert.entityId,
-      linkedAssetId: assetHaLink.assetId,
-      firstSeenAtMs: appAlert.firstSeenAtMs,
-      lastSeenAtMs: appAlert.lastSeenAtMs,
-      seenCount: appAlert.seenCount,
-      acknowledgedAtMs: appAlert.acknowledgedAtMs,
-      acknowledgedByName: user.name,
-    })
+const linkJoin = and(eq(appAlert.entityTable, "asset_ha_link"), eq(assetHaLink.id, appAlert.entityId));
+const severityRank = sql`CASE ${appAlert.severity} WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END`;
+// Only the bell combines missing connections. Each alert retains its own review, link and seen state.
+const bellKey = sql<string>`CASE WHEN ${appAlert.kind}='ha_link_missing' AND ${appAlert.severity}='warning'
+  AND ${assetHaLink.assetId} IS NOT NULL THEN 'equipment:' || ${assetHaLink.assetId} ELSE 'alert:' || ${appAlert.id} END`;
+
+export function countBellGroups(tx: Db, unseenOnly: boolean) {
+  return tx.select({ n: countDistinct(bellKey) }).from(appAlert).leftJoin(assetHaLink, linkJoin)
+    .where(openAlertFilter(unseenOnly)).get()?.n ?? 0;
+}
+
+export function readAlerts(tx: Db, limit = 25, options: { offset?: number; unseenOnly?: boolean; bell?: boolean } = {}): AlertRow[] {
+  const filter = openAlertFilter(options.unseenOnly);
+  // Limit groups before reading their members so a unit with many broken links cannot crowd out
+  // other equipment. Fetch at most eight details per group, with the full list on Notifications.
+  const groups = tx.select({ key: bellKey.as("group_key"), latest: sql<number>`max(${appAlert.lastSeenAtMs})`.as("latest") })
+    .from(appAlert).leftJoin(assetHaLink, linkJoin).where(filter).groupBy(bellKey)
+    .orderBy(severityRank, desc(sql`max(${appAlert.lastSeenAtMs})`), bellKey)
+    .limit(limit).offset(options.offset ?? 0).as("bell_groups");
+  const fields = {
+    id: appAlert.id,
+    kind: appAlert.kind,
+    severity: appAlert.severity,
+    title: appAlert.title,
+    body: appAlert.body,
+    entityTable: appAlert.entityTable,
+    entityId: appAlert.entityId,
+    linkedAssetId: assetHaLink.assetId,
+    linkedAssetName: asset.name,
+    firstSeenAtMs: appAlert.firstSeenAtMs,
+    lastSeenAtMs: appAlert.lastSeenAtMs,
+    seenCount: appAlert.seenCount,
+    acknowledgedAtMs: appAlert.acknowledgedAtMs,
+    acknowledgedByName: user.name,
+  };
+  const rows = (groupSize: SQL<number>) => tx.select({ ...fields, groupSize })
     .from(appAlert)
     .leftJoin(user, eq(user.id, appAlert.acknowledgedBy))
-    .leftJoin(assetHaLink, and(eq(appAlert.entityTable, "asset_ha_link"), eq(assetHaLink.id, appAlert.entityId)))
-    .where(openAlertFilter(options.unseenOnly))
+    .leftJoin(assetHaLink, linkJoin)
+    .leftJoin(asset, eq(asset.id, assetHaLink.assetId));
+  if (!options.bell) return rows(sql<number>`1`).where(filter)
     .orderBy(severityRank, desc(appAlert.lastSeenAtMs), asc(appAlert.id))
-    .limit(limit)
-    .offset(options.offset ?? 0)
-    .all();
+    .limit(limit).offset(options.offset ?? 0).all();
+
+  const ranked = tx.select({
+    alertId: appAlert.id,
+    position: sql<number>`row_number() over (partition by ${bellKey} order by ${appAlert.lastSeenAtMs} desc, ${appAlert.id})`.as("position"),
+    size: sql<number>`count(*) over (partition by ${bellKey})`.as("size"),
+    latest: groups.latest,
+    key: groups.key,
+  }).from(appAlert).leftJoin(assetHaLink, linkJoin).innerJoin(groups, eq(bellKey, groups.key)).where(filter).as("ranked");
+  return rows(sql<number>`${ranked.size}`).innerJoin(ranked, eq(ranked.alertId, appAlert.id)).where(sql`${ranked.position} <= 8`)
+    .orderBy(severityRank, desc(ranked.latest), asc(ranked.key), asc(ranked.position)).all();
 }
 
 /** Convenience for pages that only need the health block. */

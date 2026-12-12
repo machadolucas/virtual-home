@@ -81,6 +81,13 @@ export const importDevicesInput = z.object({
 
 export const importDeviceInput = z.object({
   deviceId: z.string().min(1),
+  review: z.object({
+    accountId: z.string().min(1),
+    linkedAssetId: z.string().min(1).nullable(),
+    locationId: z.string().min(1).nullable(),
+    source: z.enum(["suggested", "confirmed"]).nullable(),
+    service: z.boolean(),
+  }).optional(),
   /** `null` creates a new asset; a value links the device to that existing one. */
   existingAssetId: z.string().min(1).nullable().optional(),
   name: z.string().trim().min(1).max(200),

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { login, nextClientIp } from "./fixtures";
+import { haFixtureKey, login, nextClientIp } from "./fixtures";
 
 test.use({ serviceWorkers: "block" });
 
@@ -61,6 +61,8 @@ test("adding from a room keeps the list, filter and draft when the storage locat
   await add(page, "Room A").press("Enter");
   await expect(nameField(page)).toHaveValue(second);
   await expect(placeField(page)).toHaveText("Room B");
+  await expect(sheet(page).getByRole("link", { name: "Import from Home Assistant", exact: true }))
+    .toHaveAttribute("href", `/settings/home-assistant?importLocation=${encodeURIComponent(otherRoom.id)}`);
   await sheet(page).getByRole("button", { name: "Add the equipment" }).press("Enter");
   await expect(detail.getByRole("heading", { name: second, exact: true })).toBeVisible();
   await detail.getByRole("button", { name: "Close", exact: true }).press("Enter");
@@ -132,4 +134,46 @@ test("room and ordinary creators keep separate drafts, and an ambiguous room req
   await direct.goto(`${room.directory}&view=trash`);
   await expect(direct.getByRole("main").getByRole("link", { name: /^Add equipment/ })).toHaveCount(0);
   await direct.close();
+});
+
+test("room import keeps the destination through search and returns to the room after creation", async ({ page }, info) => {
+  const room = await fixtureLocation(page, "Room A");
+  const source = `E2E ${haFixtureKey(info.project.name)} weather`;
+  const name = `Weather display ${Date.now()}`;
+  const importPath = `/settings/home-assistant?importLocation=${encodeURIComponent(room.id)}`;
+  await page.goto(room.directory);
+  await expect(page.getByRole("link", { name: "Import from Home Assistant", exact: true })).toHaveAttribute("href", importPath);
+  await add(page, "Room A").click();
+  await sheet(page).getByRole("link", { name: "Import from Home Assistant", exact: true }).click();
+  await expect(page).toHaveURL(importPath);
+  await expect(page.getByRole("heading", { name: "Add from Home Assistant in Room A" })).toBeVisible();
+  await page.getByRole("button", { name: "Import Mapped fixture display", exact: true }).click();
+  const conflict = page.getByRole("dialog", { name: "Mapped fixture display", exact: true });
+  await expect(conflict.getByText(/You started in Room A.*Room B/)).toBeVisible();
+  await expect(conflict.getByRole("button", { name: "Create and link" })).toBeDisabled();
+  await conflict.getByRole("combobox", { name: "Location", exact: true }).click();
+  await page.getByRole("option", { name: /^Room A(?:\s|$)/ }).click();
+  await expect(conflict.getByRole("button", { name: "Create and link" })).toBeEnabled();
+  await conflict.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("searchbox", { name: "Search devices" }).fill(source);
+  await expect(page).toHaveURL(url => url.searchParams.get("q") === source && url.searchParams.get("importLocation") === room.id);
+  await page.getByRole("button", { name: `Import ${source}`, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: source, exact: true });
+  const save = dialog.getByRole("button", { name: "Create and link" });
+  await expect(dialog.getByRole("combobox", { name: "Location", exact: true })).toHaveText("Room A");
+  await expect(dialog.getByRole("textbox", { name: /^Name/ })).toHaveValue(source);
+  await dialog.getByRole("textbox", { name: /^Name/ }).fill(name);
+  await dialog.locator("summary").filter({ hasText: "Connections" }).click();
+  const whole = dialog.getByRole("checkbox", { name: /Link the whole device/ });
+  await whole.click();
+  await expect(save).toBeDisabled();
+  await whole.click();
+  await save.click();
+  const detail = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await expect(detail.getByRole("heading", { name, exact: true })).toBeVisible();
+  await detail.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page).toHaveURL(room.directory);
+  await expect(page.getByRole("main").getByRole("link", { name: new RegExp(name) })).toBeVisible();
+  await page.goto(importPath + "&importLocation=another");
+  await expect(page.getByText("Location unavailable", { exact: true })).toBeVisible();
 });

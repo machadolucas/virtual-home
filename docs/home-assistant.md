@@ -378,6 +378,13 @@ disagree about whether an entity is available.
 
 ## Equipment link roles
 
+From a location’s equipment list or its **New equipment** form, choose **Import from Home Assistant**.
+Devices in matching areas come first. The selected location follows the search and is filled in for
+new equipment. If a confirmed area mapping points elsewhere, choose the actual location before
+saving. The choice applies to this unit. Open **Connections** to select individual readings or controls.
+The whole-device link and one unambiguous battery percentage reading are suggested by default.
+The full Home Assistant settings page also offers bulk import with confirmed area mappings.
+
 From an unlinked equipment record, choose **Link Home Assistant**. For additional entities use
 **Connections → Link an entity**. Search by reading name, device, room or entity ID. Results from
 a device already connected to this equipment appear first. Select a result to review its role,

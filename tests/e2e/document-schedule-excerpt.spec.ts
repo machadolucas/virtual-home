@@ -174,7 +174,7 @@ test("use just the keyboard-selected OCR wording, leaving an ambiguous calendar 
   const file = page.getByRole("dialog", { name: "Document", exact: true });
   await expect(file.getByRole("heading", { name: filename })).toBeVisible();
   const phrase = "Every May\nor after replacement";
-  const text = `${phrase}\nSerial: FAKE-4712\n${"overlong ".repeat(30)}`;
+  const text = `${phrase}\nSerial: FAKE-4712\n${"overlong ".repeat(30)}.\nVaihda suodattimet kuuden kuukauden välein.`;
   let reads = 0;
   await page.route("**/api/attachments/*/recognized-text", async route => {
     reads++;
@@ -184,6 +184,8 @@ test("use just the keyboard-selected OCR wording, leaving an ambiguous calendar 
   const result = file.getByRole("textbox", { name: "Recognized text from photo" });
   const useSelection = file.getByRole("link", { name: "Schedule selected text", exact: true });
   await expect(result).toHaveValue(text.trim());
+  await file.getByText("1 suggested reminder", { exact: true }).click();
+  await expect(file.getByRole("link", { name: /Vaihda suodattimet kuuden kuukauden välein.*Review schedule/ })).toBeVisible();
   await expect(useSelection).toHaveCount(0);
   await result.press("ControlOrMeta+a");
   await expect(file.getByText("Select up to 200 characters for the schedule title.")).toBeVisible();
@@ -255,4 +257,72 @@ test("keyboard-selected PDF wording cannot change an unconfirmed schedule while 
   await expect(plan.getByRole("heading", { name: phrase, exact: true })).toBeVisible();
   expect(bodies).toHaveLength(2);
   expect(bodies[1]).toBe(bodies[0]);
+});
+
+test("start a reminder from a page without selecting text and protect existing edits", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja", { next: "/documents?category=manuals" });
+  const filename = `Service intervals ${info.project.name} ${Date.now()}.pdf`;
+  await page.getByLabel("Choose manual", { exact: true }).setInputFiles({
+    name: filename, mimeType: "application/pdf",
+    buffer: syntheticPdf([`Check the fan every month.\nOnly in winter.\n${filename}`,
+      "Clean the filter\nevery three weeks.\nEvery year, check the seal."]),
+  });
+  const reader = page.getByRole("dialog", { name: "Document", exact: true });
+  const suggestions = reader.getByText(/suggested reminders?$/);
+  await expect(reader.locator('.textLayer[data-rendered-page="1"]')).toBeAttached();
+  await expect(suggestions).toHaveCount(0);
+  await reader.getByRole("button", { name: "Next", exact: true }).press("Enter");
+  await expect(suggestions).toHaveText("2 suggested reminders");
+  await suggestions.click();
+  await reader.getByRole("link", { name: /Clean the filter every three weeks.*Review schedule/ }).click();
+  const draft = page.getByRole("dialog", { name: `Schedule from ${filename} · page 2` });
+  const title = draft.getByLabel(/^What needs doing/);
+  const interval = draft.getByRole("spinbutton", { name: /^Every/ });
+  const unit = draft.getByRole("combobox", { name: /^Unit/ });
+  await expect(title).toHaveValue("Clean the filter");
+  await expect(interval).toHaveValue("3");
+  await expect(unit).toHaveText("weeks");
+  await expect(draft.getByRole("radiogroup", { name: "Starting point" }).getByRole("radio", { checked: true })).toHaveCount(0);
+  await expect(draft.getByRole("button", { name: "Create schedule" })).toBeDisabled();
+  await title.fill("My cleaning routine");
+  await interval.fill("4");
+  for (const useNew of [false, true]) {
+    await draft.getByRole("link", { name: `${filename} · page 2` }).press("Enter");
+    await suggestions.press("Enter");
+    await reader.getByRole("link", { name: /Every year, check the seal.*Review schedule/ }).press("Enter");
+    await expect(title).toHaveValue("My cleaning routine");
+    await expect(interval).toHaveValue("4");
+    const proposal = draft.getByRole("group", { name: "Suggested reminder" });
+    await proposal.getByRole("button", { name: useNew ? "Use task and interval" : "Keep my draft" }).click();
+    await expect(title).toHaveValue(useNew ? "Check the seal" : "My cleaning routine");
+    await expect(interval).toHaveValue(useNew ? "1" : "4");
+    await expect(unit).toHaveText(useNew ? "years" : "weeks");
+  }
+});
+
+test("choose a month inside a recognized range without assuming a start date", async ({ page }, info) => {
+  const dist = process.env.VH_DIST_DIR ?? ".next-e2e";
+  const helper = path.resolve(__dirname, "../../dist", dist === ".next-e2e" ? "native-e2e" : "native", "document-ocr");
+  test.skip(process.platform !== "darwin" || !existsSync(helper), "Local recognition is unavailable");
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "marja", { next: "/documents" });
+  const stamp = Date.now();
+  const filename = `Synthetic schedule ${info.project.name} ${stamp}.png`;
+  const tint = (stamp % 0x1000000).toString(16).padStart(6, "0");
+  const buffer = await sharp({ create: { width: 48, height: 24, channels: 3, background: `#${tint}` } }).png().toBuffer();
+  await page.getByLabel("Choose document", { exact: true }).setInputFiles({ name: filename, mimeType: "image/png", buffer });
+  const file = page.getByRole("dialog", { name: "Document", exact: true });
+  await page.route("**/api/attachments/*/recognized-text", route => route.fulfill({
+    json: { text: "Tiiviste vaihdetaan 5–7 kuukauden välein." },
+  }));
+  await file.getByRole("button", { name: "Read text from photo" }).click();
+  await file.getByText("1 suggested reminder", { exact: true }).click();
+  await expect(file.getByRole("link", { name: /^Review \d+ months$/ })).toHaveCount(3);
+  await file.getByRole("link", { name: "Review 6 months" }).click();
+  const draft = page.getByRole("dialog", { name: `Schedule from ${filename}`, exact: true });
+  await expect(draft.getByLabel(/^What needs doing/)).toHaveValue("Vaihda tiiviste");
+  await expect(draft.getByRole("spinbutton", { name: /^Every/ })).toHaveValue("6");
+  await expect(draft.getByRole("combobox", { name: /^Unit/ })).toHaveText("months");
+  await expect(draft.getByRole("button", { name: "Create schedule" })).toBeDisabled();
 });

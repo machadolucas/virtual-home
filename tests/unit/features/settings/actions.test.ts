@@ -644,6 +644,38 @@ describe("importHaDevice", () => {
     expect(world.handle.db.select().from(asset).all()).toHaveLength(assetsBefore);
   });
 
+  it("refuses an empty import, a moved reading, or an expired destination before creating equipment", async () => {
+    const { deviceId } = seedDevice();
+    const first = { deviceId, name: "Meter", category: "other" };
+    const previous = world.handle.db.select().from(asset).all();
+    expect(expectRefusal(await importHaDevice({ ...first, linkDevice: false }))).toBe("ha_import_empty");
+    expect(expectRefusal(await importHaDevice({ ...first, locationId: "gone" }))).toBe("equipment_location_unavailable");
+    expect(expectRefusal(await importHaDevice({ ...first,
+      entities: [{ registryId: seedDevice().registryId, role: "status" }],
+    }))).toBe("entity_device_mismatch");
+    expect(world.handle.db.select().from(asset).all()).toEqual(previous);
+  });
+
+  it("guards changes to the account, room mapping and existing equipment while reviewing a device", async () => {
+    const areaId = newId();
+    writeTx(world.handle.db, tx => {
+      tx.insert(haArea).values({ areaId, name: "Studio", lastSeenMs: nowMs() }).run();
+    });
+    const { deviceId } = seedDevice({ areaId });
+    const input = { deviceId, name: "Desk lamp", category: "other", locationId: world.locationId };
+    const review = { accountId: world.user.id, source: null, locationId: null, service: false, linkedAssetId: null };
+    expect(expectRefusal(await importHaDevice({ ...input, review: { ...review, accountId: "other" } }))).toBe("ha_link_account_changed");
+    unwrap(await decideLocationMapping({ haKind: "area", haId: areaId, locationId: world.locationId, decision: "confirm" }));
+    expect(expectRefusal(await importHaDevice({ ...input, review }))).toBe("ha_import_changed");
+    const mapped = { ...review, source: "confirmed", locationId: world.locationId };
+    const created = unwrap(await importHaDevice({ ...input, review: mapped }));
+    expect(expectRefusal(await importHaDevice({ ...input, review: mapped }))).toBe("ha_import_in_use");
+    expect(world.handle.db.select().from(assetHaLink).where(eq(assetHaLink.haDeviceId, deviceId)).all()).toHaveLength(1);
+    const shared = unwrap(await importHaDevice({ ...input, name: "Shared lighting",
+      review: { ...mapped, linkedAssetId: created.assetId } }));
+    expect(shared.assetId).not.toBe(created.assetId);
+  });
+
   it("refuses an unknown category", async () => {
     const { deviceId } = seedDevice();
     expect(

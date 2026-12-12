@@ -11,7 +11,7 @@ import type { NotificationSnapshot } from "@/server/queries/notifications";
 
 const REQUEST_TIMEOUT_MS = 10_000;
 
-function useNotifications(page: number, includeAcknowledged: boolean, limit: number) {
+function useNotifications(page: number, includeAcknowledged: boolean, limit: number, bell = false) {
   const requestKey = `${page}:${includeAcknowledged}:${limit}`;
   const [result, setResult] = useState<{ key: string; data: NotificationSnapshot } | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);
@@ -19,7 +19,7 @@ function useNotifications(page: number, includeAcknowledged: boolean, limit: num
   const retry = useRef<() => void>(() => {});
 
   useEffect(() => {
-    const query = new URLSearchParams({ page: String(page), limit: String(limit), includeAcknowledged: includeAcknowledged ? "1" : "0" });
+    const query = new URLSearchParams({ bell: bell ? "1" : "0", page: String(page), limit: String(limit), includeAcknowledged: includeAcknowledged ? "1" : "0" });
     let request: { controller: AbortController; timeout: ReturnType<typeof setTimeout>; manual: boolean } | undefined;
     let scheduled: ReturnType<typeof setTimeout> | undefined;
     let queued = false;
@@ -113,7 +113,7 @@ function useNotifications(page: number, includeAcknowledged: boolean, limit: num
       window.removeEventListener("offline", syncAvailability);
       window.removeEventListener("vh:notifications", schedule);
     };
-  }, [page, includeAcknowledged, limit, requestKey]);
+  }, [page, includeAcknowledged, limit, requestKey, bell]);
   return {
     data: result?.key === requestKey ? result.data : null,
     error: failedKey === requestKey,
@@ -124,7 +124,7 @@ function useNotifications(page: number, includeAcknowledged: boolean, limit: num
 
 export function NotificationBell() {
   const [showSeen, setShowSeen] = useState(false);
-  const notifications = useNotifications(1, showSeen, 8);
+  const notifications = useNotifications(1, showSeen, 8, true);
   const { data, error } = notifications;
   const [open, setOpen] = useState(false);
   return <>
@@ -149,6 +149,21 @@ function NotificationList({ data, error, refreshing, retry, includeAcknowledged,
   const [pending, setPending] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const alerts = data?.alerts ?? [];
+  const grouped = new Map<string, typeof alerts>();
+  for (const alert of alerts) {
+    const key = alert.groupSize > 1 ? `equipment:${alert.linkedAssetId}` : `alert:${alert.id}`;
+    const group = grouped.get(key);
+    if (group) group.push(alert);
+    else grouped.set(key, [alert]);
+  }
+  const groups = [...grouped.values()];
+  const renderAlert = (alert: NotificationSnapshot["alerts"][number]) => <li key={alert.id} className="space-y-2 py-3">
+      <div className="flex items-start gap-2"><Badge tone={alert.severity === "error" ? "overdue" : alert.severity === "warning" ? "due" : "neutral"}>{alert.severity}</Badge><Link href={(alert.href) as Route} onClick={onNavigate} className="min-w-0 font-medium text-ink [overflow-wrap:anywhere] underline decoration-line underline-offset-4">{alert.title}</Link></div>
+      {alert.body ? <p className="whitespace-pre-wrap break-words text-sm text-ink-2">{alert.body}</p> : null}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3"><time dateTime={new Date(alert.lastSeenAtMs).toISOString()}>Last observed {formatInstant(alert.lastSeenAtMs, data!.timezone)}</time>
+        {alert.acknowledgedAtMs !== null ? <span>Seen by {alert.acknowledgedByName ?? "a household member"}</span> : <Button variant="secondary" size="sm" loading={pending === alert.id} onClick={async () => { setPending(alert.id); setFailure(null); try { const result = await acknowledgeAlert({ alertId: alert.id }); if (!result.ok) setFailure(result.error); else window.dispatchEvent(new Event("vh:notifications")); } catch { setFailure("Could not acknowledge this alert. Try again."); } finally { setPending(null); } }}>Mark seen</Button>}
+      </div>
+    </li>;
   return <div className="space-y-3">
     {error ? <div className="flex flex-wrap items-center gap-2">
       <p role="status" className={refreshing ? "text-ink-2" : "text-overdue"}>{refreshing ? "Retrying notifications…" : data ? "Could not refresh notifications. Showing the last available information." : "Could not load notifications."}</p>
@@ -158,25 +173,32 @@ function NotificationList({ data, error, refreshing, retry, includeAcknowledged,
     {data?.liveIssue ? <Link href={(data.liveIssue.href) as Route} onClick={onNavigate} className="flex gap-2 rounded-md border border-line bg-due-soft p-3"><TriangleAlert className="size-5 shrink-0" /><span><strong>{data.liveIssue.title}</strong><span className="mt-1 block text-xs">{data.liveIssue.body}</span></span></Link> : null}
     {onIncludeChange ? (
       <label className="flex min-h-11 items-center gap-2 text-sm">
-        <input type="checkbox" checked={includeAcknowledged} onChange={(e) => onIncludeChange(e.target.checked)} />Include acknowledged alerts
+        <input type="checkbox" checked={includeAcknowledged} onChange={(e) => onIncludeChange(e.target.checked)} />Show all open alerts
       </label>
     ) : null}
     {failure ? <p role="alert" className="text-overdue">{failure}</p> : null}
     {data && !alerts.length ? <p className="text-sm text-ink-3">{includeAcknowledged ? "No recorded alerts are open." : compact
-      ? "No unseen alerts. Include acknowledged alerts to see open alerts the household has already seen."
-      : "No unseen alerts. Choose “All open alerts” to review alerts the household has seen."}</p> : null}
-    <ul className="divide-y divide-line">{data?.alerts.map((alert) => <li key={alert.id} className="space-y-2 py-3">
-      <div className="flex items-start gap-2"><Badge tone={alert.severity === "error" ? "overdue" : alert.severity === "warning" ? "due" : "neutral"}>{alert.severity}</Badge><Link href={(alert.href) as Route} onClick={onNavigate} className="font-medium text-ink underline decoration-line underline-offset-4">{alert.title}</Link></div>
-      {alert.body ? <p className="whitespace-pre-wrap break-words text-sm text-ink-2">{alert.body}</p> : null}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3"><time dateTime={new Date(alert.lastSeenAtMs).toISOString()}>Last observed {formatInstant(alert.lastSeenAtMs, data.timezone)}</time>
-        {alert.acknowledgedAtMs !== null ? <span>Seen by {alert.acknowledgedByName ?? "a household member"}</span> : <Button variant="secondary" size="sm" loading={pending === alert.id} onClick={async () => { setPending(alert.id); setFailure(null); try { const result = await acknowledgeAlert({ alertId: alert.id }); if (!result.ok) setFailure(result.error); else window.dispatchEvent(new Event("vh:notifications")); } catch { setFailure("Could not acknowledge this alert. Try again."); } finally { setPending(null); } }}>Mark seen</Button>}
-      </div>
-    </li>)}</ul>
+      ? "No unseen alerts. Open the full list for previously seen alerts and background sensor reports."
+      : "No unseen alerts. Choose “All open alerts” for previously seen alerts and background sensor reports."}</p> : null}
+    <ul className="divide-y divide-line">{groups.map(group => {
+      const first = group[0]!;
+      if (group.length === 1) return renderAlert(first);
+      return <li key={first.linkedAssetId} className="py-2">
+        <details>
+          <summary className="cursor-pointer rounded-md py-2 font-medium [overflow-wrap:anywhere]">
+            {first.linkedAssetName}
+            <span className="mt-1 block pl-4 text-sm font-normal text-due">{first.groupSize} missing Home Assistant connections</span>
+          </summary>
+          <ul className="divide-y divide-line border-l-2 border-line pl-3">{group.map(renderAlert)}</ul>
+          {first.groupSize > group.length && <Link href="/notifications?includeAcknowledged=1" onClick={onNavigate} className="text-sm underline">See all connections in Notifications</Link>}
+        </details>
+      </li>;
+    })}</ul>
     {data && !compact && onPageChange && (data.hasPrevious || data.hasNext) ? <nav aria-label="Notification pages" className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
       <Button variant="secondary" size="sm" disabled={!data.hasPrevious} onClick={() => onPageChange(data.page - 1)}>Previous</Button>
       <span className="text-xs text-ink-3" aria-live="polite">{(data.page - 1) * data.limit + 1}–{Math.min(data.page * data.limit, data.total)} of {data.total} alerts</span>
       <Button variant="secondary" size="sm" disabled={!data.hasNext} onClick={() => onPageChange(data.page + 1)}>Next</Button>
     </nav> : null}
-    {data?.hasNext && compact ? <p className="text-xs text-ink-3">{data.total - data.alerts.length} more in all notifications.</p> : null}
+    {data?.hasNext && compact ? <p className="text-xs text-ink-3">{data.total - groups.length} more in all notifications.</p> : null}
   </div>;
 }

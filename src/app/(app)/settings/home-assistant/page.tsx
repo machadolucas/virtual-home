@@ -3,7 +3,8 @@ import { ignoredHaItems } from "@/server/services/haReview";
 import { IgnoredItems } from "@/features/ha/ReviewControls";
 import type { Metadata } from "next";
 import { requireSessionPage } from "@/server/auth/session";
-import { Badge, ConnectionPill, Panel, connectionStateOf } from "@/ui";
+import { Badge, ConnectionPill, EmptyState, Panel, buttonClasses, connectionStateOf } from "@/ui";
+import { equipmentDirectoryHref } from "../../equipment/new/links";
 import { PageHeader } from "@/ui/shell";
 import type { IntegrationState } from "@/db/schema";
 import { pageContext } from "@/server/queries/settings/household";
@@ -13,7 +14,7 @@ import { listPartOptions } from "@/server/queries/inventory/list";
 import {
   browseRegistry,
   listLinkableEntities,
-  readDeviceEntities,
+  readEntitiesByDevice,
 } from "@/server/queries/ha/registry";
 import { listConditionRules, listLocationMappings } from "@/server/queries/ha/mappings";
 import { readIntegrationStatus, workerAlive } from "@/server/ha/status";
@@ -41,7 +42,7 @@ export default async function HomeAssistantSettingsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  await requireSessionPage("/settings/home-assistant");
+  const session = await requireSessionPage("/settings/home-assistant");
   const params = await searchParams;
   const query = firstValue(params["q"]) ?? "";
   const showIgnored = firstValue(params["ignored"]) === "1";
@@ -51,6 +52,17 @@ export default async function HomeAssistantSettingsPage({
   const showDead = firstValue(params["dead"]) === "1";
 
   const { db, household, nowMs } = pageContext();
+  const locations = listLocationOptions(db).map((location) => ({
+    value: location.id,
+    label: location.name,
+    hint: location.parentName ?? location.kind,
+  }));
+  const requested = params.importLocation;
+  const destination = locations.find(entry => entry.value === requested);
+  if (requested !== undefined && !destination) {
+    return <EmptyState title="Location unavailable" description="Choose a current location to import equipment."
+      actions={<Link href="/equipment" className={buttonClasses({ variant: "primary" })}>All equipment</Link>} />;
+  }
   const env = loadEnv();
   const status = readIntegrationStatus(db);
   const alive = workerAlive(status, nowMs, env.VH_WORKER_HEARTBEAT_MS);
@@ -59,45 +71,97 @@ export default async function HomeAssistantSettingsPage({
   const ignoredKeys = new Set(ignoredItems.map(item => `${item.kind}:${item.registryId}`));
   const registry = browseRegistry(db, { includeHidden, query, hideDead: !showDead, includeIgnored: showIgnored });
 
-  // Entities for the devices actually on screen. Loading them per device on demand would be a
-  // round trip per row; loading the whole registry would be thousands of rows for no reason.
+  const allDevices = registry.groups.flatMap(floor => floor.areas.flatMap(area => area.devices));
   const entitiesByDevice: Record<string, BrowserEntity[]> = {};
-  for (const floor of registry.groups) {
-    for (const area of floor.areas) {
-      for (const device of area.devices) {
-        entitiesByDevice[device.deviceId] = readDeviceEntities(db, device.deviceId, {
-          includeHidden, includeIgnored: showIgnored,
-        }).map((entity) => ({
-          registryId: entity.registryId,
-          ignored: ignoredKeys.has(`entity:${entity.registryId}`),
-          entityId: entity.entityId,
-          domain: entity.domain,
-          name: entity.name,
-          originalName: entity.originalName,
-          deviceClass: entity.deviceClass,
-          unitOfMeasurement: entity.unitOfMeasurement,
-          entityCategory: entity.entityCategory,
-          state: entity.state,
-          liveness: entity.liveness,
-          liveState: entity.liveState,
-          disabledBy: entity.disabledBy,
-          hiddenBy: entity.hiddenBy,
-          linkedAssetName: entity.linkedAssetName,
-        }));
-      }
-    }
+  const readings = readEntitiesByDevice(db, allDevices.map(device => device.deviceId), {
+    includeHidden, includeIgnored: showIgnored,
+  });
+  for (const [deviceId, entities] of readings) {
+    entitiesByDevice[deviceId] = entities.map(entity => ({
+      registryId: entity.registryId,
+      ignored: ignoredKeys.has(`entity:${entity.registryId}`),
+      entityId: entity.entityId,
+      domain: entity.domain,
+      name: entity.name,
+      originalName: entity.originalName,
+      deviceClass: entity.deviceClass,
+      unitOfMeasurement: entity.unitOfMeasurement,
+      entityCategory: entity.entityCategory,
+      state: entity.state,
+      liveness: entity.liveness,
+      liveState: entity.liveState,
+      disabledBy: entity.disabledBy,
+      hiddenBy: entity.hiddenBy,
+      linkedAssetName: entity.linkedAssetName,
+    }));
   }
 
-  const locations = listLocationOptions(db).map((location) => ({
-    value: location.id,
-    label: location.name,
-    hint: location.parentName ?? location.kind,
-  }));
   const assets = listAssetOptions(db).map((asset) => ({
     value: asset.id,
     label: asset.name,
     hint: asset.locationName ?? undefined,
   }));
+
+  const browser = (
+    <RegistryBrowser
+      key={JSON.stringify([session.user.id, destination?.value])}
+      accountId={session.user.id}
+      destination={destination}
+      groups={registry.groups.map((floor) => ({
+        floorId: floor.floorId,
+        floorName: floor.floorName,
+        areas: floor.areas.map((area) => ({
+          areaId: area.areaId,
+          areaName: area.areaName,
+          devices: area.devices.map((device) => ({
+            deviceId: device.deviceId,
+            ignored: ignoredKeys.has(`device:${device.deviceId}`),
+            name: device.name,
+            nameByUser: device.nameByUser,
+            manufacturer: device.manufacturer,
+            model: device.model,
+            areaName: device.areaName,
+            entryType: device.entryType,
+            entityCount: device.entityCount,
+            visibleEntityCount: device.visibleEntityCount,
+            liveEntityCount: device.liveEntityCount,
+            deadEntityCount: device.deadEntityCount,
+            livenessUnmeasured: device.livenessUnmeasured,
+            linkedAssetId: device.linkedAssetId,
+            linkedAssetName: device.linkedAssetName,
+            suggestedLocationId: device.suggestedLocationId,
+            suggestedLocationName: device.suggestedLocationName,
+            suggestedLocationSource: device.suggestedLocationSource,
+          })),
+        })),
+      }))}
+      deviceCount={registry.deviceCount}
+      hiddenDeviceCount={registry.hiddenDeviceCount}
+      deadDeviceCount={registry.deadDeviceCount}
+      livenessUnmeasured={registry.livenessUnmeasured}
+      cacheEmpty={registry.cacheEmpty}
+      includeHidden={includeHidden}
+      showDead={showDead}
+      query={query}
+      locations={locations}
+      assets={assets}
+      entitiesByDevice={entitiesByDevice}
+    />
+  );
+
+  if (destination) {
+    return <>
+      <PageHeader eyebrow="Equipment" title={`Add from Home Assistant in ${destination.label}`}
+        description="Choose a device to add. Check the room and name before saving."
+        actions={<Link href={equipmentDirectoryHref(destination.value)} className={buttonClasses({ variant: "secondary" })}>
+          Back to {destination.label}
+        </Link>} />
+      <Panel title="Home Assistant devices">{browser}</Panel>
+      <Link href="/settings/home-assistant#device-import" className="text-sm text-accent-text underline">
+        Import several devices or manage ignored items
+      </Link>
+    </>;
+  }
 
   // The condition-rule picker discloses its cap. Equipment linking searches the registry on demand.
   const linkable = listLinkableEntities(db, { limit: 400 });
@@ -210,47 +274,7 @@ export default async function HomeAssistantSettingsPage({
       >
         <Link prefetch={false} href="/settings/home-assistant/name-changes" className="inline-block py-2 text-sm text-accent-text underline">Name change history</Link>
         <IgnoredItems items={ignoredItems} showIgnored={showIgnored}/>
-        <RegistryBrowser
-          groups={registry.groups.map((floor) => ({
-            floorId: floor.floorId,
-            floorName: floor.floorName,
-            areas: floor.areas.map((area) => ({
-              areaId: area.areaId,
-              areaName: area.areaName,
-              devices: area.devices.map((device) => ({
-                deviceId: device.deviceId,
-                ignored: ignoredKeys.has(`device:${device.deviceId}`),
-                name: device.name,
-                nameByUser: device.nameByUser,
-                manufacturer: device.manufacturer,
-                model: device.model,
-                areaName: device.areaName,
-                entryType: device.entryType,
-                entityCount: device.entityCount,
-                visibleEntityCount: device.visibleEntityCount,
-                liveEntityCount: device.liveEntityCount,
-                deadEntityCount: device.deadEntityCount,
-                livenessUnmeasured: device.livenessUnmeasured,
-                linkedAssetId: device.linkedAssetId,
-                linkedAssetName: device.linkedAssetName,
-                suggestedLocationId: device.suggestedLocationId,
-                suggestedLocationName: device.suggestedLocationName,
-                suggestedLocationSource: device.suggestedLocationSource,
-              })),
-            })),
-          }))}
-          deviceCount={registry.deviceCount}
-          hiddenDeviceCount={registry.hiddenDeviceCount}
-          deadDeviceCount={registry.deadDeviceCount}
-          livenessUnmeasured={registry.livenessUnmeasured}
-          cacheEmpty={registry.cacheEmpty}
-          includeHidden={includeHidden}
-          showDead={showDead}
-          query={query}
-          locations={locations}
-          assets={assets}
-          entitiesByDevice={entitiesByDevice}
-        />
+        {browser}
       </Panel>
 
       <Panel

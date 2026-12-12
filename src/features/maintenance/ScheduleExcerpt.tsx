@@ -4,7 +4,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import type { ExcerptInterval } from "./excerptInterval";
 
 export interface ScheduleExcerptSource { accountId: string; fileId: string; page: number | null }
-export interface SelectedScheduleText { text: string; interval: ExcerptInterval | null }
+export interface SelectedScheduleText { text: string; interval: ExcerptInterval | null; reminder?: boolean }
 interface Handoff extends ScheduleExcerptSource, SelectedScheduleText { origin: string; destination: string }
 type Excerpts = {
   offer: (value: Handoff | null) => void;
@@ -22,7 +22,7 @@ export function ScheduleExcerptProvider({ children }: { children: ReactNode }) {
       if (!value || value.accountId !== accountId || value.fileId !== fileId ||
           value.page !== page || value.destination !== destination) return null;
       pending.current = null;
-      return { text: value.text, interval: value.interval };
+      return { text: value.text, interval: value.interval, reminder: value.reminder };
     },
   }), []);
   const pathname = usePathname();

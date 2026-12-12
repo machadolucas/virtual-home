@@ -5,7 +5,7 @@ import { RecognitionControl, useDocumentRecognition } from "./DocumentRecognitio
 import { useNameplateReview } from "./NameplateContext";
 import { PdfSearchMarks } from "./PdfSearchMarks";
 import { SelectablePassage } from "./SelectablePassage";
-import { FileScheduleAction } from "./FileScheduleAction";
+import { FileScheduleAction, PageReminders } from "./FileScheduleAction";
 import type { ScheduleExcerptSource } from "@/features/maintenance/ScheduleExcerpt";
 import { collapsePdfWhitespace } from "@/domain/pdfText";
 import { useRecordActivity } from "@/features/records/RecordActivity";
@@ -278,6 +278,8 @@ function SourceTextActions({ file, page, scheduleSource, nativeText, selectedPas
         {recognitionControl}
       </div>
     </details> : recognitionControl}
+    {scheduleSource && <PageReminders source={scheduleSource} nativeText={nativeText}
+      recognizedText={control?.state.status === "ready" ? control.state.text : undefined} />}
     {page === null && nameplate?.editor}
   </div>;
 }

@@ -11,6 +11,7 @@ import {
   assetHaLink,
   haDevice,
   haEntity,
+  location,
   type AssetCategory,
 } from "@/db/schema";
 import { NotFoundError, ValidationError } from "@/domain/errors";
@@ -51,6 +52,12 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
   const { db } = getDb();
   const result = mapDomainErrors(() =>
     writeTx(db, (tx) => {
+      if (input.review && input.review.accountId !== session.user.id) {
+        throw new ValidationError("ha_link_account_changed", "Check the account that started the import.");
+      }
+      if (!input.linkDevice && !input.entities.length) {
+        throw new ValidationError("ha_import_empty", "Choose a device or reading to link.");
+      }
       if (isHaIgnored(tx, "device", input.deviceId) || input.entities.some(entity => isHaIgnored(tx, "entity", entity.registryId))) throw new ValidationError("item_ignored", "Restore ignored items before importing them.");
       const ctx = userContext(session, tx);
       const at = nowMs();
@@ -64,6 +71,13 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
       }
 
       const isVirtual = input.isVirtual || device.entryType === "service";
+      if (input.entities.length) {
+        const selected = tx.select({ deviceId: haEntity.deviceId }).from(haEntity)
+          .where(inArray(haEntity.registryId, input.entities.map(entity => entity.registryId))).all();
+        if (selected.some(entity => entity.deviceId !== device.deviceId)) {
+          throw new ValidationError("entity_device_mismatch", "A reading moved to another device.");
+        }
+      }
       let assetId: string;
       let created: boolean;
 
@@ -74,9 +88,30 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
           .where(eq(asset.id, input.existingAssetId))
           .get();
         if (!existing) throw new NotFoundError("asset", input.existingAssetId);
+        if (existing.status !== "installed" && existing.status !== "planned") {
+          throw new ValidationError("ha_target_inactive", "Choose active equipment.");
+        }
         assetId = existing.id;
         created = false;
       } else {
+        // A fresh import may deliberately share a device shown as linked. A stale
+        // dialog must not create another unit after someone else has imported it.
+        const linked = linkedAssetIdFor(tx, device.deviceId);
+        if (linked !== (input.review?.linkedAssetId ?? null)) {
+          throw new ValidationError("ha_import_in_use", "Review the existing device links.");
+        }
+        if (input.review) {
+          const mapping = device.areaId === null ? undefined : readAreaMappings(tx).get(device.areaId);
+          if (input.review.service !== (device.entryType === "service") ||
+              input.review.locationId !== (mapping?.locationId ?? null) ||
+              input.review.source !== (mapping?.source ?? null)) {
+            throw new ValidationError("ha_import_changed", "Check the current device and room.");
+          }
+        }
+        if (!isVirtual && input.locationId && !tx.select({ id: location.id }).from(location)
+          .where(eq(location.id, input.locationId)).get()) {
+          throw new ValidationError("equipment_location_unavailable", "Choose a current location.");
+        }
         assetId = newId();
         created = true;
         tx.insert(asset)
