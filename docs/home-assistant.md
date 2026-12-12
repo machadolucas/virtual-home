@@ -409,6 +409,16 @@ saving. The choice applies to this unit. Open **Connections** to select individu
 The whole-device link and one unambiguous battery percentage reading are suggested by default.
 The full Home Assistant settings page also offers bulk import with confirmed area mappings.
 
+Search by device, room, model or part of a reading’s name in any order. Paste a complete entity
+ID to find its current device. **Matched reading** shows which reading led to the result.
+Hidden and ignored readings follow the same filters as the connection choices.
+
+For imported devices, **Link more** opens the available readings with no additions selected.
+If several units share a device, choose the unit first. An existing reading stays connected on its
+own until you explicitly select **Link the whole device** to include all supported controls.
+The save checks the device, all units sharing it and the selected unit’s details and roles.
+If these change, refresh the choices and review again. The confirmation counts only new links.
+
 ### Connect from an existing equipment record
 
 Choose **Link Home Assistant** from the equipment overview, or **Link a device** in Connections.

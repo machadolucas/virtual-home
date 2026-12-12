@@ -10,6 +10,7 @@ import type { IntegrationState } from "@/db/schema";
 import { pageContext } from "@/server/queries/settings/household";
 import { listLocationOptions } from "@/server/queries/assets/list";
 import { listAssetOptions } from "@/server/queries/inventory/detail";
+import { importTargets } from "@/server/queries/ha/importReview";
 import { listPartOptions } from "@/server/queries/inventory/list";
 import {
   browseRegistry,
@@ -93,6 +94,7 @@ export default async function HomeAssistantSettingsPage({
       disabledBy: entity.disabledBy,
       hiddenBy: entity.hiddenBy,
       linkedAssetName: entity.linkedAssetName,
+      linkedAssetIds: entity.linkedAssetIds,
     }));
   }
 
@@ -129,6 +131,9 @@ export default async function HomeAssistantSettingsPage({
             livenessUnmeasured: device.livenessUnmeasured,
             linkedAssetId: device.linkedAssetId,
             linkedAssetName: device.linkedAssetName,
+            owners: device.owners,
+            reviewKey: device.reviewKey,
+            matchedReading: device.matchedReading,
             suggestedLocationId: device.suggestedLocationId,
             suggestedLocationName: device.suggestedLocationName,
             suggestedLocationSource: device.suggestedLocationSource,
@@ -144,7 +149,7 @@ export default async function HomeAssistantSettingsPage({
       showDead={showDead}
       query={query}
       locations={locations}
-      assets={assets}
+      assets={importTargets(db)}
       entitiesByDevice={entitiesByDevice}
     />
   );

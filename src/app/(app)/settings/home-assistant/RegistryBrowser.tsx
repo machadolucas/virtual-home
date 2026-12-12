@@ -3,7 +3,7 @@
 import { IgnoreButton } from "@/features/ha/ReviewControls";
 import { createdEquipmentHubHref } from "../../equipment/new/links";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { ChevronRight, Cpu, Search, X } from "lucide-react";
 import { ASSET_CATEGORIES, HA_LINK_ROLES, type AssetCategory, type HaLinkRole } from "@/db/schema";
 import {
@@ -70,6 +70,9 @@ export interface BrowserDevice {
   livenessUnmeasured: boolean;
   linkedAssetId: string | null;
   linkedAssetName: string | null;
+  owners: { id: string; name: string; wholeDevice: boolean }[];
+  reviewKey: string;
+  matchedReading: string | null;
   suggestedLocationId: string | null;
   suggestedLocationName: string | null;
   suggestedLocationSource: "confirmed" | "suggested" | null;
@@ -97,6 +100,7 @@ export interface BrowserEntity {
   disabledBy: string | null;
   hiddenBy: string | null;
   linkedAssetName: string | null;
+  linkedAssetIds: string[];
 }
 
 export interface Choice {
@@ -104,6 +108,7 @@ export interface Choice {
   label: string;
   hint?: string;
 }
+type ImportTarget = Choice & { reviewKey: string; primaryKind: string | null; hasBattery: boolean };
 
 /**
  * Browse the cached Home Assistant registry and turn a device into equipment.
@@ -145,7 +150,7 @@ export function RegistryBrowser({
   showDead: boolean;
   query: string;
   locations: readonly Choice[];
-  assets: readonly Choice[];
+  assets: readonly ImportTarget[];
   /** Entities per device, pre-loaded for the devices on this page. */
   entitiesByDevice: Record<string, BrowserEntity[]>;
 }) {
@@ -312,7 +317,7 @@ export function RegistryBrowser({
               setDraftQuery(event.target.value);
               onType(event.target.value);
             }}
-            placeholder="Device, manufacturer, model, area…"
+            placeholder="Device, room, model or reading…"
             icon={<Search aria-hidden="true" />}
             trailing={
               draftQuery === "" ? undefined : (
@@ -477,10 +482,14 @@ export function RegistryBrowser({
                             Already {device.linkedAssetName}
                           </Badge>
                         )}
+                        {device.matchedReading && <span className="basis-full text-xs text-ink-2 [overflow-wrap:anywhere]">
+                          Matched reading · {device.matchedReading}
+                        </span>}
                       </span>
                       <span className="flex shrink-0 flex-wrap items-center gap-1">
                         {!destination && <IgnoreButton ignored={device.ignored} targets={[{ kind: "device", registryId: device.deviceId }]}/>}
                         <ImportDialog
+                          key={accountId}
                           accountId={accountId}
                           destination={destination}
                           device={device}
@@ -755,46 +764,61 @@ function BulkImportOutcome({ outcome }: { outcome: BulkOutcome }) {
   );
 }
 
-function ImportDialog({
-  accountId,
-  destination,
-  device,
-  entities,
-  locations,
-  assets,
-  disabled,
-}: {
+type ImportDialogProps = {
   accountId: string;
   destination?: Choice;
   device: BrowserDevice;
   entities: readonly BrowserEntity[];
   locations: readonly Choice[];
-  assets: readonly Choice[];
+  assets: readonly ImportTarget[];
   disabled?: boolean;
-}) {
+};
+
+function ImportDialog(props: ImportDialogProps) {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  // Keep the choices and review keys together until cancel or save. A background refresh must
+  // never silently approve a new sharing arrangement while the old selections are still shown.
+  const [review, setReview] = useState<ImportDialogProps | null>(null);
+  const [rechecking, setRechecking] = useState(false);
+  const [rechecked, setRechecked] = useState(false);
+  const { accountId, destination, device, entities, locations, assets, disabled } = review ?? props;
+  const [open, setDialogOpen] = useState(false);
+  const [refreshing, refresh] = useTransition();
   const isService = device.entryType === "service";
   const [mode, setMode] = useState<"new" | "existing">(
     device.linkedAssetId === null ? "new" : "existing",
   );
-  const [existingAssetId, setExistingAssetId] = useState(device.linkedAssetId ?? "");
+  const [existingAssetId, setExistingAssetId] = useState("");
   const [name, setName] = useState(device.nameByUser ?? device.name ?? "");
   const [category, setCategory] = useState<AssetCategory>(isService ? "software" : "appliance");
   const differentRoom = destination && device.suggestedLocationSource === "confirmed" &&
     destination.value !== device.suggestedLocationId;
   const [locationId, setLocationId] = useState(isService ? NO_LOCATION :
     differentRoom ? "" : (destination?.value ?? device.suggestedLocationId ?? NO_LOCATION));
-  const [linkDevice, setLinkDevice] = useState(true);
-  const [roles, setRoles] = useState<Record<string, string>>(() => defaultRoles(entities));
+  const [linkDevice, setLinkDevice] = useState(false);
+  const [roles, setRoles] = useState<Record<string, string>>({});
+  const target = mode === "existing" && existingAssetId ? assets.find(asset => asset.value === existingAssetId) : undefined;
+  const wholeLinked = device.owners.some(owner => owner.id === target?.value && owner.wholeDevice);
+
+  function chooseTarget(nextMode: "new" | "existing", id: string) {
+    const unit = nextMode === "existing" ? assets.find(asset => asset.value === id) : undefined;
+    setMode(nextMode);
+    setExistingAssetId(id);
+    // “Link more” is always additive. Especially for a unit with a single reading, full device
+    // control requires a deliberate choice. Fresh imports still work with one confirmation.
+    const fresh = nextMode === "new" || !device.owners.length;
+    setLinkDevice(fresh);
+    setRoles(fresh && !unit?.hasBattery ? defaultRoles(entities) : {});
+  }
 
   const chosen = Object.entries(roles).flatMap(([registryId, role]) =>
     role === NO_ROLE ? [] : [{ registryId, role: role as HaLinkRole }]);
   const call = useAction(importHaDevice, {
     showErrorToast: false,
     messages: {
-      ha_import_changed: "This device or its room changed in Home Assistant. Reopen the import to check the latest details.",
-      ha_import_in_use: "Someone has already imported this device. Open its equipment record to add more readings.",
+      ha_import_changed: "The device, room or equipment links changed. Refresh the choices before saving.",
+      ha_import_in_use: "This device’s equipment links changed. Refresh the choices before saving.",
+      ha_import_empty: "Choose a new reading or device connection to add.",
       ha_link_account_changed: "Sign back into the account that started this import.",
       entity_device_mismatch: "A reading moved to another device. Review your selection before linking.",
       ha_target_inactive: "This equipment is no longer in use. Choose another unit.",
@@ -804,9 +828,10 @@ function ImportDialog({
     successDescription: (data) =>
       data.created
         ? `Created equipment with ${data.linkCount} Home Assistant link(s).`
-        : `Added ${data.linkCount} link(s) to the existing unit.`,
+        : `Added ${data.linkCount} ${data.linkCount === 1 ? "connection" : "connections"} to the existing unit.`,
     onSuccess: (data) => {
-      setOpen(false);
+      setDialogOpen(false);
+      setReview(null);
       if (destination && data.created) {
         router.replace(createdEquipmentHubHref(data.assetId, locationId === NO_LOCATION ? undefined : locationId));
       } else {
@@ -815,16 +840,50 @@ function ImportDialog({
     },
   });
 
+  // A refresh may reveal a different device owner. Retain the person's own words,
+  // but do not transfer a grant of access across that change.
+  if (rechecking && !refreshing) {
+    setRechecking(false);
+    setRechecked(true);
+    setReview(props);
+    setRoles({});
+    setLinkDevice(false);
+    if (!props.assets.some(asset => asset.value === existingAssetId)) setExistingAssetId("");
+    if (name === (device.nameByUser ?? device.name ?? "")) setName(props.device.nameByUser ?? props.device.name ?? "");
+    if (props.device.entryType === "service") setLocationId(NO_LOCATION);
+    else if (isService || (locationId !== NO_LOCATION && !props.locations.some(location => location.value === locationId))) setLocationId("");
+  }
+
+  function setOpen(next: boolean) {
+    if (call.pending || refreshing) return;
+    setRechecked(false);
+    setDialogOpen(next);
+    if (!next) {
+      if (!call.unconfirmed) setReview(null);
+      return;
+    }
+    if (!call.unconfirmed) {
+      call.reset();
+      chooseTarget(device.owners.length ? "existing" : "new",
+        device.owners.length === 1 ? device.linkedAssetId ?? "" : "");
+      setName(device.nameByUser ?? device.name ?? "");
+      setCategory(isService ? "software" : "appliance");
+      setLocationId(isService ? NO_LOCATION :
+        differentRoom ? "" : (destination?.value ?? device.suggestedLocationId ?? NO_LOCATION));
+    }
+    if (!call.unconfirmed) setReview(props);
+  }
+
   return (
     <Dialog
       open={open}
-      onOpenChange={next => { if (!call.pending) setOpen(next); }}
+      onOpenChange={setOpen}
       size="lg"
       trigger={
         <Button
           variant="secondary"
           size="sm"
-          disabled={disabled}
+          disabled={disabled || refreshing}
           iconTrailing={<ChevronRight aria-hidden="true" />}
           // The visible text stays two words; the accessible name names the row, so a list of 483
           // devices is not 483 buttons all called "Import".
@@ -839,20 +898,29 @@ function ImportDialog({
       description={[device.manufacturer, device.model].filter(Boolean).join(" · ") || "From Home Assistant"}
       footer={
         <>
+          {call.error && <div className="flex basis-full flex-wrap items-center gap-2">
+            <p role="alert" className="min-w-0 flex-1 text-sm font-medium text-overdue">{call.error}</p>
+            {!call.unconfirmed && <Button size="sm" disabled={call.pending} onClick={() => {
+              call.reset();
+              setRechecking(true);
+              refresh(() => router.refresh());
+            }}>Refresh choices</Button>}
+          </div>}
           <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>
             Cancel
           </Button>
           <Button
             loading={call.pending}
             disabled={
-              (!linkDevice && !chosen.length) ||
+              refreshing || rechecking || (!linkDevice && !chosen.length) ||
               (mode === "new" && (!name.trim() || !locationId)) ||
-              (mode === "existing" && existingAssetId === "")
+              (mode === "existing" && !target)
             }
             onClick={() =>
               call.run({
                 deviceId: device.deviceId,
-                review: { accountId, linkedAssetId: device.linkedAssetId, locationId: device.suggestedLocationId,
+                review: { accountId, linkedAssetId: device.linkedAssetId, deviceKey: device.reviewKey,
+                  targetKey: target?.reviewKey, locationId: device.suggestedLocationId,
                   source: device.suggestedLocationSource, service: isService },
                 existingAssetId: mode === "existing" ? existingAssetId : null,
                 name: mode === "new" ? name : (device.nameByUser ?? device.name ?? "Device"),
@@ -872,15 +940,20 @@ function ImportDialog({
         </>
       }
     >
-      <fieldset disabled={call.pending || call.unconfirmed} className="flex min-w-0 flex-col gap-4">
+      <fieldset disabled={refreshing || call.pending || call.unconfirmed} className="flex min-w-0 flex-col gap-4">
+        {refreshing ? <p role="status">Refreshing connections…</p> : rechecked && (
+          <p role="status" className="rounded-md bg-accent-soft p-3 text-sm">Review the updated details and choose which connections to add.</p>
+        )}
         {isService && <p className="text-sm text-ink-2">This software integration has no physical location.</p>}
-        {mode === "new" && device.linkedAssetId && <p className="text-sm text-stale">
-          This device is already linked to {device.linkedAssetName}. Creating another unit will share the device.
+        {device.owners.length > 0 && <p className="text-sm text-ink-2 [overflow-wrap:anywhere]">
+          Already linked to {device.linkedAssetName}.
+          {(mode === "new" || (target && !device.owners.some(owner => owner.id === target.value))) &&
+            " Adding another unit will share this device."}
         </p>}
         <RadioGroup
           ariaLabel="What to do with this device"
           value={mode}
-          onValueChange={(value) => setMode(value as "new" | "existing")}
+          onValueChange={value => { if (value !== mode) chooseTarget(value as "new" | "existing", existingAssetId); }}
           options={[
             { value: "new", label: "Create new equipment from it" },
             {
@@ -896,12 +969,12 @@ function ImportDialog({
         />
 
         {mode === "existing" ? (
-          <Field label="Which unit" required>
+          <Field label="Which unit" required help={target?.hint}>
             {({ id }) => (
               <Select
                 id={id}
                 value={existingAssetId}
-                onValueChange={setExistingAssetId}
+                onValueChange={id => { if (id !== existingAssetId) chooseTarget("existing", id); }}
                 placeholder="Choose equipment…"
                 options={assets}
               />
@@ -968,19 +1041,21 @@ function ImportDialog({
           </div>
         )}
 
-        {!linkDevice && !chosen.length && <p className="text-sm text-stale" role="status">Choose the device or at least one reading to link.</p>}
-        <details className="min-w-0 border-t border-line pt-3">
+        {mode === "new" && !linkDevice && !chosen.length && <p className="text-sm text-stale" role="status">Choose the device or at least one reading to link.</p>}
+        {(mode === "new" || target) && <details open={mode === "existing" || rechecked} className="min-w-0 border-t border-line pt-3">
           <summary className="cursor-pointer py-2 text-sm font-medium">
             Connections · {[linkDevice && "Whole device", chosen.length === 1 && chosen[0]?.role === "battery_level"
               ? "Battery level" : chosen.length > 0 && `${chosen.length} selected`].filter(Boolean).join(" + ") || "Choose readings"}
           </summary>
           <div className="flex flex-col gap-3 pt-2">
-          <Checkbox
+          {wholeLinked ? <p className="text-sm text-ink-2">Whole device already linked. Choose a reading to add.</p> : <Checkbox
             checked={linkDevice}
             onCheckedChange={(checked) => setLinkDevice(checked === true)}
             label="Link the whole device"
             hint="Includes supported readings and controls even if individual readings change."
-          />
+          />}
+          {target?.primaryKind === "device" && chosen.some(entity => entity.role === "primary") &&
+            <p className="text-sm text-stale" role="status">The selected reading will become primary. The device will stay connected.</p>}
 
           <h3 className="text-xs font-medium uppercase tracking-[0.06em] text-ink-3">
             Individual readings and controls
@@ -1028,35 +1103,37 @@ function ImportDialog({
                     )}
                   </span>
                   <IgnoreButton ignored={entity.ignored} targets={[{ kind: "entity", registryId: entity.registryId }]}/>
-                  <span className="w-44 shrink-0">
+                  {target && entity.linkedAssetIds.includes(target.value) ?
+                    <Badge tone="ok" size="sm">Already linked</Badge> : <span className="w-44 shrink-0">
                     <Select
                       ariaLabel={`Role for ${entity.entityId}`}
                       selectSize="sm"
+                      disabled={entity.ignored}
                       value={roles[entity.registryId] ?? NO_ROLE}
                       onValueChange={(value) =>
                         setRoles((current) => setRole(current, entity.registryId, value))
                       }
                       options={[
                         { value: NO_ROLE, label: "Do not link" },
-                        ...HA_LINK_ROLES.map((role) => ({
+                        ...HA_LINK_ROLES.filter(role => !(role === "primary" && target?.primaryKind === "entity")
+                          && !(role === "battery_level" && target?.hasBattery)).map((role) => ({
                           value: role,
                           label: HA_LINK_ROLE_LABEL[role],
                           hint: HA_LINK_ROLE_HELP[role],
                         })),
                       ]}
                     />
-                  </span>
+                  </span>}
                 </li>
               ))}
             </ul>
           )}
-          <p className="text-xs leading-5 text-ink-3">
+          {mode === "new" && <p className="text-xs leading-5 text-ink-3">
             Choose one primary reading to represent the unit. Battery alerts use the selected battery level.
-          </p>
+          </p>}
           </div>
-        </details>
+        </details>}
       </fieldset>
-      {call.error && <p role="alert" className="mt-3 text-sm font-medium text-overdue">{call.error}</p>}
     </Dialog>
   );
 }

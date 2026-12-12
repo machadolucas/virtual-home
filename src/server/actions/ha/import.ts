@@ -21,6 +21,7 @@ import { insertDeviceLink, insertEntityLink } from "@/server/actions/assets/link
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import { userContext } from "@/server/queries/settings/household";
 import { readAreaMappings } from "@/server/queries/ha/registry";
+import { importOwners, importReviewKey, importTargets } from "@/server/queries/ha/importReview";
 import { importDeviceInput, importDevicesInput } from "./schemas";
 
 /**
@@ -70,6 +71,17 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
         );
       }
 
+      // Check the whole set, even when adding a reading to existing equipment. A second owner
+      // can arrive without changing the owner that happens to be listed first.
+      const owners = importOwners(tx, device.deviceId).get(device.deviceId) ?? [];
+      if (input.review?.deviceKey) {
+        if (input.review.deviceKey !== importReviewKey(device, owners)) {
+          throw new ValidationError("ha_import_changed", "Check the current device and equipment links.");
+        }
+      } else if (owners.length > 1 || (owners[0]?.id ?? null) !== (input.review?.linkedAssetId ?? null)) {
+        throw new ValidationError("ha_import_in_use", "Review the existing device links.");
+      }
+
       const isVirtual = input.isVirtual || device.entryType === "service";
       if (input.entities.length) {
         const selected = tx.select({ deviceId: haEntity.deviceId }).from(haEntity)
@@ -82,24 +94,14 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
       let created: boolean;
 
       if (input.existingAssetId != null) {
-        const existing = tx
-          .select()
-          .from(asset)
-          .where(eq(asset.id, input.existingAssetId))
-          .get();
-        if (!existing) throw new NotFoundError("asset", input.existingAssetId);
-        if (existing.status !== "installed" && existing.status !== "planned") {
-          throw new ValidationError("ha_target_inactive", "Choose active equipment.");
+        const [target] = importTargets(tx, input.existingAssetId);
+        if (!target) throw new ValidationError("ha_target_inactive", "Choose active equipment.");
+        if (input.review?.deviceKey && target.reviewKey !== input.review.targetKey) {
+          throw new ValidationError("ha_import_changed", "Review the current equipment.");
         }
-        assetId = existing.id;
+        assetId = target.value;
         created = false;
       } else {
-        // A fresh import may deliberately share a device shown as linked. A stale
-        // dialog must not create another unit after someone else has imported it.
-        const linked = linkedAssetIdFor(tx, device.deviceId);
-        if (linked !== (input.review?.linkedAssetId ?? null)) {
-          throw new ValidationError("ha_import_in_use", "Review the existing device links.");
-        }
         if (input.review) {
           const mapping = device.areaId === null ? undefined : readAreaMappings(tx).get(device.areaId);
           if (input.review.service !== (device.entryType === "service") ||
@@ -145,7 +147,7 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
       }
 
       const linkIds: string[] = [];
-      if (input.linkDevice) {
+      if (input.linkDevice && !owners.some(owner => owner.id === assetId && owner.wholeDevice)) {
         linkIds.push(
           insertDeviceLink(tx, ctx, {
             assetId,
@@ -170,6 +172,9 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
         );
       }
 
+      if (!linkIds.length) {
+        throw new ValidationError("ha_import_empty", "The whole device is already linked. Choose a reading.");
+      }
       resolveAlert(tx, ctx, `ha_link_missing:asset:${assetId}`);
       writeAudit(tx, ctx, {
         entityTable: "asset",

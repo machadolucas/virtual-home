@@ -1,7 +1,8 @@
 import "server-only";
 import { and, asc, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { searchTerms } from "@/features/search/terms";
+import { matchesSearchTerms, normaliseSearchText, searchTerms } from "@/features/search/terms";
+import { importOwners, importReviewKey } from "./importReview";
 import {
   asset,
   assetHaLink,
@@ -39,6 +40,7 @@ export interface RegistryEntityRow {
   /** Equipment already linked to this entity, if any. */
   linkedAssetId: string | null;
   linkedAssetName: string | null;
+  linkedAssetIds: string[];
 }
 
 export interface RegistryDeviceRow {
@@ -66,6 +68,9 @@ export interface RegistryDeviceRow {
   livenessUnmeasured: boolean;
   linkedAssetId: string | null;
   linkedAssetName: string | null;
+  owners: { id: string; name: string; wholeDevice: boolean }[];
+  reviewKey: string;
+  matchedReading: string | null;
   /** The location a confirmed mapping (or a suggestion) puts this device's area in. */
   suggestedLocationId: string | null;
   suggestedLocationName: string | null;
@@ -114,8 +119,37 @@ export interface RegistryBrowseResult {
   cacheEmpty: boolean;
 }
 
-function normalise(value: string): string {
-  return value.toLowerCase();
+function importVisibility(options: { includeHidden: boolean; includeIgnored?: boolean }) {
+  return and(isNull(haEntity.removedAtMs), isNull(haDevice.removedAtMs),
+    options.includeHidden ? undefined : and(isNull(haEntity.disabledBy), isNull(haEntity.hiddenBy), isNull(haDevice.disabledBy)),
+    options.includeIgnored ? undefined : sql`not exists (select 1 from ha_review r where r.ignored = 1 and
+      ((r.kind = 'entity' and r.registry_id = ${haEntity.registryId}) or (r.kind = 'device' and r.registry_id = ${haDevice.deviceId})))`);
+}
+
+/** Only search the readings the importer can show. A complete address matches its current owner
+ * exactly, so pasting sensor.room cannot suggest sensor.room_2. Different terms may describe the
+ * device and one of its readings. Keep the matching text to explain otherwise surprising results. */
+function readingMatches(tx: Db, options: RegistryBrowseOptions, terms: string[]) {
+  const grouped = new Map<string, { text: string; label: string; entityId: string }[]>();
+  if (!terms.length) return grouped;
+  const rows = tx.select({
+    deviceId: haDevice.deviceId, entityId: haEntity.entityId, name: haEntity.name,
+    original: haEntity.originalName, friendly: stateAttribute("friendly_name"),
+  }).from(haEntity)
+    .innerJoin(haDevice, eq(haDevice.deviceId, haEntity.deviceId))
+    .leftJoin(haEntityState, and(eq(haEntityState.registryId, haEntity.registryId), eq(haEntityState.entityId, haEntity.entityId)))
+    .where(importVisibility(options))
+    .orderBy(asc(haEntity.entityId)).all();
+  for (const row of rows) {
+    const names = [row.name, row.friendly, row.original];
+    const text = normaliseSearchText([...names, row.entityId].join(" "));
+    if (!terms.some(term => text.includes(term))) continue;
+    const label = names.find(name => name && terms.some(term => normaliseSearchText(name).includes(term)));
+    const list = grouped.get(row.deviceId) ?? [];
+    list.push({ text, label: label ? label + " · " + row.entityId : row.entityId, entityId: row.entityId });
+    grouped.set(row.deviceId, list);
+  }
+  return grouped;
 }
 
 /**
@@ -189,29 +223,10 @@ export function browseRegistry(
     entityCounts.set(row.deviceId, current);
   }
 
-  const linkedByDevice = new Map<string, { id: string; name: string }>();
-  for (const row of tx
-    .select({ deviceId: assetHaLink.haDeviceId, id: asset.id, name: asset.name })
-    .from(assetHaLink)
-    .innerJoin(asset, eq(asset.id, assetHaLink.assetId))
-    .where(inArray(assetHaLink.linkState, ["active", "renamed"]))
-    .all()) {
-    if (row.deviceId === null) continue;
-    if (!linkedByDevice.has(row.deviceId)) linkedByDevice.set(row.deviceId, row);
-  }
-  // A device whose *entities* are linked counts as linked too, which is the common case.
-  for (const row of tx
-    .select({ deviceId: haEntity.deviceId, id: asset.id, name: asset.name })
-    .from(assetHaLink)
-    .innerJoin(haEntity, eq(haEntity.registryId, assetHaLink.haEntityRegistryId))
-    .innerJoin(asset, eq(asset.id, assetHaLink.assetId))
-    .where(inArray(assetHaLink.linkState, ["active", "renamed"]))
-    .all()) {
-    if (row.deviceId === null) continue;
-    if (!linkedByDevice.has(row.deviceId)) linkedByDevice.set(row.deviceId, row);
-  }
-
-  const needle = normalise(options.query.trim());
+  const linkedByDevice = importOwners(tx);
+  const terms = searchTerms(options.query);
+  const readings = readingMatches(tx, options, terms);
+  const address = terms.find(term => /^[a-z_]+\.[a-z0-9_]+$/.test(term));
   const hideDead = options.hideDead !== false;
   let hiddenDeviceCount = 0;
   let deadDeviceCount = 0;
@@ -252,21 +267,19 @@ export function browseRegistry(
       continue;
     }
 
-    if (needle !== "") {
-      const haystack = normalise(
-        [
-          device.nameByUser ?? "",
-          device.name ?? "",
-          device.manufacturer ?? "",
-          device.model ?? "",
-          area?.name ?? "",
-        ].join(" "),
-      );
-      if (!haystack.includes(needle)) continue;
+    let matchedReading: string | null = null;
+    if (terms.length) {
+      const fields = [device.nameByUser, device.name, device.manufacturer, device.model, area?.name ?? null];
+      if (!matchesSearchTerms(terms, fields)) {
+        const match = readings.get(device.deviceId)?.find(row =>
+          (!address || address === row.entityId) && matchesSearchTerms(terms, [...fields, row.text]));
+        if (!match) continue;
+        matchedReading = match.label;
+      }
     }
 
     const mapping = device.areaId === null ? undefined : mappings.get(device.areaId);
-    const linked = linkedByDevice.get(device.deviceId) ?? null;
+    const owners = linkedByDevice.get(device.deviceId) ?? [];
 
     rows.push({
       deviceId: device.deviceId,
@@ -286,8 +299,9 @@ export function browseRegistry(
       liveEntityCount: counts.live,
       deadEntityCount: counts.dead,
       livenessUnmeasured: counts.visible > 0 && counts.unmeasured === counts.visible,
-      linkedAssetId: linked?.id ?? null,
-      linkedAssetName: linked?.name ?? null,
+      linkedAssetId: owners[0]?.id ?? null,
+      linkedAssetName: owners.map(owner => owner.name).join(", ") || null,
+      owners, reviewKey: importReviewKey(device, owners), matchedReading,
       suggestedLocationId: mapping?.locationId ?? null,
       suggestedLocationName: mapping?.locationName ?? null,
       suggestedLocationSource: mapping?.source ?? null,
@@ -406,7 +420,7 @@ export function readEntitiesByDevice(
       registryId: haEntity.registryId,
       entityId: haEntity.entityId,
       domain: haEntity.domain,
-      name: haEntity.name,
+      name: entityDisplayName(),
       originalName: haEntity.originalName,
       ...readingMetadata(),
       entityCategory: haEntity.entityCategory,
@@ -424,18 +438,12 @@ export function readEntitiesByDevice(
     .from(haEntity)
     .innerJoin(haDevice, eq(haDevice.deviceId, haEntity.deviceId))
     .leftJoin(haEntityState, and(eq(haEntityState.registryId, haEntity.registryId), eq(haEntityState.entityId, haEntity.entityId)))
-    .where(
-      and(
-        inArray(haEntity.deviceId, deviceIds),
-        isNull(haEntity.removedAtMs),
-        options.includeHidden ? undefined : isNull(haDevice.disabledBy),
-      ),
-    )
+    .where(and(inArray(haEntity.deviceId, deviceIds), importVisibility(options)))
     .orderBy(asc(haEntity.domain), asc(haEntity.entityId))
     .all();
 
   const registryIds = rows.map((row) => row.registryId);
-  const linked = new Map<string, { id: string; name: string }>();
+  const linked = new Map<string, { id: string; name: string }[]>();
   if (registryIds.length > 0) {
     for (const row of tx
       .select({
@@ -446,22 +454,24 @@ export function readEntitiesByDevice(
       .from(assetHaLink)
       .innerJoin(asset, eq(asset.id, assetHaLink.assetId))
       .where(and(inArray(assetHaLink.haEntityRegistryId, registryIds), inArray(assetHaLink.linkState, ["active", "renamed"])))
+      .orderBy(asc(asset.name), asc(asset.id))
       .all()) {
       if (row.registryId === null) continue;
-      linked.set(row.registryId, row);
+      const users = linked.get(row.registryId) ?? [];
+      users.push(row);
+      linked.set(row.registryId, users);
     }
   }
 
-  const ignored = new Set(tx.select().from(haReview).where(and(eq(haReview.kind, "entity"), eq(haReview.ignored, true))).all().map(row => row.registryId));
   for (const { deviceId, ...row } of rows) {
-    if (!options.includeIgnored && ignored.has(row.registryId)) continue;
-    if (!options.includeHidden && !isVisibleEntity(row)) continue;
+    const owners = linked.get(row.registryId) ?? [];
     const items = grouped.get(deviceId) ?? [];
     items.push({
       ...row,
       liveness: livenessOf(row),
-      linkedAssetId: linked.get(row.registryId)?.id ?? null,
-      linkedAssetName: linked.get(row.registryId)?.name ?? null,
+      linkedAssetId: owners[0]?.id ?? null,
+      linkedAssetName: owners.map(owner => owner.name).join(", ") || null,
+      linkedAssetIds: owners.map(owner => owner.id),
     });
     grouped.set(deviceId, items);
   }

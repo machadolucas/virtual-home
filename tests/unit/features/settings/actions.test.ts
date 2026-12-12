@@ -84,6 +84,8 @@ import {
   upsertConditionRule,
 } from "@/server/actions/ha/rules";
 import { listLocationMappings } from "@/server/queries/ha/mappings";
+import { importTargets } from "@/server/queries/ha/importReview";
+import { browseRegistry, readDeviceEntities } from "@/server/queries/ha/registry";
 import {
   expectRefusal,
   makeWorld,
@@ -539,6 +541,56 @@ describe("importHaDevice", () => {
     });
     return { deviceId, registryId };
   }
+
+  function reviewFor(deviceId: string, assetId: string) {
+    const db = world.handle.db;
+    const device = browseRegistry(db, { query: "", includeHidden: false }).groups
+      .flatMap(floor => floor.areas.flatMap(area => area.devices)).find(row => row.deviceId === deviceId)!;
+    const target = importTargets(db).find(row => row.value === assetId)!;
+    return { accountId: world.user.id, source: null, locationId: null, service: false,
+      linkedAssetId: device.linkedAssetId, deviceKey: device.reviewKey, targetKey: target.reviewKey };
+  }
+
+  it("counts only new connections and never audits an unchanged whole-device link", async () => {
+    const { deviceId, registryId } = seedDevice();
+    const existingAssetId = seedAsset(world);
+    const input = { deviceId, name: "Monitor", category: "other", existingAssetId };
+    const db = world.handle.db;
+    unwrap(await importHaDevice({ ...input, review: reviewFor(deviceId, existingAssetId) }));
+    const review = reviewFor(deviceId, existingAssetId);
+    const before = db.select().from(auditLog).all();
+    expect(expectRefusal(await importHaDevice({ ...input, review }))).toBe("ha_import_empty");
+    expect(db.select().from(auditLog).all()).toEqual(before);
+    const added = unwrap(await importHaDevice({ ...input, review, entities: [{ registryId, role: "status" }] }));
+    expect(added.linkCount).toBe(1);
+    expect(db.select().from(assetHaLink).where(eq(assetHaLink.assetId, existingAssetId)).all()).toHaveLength(2);
+    expect(readDeviceEntities(db, deviceId, { includeHidden: false })[0]?.linkedAssetIds).toEqual([existingAssetId]);
+  });
+
+  it("reviews all units sharing hardware, including reading-only connections and a changed target", async () => {
+    const { deviceId, registryId } = seedDevice();
+    const first = seedAsset(world, { name: "A" });
+    const second = seedAsset(world, { name: "B" });
+    const removed = seedAsset(world, { name: "Old unit", status: "removed" });
+    const input = { deviceId, name: "Monitor", category: "other", existingAssetId: first };
+    const db = world.handle.db;
+    expect(importTargets(db).some(target => target.value === removed)).toBe(false);
+    const firstReview = reviewFor(deviceId, first);
+    unwrap(await importHaDevice({ ...input, review: firstReview, linkDevice: false,
+      entities: [{ registryId, role: "status" }] }));
+    expect(expectRefusal(await importHaDevice({ ...input, review: firstReview }))).toBe("ha_import_changed");
+    const single = reviewFor(deviceId, first);
+    unwrap(await importHaDevice({ ...input, existingAssetId: second, review: reviewFor(deviceId, second) }));
+    const shared = reviewFor(deviceId, first);
+    expect(shared.linkedAssetId).toBe(single.linkedAssetId);
+    expect(expectRefusal(await importHaDevice({ ...input, review: single }))).toBe("ha_import_changed");
+    writeTx(db, tx => tx.update(asset).set({ locationId: null }).where(eq(asset.id, first)).run());
+    expect(expectRefusal(await importHaDevice({ ...input, review: shared }))).toBe("ha_import_changed");
+    const reviewed = reviewFor(deviceId, first);
+    writeTx(db, tx => tx.update(haEntity).set({ liveState: "unknown" }).where(eq(haEntity.registryId, registryId)).run());
+    expect(unwrap(await importHaDevice({ ...input, review: reviewed })).linkCount).toBe(1);
+    expect(db.select().from(assetHaLink).where(eq(assetHaLink.assetId, first)).all()).toHaveLength(2);
+  });
 
   it("creates equipment from a device, prefilled from the registry", async () => {
     const { deviceId, registryId } = seedDevice();

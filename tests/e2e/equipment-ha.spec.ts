@@ -71,6 +71,14 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
   await expect(page.getByText(`Already ${name}`, { exact: true })).toHaveCount(0);
   await page.getByRole("switch", { name: "Hide already imported", exact: true }).uncheck();
   await expect(page.getByText(`Already ${name}`, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: `Link more to ${name}`, exact: true }).click();
+  const more = page.getByRole("dialog", { name, exact: true });
+  await expect(more.getByText(/Whole device already linked/)).toBeVisible();
+  await expect(more.getByRole("combobox", { name: `Role for ${temperature}`, exact: true })).toHaveCount(0);
+  await expect(more.getByRole("combobox", { name: `Role for ${battery}`, exact: true })).toBeVisible();
+  await expect(more.getByRole("button", { name: "Link it", exact: true })).toBeDisabled();
+  await more.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(more).toBeHidden();
   await testInfo.attach("ha-import-aligned-rows.png", { body: await page.screenshot(), contentType: "image/png" });
   await page.goto("/equipment");
   await expect(page.getByRole("link", { name: "Import from Home Assistant", exact: true })).toBeVisible();
@@ -232,4 +240,39 @@ test("link a late registry reading by friendly name, with optional details and a
   await expect(connections.getByText(entityId, { exact: true })).toBeVisible();
   await connections.getByRole("button", { name: "Link an entity", exact: true }).press("Enter");
   await expect(dialog.getByRole("list").getByRole("button").filter({ hasText: entityId })).toBeDisabled();
+
+  await page.goto("/settings/home-assistant#device-import");
+  await page.getByRole("searchbox", { name: "Search devices" }).fill(`lampomi motion ${viewport}`);
+  await expect(page.getByText(`Matched reading · Lämpömittari · ${entityId}`, { exact: true })).toBeVisible();
+  const device = `E2E ${viewport} motion`;
+  await page.getByRole("button", { name: `Link more to ${device}`, exact: true }).click();
+  const more = page.getByRole("dialog", { name: device, exact: true });
+  await expect(more.getByRole("combobox", { name: /^Which unit/ })).toContainText(name);
+  await expect(more.getByRole("checkbox", { name: "Link the whole device" })).not.toBeChecked();
+  await expect(more.getByRole("button", { name: "Link it", exact: true })).toBeDisabled();
+  await more.getByRole("combobox", { name: `Role for sensor.e2e_${viewport}_battery` }).click();
+  await page.getByRole("option", { name: /^Battery level/ }).click();
+  await expect(more.getByRole("checkbox", { name: "Link the whole device" })).not.toBeChecked();
+  await expect(more.getByRole("button", { name: "Link it", exact: true })).toBeEnabled();
+
+  // Keep the draft open while another device in the same household changes ownership.
+  await more.getByRole("radio", { name: /Create new equipment/ }).click();
+  const customName = "Custom name for " + viewport;
+  await more.getByRole("textbox", { name: /^Name/ }).fill(customName);
+  const other = await page.context().newPage();
+  try {
+    await other.goto("/settings/home-assistant#device-import");
+    await other.getByRole("button", { name: `Link more to ${device}`, exact: true }).click();
+    const sharing = other.getByRole("dialog", { name: device, exact: true });
+    await sharing.getByRole("checkbox", { name: "Link the whole device" }).click();
+    await sharing.getByRole("button", { name: "Link it", exact: true }).click();
+    await expect(other).toHaveURL(/\/equipment\/[^/?]+$/);
+  } finally { await other.close(); }
+  await more.getByRole("button", { name: "Create and link" }).click();
+  await expect(more.getByRole("alert")).toContainText("changed");
+  await more.getByRole("button", { name: "Refresh choices" }).click();
+  await expect(more.getByText(/Review the updated details/)).toBeVisible();
+  await expect(more.getByRole("textbox", { name: /^Name/ })).toHaveValue(customName);
+  await expect(more.getByRole("checkbox", { name: "Link the whole device" })).not.toBeChecked();
+  await expect(more.getByRole("button", { name: "Create and link" })).toBeDisabled();
 });

@@ -84,6 +84,8 @@ export const importDeviceInput = z.object({
   review: z.object({
     accountId: z.string().min(1),
     linkedAssetId: z.string().min(1).nullable(),
+    deviceKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    targetKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     locationId: z.string().min(1).nullable(),
     source: z.enum(["suggested", "confirmed"]).nullable(),
     service: z.boolean(),

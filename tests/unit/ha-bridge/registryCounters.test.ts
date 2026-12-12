@@ -22,7 +22,8 @@ import {
   readDeviceEntities,
 } from "@/server/queries/ha/registry";
 import { buildSampleRegistry, type FakeRegistry } from "../../helpers/fakeHa";
-import { testDb } from "../../helpers/db";
+import { seedUser, testDb } from "../../helpers/db";
+import { changeHaReview } from "@/server/services/haReview";
 import { T0, snapshotOf } from "./fixtures";
 
 /** Rewrite one entity's state so it looks like a leftover registry entry. */
@@ -49,6 +50,31 @@ afterEach(() => {
 });
 
 describe("browseRegistry counters", () => {
+  it("finds a reading by exact current address or partial name and explains mixed device searches", () => {
+    applySnapshot(handle, snapshotOf(registry), T0);
+    const registryId = "reg_lucas_battery_level";
+    writeTx(handle.db, tx => {
+      tx.update(haEntity).set({ name: "Lämpömittari", entityId: "sensor.room" }).where(eq(haEntity.registryId, registryId)).run();
+    });
+    const search = (query: string, includeHidden = false, includeIgnored = false) =>
+      browseRegistry(handle.db, { query, includeHidden, includeIgnored }).groups
+        .flatMap(floor => floor.areas.flatMap(area => area.devices));
+    expect(search("lampomi   APPLE")).toMatchObject([
+      { deviceId: "dev_lucas_iphone", matchedReading: "Lämpömittari · sensor.room" },
+    ]);
+    expect(search("SENSOR.ROOM")).toMatchObject([{ deviceId: "dev_lucas_iphone", matchedReading: "sensor.room" }]);
+    expect(search("sensor.roo")).toHaveLength(0);
+    expect(search("sensor.lucas_iphone_battery_level")).toHaveLength(0);
+    expect(search("apple   lucas")).toMatchObject([{ deviceId: "dev_lucas_iphone", matchedReading: null }]);
+    writeTx(handle.db, tx => tx.update(haEntity).set({ hiddenBy: "user" }).where(eq(haEntity.registryId, registryId)).run());
+    expect(search("lampomi")).toHaveLength(0);
+    expect(search("lampomi", true)).toHaveLength(1);
+    const user = seedUser(handle, { username: "reviewer", name: "Fixture reviewer" });
+    writeTx(handle.db, tx => changeHaReview(tx, user.id, [{ kind: "entity", registryId }], true));
+    expect(search("sensor.room", true)).toHaveLength(0);
+    expect(search("sensor.room", true, true)).toHaveLength(1);
+  });
+
   it("counts a device dropped for having nothing live only once, as dead", () => {
     for (const entityId of [...registry.states.keys()]) makeRestored(registry, entityId);
     applySnapshot(handle, snapshotOf(registry), T0);
