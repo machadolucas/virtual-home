@@ -1052,3 +1052,18 @@ touches the product and reports the opening angle or drawer travel. Check the ph
 clearance before choosing a product, especially around objects missing from the model.
 
 In **Survey room**, acquire or reopen a room reference and choose **Review scan discrepancies**. Select a comparison to see the model and measured outlines, displacement, fit uncertainty and registration residual. **Save as pending model fix** attaches that evidence to the private fix registry for review. Alignment must be verified before revealing room-anchored graphics.
+
+### Live equipment changes in native viewers
+
+The authenticated workspace poll exposes an opaque `placementsRevision`. It matches the revision
+in the placements response for the same account, model fingerprint and ordered viewer data.
+An added, moved or removed marker, a name change or a change to the linked readings can refresh
+a running viewer without reloading the scene. The revision covers labels, units and registry IDs.
+Changing sample values and ventilation feedback travel separately. The revision grants no access.
+Both endpoints require the current session and bypass shared caches.
+
+For a command initiated from a Quest marker, the client includes the selected placement ID and
+its `placementRevision`. The control queue rechecks that marker inside the write transaction.
+A moved or reassigned marker returns `409 placement_changed` before a new command can be queued.
+Previously accepted request IDs keep their original receipts. Controls opened independently of
+a marker continue to use the equipment and entity identities.

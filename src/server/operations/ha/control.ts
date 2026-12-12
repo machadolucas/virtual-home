@@ -7,10 +7,17 @@ import { haControlCommand } from "@/db/schema";
 import { assertSupportedCommand, HA_CONTROL_TTL_MS, haControlCommandSchema } from "@/domain/haControl";
 import { HttpError, notFound } from "@/server/api/handler";
 import { readEquipmentHaControls } from "@/server/ha/control";
+import { markerStillCurrent } from "@/server/ha/placementGuard";
 import { defineOperation } from "@/server/operations/core";
 
-export const queueHaControl=defineOperation(z.object({assetId:z.string().min(1).max(128),requestId:z.uuid(),registryId:z.string().min(1).max(255),command:haControlCommandSchema}).strict(),(input,session)=>{
-  const {assetId}=input;
+export const queueHaControl = defineOperation(z.strictObject({
+  assetId: z.string().min(1).max(128),
+  requestId: z.uuid(),
+  registryId: z.string().min(1).max(255),
+  command: haControlCommandSchema,
+  placement: z.strictObject({ id: z.string().min(1).max(255), revision: z.string().regex(/^[0-9a-f]{64}$/) }).optional(),
+}), (input, session) => {
+  const { assetId } = input;
   const at = nowMs();
   const { db } = getDb();
 
@@ -36,6 +43,9 @@ export const queueHaControl=defineOperation(z.object({assetId:z.string().min(1).
       return existing.id;
     }
 
+    if (input.placement && !markerStillCurrent(tx, session.user.id, assetId, input.placement)) {
+      throw new HttpError(409, "placement_changed");
+    }
     const controls = readEquipmentHaControls(tx, assetId);
     if (!controls) throw notFound("equipment_not_found");
     if (!controls.connected) throw new HttpError(503, "ha_disconnected");

@@ -1,6 +1,4 @@
-import { z } from "zod";
 import { getDb, readTx } from "@/db/client";
-import { haControlCommandSchema } from "@/domain/haControl";
 import { authed, HttpError, notFound } from "@/server/api/handler";
 import { readEquipmentHaControls } from "@/server/ha/control";
 import { linkedDeviceReadings } from "@/server/queries/ha/equipmentDevices";
@@ -8,7 +6,7 @@ import { runOperation } from "@/server/operations/core";
 import { queueHaControl } from "@/server/operations/ha/control";
 type Ctx={params:Promise<{assetId:string}>};
 export const dynamic="force-dynamic";
-const inputSchema=z.object({requestId:z.uuid(),registryId:z.string().min(1).max(255),command:haControlCommandSchema}).strict();
+const inputSchema = queueHaControl.input.omit({ assetId: true });
 const noStore={"Cache-Control":"private, no-store",Vary:"Cookie"} as const;
 export const GET = authed<Ctx>(async (session, request, context) => {
   const account = request.headers.get("x-vh-equipment-readings");

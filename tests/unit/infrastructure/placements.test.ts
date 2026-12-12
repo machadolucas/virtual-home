@@ -24,8 +24,12 @@ vi.mock("@/server/auth/session", () => ({
 
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
-import { asset, assetPlacement, location, modelRevision } from "@/db/schema";
+import { asset, assetPlacement, location, modelRevision, haEntityState, haControlCommand, integrationStatus } from "@/db/schema";
 import { GET, PARTIAL_FIELDS, PUT } from "@/app/api/house-model/[modelId]/placements/route";
+import { POST as command } from "@/app/api/equipment/[assetId]/controls/route";
+import { GET as workspace } from "@/app/api/house-model/workspace/route";
+import { getCurrentPackage } from "@/server/house-model/package";
+import { placementSnapshot } from "@/server/queries/placementSnapshot";
 import type { Placement } from "@/house/model/types";
 import { bodyOf, ctx, jsonRequest, seedAsset, setupHarness, teardownHarness, type Harness } from "./harness";
 
@@ -547,6 +551,94 @@ describe("the HA entity link on a placement", () => {
         SESSION_USER_ID,
       );
   };
+
+  it("shares an account and model scoped revision with the Quest poll, independent of changing samples", async () => {
+    const revision = async () => {
+      const result = await list();
+      expect(result.headers.get("cache-control")).toContain("no-store");
+      const data = await bodyOf<{ placementsRevision: string }>(result);
+      expect(data).toMatchObject({ accountId: SESSION_USER_ID, fingerprint: h.fingerprint, modelId: h.modelId });
+      const poll = await bodyOf<{ placementsRevision: string }>(await workspace(jsonRequest("/api/house-model/workspace", "GET"), {}));
+      expect(poll).not.toHaveProperty("placements");
+      expect(poll.placementsRevision).toMatch(/^[a-f0-9]{64}$/);
+      expect(data.placementsRevision).toBe(poll.placementsRevision);
+      return data.placementsRevision;
+    };
+    const empty = await revision();
+    const saved = await bodyOf<{ placement: Placement }>(await put({ position: [1, 1, 1] }));
+    const first = await revision();
+    expect(first).not.toEqual(empty);
+    const pkg = (await getCurrentPackage())!;
+    expect(placementSnapshot(h.handle.db, pkg, "other-account").placementsRevision).not.toBe(first);
+    expect(placementSnapshot(h.handle.db, { ...pkg, fingerprint: "other-package" }, SESSION_USER_ID).placementsRevision).not.toBe(first);
+    linkEntity(equipmentId, "reg-change", "sensor.original");
+    const linked = await revision();
+    expect(linked).not.toBe(first);
+    const exec = (sql: string) => writeTx(h.handle.db, () => h.handle.sqlite.exec(sql));
+    exec(`INSERT INTO ha_entity_state(entity_id,registry_id,state,attributes_json,last_changed_ms,last_updated_ms,observed_at_ms)
+      VALUES ('sensor.original','reg-change','0','{}',1,1,1)`);
+    exec("UPDATE ha_entity_state SET state='42', last_updated_ms=10, observed_at_ms=11");
+    expect(await revision()).toBe(linked);
+    exec(`UPDATE ha_entity_state SET attributes_json='{"unit_of_measurement":"%"}'`);
+    const changedUnit = await revision();
+    expect(changedUnit).not.toBe(linked);
+    exec("UPDATE ha_entity SET entity_id='sensor.renamed' WHERE registry_id='reg-change'");
+    const renamed = await revision();
+    expect(renamed).not.toBe(changedUnit);
+    await put({ id: saved.placement.id, position: [2, 1, 1] });
+    const moved = await revision();
+    expect(moved).not.toBe(renamed);
+    writeTx(h.handle.db, tx => tx.update(asset).set({ name: "Renamed unit" }).where(eq(asset.id, equipmentId)).run());
+    expect(await revision()).not.toBe(moved);
+    writeTx(h.handle.db, tx => tx.delete(assetPlacement).where(eq(assetPlacement.assetId, equipmentId)).run());
+    expect(await revision()).toBe(empty);
+  });
+
+  it("rechecks the exact picked marker before queuing a command and can replay its receipt after movement", async () => {
+    const { db } = h.handle;
+    const registryId = "fixture-light";
+    const entityId = "light.fixture";
+    const now = Date.now();
+    writeTx(db, tx => {
+      linkEntity(equipmentId, registryId, entityId, { role: "control" });
+      tx.update(modelRevision).set({ contentHash: h.fingerprint }).where(eq(modelRevision.id, h.revisionId)).run();
+      tx.update(integrationStatus).set({ state: "subscribed", updatedAtMs: now, heartbeatAtMs: now }).where(eq(integrationStatus.id, "ha")).run();
+      tx.insert(haEntityState).values({ entityId, registryId, state: "off", attributesJson: "{}",
+        lastChangedMs: now, lastUpdatedMs: now, observedAtMs: now }).run();
+    });
+    expect((await put({ position: [1, 1, 1] })).status).toBe(200);
+    const pick = async () => {
+      const { placements } = await bodyOf<{ placements: { id: string; placementRevision: string }[] }>(await list());
+      const marker = placements[0]!;
+      expect(marker.placementRevision).toMatch(/^[a-f0-9]{64}$/);
+      return { id: marker.id, revision: marker.placementRevision };
+    };
+    const placement = await pick();
+    const send = (target: typeof placement, requestId: string = randomUUID()) =>
+      command(jsonRequest(`/api/equipment/${equipmentId}/controls`, "POST", {
+        requestId, registryId, placement: target, command: { type: "turn_on" },
+      }), ctx({ assetId: equipmentId }));
+    const pkg = (await getCurrentPackage())!;
+    const wrongAccount = placementSnapshot(db, pkg, "other-account").placements[0]!.placementRevision!;
+    expect((await send({ ...placement, revision: wrongAccount })).status).toBe(409);
+    expect((await send({ ...placement, id: "another-marker" })).status).toBe(409);
+    expect(db.select().from(haControlCommand).all()).toHaveLength(0);
+    const requestId = randomUUID();
+    const accepted = await send(placement, requestId);
+    expect(accepted.status).toBe(202);
+    const receipt = await accepted.json();
+    // Same timestamp possible, so a physical move must count even without a timestamp bump.
+    writeTx(db, tx => tx.update(assetPlacement).set({ posX: 2 }).where(eq(assetPlacement.id, placement.id)).run());
+    const rejected = await send(placement);
+    expect(rejected.status).toBe(409);
+    expect(await rejected.json()).toMatchObject({ error: "placement_changed" });
+    expect(await (await send(placement, requestId)).json()).toEqual(receipt);
+    const current = await pick();
+    expect((await send(current)).status).toBe(202);
+    writeTx(db, tx => tx.update(assetPlacement).set({ needsReconciliation: true }).where(eq(assetPlacement.id, placement.id)).run());
+    expect((await send(current)).status).toBe(409);
+    expect(db.select().from(haControlCommand).all()).toHaveLength(2);
+  });
 
   it("answers the entity id the stream needs", async () => {
     linkEntity(equipmentId, "reg-1", "sensor.utility_humidity");

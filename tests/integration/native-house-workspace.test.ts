@@ -6,6 +6,7 @@ import { getCurrentPackage } from "@/server/house-model/package";
 vi.mock("server-only", () => ({}));
 vi.mock("@/server/auth/session", () => ({ UnauthorizedError: class extends Error {}, requireSession: vi.fn() }));
 vi.mock("@/server/house-model/package", () => ({ getCurrentPackage: vi.fn() }));
+vi.mock("@/server/queries/placementSnapshot", () => ({ placementSnapshot: () => ({ placementsRevision: "snapshot-fixture", placements: [{ name: "private" }] }) }));
 vi.mock("@/db/client", () => ({ getDb: () => ({ db: {} }) }));
 vi.mock("@/server/ha/control", () => ({ isHaConnected: () => true }));
 vi.mock("@/server/ha/ventilationFeedback", () => ({
@@ -31,7 +32,7 @@ describe("native house discovery", () => {
     vi.mocked(getCurrentPackage).mockResolvedValueOnce({ modelId: "fixture", fingerprint: "0123456789abcdef" } as NonNullable<Awaited<ReturnType<typeof getCurrentPackage>>>);
     const res = await request();
     expect(res.headers.get("Cache-Control")).toContain("no-store");
-    expect(await res.json()).toEqual({ accountId: "fixture-member", accountLabel: "Fixture Member", modelId: "fixture", fingerprint: "0123456789abcdef",
+    expect(await res.json()).toEqual({ placementsRevision: "snapshot-fixture", accountId: "fixture-member", accountLabel: "Fixture Member", modelId: "fixture", fingerprint: "0123456789abcdef",
       fans: { supply: { status: "stopped", percentage: 0, readingAgeMs: 5000 },
         extract: { status: "live", percentage: 73, readingAgeMs: 0 } } });
   });

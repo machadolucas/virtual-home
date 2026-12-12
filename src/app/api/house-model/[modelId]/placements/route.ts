@@ -45,7 +45,7 @@ import {
   solarPanelConfigFromJson,
   type SolarPanelConfig,
 } from "@/house/model/solarPanel";
-import type { Placement, PlacementMount } from "@/house/model/types";
+import { clientMount, placementRevisions, placementSnapshot, type PersistedPlacement } from "@/server/queries/placementSnapshot";
 import {
   canonicalEquipmentSize,
   DEFAULT_WOOD_STORAGE_SIZE,
@@ -57,32 +57,6 @@ import { currentPackageForRequest, NO_STORE } from "@/server/house-model/http";
 import { manifestIndexOf } from "@/server/house-model/package";
 
 type Ctx = { params: Promise<{ modelId: string }> };
-
-/**
- * A placement as this endpoint answers it: the workspace's `Placement` plus the stored mount
- * columns for callers that still read the row-shaped fields directly.
- */
-type PersistedPlacement = Placement & {
-  mountKind: MountKind;
-  mountSurfaceId: string | null;
-  mountHeightM: number | null;
-  mountOffsetM: number | null;
-};
-
-/** The stored mount as the workspace's union, which now names all four kinds. */
-function clientMount(
-  kind: MountKind,
-  surfaceId: string | null,
-  height: number,
-  offset: number | null,
-): PlacementMount {
-  if (kind === "wall" && surfaceId !== null)
-    return { kind: "wall", surfaceId, height, offset: offset ?? 0 };
-  if (kind === "ceiling" && surfaceId !== null)
-    return { kind: "ceiling", surfaceId, height, offset: offset ?? 0 };
-  if (kind === "free") return { kind: "free", height, ...(surfaceId ? { surfaceId } : {}) };
-  return { kind: "floor", height };
-}
 
 /**
  * What `asset_placement` still cannot hold. Nothing, now: the HA entity link lives in
@@ -184,207 +158,86 @@ function confirmedEquipmentRoom(
   return index.rooms.has(record.nodeId) ? record.nodeId : null;
 }
 
-export const GET = authed<Ctx>(async (_session, req, ctx) => {
+export const GET = authed<Ctx>(async (session, req, ctx) => {
   const { modelId } = await ctx.params;
   const pkg = await currentPackageForRequest(modelId);
   const index = manifestIndexOf(pkg);
 
   const db = getDb().db;
 
-  const revisions = db
-    .select({ id: modelRevision.id, fingerprint: modelRevision.contentHash, status: modelRevision.status })
-    .from(modelRevision)
-    .where(eq(modelRevision.modelId, modelId))
-    .all();
-  const currentRevisionId = revisions.find((row) => row.status === "current" && row.fingerprint === pkg.fingerprint)?.id;
-  const revisionIds = revisions.map(row => row.id);
-
-  if (new URL(req.url).searchParams.get("options") === "placeable") {
-    // A coordinate-free body can identify a room without being a drawable placement.
-    const placements = revisionIds.length === 0 ? [] : db
-      .select({
-        id: assetPlacement.id,
-        assetId: assetPlacement.assetId,
-        revisionId: assetPlacement.modelRevisionId,
-        nodeId: assetPlacement.modelNodeId,
-        x: assetPlacement.posX,
-        y: assetPlacement.posY,
-        z: assetPlacement.posZ,
-        kind: assetPlacement.placementKind,
-        needsReconciliation: assetPlacement.needsReconciliation,
-      })
-      .from(assetPlacement)
-      .where(inArray(assetPlacement.modelRevisionId, revisionIds))
-      .all();
-    const placed = new Set<string>();
-    const locationOnlyRooms = new Map<string, { roomId: string; sourcePlacementId: string }>();
-    for (const row of placements) {
-      // Retain the existing placeable predicate for older partially written coordinates.
-      if (row.x !== null) placed.add(row.assetId);
-      else if (row.y === null && row.z === null && row.kind === "body" &&
-          !row.needsReconciliation && row.revisionId === currentRevisionId && index.rooms.has(row.nodeId))
-        locationOnlyRooms.set(row.assetId, { roomId: row.nodeId, sourcePlacementId: row.id });
-    }
-
-    const rows = db
-      .select({
-        assetId: asset.id,
-        name: asset.name,
-        category: asset.category,
-        status: asset.status,
-        locationName: location.name,
-        locationKind: location.kind,
-        locationNodeId: location.modelNodeId,
-        locationRevisionId: location.modelRevisionId,
-        locationNeedsReconciliation: location.needsReconciliation,
-      })
-      .from(asset)
-      .leftJoin(location, eq(location.id, asset.locationId))
-      .where(and(
-        eq(asset.isVirtual, false),
-        inArray(asset.status, ["planned", "installed"]),
-        isNull(asset.replacedByAssetId),
-      ))
-      .orderBy(asc(asset.name))
-      .all();
-
-    const placeable = rows.filter(row => !placed.has(row.assetId)).map(row => ({
-      assetId: row.assetId,
-      name: row.name,
-      category: row.category,
-      status: row.status,
-      locationName: row.locationName ?? null,
-    }));
-    // Room membership needs the recorded assignments even when the editor considers a
-    // different kind of marker or a historical marker to be an existing placement.
-    const roomAssignments = rows.flatMap(row => {
-      const roomId = confirmedEquipmentRoom(index, currentRevisionId, {
-        kind: row.locationKind, nodeId: row.locationNodeId, revisionId: row.locationRevisionId,
-        needsReconciliation: row.locationNeedsReconciliation,
-      });
-      const assignment = roomId ? { roomId } : locationOnlyRooms.get(row.assetId);
-      return assignment ? [{ assetId: row.assetId, name: row.name, ...assignment }] : [];
-    });
-
-    return Response.json({ placeable, roomAssignments }, { headers: NO_STORE });
+  if (new URL(req.url).searchParams.get("options") !== "placeable") {
+    const snapshot = placementSnapshot(db, pkg, session.user.id);
+    return Response.json({ ...snapshot, partialFields: PARTIAL_FIELDS }, { headers: NO_STORE });
   }
 
-  if (revisionIds.length === 0)
-    return Response.json(
-      { placements: [], stale: [], partialFields: PARTIAL_FIELDS },
-      { headers: NO_STORE },
-    );
-
-  const rows = db
+  const { currentRevisionId, revisionIds } = placementRevisions(db, pkg);
+  // A coordinate-free body can identify a room without being a drawable placement.
+  const placements = revisionIds.length === 0 ? [] : db
     .select({
       id: assetPlacement.id,
       assetId: assetPlacement.assetId,
-      modelNodeId: assetPlacement.modelNodeId,
       revisionId: assetPlacement.modelRevisionId,
-      posX: assetPlacement.posX,
-      posY: assetPlacement.posY,
-      posZ: assetPlacement.posZ,
-      rotYawDeg: assetPlacement.rotYawDeg,
-      lightAimYawDeg: assetPlacement.lightAimYawDeg,
-      lightAimPitchDeg: assetPlacement.lightAimPitchDeg,
-      ledLengthM: assetPlacement.ledLengthM,
-      detectionRangeM: assetPlacement.detectionRangeM,
-      treeHeightM: assetPlacement.treeHeightM,
-      equipmentDimensionsJson: assetPlacement.equipmentDimensionsJson,
-      placementKind: assetPlacement.placementKind,
-      mountKind: assetPlacement.mountKind,
-      mountSurfaceId: assetPlacement.mountSurfaceId,
-      mountHeightM: assetPlacement.mountHeightM,
-      mountOffsetM: assetPlacement.mountOffsetM,
-      locationNote: assetPlacement.locationNote,
-      symbol: assetPlacement.symbol,
-      solarPanelJson: assetPlacement.solarPanelJson,
-      photoAttachmentId: assetPlacement.photoAttachmentId,
+      nodeId: assetPlacement.modelNodeId,
+      x: assetPlacement.posX,
+      y: assetPlacement.posY,
+      z: assetPlacement.posZ,
+      kind: assetPlacement.placementKind,
       needsReconciliation: assetPlacement.needsReconciliation,
-      name: asset.name,
-      modelName: asset.modelName,
-      // Read-only, for the view's symbol inference — a wall-mounted sensor and a wall lamp are
-      // different silhouettes, and the category is what tells them apart.
-      category: asset.category,
     })
     .from(assetPlacement)
-    .innerJoin(asset, eq(asset.id, assetPlacement.assetId))
+    .where(inArray(assetPlacement.modelRevisionId, revisionIds))
+    .all();
+  const placed = new Set<string>();
+  const locationOnlyRooms = new Map<string, { roomId: string; sourcePlacementId: string }>();
+  for (const row of placements) {
+    // Retain the existing placeable predicate for older partially written coordinates.
+    if (row.x !== null) placed.add(row.assetId);
+    else if (row.y === null && row.z === null && row.kind === "body" &&
+        !row.needsReconciliation && row.revisionId === currentRevisionId && index.rooms.has(row.nodeId))
+      locationOnlyRooms.set(row.assetId, { roomId: row.nodeId, sourcePlacementId: row.id });
+  }
+
+  const rows = db
+    .select({
+      assetId: asset.id,
+      name: asset.name,
+      category: asset.category,
+      status: asset.status,
+      locationName: location.name,
+      locationKind: location.kind,
+      locationNodeId: location.modelNodeId,
+      locationRevisionId: location.modelRevisionId,
+      locationNeedsReconciliation: location.needsReconciliation,
+    })
+    .from(asset)
+    .leftJoin(location, eq(location.id, asset.locationId))
     .where(and(
-      inArray(assetPlacement.modelRevisionId, revisionIds),
       eq(asset.isVirtual, false),
       inArray(asset.status, ["planned", "installed"]),
       isNull(asset.replacedByAssetId),
     ))
+    .orderBy(asc(asset.name))
     .all();
 
-  const linkedEntities = linkedEntitiesByAsset(db, [...new Set(rows.map((row) => row.assetId))]);
-  const placements: PersistedPlacement[] = [];
-  const stale: string[] = [];
-
-  for (const row of rows) {
-    if (row.posX === null || row.posY === null || row.posZ === null) {
-      // A placement without coordinates is a location-only record; it has nothing to draw.
-      continue;
-    }
-    const resolved = resolveNode(index, row.modelNodeId, row.posX, row.posZ);
-    if (!resolved) {
-      // The package no longer knows this node: reported, never guessed at.
-      stale.push(row.id);
-      continue;
-    }
-    const roomElevation = resolved.roomId
-      ? (index.rooms.get(resolved.roomId)?.floorElevation ?? 0)
-      : (index.floors.get(resolved.floorId)?.elevation ?? 0);
-    // A row written before the mount columns existed has no stored height; deriving it from the
-    // resolved room's own floor elevation is what the endpoint always did, so old rows keep
-    // answering the same numbers.
-    const height = row.mountHeightM ?? mm(row.posY - roomElevation);
-    placements.push({
-      id: row.id,
-      modelId,
-      equipmentId: row.assetId,
-      name: row.name,
-      placementKind: row.placementKind,
-      isCurrentPlacement: row.revisionId === currentRevisionId && !row.needsReconciliation,
-      modelName: row.modelName,
-      position: [mm(row.posX), mm(row.posY), mm(row.posZ)],
-      rotationYDeg: row.rotYawDeg ?? 0,
-      mount: clientMount(row.mountKind, row.mountSurfaceId, height, row.mountOffsetM),
-      floorId: resolved.floorId,
-      roomId: resolved.roomId,
-      surfaceId: row.mountSurfaceId,
-      locationNote: row.locationNote ?? "",
-      photoId: row.photoAttachmentId,
-      lightAim:
-        row.lightAimYawDeg != null && row.lightAimPitchDeg != null
-          ? { yawDeg: row.lightAimYawDeg, pitchDeg: row.lightAimPitchDeg }
-          : null,
-      ledLengthM: row.ledLengthM,
-      detectionRangeM: row.detectionRangeM,
-      treeHeightM: row.treeHeightM,
-      equipmentSize:
-        row.symbol === "outdoor_wood_storage"
-          ? equipmentSizeFromJson(row.equipmentDimensionsJson) ?? { ...DEFAULT_WOOD_STORAGE_SIZE }
-          : null,
-      entityId: linkedEntities.get(row.assetId)?.[0]?.entityId ?? null,
-      linkedEntities: linkedEntities.get(row.assetId) ?? [],
-      symbol: row.symbol,
-      solarPanel:
-        row.symbol === "solar_panel"
-          ? solarPanelConfigFromJson(row.solarPanelJson) ?? { ...DEFAULT_SOLAR_PANEL_CONFIG }
-          : null,
-      category: row.category,
-      mountKind: row.mountKind,
-      mountSurfaceId: row.mountSurfaceId,
-      mountHeightM: height,
-      mountOffsetM: row.mountOffsetM,
+  const placeable = rows.filter(row => !placed.has(row.assetId)).map(row => ({
+    assetId: row.assetId,
+    name: row.name,
+    category: row.category,
+    status: row.status,
+    locationName: row.locationName ?? null,
+  }));
+  // Room membership needs the recorded assignments even when the editor considers a
+  // different kind of marker or a historical marker to be an existing placement.
+  const roomAssignments = rows.flatMap(row => {
+    const roomId = confirmedEquipmentRoom(index, currentRevisionId, {
+      kind: row.locationKind, nodeId: row.locationNodeId, revisionId: row.locationRevisionId,
+      needsReconciliation: row.locationNeedsReconciliation,
     });
-  }
+    const assignment = roomId ? { roomId } : locationOnlyRooms.get(row.assetId);
+    return assignment ? [{ assetId: row.assetId, name: row.name, ...assignment }] : [];
+  });
 
-  return Response.json(
-    { placements, stale, partialFields: PARTIAL_FIELDS },
-    { headers: NO_STORE },
-  );
+  return Response.json({ placeable, roomAssignments }, { headers: NO_STORE });
 });
 
 export const PUT = authed<Ctx>(async (session, req, ctx) => {
@@ -668,20 +521,3 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
 
   return Response.json({ placement, partialFields: PARTIAL_FIELDS }, { headers: NO_STORE });
 });
-
-/**
- * `model_node_id` is the room the placement belongs to, or the floor when the point fell outside
- * every room's footprint. Anything else is a node this package no longer knows.
- */
-function resolveNode(
-  index: ReturnType<typeof manifestIndexOf>,
-  nodeId: string,
-  x: number,
-  z: number,
-): { floorId: string; roomId: string | null } | null {
-  const room = index.rooms.get(nodeId);
-  if (room) return { floorId: room.floorId, roomId: room.id };
-  const floor = index.floors.get(nodeId);
-  if (floor) return { floorId: floor.id, roomId: roomAt(index, floor.id, x, z) };
-  return null;
-}
