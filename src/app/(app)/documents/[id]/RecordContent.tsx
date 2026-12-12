@@ -6,7 +6,7 @@ import { attachment, attachmentLink, serviceDocument } from "@/db/schema";
 import { requireSessionPage } from "@/server/auth/session";
 import { documentLinkTargets, serviceRecordTargets } from "@/server/documents/service";
 import { hasLocalRecognition } from "@/server/documents/recognition";
-import { readDocumentText } from "@/server/documents/text";
+import { documentTextStatus } from "@/server/documents/text";
 import { readServiceRecordName, serviceRecordsUsingFile } from "@/server/queries/documents";
 import { readSourceSchedules } from "@/server/queries/maintenance/sourceSchedules";
 import { FileRecords, FileSchedules } from "@/features/documents/FileRecords";
@@ -51,20 +51,13 @@ export default async function DocumentPage({ params, searchParams }: { params: P
   return <PageScroll><DocumentBack /><PageHeader title={title} focusTitle={Boolean(service)} />
     {galleryIndex>=0 && gallery.length>1 && <nav aria-label="Document gallery" className="flex gap-3">{galleryIndex>0 && <Link scroll={false} href={`/documents/${gallery[galleryIndex-1]}?gallery=${encodeURIComponent(gallery.join(","))}`}>Previous file</Link>}<span>{galleryIndex+1} / {gallery.length}</span>{galleryIndex<gallery.length-1 && <Link scroll={false} href={`/documents/${gallery[galleryIndex+1]}?gallery=${encodeURIComponent(gallery.join(","))}`}>Next file</Link>}</nav>}
     {file && <FileRecords key={`${session.user.id}:${id}:${file.id}`} fileId={file.id} recordId={id} accountId={session.user.id} original={!service}
-      initial={{ schedules: readSourceSchedules(db, { fileId: file.id }), serviceRecords: service ? [] : serviceRecordsUsingFile(db, file.id) }}>
+      initial={{ instructions, schedules: readSourceSchedules(db, { fileId: file.id }), serviceRecords: service ? [] : serviceRecordsUsingFile(db, file.id) }}>
       <DocumentFileBody file={file} accountId={session.user.id}
-        targets={targets} links={relationships} serviceRecord={Boolean(service)} textStatus={readDocumentText(db,file.id).status}>
+        targets={targets} links={relationships} serviceRecord={Boolean(service)} textStatus={documentTextStatus(db, file)}>
         <DocumentRecordPreview document={file} recognitionAccountId={hasLocalRecognition() ? session.user.id : undefined}
+          manual={file.kind === "manual" || links.some(link => link.entityKind === "asset" && link.role === "manual")}
           instructionsAccountId={service ? undefined : session.user.id} />
         <FileSchedules />
-        {instructions.length > 0 && <section aria-label="Instructions using this file">
-          <h2 className="font-medium">Instructions using this file</h2>
-          <ul>{instructions.map(item => <li key={item.id}>
-            <Link href={`/procedures/${item.id}`} scroll={false} className="inline-flex min-h-11 items-center text-accent-text underline">
-              {item.title}
-            </Link>
-          </li>)}</ul>
-        </section>}
       </DocumentFileBody>
     </FileRecords>}
     {service && serviceTargets && <section className="mt-4"><h2 className="mb-3 font-medium">Service record</h2><ServiceDocumentDetails record={service} targets={serviceTargets} /></section>}

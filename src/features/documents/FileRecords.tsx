@@ -7,22 +7,37 @@ import { useRecordActivity } from "@/features/records/RecordActivity";
 import { readFileRecords } from "@/server/actions/documents";
 import type { serviceRecordsUsingFile } from "@/server/queries/documents";
 import type { readSourceSchedules } from "@/server/queries/maintenance/sourceSchedules";
+import type { currentInstructionsUsingFile } from "@/server/queries/maintenance/procedures";
 import { Button } from "@/ui";
 import { ServiceRecordCreator } from "./ServiceRecordCreator";
 
 type FileLinks = {
   schedules: ReturnType<typeof readSourceSchedules>;
+  instructions: ReturnType<typeof currentInstructionsUsingFile>;
   serviceRecords: ReturnType<typeof serviceRecordsUsingFile>;
 };
-const ScheduleLinks = createContext<FileLinks["schedules"]>([]);
+const CurrentLinks = createContext<Pick<FileLinks, "schedules" | "instructions">>({ schedules: [], instructions: [] });
+
+export function useFileSchedules() {
+  return useContext(CurrentLinks).schedules;
+}
 
 export function FileSchedules() {
-  const schedules = useContext(ScheduleLinks);
-  if (!schedules.length) return null;
-  return <section aria-label="Schedules using this file">
-    <h2 className="font-medium">Schedules using this file</h2>
-    <SourceScheduleLinks schedules={schedules} />
-  </section>;
+  const { schedules, instructions } = useContext(CurrentLinks);
+  return <>
+    {schedules.length > 0 && <section aria-label="Schedules using this file">
+      <h2 className="font-medium">Schedules using this file</h2>
+      <SourceScheduleLinks schedules={schedules} />
+    </section>}
+    {instructions.length > 0 && <section aria-label="Instructions using this file">
+      <h2 className="font-medium">Instructions using this file</h2>
+      <ul>{instructions.map(item => <li key={item.id}>
+        <Link href={`/procedures/${item.id}`} scroll={false} className="inline-flex min-h-11 items-center text-accent-text underline">
+          {item.title}
+        </Link>
+      </li>)}</ul>
+    </section>}
+  </>;
 }
 
 export function FileRecords({ initial, fileId, accountId, recordId, original, children }: {
@@ -50,7 +65,7 @@ export function FileRecords({ initial, fileId, accountId, recordId, original, ch
   const latest = response?.baseline === initial ? response : null;
   const rows = latest ? latest.rows : initial;
   const paperwork = rows?.serviceRecords ?? [];
-  return <ScheduleLinks.Provider value={rows?.schedules ?? []}>
+  return <CurrentLinks.Provider value={rows ?? { schedules: [], instructions: [] }}>
     {children}
     {latest?.error && <div className="mt-4 flex flex-wrap items-center gap-2">
       <span role="alert">{latest.error}</span>
@@ -69,5 +84,5 @@ export function FileRecords({ initial, fileId, accountId, recordId, original, ch
       </section>}
       <ServiceRecordCreator attachmentId={fileId} disabled={Boolean(latest?.error)} hasServiceRecords={paperwork.length > 0} />
     </div>}
-  </ScheduleLinks.Provider>;
+  </CurrentLinks.Provider>;
 }

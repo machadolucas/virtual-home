@@ -184,6 +184,10 @@ async function seed(env: NodeJS.ProcessEnv): Promise<void> {
     const { EXTRACTOR_VERSION } = await import("@/server/documents/text");
     const references = [
       { name: "Indicator reference.pdf", type: null, pages: ["Quick start", "Reseat the amber indicator", "Parts list"] },
+      { name: "Indexed care guide.pdf", type: null, pages: [
+        "Care guide", "Check the seal every year.", "Fittings", "Clean the filter every three weeks.",
+        "Inspect the vent every month.", "Inspect the vent every year.", "Clean the filter every three weeks.",
+      ] },
       { name: "Drawing EL-317.pdf", type: "electrical", pages: ["Cabinet legend", "Isolation\nvalve indicator wiring"] },
       { name: "Drawing PL-317.pdf", type: "plumbing", pages: ["Pipe schedule", "Details", "Isolation valve assembly"] },
     ] as const;

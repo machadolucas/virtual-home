@@ -118,6 +118,9 @@ test("save written instructions from a PDF page in one go and keep the full text
   await file.getByRole("button", { name: "Next", exact: true }).click();
   const filePath = new URL(page.url()).pathname;
   const from = "Create instructions from this page";
+  await file.getByRole("button", { name: "Edit document details", exact: true }).click();
+  const unsavedTitle = file.getByRole("textbox", { name: "Title", exact: true });
+  await unsavedTitle.fill("Continue editing this handbook");
   await file.getByRole("button", { name: from }).click();
   const editor = page.getByRole("dialog", { name: from, exact: true });
   await editor.getByLabel(/^Title/).fill(title);
@@ -133,6 +136,7 @@ test("save written instructions from a PDF page in one go and keep the full text
   await expect(citation).toHaveAttribute("href", `${filePath}?page=2`);
   await citation.press("Enter");
   await expect(file.getByText("Page 2 / 2", { exact: true })).toBeVisible();
+  await expect(unsavedTitle).toHaveValue("Continue editing this handbook");
   await expect(file.getByRole("region", { name: "Instructions using this file" }).getByRole("link", { name: title })).toBeVisible();
 });
 

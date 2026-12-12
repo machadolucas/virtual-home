@@ -98,14 +98,23 @@ export function intervalForExcerpt(selectedText: string, pageText: string | unde
   return qualified(previous, nextSentence) ? null : parsed.interval;
 }
 
-/** Inspect only the open page. Never extract a substring from a conditional sentence or a table. */
-export function manualReminders(text: string): ManualReminder[] {
+/** Inspect one page. A qualifier on the next or previous page can veto an index suggestion. */
+export function manualReminders(text: string, adjacent?: { previous: string; next: string }): ManualReminder[] {
   if (!text || text.length > 64_000) return [];
   const sentences = text.trim().replace(/\s+/gu, " ").split(/(?<=[.!?]) /u);
   const words = sentences.map(sentence => sentence.toLowerCase().replace(/\.$/, ""));
-  const tasks = new Map<string, ManualReminder | null>();
+  const tasks = new Map<string, ManualReminder[] | null>();
+  function add(key: string, reminder: ManualReminder, conditional: boolean) {
+    const found = tasks.get(key);
+    // The page toolbar suppresses duplicates. The index must compare all unambiguous
+    // occurrences, even those beyond the toolbar's eight-item limit.
+    if (conditional || found === null || (found && !adjacent)) tasks.set(key, null);
+    else if (found) found.push(reminder);
+    else tasks.set(key, [reminder]);
+  }
   for (const [index, sentence] of words.entries()) {
     if (sentence.length > 200) continue;
+    if (adjacent && qualified(index === 0 ? adjacent.previous : "", index === words.length - 1 ? adjacent.next : "")) continue;
     const service = finnishService(sentence);
     if (service) {
       const key = service.text.toLowerCase();
@@ -113,18 +122,16 @@ export function manualReminders(text: string): ManualReminder[] {
       const previous = words[index - 1] ?? "";
       // A conditional follow-up after a range stays visible for review and cannot select a default.
       const followUp = service.choices?.length && next.startsWith("jos ") ? next : "";
-      if (tasks.has(key) || qualified(previous, followUp ? "" : next)) tasks.set(key, null);
-      else tasks.set(key, { ...service, instruction: sentences[index]! + (followUp ? " " + sentences[index + 1] : "") });
+      add(key, { ...service, instruction: sentences[index]! + (followUp ? " " + sentences[index + 1] : "") },
+        qualified(previous, followUp ? "" : next));
       continue;
     }
     const parsed = parseInstruction(sentence);
     if (!parsed?.task) continue;
     const { task, interval } = parsed;
-    if (tasks.has(task) || qualified(words[index - 1] ?? "", words[index + 1] ?? "")) {
-      tasks.set(task, null);
-      continue;
-    }
-    tasks.set(task, { text: task[0]!.toUpperCase() + task.slice(1), interval, instruction: sentences[index]! });
+    add(task, { text: task[0]!.toUpperCase() + task.slice(1), interval, instruction: sentences[index]! },
+      qualified(words[index - 1] ?? "", words[index + 1] ?? ""));
   }
-  return [...tasks.values()].filter((item): item is ManualReminder => item !== null).slice(0, 8);
+  const reminders = [...tasks.values()].flatMap(items => items ?? []);
+  return adjacent ? reminders : reminders.slice(0, 8);
 }

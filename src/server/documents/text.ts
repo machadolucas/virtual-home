@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { attachment } from "@/db/schema/attachments";
 import { serviceDocument } from "@/db/schema/maintenance";
@@ -9,6 +9,15 @@ export const EXTRACTOR_VERSION = "pdfjs-6-v1";
 export const MAX_PDF_PAGES = 300;
 export const MAX_PDF_TEXT = 1_000_000;
 export type ExtractedPage = { page: number; text: string };
+
+/** Reading the document header or turning a page should not deserialize the entire PDF index. */
+export function documentTextStatus(db: Db, file: Pick<typeof attachment.$inferSelect, "id" | "mime" | "sha256">) {
+  if (file.mime !== "application/pdf") return "not_pdf";
+  return db.select({ status: documentText.status }).from(documentText)
+    .where(and(eq(documentText.attachmentId, file.id), eq(documentText.sha256, file.sha256),
+      eq(documentText.extractorVersion, EXTRACTOR_VERSION))).get()?.status ?? "pending";
+}
+
 export async function extractPdf(row: typeof attachment.$inferSelect) {
   const path = attachmentPath(row, "orig");
   if (!path) throw new Error("File missing");

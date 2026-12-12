@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useMemo, useRef, useSyncExternalStore } from "react";
-import { intervalForExcerpt, manualReminders } from "@/features/maintenance/excerptInterval";
+import { intervalForExcerpt, manualReminders, type ManualReminder } from "@/features/maintenance/excerptInterval";
 import { CalendarClock } from "lucide-react";
 import { describeInterval } from "@/features/maintenance/schedule";
 import { fileScheduleHref } from "@/features/maintenance/fileScheduleSource";
@@ -60,7 +60,6 @@ export function PageReminders({ source, nativeText, recognizedText }: {
   const native = useMemo(() => manualReminders(nativeText ?? ""), [nativeText]);
   const suggestions = useMemo(() => native.length ? native : manualReminders(recognizedText ?? ""), [native, recognizedText]);
   if (!pending || !suggestions.length) return null;
-  const href = fileScheduleHref(source.fileId, source.page);
   return (
     <details className="min-w-0 text-sm open:basis-full">
       <summary className="w-fit cursor-pointer py-2 font-medium text-accent-text">
@@ -70,31 +69,37 @@ export function PageReminders({ source, nativeText, recognizedText }: {
       <div className="space-y-1 rounded-lg border border-line p-2">
         <p className="px-2 text-xs text-ink-2">{native.length ? "From this page" : "From recognized text · Check against the original"}</p>
         <ul className="max-h-48 divide-y divide-line overflow-y-auto">
-          {suggestions.map(({ text, interval, instruction, choices }) => (
-            <li key={text}>
-              {choices ? <div className="space-y-2 px-2 py-2">
-                <p>{instruction}</p>
-                <p className="text-xs text-ink-2">{choices.length > 1 ? "Choose an interval to review" : "Approximate interval · Check the original before saving"}</p>
-                <div className="flex flex-wrap gap-2">
-                  {choices.map(choice => <Link key={choice.every} href={href} scroll={false} prefetch={false}
-                    className="inline-flex min-h-11 items-center rounded-md border border-line px-3 font-medium text-accent-text hover:bg-surface-2"
-                    onNavigate={() => pending.offer({ ...source, text, interval: choice, reminder: true,
-                      origin: location.pathname + location.search, destination: href })}>
-                    Review {describeInterval(choice.every, choice.unit)}
-                  </Link>)}
-                </div>
-              </div> :
-              <Link href={href} scroll={false} prefetch={false}
-                className="flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded px-2 py-2 hover:bg-surface-2"
-                onNavigate={() => pending.offer({ ...source, text, interval, reminder: true,
-                  origin: location.pathname + location.search, destination: href })}>
-                <span className="min-w-0 flex-1 basis-44 [overflow-wrap:anywhere]">{instruction}</span>
-                <span className="font-medium text-accent-text underline">Review schedule</span>
-              </Link>}
-            </li>
+          {suggestions.map(reminder => (
+            <li key={reminder.text}><ReminderReview source={source} reminder={reminder} /></li>
           ))}
         </ul>
       </div>
     </details>
   );
+}
+
+export function ReminderReview({ source, reminder }: { source: ScheduleExcerptSource; reminder: ManualReminder }) {
+  const pending = useScheduleExcerpt();
+  if (!pending) return null;
+  const href = fileScheduleHref(source.fileId, source.page);
+  const { text, interval, instruction, choices } = reminder;
+  const offer = (choice: typeof interval) => pending.offer({ ...source, text, interval: choice, reminder: true,
+    origin: location.pathname + location.search, destination: href });
+  if (choices) return <div className="space-y-2 px-2 py-2">
+    <p>{instruction}</p>
+    <p className="text-xs text-ink-2">{choices.length > 1 ? "Choose an interval to review" : "Approximate interval · Check the original before saving"}</p>
+    <div className="flex flex-wrap gap-2">
+      {choices.map(choice => <Link key={choice.every} href={href} scroll={false} prefetch={false}
+        className="inline-flex min-h-11 items-center rounded-md border border-line px-3 font-medium text-accent-text hover:bg-surface-2"
+        onNavigate={() => offer(choice)}>
+        Review {describeInterval(choice.every, choice.unit)}
+      </Link>)}
+    </div>
+  </div>;
+  return <Link href={href} scroll={false} prefetch={false}
+    className="flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded px-2 py-2 hover:bg-surface-2"
+    onNavigate={() => offer(interval)}>
+    <span className="min-w-0 flex-1 basis-44 [overflow-wrap:anywhere]">{instruction}</span>
+    <span className="font-medium text-accent-text underline">Review schedule</span>
+  </Link>;
 }

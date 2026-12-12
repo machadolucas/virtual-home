@@ -999,6 +999,13 @@ alongside the pages they use.
 For work that needs its own checklist, **Create instructions** carries the open PDF
 page into a draft. The reader also links to current published instructions citing the document.
 
+Open **Maintenance in this manual** on any page of a manual PDF to find recurring work in the
+locally indexed pages. Matching instructions share a suggestion. Different intervals for the same
+task show the sources to compare, with no default interval. **Review schedule** uses the first
+cited page and keeps the original available. Existing schedules citing those pages appear alongside
+the suggestions. Saving a schedule is always a separate choice. Returning to an open document
+updates its linked records without discarding unsaved edits.
+
 When a page contains a clear repeat instruction, **Suggested reminders** lets you review it
 without selecting text. For example, “Vaihda suodattimet kuuden kuukauden välein” offers
 **Vaihda suodattimet** every six months after completion. You can edit the task and interval,

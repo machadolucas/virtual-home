@@ -20,12 +20,13 @@ import "pdfjs-dist/web/pdf_viewer.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { FileInstructionDrafts } from "@/features/maintenance/NewProcedureButton";
 
+const ManualMaintenance = dynamic(() => import("./ManualMaintenance").then(mod => mod.ManualMaintenance));
 const NewProcedureButton = dynamic(() => import("@/features/maintenance/NewProcedureButton").then(mod => mod.NewProcedureButton));
 
 export type PreviewDocument = { id: string; originalFilename?: string; caption?: string | null; mime?: string; hasWebCopy?: boolean };
 
 /** Private files stay behind the session-authenticated attachment endpoint. */
-export function DocumentRecordPreview({ document, instructionsAccountId, recognitionAccountId }: { document: PreviewDocument; instructionsAccountId?: string; recognitionAccountId?: string }) {
+export function DocumentRecordPreview({ document, instructionsAccountId, recognitionAccountId, manual }: { document: PreviewDocument; instructionsAccountId?: string; recognitionAccountId?: string; manual?: boolean }) {
   const [fileDrafts] = useState<FileInstructionDrafts>(() => new Map());
   // Read the active link even if this record already has a parked metadata draft.
   const pathname = usePathname();
@@ -44,7 +45,11 @@ export function DocumentRecordPreview({ document, instructionsAccountId, recogni
     // Keep the gallery, origin and guard while replacing this history entry.
     startPageTurn(() => router.replace(`${url.pathname}${url.search}${url.hash}` as Route, { scroll: false }));
   }
-  return <DocumentPreview key={JSON.stringify([instructionsAccountId, recognitionAccountId, document.id, initialFind])} document={document} initialFind={initialFind} initialPage={initialPage} turningPage={turningPage} onPageChange={pathname === `/documents/${encodeURIComponent(document.id)}` ? goToPage : undefined} instructionsAccountId={instructionsAccountId} recognitionAccountId={recognitionAccountId} fileDrafts={fileDrafts} />;
+  return <>
+    {manual && document.mime === "application/pdf" && instructionsAccountId &&
+      <ManualMaintenance key={JSON.stringify([instructionsAccountId, document.id])} accountId={instructionsAccountId} fileId={document.id} goToPage={goToPage} />}
+    <DocumentPreview key={JSON.stringify([instructionsAccountId, recognitionAccountId, document.id, initialFind])} document={document} initialFind={initialFind} initialPage={initialPage} turningPage={turningPage} onPageChange={pathname === `/documents/${encodeURIComponent(document.id)}` ? goToPage : undefined} instructionsAccountId={instructionsAccountId} recognitionAccountId={recognitionAccountId} fileDrafts={fileDrafts} />
+  </>;
 }
 
 type PreviewProps = { document: PreviewDocument; compact?: boolean; initialFind?: string; initialPage?: number; turningPage?: boolean; onPageChange?: (page: number) => void; instructionsAccountId?: string; recognitionAccountId?: string; fileDrafts?: FileInstructionDrafts };

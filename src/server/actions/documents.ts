@@ -7,6 +7,8 @@ import { getDb, readTx, writeTx } from "@/db/client";
 import { attachment, attachmentLink, idempotencyKey, serviceDocument, SERVICE_RECORD_RECEIPT_PREFIX } from "@/db/schema";
 import { HttpError } from "@/server/api/handler";
 import { readSourceSchedules } from "@/server/queries/maintenance/sourceSchedules";
+import { currentInstructionsUsingFile } from "@/server/queries/maintenance/procedures";
+import { readManualIndex } from "@/server/documents/manualIndex";
 import { equipmentWithFiledDocuments } from "@/server/queries/assets/fileInstructions";
 import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
 import { documentText } from "@/db/schema/documentText";
@@ -22,9 +24,17 @@ export const readFileRecords = action(z.strictObject({
     if (input.expectedAccountId !== session.user.id) throw new HttpError(403, "filing_account_changed");
     return readTx(getDb().db, db => ({
       schedules: readSourceSchedules(db, { fileId: input.fileId }),
+      instructions: currentInstructionsUsingFile(db, input.fileId),
       serviceRecords: input.includeServiceRecords ? serviceRecordsUsingFile(db, input.fileId) : [],
     }));
   });
+
+export const readManualMaintenance = action(z.strictObject({
+  fileId: z.string().min(1).max(64), expectedAccountId: z.string().min(1).max(64),
+}), (input, session) => {
+  if (input.expectedAccountId !== session.user.id) throw new HttpError(403, "filing_account_changed");
+  return readManualIndex(getDb().db, input.fileId);
+});
 
 export const editDocument = action(documentMetadataInput, (input, session) => {
   const { db } = getDb();
