@@ -50,13 +50,13 @@ export interface EquipmentListResult {
   isEmpty: boolean;
 }
 
-/** How alarming a link state is, so a row can show the one that needs attention. */
+/** Show missing connections first, then live links ahead of historical ones. */
 const LINK_STATE_SEVERITY: Record<HaLinkState, number> = {
   missing: 4,
   renamed: 3,
   replaced: 2,
   retired: 1,
-  active: 0,
+  active: 3,
 };
 
 export interface ListEquipmentOptions {
@@ -121,7 +121,6 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       assetId: assetHaLink.assetId,
       role: assetHaLink.role,
       linkState: assetHaLink.linkState,
-      entityId: haEntity.entityId,
       registryId: haEntity.registryId,
     })
     .from(assetHaLink)
@@ -137,26 +136,29 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       current.worst = link.linkState;
     }
     links.set(link.assetId, current);
-    if (link.role === "battery_level" && link.entityId !== null && link.linkState === "active") {
-      batteryLinks.set(link.assetId, link.entityId);
+    if (link.role === "battery_level" && link.registryId !== null && (link.linkState === "active" || link.linkState === "renamed")) {
+      batteryLinks.set(link.assetId, link.registryId);
     }
   }
 
-  const entityIds = [...batteryLinks.values()];
+  const registryIds = [...batteryLinks.values()];
   const states = new Map<string, { state: string; lastUpdatedMs: number; isStale: boolean }>();
-  if (entityIds.length > 0) {
+  if (registryIds.length > 0) {
     for (const row of tx
       .select({
-        entityId: haEntityState.entityId,
+        registryId: haEntity.registryId,
         state: haEntityState.state,
         lastUpdatedMs: haEntityState.lastUpdatedMs,
         isStale: conditionSignal.isStale,
       })
       .from(haEntityState)
+      // A cached address can be reassigned to different hardware between registry and state syncs.
+      .innerJoin(haEntity, and(eq(haEntity.registryId, haEntityState.registryId),
+        eq(haEntity.entityId, haEntityState.entityId), isNull(haEntity.removedAtMs)))
       .leftJoin(conditionSignal, eq(conditionSignal.haEntityRegistryId, haEntityState.registryId))
-      .where(inArray(haEntityState.entityId, entityIds))
+      .where(inArray(haEntityState.registryId, registryIds))
       .all()) {
-      states.set(row.entityId, {
+      states.set(row.registryId, {
         state: row.state,
         lastUpdatedMs: row.lastUpdatedMs,
         isStale: row.isStale ?? false,
@@ -190,8 +192,8 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
   const listRows: EquipmentListRow[] = rows.map((row) => {
     const mappedKind = row.assignedLocationId === null && (row.locationKind === "room" || row.locationKind === "floor")
       ? row.locationKind : null;
-    const entityId = batteryLinks.get(row.id);
-    const reading = entityId === undefined ? undefined : states.get(entityId);
+    const registryId = batteryLinks.get(row.id);
+    const reading = registryId === undefined ? undefined : states.get(registryId);
     const link = links.get(row.id);
     const task = tasks.get(row.id);
     const parentName =
@@ -213,10 +215,10 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
           : parentName === null || mappedKind === "floor"
             ? row.locationName
             : `${parentName} · ${row.locationName}`,
-      linkState: link?.worst ?? null,
+      linkState: link?.worst === "renamed" ? "active" : link?.worst ?? null,
       linkCount: link?.count ?? 0,
       battery:
-        entityId === undefined
+        registryId === undefined
           ? null
           : batteryDisplay({
               rawState: reading?.state ?? null,

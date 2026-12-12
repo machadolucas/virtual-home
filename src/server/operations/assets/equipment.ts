@@ -438,7 +438,7 @@ export const retireEquipment = action(retireAssetInput, (input, session) => {
           updatedAtMs: nowMs(),
           updatedBy: ctx.actorUserId,
         })
-        .where(and(eq(assetHaLink.assetId, input.assetId), eq(assetHaLink.linkState, "active")))
+        .where(and(eq(assetHaLink.assetId, input.assetId), inArray(assetHaLink.linkState, ["active", "renamed"])))
         .run();
 
       writeAudit(tx, ctx, {

@@ -245,7 +245,7 @@ export function readAssetDetail(
   const haLinks = readHaLinks(tx, assetId);
 
   const batteryLink = haLinks.find(
-    (link) => link.role === "battery_level" && link.linkState === "active",
+    (link) => link.role === "battery_level" && (link.linkState === "active" || link.linkState === "renamed"),
   );
   const staleFlag =
     batteryLink?.haEntityRegistryId == null

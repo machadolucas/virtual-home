@@ -315,7 +315,7 @@ export function EquipmentList({
       <p className="text-xs leading-5 text-ink-3">
         {mode === "trash"
           ? `${total} out-of-service ${total === 1 ? "record" : "records"}. Each protected record shows why it is kept.`
-          : `${total} ${total === 1 ? "unit" : "units"} in service or planned. “Battery unknown” means a reading is missing. A renamed Home Assistant link still works.`}
+          : `${total} ${total === 1 ? "unit" : "units"} in service or planned. “Battery unknown” means a reading is missing.`}
       </p>
 
       <Dialog

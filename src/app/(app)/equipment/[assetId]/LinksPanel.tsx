@@ -35,14 +35,7 @@ type ReviewedLink = { accountId: string; state: LinkRow["linkState"]; targetId: 
 const changedMessages = { ha_repair_changed: "This connection changed. Review it again before continuing.",
   ha_link_account_changed: "Sign back into the account that opened this equipment." };
 
-/**
- * The Home Assistant links of one unit, with the buttons that repair them.
- *
- * The state badges are the point. `renamed` is not an error — every link stores the registry id,
- * so a rename in HA breaks nothing and only the label we cached is stale. `missing` *is* an error,
- * and it is the only state a relink can fix. Making those two look the same would train people to
- * ignore both.
- */
+/** Only missing links need repair. Renames follow the same registry entry. */
 export function LinksPanel({
   assetId,
   links,
@@ -101,7 +94,7 @@ export function LinksPanel({
                     </span>
                   )}
                   <span className="ml-auto flex items-center gap-1">
-                    {link.linkState === "active" || link.linkState === "missing" ? (
+                    {link.linkState === "active" || link.linkState === "renamed" || link.linkState === "missing" ? (
                       <SetStateButton
                         assetId={assetId}
                         linkId={link.id} expected={expected}
@@ -120,16 +113,9 @@ export function LinksPanel({
                   </span>
                 </div>
 
-                <p className="max-w-prose text-xs leading-5 text-ink-3">{meta.explanation}</p>
-
-                {link.entityIdSnapshot !== null &&
-                link.entityId !== null &&
-                link.entityIdSnapshot !== link.entityId ? (
-                  <p className="text-xs leading-5 text-ink-3">
-                    It was <span className="font-mono">{link.entityIdSnapshot}</span> when the link
-                    was made.
-                  </p>
-                ) : null}
+                {link.linkState !== "active" && link.linkState !== "renamed" && (
+                  <p className="max-w-prose text-xs leading-5 text-ink-3">{meta.explanation}</p>
+                )}
 
                 {link.linkState === "missing" && <div><RepairLinkDialog key={accountId + ":" + link.id}
                   assetId={assetId} accountId={accountId} linkId={link.id} subject={subject} device={link.linkKind === "device"} /></div>}

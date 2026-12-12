@@ -442,7 +442,7 @@ export function activeHaLinks(tx: Db, assetId: string): AssetHaLinkRow[] {
   return tx
     .select()
     .from(assetHaLink)
-    .where(and(eq(assetHaLink.assetId, assetId), eq(assetHaLink.linkState, "active")))
+    .where(and(eq(assetHaLink.assetId, assetId), inArray(assetHaLink.linkState, ["active", "renamed"])))
     .all();
 }
 

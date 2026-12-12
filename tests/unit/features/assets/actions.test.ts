@@ -54,12 +54,15 @@ import {
   haArea,
   haDevice,
   haEntity,
+  haEntityState,
   maintenancePlan,
   systemAsset,
 } from "@/db/schema";
 import { defaultEquipmentEntityRole } from "@/features/assets/equipmentEntityRole";
 import { listLinkableEntities } from "@/server/queries/ha/registry";
 import { missingRepairSource, readRepairChoices } from "@/server/queries/assets/repair";
+import { listEquipment } from "@/server/queries/assets/list";
+import { readAssetDetail } from "@/server/queries/assets/detail";
 import { listTrashEquipment } from "@/server/queries/assets/trash";
 import { listPlanTargets } from "@/server/queries/maintenance/targets";
 import { replacementChain } from "@/domain/assets";
@@ -530,6 +533,31 @@ describe("replaceEquipment", () => {
         }),
       ),
     ).toBe("invalid_request");
+  });
+});
+
+describe("legacy Home Assistant renames", () => {
+  it("keeps a renamed battery linked, never shows a reused address and retires it with the unit", async () => {
+    const { registryId, entityId } = seedHaDevice();
+    const other = seedHaDevice();
+    const assetId = seedAsset(world);
+    const db = world.handle.db;
+    const at = nowMs();
+    const options = { nowMs: at, today: "2026-09-05", batteryThresholdPct: 20, batteryStaleHours: 24 };
+    unwrap(await linkHaEntity({ assetId, registryId, role: "battery_level" }));
+    writeTx(db, tx => {
+      tx.update(assetHaLink).set({ linkState: "renamed" }).where(eq(assetHaLink.assetId, assetId)).run();
+      tx.insert(haEntityState).values({ registryId: other.registryId, entityId, state: "77",
+        lastUpdatedMs: at, lastChangedMs: at, observedAtMs: at }).run();
+    });
+    const row = () => listEquipment(db, options).groups.flatMap(group => group.rows).find(item => item.id === assetId);
+    expect(row()).toMatchObject({ linkState: "active", battery: { label: "Battery unknown" } });
+    expect(readAssetDetail(db, assetId, options)?.battery?.label).toBe("Battery unknown");
+    writeTx(db, tx => tx.update(haEntityState).set({ registryId, state: "63" }).where(eq(haEntityState.entityId, entityId)).run());
+    expect(row()?.battery).toMatchObject({ state: "value", percent: 63 });
+    expect(readAssetDetail(db, assetId, options)?.battery).toMatchObject({ state: "value", percent: 63 });
+    unwrap(await retireEquipment({ assetId, status: "removed", removedOn: "2026-09-05" }));
+    expect(db.select().from(assetHaLink).where(eq(assetHaLink.assetId, assetId)).get()?.linkState).toBe("retired");
   });
 });
 

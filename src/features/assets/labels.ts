@@ -85,23 +85,13 @@ export interface LinkStateMeta {
   explanation: string;
 }
 
-/**
- * The four states a human has to act on, plus `retired`. `renamed` is explicitly *not* a failure:
- * every link stores the registry id, so a rename in Home Assistant changes nothing but the label
- * we cached — the badge says so rather than crying wolf.
- */
+/** Legacy renamed links are live. A stable identity follows the current name automatically. */
+const connected: LinkStateMeta = {
+  label: "Linked", tone: "ok", explanation: "Connected to Home Assistant.",
+};
 export const LINK_STATE_META: Record<HaLinkState, LinkStateMeta> = {
-  active: {
-    label: "Linked",
-    tone: "ok",
-    explanation: "The registry entry this link points at is present in the cached registry.",
-  },
-  renamed: {
-    label: "Renamed in HA",
-    tone: "neutral",
-    explanation:
-      "The entity id changed in Home Assistant. Nothing broke — the link stores the registry id — but the label we show is from before the rename.",
-  },
+  active: connected,
+  renamed: connected,
   missing: {
     label: "Missing in HA",
     tone: "overdue",
