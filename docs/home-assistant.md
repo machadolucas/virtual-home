@@ -193,7 +193,10 @@ A returning registry ID restores its missing links and refreshes their address a
 A return known only by an entity address needs review because HA can reuse the address. Open the warning to
 see the affected equipment connection. **Review replacements** lists eligible entries sharing an integration ID,
 a previous address, a device and reading type, or a device identifier. Search is available for other replacements.
-The member chooses an entry and checks the role, registry IDs, and other equipment using it before saving.
+Import and repairs fall back to the current state for missing measurement types and units, matching both
+registry ID and address. Power repairs exclude cumulative energy and battery level needs a percentage.
+A sole matching reading on the same device is selected for review when no other equipment or entity rule
+is involved. Saving still requires confirmation. A changed target identity invalidates that review.
 Repairing or retiring the connection resolves its own warning. Entity-specific rules stay on their original registry ID.
 
 ## Battery dedupe

@@ -55,27 +55,46 @@ export function readRepairChoices(tx: Db, source: RepairSource, options: { query
   const from = isDevice ? sql`ha_device d LEFT JOIN ha_area ar ON ar.area_id=d.area_id`
     : sql`ha_entity e LEFT JOIN ha_device d ON d.device_id=e.device_id LEFT JOIN ha_area ar ON ar.area_id=coalesce(e.area_id,d.area_id)
       LEFT JOIN ha_entity_state s ON s.registry_id=e.registry_id AND s.entity_id=e.entity_id`;
+  // HA commonly supplies these only on the state, not in the registry. Never use a state
+  // attached to the old address or to a different registry entry.
+  const attribute = (name: string) => sql`CASE WHEN json_valid(s.attributes_json) THEN nullif(trim(json_extract(s.attributes_json,${"$." + name})), '') END`;
+  const deviceClass = sql`coalesce(e.device_class,e.original_device_class,${attribute("device_class")})`;
+  const unit = sql`coalesce(e.unit_of_measurement,${attribute("unit_of_measurement")})`;
   const label = isDevice ? sql`coalesce(d.name_by_user,d.name,d.device_id)`
-    : sql`coalesce(nullif(trim(e.name),''),nullif(trim(json_extract(s.attributes_json,'$.friendly_name')),''),nullif(trim(e.original_name),''),e.entity_id)`;
+    : sql`coalesce(nullif(trim(e.name),''),${attribute("friendly_name")},nullif(trim(e.original_name),''),e.entity_id)`;
   const address = isDevice ? identity : sql`e.entity_id`;
   const context = isDevice ? sql`concat_ws(' · ',d.manufacturer,d.model,ar.name)`
-    : sql`concat_ws(' · ',coalesce(d.name_by_user,d.name),ar.name,e.domain,coalesce(e.device_class,e.original_device_class),e.unit_of_measurement)`;
+    : sql`concat_ws(' · ',coalesce(d.name_by_user,d.name),ar.name,e.domain,${deviceClass},${unit})`;
   const sharedIdentifier = sharedDeviceIdentifier(source.deviceId);
   const integrationMatch = sql`e.domain=${source.domain} AND e.platform=${source.platform} AND e.unique_id=${source.uniqueId}`;
   const addressMatch = sql`e.entity_id=${source.address}`;
   const deviceMatch = sql`e.device_id=${source.deviceId} AND e.domain=${source.domain}
-    AND (${source.deviceClass} IS NULL OR coalesce(e.device_class,e.original_device_class)=${source.deviceClass})
-    AND (${source.unit} IS NULL OR e.unit_of_measurement=${source.unit})`;
+    AND (${source.deviceClass} IS NULL OR ${deviceClass}=${source.deviceClass})
+    AND (${source.unit} IS NULL OR ${unit}=${source.unit})`;
+  const watts = sql`${unit} IN ('mW','W','kW','MW','GW')`;
+  const battery = sql`e.domain='sensor' AND ${deviceClass}='battery' AND ${unit}='%'`;
+  const power = sql`e.domain='sensor' AND ${deviceClass}='power' AND ${watts}`;
+  const reading = source.role === "battery_level" ? battery : source.role === "power" ? power : sql`0`;
+  // Include non-display identifiers in the review digest without returning them to the client.
+  const identityDetails = isDevice ? sql`json_array(d.identifiers_json,d.connections_json)`
+    : sql`json_array(e.device_id,e.platform,e.unique_id)`;
   const evidence = isDevice ? sql`CASE WHEN ${sharedIdentifier} THEN 0 ELSE 4 END`
-    : sql`CASE WHEN ${integrationMatch} THEN 0 WHEN ${addressMatch} THEN 1 WHEN ${deviceMatch} THEN 2 ELSE 4 END`;
+    : sql`CASE WHEN ${integrationMatch} THEN 0 WHEN ${addressMatch} THEN 1 WHEN (${deviceMatch}) AND (${reading}) THEN 2 WHEN ${deviceMatch} THEN 3 ELSE 4 END`;
   const filters = [eligible, sql`NOT EXISTS (SELECT 1 FROM asset_ha_link l WHERE l.asset_id=${source.assetId}
     AND l.id<>${source.linkId} AND ${linkField}=${identity})`];
+  if (!isDevice && source.role === "battery_level") filters.push(battery);
+  if (!isDevice && source.role === "power") {
+    // A cumulative energy meter is never instantaneous power. Keep switches and unclassified
+    // power sensors available for manual review, including when revalidating the selected ID.
+    filters.push(sql`(e.domain='switch' OR (e.domain='sensor'
+      AND (${deviceClass} IS NULL OR ${deviceClass}='power') AND (${unit} IS NULL OR ${watts})))`);
+  }
   if (options.selectedId !== undefined) filters.push(sql`${identity}=${options.selectedId}`);
   else if (terms.length) filters.push(...terms.map(term => sql`instr(vh_search_text(concat_ws(' ',${label},${address},${identity},${context})),${term})>0`));
   else filters.push(isDevice ? sharedIdentifier : sql`((${integrationMatch}) OR ${addressMatch} OR (${deviceMatch}))`);
   const size = 15;
   const rows = tx.all<{ id: string; label: string; address: string; context: string; priority: number }>(sql`
-    SELECT ${identity} id,${label} label,${address} address,${context} context,${evidence} priority FROM ${from}
+    SELECT ${identity} id,${label} label,${address} address,${context} context,${evidence} priority,${identityDetails} identityDetails FROM ${from}
     WHERE ${sql.join(filters, sql` AND `)} ORDER BY priority, label COLLATE NOCASE, id LIMIT ${size + 1} OFFSET ${((options.page ?? 1)-1)*size}`);
   const page = rows.slice(0, size);
   const related = page.length ? tx.all<{ id: string; assetId: string; name: string }>(sql`SELECT DISTINCT ${linkField} id,a.id assetId,a.name
@@ -85,7 +104,7 @@ export function readRepairChoices(tx: Db, source: RepairSource, options: { query
     entityRules: source.entityRules, hasMore: rows.length > size, options: page.map(row => {
       const others = related.filter(other => other.id === row.id);
       const evidence: RepairEvidence = row.priority === 0 ? (isDevice ? "identifier" : "integration")
-        : row.priority === 1 ? "address" : row.priority === 2 ? "device" : "search";
+        : row.priority === 1 ? "address" : row.priority === 2 ? "reading" : row.priority === 3 ? "device" : "search";
       // Reject a review that predates a new missing episode, changed match, target move or an additional equipment association.
       const reviewKey = createHash("sha256").update(JSON.stringify([source, row, others])).digest("hex");
       return { id: row.id, label: row.label, address: row.address, context: row.context, evidence, otherEquipment: others.map(other => other.name), reviewKey };

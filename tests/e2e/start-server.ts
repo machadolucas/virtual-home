@@ -312,7 +312,7 @@ async function seedPlaceableEquipment(handle: DbHandle): Promise<void> {
 
 /** Synthetic registry rows only; no worker or real HA connection is used. */
 async function seedMissingEquipmentLinks(handle: DbHandle): Promise<void> {
-  const { asset, assetHaLink, appAlert, haDevice, haEntity } = await import("@/db/schema");
+  const { asset, assetHaLink, appAlert, haDevice, haEntity, haEntityState } = await import("@/db/schema");
   const { writeTx } = await import("@/db/client");
   const at = Date.now();
   writeTx(handle.db, tx => {
@@ -320,13 +320,19 @@ async function seedMissingEquipmentLinks(handle: DbHandle): Promise<void> {
       const id = `fixture-repair-${viewport}`;
       tx.insert(asset).values({ id, name: `Fixture ${viewport} energy meter`, status: "installed", category: "other", createdAtMs: at, updatedAtMs: at }).run();
       tx.insert(haDevice).values({ deviceId: id, name: `Fixture ${viewport} meter device`, firstSeenMs: at, lastSeenMs: at }).run();
-      for (const key of ["old", "another_old", "house", "charger"]) {
+      for (const key of ["old", "another_old", "house", "charger", "energy"]) {
         const missing = key.includes("old");
         const registryId = `${id}-${key}`;
         const entityId = `sensor.fixture_${viewport}_${key}_power`;
-        tx.insert(haEntity).values({ registryId, deviceId: id, entityId, domain: "sensor", deviceClass: "power", unitOfMeasurement: "W",
+        tx.insert(haEntity).values({ registryId, deviceId: id, entityId, domain: "sensor",
           name: `${key} power`, removedAtMs: missing ? at : null, firstSeenMs: at, lastSeenMs: at }).run();
-        if (!missing) continue;
+        if (!missing) {
+          const energy = key === "energy";
+          tx.insert(haEntityState).values({ registryId, entityId, state: "42",
+            attributesJson: JSON.stringify({ device_class: energy ? "energy" : "power", unit_of_measurement: energy ? "kWh" : "W" }),
+            lastUpdatedMs: at, lastChangedMs: at, observedAtMs: at }).run();
+          continue;
+        }
         const linkId = `${registryId}-link`;
         tx.insert(assetHaLink).values({ id: linkId, assetId: id, linkKind: "entity", haEntityRegistryId: registryId, role: "power",
           entityIdSnapshot: entityId, notes: "Reading for the panel", linkState: "missing", linkStateChangedAtMs: at, createdAtMs: at, updatedAtMs: at }).run();

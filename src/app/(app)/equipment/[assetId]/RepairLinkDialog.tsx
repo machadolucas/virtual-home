@@ -19,7 +19,7 @@ export function RepairLinkDialog({ assetId, accountId, linkId, subject, device }
   const active = useRecordActivity();
   const [search, setSearch] = useState({ query: "", page: 1 });
   const [reply, setReply] = useState<{ search: typeof search; data?: RepairChoices; error?: string }>();
-  const [selected, setSelected] = useState<RepairOption | null>(null);
+  const [picked, setSelected] = useState<RepairOption | null>(null);
   const current = reply?.search === search ? reply : undefined;
   const [submitted, setSubmitted] = useState<{ choice: RepairOption; data: RepairChoices } | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -58,6 +58,11 @@ export function RepairLinkDialog({ assetId, accountId, linkId, subject, device }
 
   function updateSearch(next: typeof search) { setSelected(null); call.reset(); setSearch(next); }
   const data = uncertain && submitted ? submitted.data : current?.data;
+  const only = !search.query && search.page === 1 && data && !data.hasMore && !data.entityRules && data.options.length === 1
+    ? data.options[0] : undefined;
+  const suggested = only?.evidence === "reading" && !only.otherEquipment.length ? only : undefined;
+  const selected = uncertain ? submitted?.choice : picked
+    ? data?.options.find(option => option.reviewKey === picked.reviewKey) : suggested;
   return <Dialog open={open && active} onOpenChange={next => {
     if (call.pending) return;
     if (next && !uncertain) updateSearch({ query: "", page: 1 });
@@ -75,7 +80,7 @@ export function RepairLinkDialog({ assetId, accountId, linkId, subject, device }
     {data && <>
       <p className="text-sm"><strong>{data.equipment}</strong> · {HA_LINK_ROLE_LABEL[data.role]} · {data.previousLabel}</p>
       {data.options.length ? <fieldset disabled={locked} className="space-y-1">
-        <legend className="font-medium text-ink">{search.query ? "Search results" : "Possible replacements"}</legend>
+        <legend className="font-medium text-ink">{search.query ? "Search results" : suggested ? "Suggested reading" : "Possible replacements"}</legend>
         <div className="max-h-60 overflow-y-auto divide-y divide-line">{data.options.map(option => <label key={option.id}
           className="flex min-h-11 cursor-pointer items-start gap-2 py-2">
           <input type="radio" name={`replacement-${linkId}`} className="mt-1 shrink-0" checked={selected?.id === option.id}

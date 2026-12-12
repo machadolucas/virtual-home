@@ -408,8 +408,7 @@ export function readEntitiesByDevice(
       domain: haEntity.domain,
       name: haEntity.name,
       originalName: haEntity.originalName,
-      deviceClass: haEntity.deviceClass,
-      unitOfMeasurement: haEntity.unitOfMeasurement,
+      ...readingMetadata(),
       entityCategory: haEntity.entityCategory,
       disabledBy: haEntity.disabledBy,
       hiddenBy: haEntity.hiddenBy,
@@ -578,7 +577,14 @@ export function deviceCountsByArea(tx: Db): Map<string, number> {
 }
 
 function stateAttribute(key: "friendly_name" | "device_class" | "unit_of_measurement") {
-  return sql<string | null>`case when json_valid(${haEntityState.attributesJson}) then json_extract(${haEntityState.attributesJson}, ${"$." + key}) end`;
+  return sql<string | null>`case when json_valid(${haEntityState.attributesJson}) then nullif(trim(json_extract(${haEntityState.attributesJson}, ${"$." + key})), '') end`;
+}
+
+/** Use only alongside a state join on both registry ID and current entity address. */
+export function readingMetadata() {
+  const deviceClass = sql<string | null>`coalesce(${haEntity.deviceClass}, ${haEntity.originalDeviceClass}, ${stateAttribute("device_class")})`;
+  const unitOfMeasurement = sql<string | null>`coalesce(${haEntity.unitOfMeasurement}, ${stateAttribute("unit_of_measurement")})`;
+  return { deviceClass, unitOfMeasurement };
 }
 
 /** Display text only. Links and writes always carry the stable entity registry ID. */
@@ -613,8 +619,7 @@ export function listLinkableEntities(
 ): { entities: LinkableEntity[]; truncated: boolean } {
   const limit = options.limit ?? 500;
   const name = entityDisplayName();
-  const deviceClass = sql<string | null>`coalesce(${haEntity.deviceClass}, ${haEntity.originalDeviceClass}, ${stateAttribute("device_class")})`;
-  const unit = sql<string | null>`coalesce(${haEntity.unitOfMeasurement}, ${stateAttribute("unit_of_measurement")})`;
+  const { deviceClass, unitOfMeasurement: unit } = readingMetadata();
   const terms = [...new Set(searchTerms(options.query ?? ""))];
   const searchable = sql`vh_search_text(concat_ws(' ', ${haEntity.name}, ${stateAttribute("friendly_name")}, ${haEntity.originalName}, ${haEntity.entityId}, ${haEntity.registryId},
     ${haDevice.nameByUser}, ${haDevice.name}, ${haDevice.manufacturer}, ${haDevice.model}, ${haArea.name}, ${deviceClass}, ${haEntity.domain}, ${unit}))`;

@@ -35,7 +35,7 @@ describe("equipment replacement choices", () => {
     writeTx(db, tx => tx.update(assetHaLink).set({linkState: "missing", platformSnapshot: "fixture",uniqueIdSnapshot: "stable"}).where(eq(assetHaLink.id, linkId)).run());
     const source = missingRepairSource(db,assetId,linkId)!;
     const initial = readRepairChoices(db,source);
-    expect(initial.options.map(row => [row.id,row.evidence])).toEqual([["strong","integration"],["address","address"],["one","device"],["two","device"]]);
+    expect(initial.options.map(row => [row.id,row.evidence])).toEqual([["strong","integration"],["address","address"],["one","reading"],["two","reading"]]);
     expect(readRepairChoices(db,source,{query: "sensor.unrelated"}).options).toEqual([expect.objectContaining({id: "unrelated",evidence: "search"})]);
     expect(readRepairChoices(db,source,{ selectedId: "hidden" }).options).toEqual([]);
     expect(db.select().from(assetHaLink).where(eq(assetHaLink.id,linkId)).get()).toMatchObject({ linkState: "missing", haEntityRegistryId: "previous" });

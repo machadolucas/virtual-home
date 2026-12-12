@@ -37,7 +37,7 @@ import type { LocalDate } from "@/domain/time";
 import { describeStoredRule } from "@/domain/recurrence";
 import { plansWaitingForStart } from "../maintenance/planSetup";
 import { instructionsFromEquipmentFiles } from "./fileInstructions";
-import { entityDisplayName } from "../ha/registry";
+import { entityDisplayName, readingMetadata } from "../ha/registry";
 import { equipmentServicePaperwork } from "../documents";
 import { loadClosedOneTimeTasks, type ClosedOneTimeTask } from "../maintenance/plans";
 import { recordedWho } from "@/features/maintenance/recordedWork";
@@ -463,7 +463,7 @@ export function readHaLinks(tx: Db, assetId: string): HaLinkEntry[] {
       entityIdSnapshot: assetHaLink.entityIdSnapshot,
       platformSnapshot: assetHaLink.platformSnapshot,
       uniqueIdSnapshot: assetHaLink.uniqueIdSnapshot,
-      unitOfMeasurement: haEntity.unitOfMeasurement,
+      unitOfMeasurement: readingMetadata().unitOfMeasurement,
       state: haEntityState.state,
       stateLastUpdatedMs: haEntityState.lastUpdatedMs,
       notes: assetHaLink.notes,

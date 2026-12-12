@@ -90,7 +90,7 @@ export function LinksPanel({
                   ) : (
                     <span className="vh-tnum text-xs text-ink-2">
                       {link.state}
-                      {link.unitOfMeasurement === null ? "" : ` ${link.unitOfMeasurement}`}
+                      {link.unitOfMeasurement === null || link.state === "unavailable" || link.state === "unknown" ? "" : ` ${link.unitOfMeasurement}`}
                     </span>
                   )}
                   <span className="ml-auto flex items-center gap-1">

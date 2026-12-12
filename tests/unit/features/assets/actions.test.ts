@@ -748,6 +748,40 @@ describe("Home Assistant links", () => {
     ).toBe("link_not_missing");
   });
 
+  it.each(["power", "battery_level"] as const)("checks live units and revalidates the %s replacement", async role => {
+    const first = seedHaDevice();
+    const matching = seedHaDevice();
+    const wrong = seedHaDevice();
+    const assetId = seedAsset(world);
+    const db = world.handle.db;
+    const { linkId } = unwrap(await linkHaEntity({ assetId, registryId: first.registryId, role }));
+    writeTx(db, tx => {
+      tx.update(haEntity).set({ deviceId: first.deviceId, deviceClass: null, unitOfMeasurement: null }).run();
+      tx.update(haEntity).set({ removedAtMs: 42 }).where(eq(haEntity.registryId, first.registryId)).run();
+      tx.update(assetHaLink).set({ linkState: "missing" }).where(eq(assetHaLink.id, linkId)).run();
+      for (const { registryId, entityId } of [matching, wrong]) {
+        const good = registryId === matching.registryId;
+        const [device_class, unit_of_measurement] = role === "power" ? (good ? ["power","W"] : ["energy","kWh"])
+          : (good ? ["battery","%"] : ["voltage","V"]);
+        tx.insert(haEntityState).values({ registryId, entityId, state: "unavailable",
+          attributesJson: JSON.stringify({ device_class, unit_of_measurement }),
+          lastUpdatedMs: 1, lastChangedMs: 1, observedAtMs: 1 }).run();
+      }
+    });
+    const source = missingRepairSource(db, assetId, linkId)!;
+    const { options } = readRepairChoices(db, source);
+    expect(options).toMatchObject([{ id: matching.registryId, evidence: "reading" }]);
+    expect(options[0]!.context).toContain(role === "power" ? " · W" : " · %");
+    expect(readRepairChoices(db, source, { query: wrong.entityId }).options).toHaveLength(0);
+    expect(readRepairChoices(db, source, { selectedId: wrong.registryId }).options).toHaveLength(0);
+    writeTx(db, tx => tx.update(haEntity).set({ uniqueId: "changed-identity" }).where(eq(haEntity.registryId, matching.registryId)).run());
+    expect(expectRefusal(await relinkHa({ assetId, linkId, registryId: matching.registryId,
+      expectedAccountId: world.user.id, reviewKey: options[0]!.reviewKey }))).toBe("ha_repair_changed");
+    writeTx(db, tx => tx.update(haEntityState).set({ registryId: first.registryId })
+      .where(eq(haEntityState.entityId, matching.entityId)).run());
+    expect(readRepairChoices(db, source).options.some(r => r.evidence === "reading")).toBe(false);
+  });
+
   it("repoints a missing link and records the repair", async () => {
     const first = seedHaDevice();
     const second = seedHaDevice();
