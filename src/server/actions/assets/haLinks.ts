@@ -1,17 +1,20 @@
 "use server";
 
+import { createHash } from "node:crypto";
+import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { and, eq } from "drizzle-orm";
-import { getDb, writeTx } from "@/db/client";
-import { nowMs } from "@/db/ids";
-import { asset, assetHaLink, haDevice, haEntity } from "@/db/schema";
+import { getDb, readTx, writeTx, type Db } from "@/db/client";
+import { newId, nowMs } from "@/db/ids";
+import { asset, assetHaLink, haDevice, haEntity, idempotencyKey } from "@/db/schema";
 import { NotFoundError, ValidationError } from "@/domain/errors";
-import { raiseAlert, resolveAlert, writeAudit } from "@/domain/inventory";
-import { action } from "@/server/api/action";
+import { raiseAlert, resolveAlert, writeAudit, type DomainContext } from "@/domain/inventory";
+import { action, DEVICE_LINK_RECEIPT_PREFIX, freshAction } from "@/server/api/action";
 import { HttpError } from "@/server/api/handler";
 import { userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import { equipmentDeviceChoices, linkTarget } from "@/server/queries/ha/equipmentDevices";
+import { powerReadingReview } from "@/server/queries/assets/powerReadingReview";
 import { missingRepairSource, readRepairChoices } from "@/server/queries/assets/repair";
 import { insertDeviceLink, insertEntityLink } from "./linkWrites";
 import { linkHaDeviceInput, linkHaEntityInput, relinkHaInput, setLinkStateInput, unlinkHaInput } from "./schemas";
@@ -116,59 +119,107 @@ export const linkHaDevice = action(linkHaDeviceInput, async (input, session) => 
 export const relinkHa = action(relinkHaInput, async (input, session) => {
   if (input.expectedAccountId !== session.user.id) throw new HttpError(403, "ha_link_account_changed");
   const { db } = getDb();
-  mapDomainErrors(() =>
-    writeTx(db, (tx) => {
-      const ctx = userContext(session, tx);
-      const link = tx.select().from(assetHaLink).where(eq(assetHaLink.id, input.linkId)).get();
-      if (!link) throw new NotFoundError("asset_ha_link", input.linkId);
-      if (link.assetId !== input.assetId) {
-        throw new ValidationError("link_asset_mismatch", "that link belongs to another unit");
-      }
-      if (link.linkState !== "missing") {
-        throw new ValidationError(
-          "link_not_missing",
-          "only a link whose Home Assistant entry has disappeared can be repointed",
-          { linkState: link.linkState },
-        );
-      }
-      const source = missingRepairSource(tx, input.assetId, input.linkId);
-      if (!source) throw new ValidationError("ha_repair_changed", "Review the current equipment link.");
-      const reviewed = readRepairChoices(tx, source, { selectedId: input.registryId }).options[0];
-      if (!reviewed || reviewed.reviewKey !== input.reviewKey) {
-        throw new ValidationError("ha_repair_changed", "The replacement or its equipment links changed. Review the current options.");
-      }
-      const entity = link.linkKind === "entity" ? tx.select().from(haEntity)
-        .where(eq(haEntity.registryId, input.registryId)).get() : undefined;
-      const target = entity ? { haEntityRegistryId: entity.registryId, entityIdSnapshot: entity.entityId,
-        uniqueIdSnapshot: entity.uniqueId, platformSnapshot: entity.platform } : { haDeviceId: input.registryId, importedDeviceName: null };
-      const at = nowMs();
-      tx.update(assetHaLink)
-        .set({
-          ...target,
-          linkState: "active",
-          linkStateChangedAtMs: at,
-          updatedAtMs: at,
-          updatedBy: ctx.actorUserId,
-        })
-        .where(eq(assetHaLink.id, input.linkId))
-        .run();
-
-      writeAudit(tx, ctx, {
-        entityTable: "asset_ha_link",
-        entityId: input.linkId,
-        action: "ha_link_repaired",
-        summary: `repointed to ${reviewed.address}`,
-        changes: {
-          [entity ? "ha_entity_registry_id" : "ha_device_id"]: [source.previousId, input.registryId],
-          link_state: [link.linkState, "active"],
-        },
-      });
-      resolveAlert(tx, ctx, `ha_link_missing:${link.id}`);
-      resolveAlert(tx, ctx, `ha_link_missing:asset:${input.assetId}`);
-    }),
-  );
+  mapDomainErrors(() => writeTx(db, tx => repairReviewedLink(tx, userContext(session, tx), input)));
   revalidateLinks(input.assetId);
   return { linkId: input.linkId };
+});
+
+function repairReviewedLink(tx: Db, ctx: DomainContext,
+  input: Pick<z.infer<typeof relinkHaInput>, "assetId" | "linkId" | "registryId" | "reviewKey">, fromBell = false) {
+  const link = tx.select().from(assetHaLink).where(eq(assetHaLink.id, input.linkId)).get();
+  if (!link) throw new NotFoundError("asset_ha_link", input.linkId);
+  if (link.assetId !== input.assetId) {
+    throw new ValidationError("link_asset_mismatch", "that link belongs to another unit");
+  }
+  if (link.linkState !== "missing") {
+    throw new ValidationError(
+      "link_not_missing",
+      "only a link whose Home Assistant entry has disappeared can be repointed",
+      { linkState: link.linkState },
+    );
+  }
+  const source = missingRepairSource(tx, input.assetId, input.linkId);
+  if (!source) throw new ValidationError("ha_repair_changed", "Review the current equipment link.");
+  const reviewed = readRepairChoices(tx, source, { selectedId: input.registryId }).options[0];
+  if (!reviewed || reviewed.reviewKey !== input.reviewKey) {
+    throw new ValidationError("ha_repair_changed", "The replacement or its equipment links changed. Review the current options.");
+  }
+  const entity = link.linkKind === "entity" ? tx.select().from(haEntity)
+    .where(eq(haEntity.registryId, input.registryId)).get() : undefined;
+  const target = entity ? { haEntityRegistryId: entity.registryId, entityIdSnapshot: entity.entityId,
+    uniqueIdSnapshot: entity.uniqueId, platformSnapshot: entity.platform } : { haDeviceId: input.registryId, importedDeviceName: null };
+  const at = nowMs();
+  tx.update(assetHaLink)
+    .set({
+      ...target,
+      linkState: "active",
+      linkStateChangedAtMs: at,
+      updatedAtMs: at,
+      updatedBy: ctx.actorUserId,
+    })
+    .where(eq(assetHaLink.id, input.linkId))
+    .run();
+
+  writeAudit(tx, ctx, {
+    entityTable: "asset_ha_link",
+    entityId: input.linkId,
+    action: "ha_link_repaired",
+    summary: `repointed to ${reviewed.address}`,
+    changes: {
+      [entity ? "ha_entity_registry_id" : "ha_device_id"]: [source.previousId, input.registryId],
+      link_state: [link.linkState, "active"],
+    },
+  });
+  resolveAlert(tx, ctx, `ha_link_missing:${link.id}`);
+  if (!fromBell) resolveAlert(tx, ctx, `ha_link_missing:asset:${input.assetId}`);
+}
+
+const ids = (max: number) => z.array(z.string().min(1).max(200)).min(1).max(max)
+  .refine(values => new Set(values).size === values.length);
+const alertList = z.strictObject({ alertIds: ids(64) });
+
+/** Never run registry searches on the recurring notification poll. */
+export const reviewPowerReadings = freshAction(alertList, ({ alertIds }, session) => {
+  const { reviewKey, choices, limited } = readTx(getDb().db, tx => powerReadingReview(tx, alertIds));
+  return {
+    alertIds, reviewKey, limited, expectedAccountId: session.user.id, requestId: newId(),
+    choices: choices.map(({ alertId, equipment, room, previous, label, proposed, context }) =>
+      ({ alertId, equipment, room, previous, label, proposed, context })),
+  };
+});
+
+const repairs = alertList.extend({
+  selected: ids(8), reviewKey: z.string().regex(/^[a-f0-9]{64}$/),
+  expectedAccountId: z.string().min(1).max(240), requestId: z.uuid(),
+});
+
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+/** Confirm only the rows the member chose. The entire proposed list must still match,
+ * including alternatives and dependencies that could have changed since inspection. */
+export const reconnectPowerReadings = freshAction(repairs, (input, session) => {
+  const userId = session.user.id;
+  if (input.expectedAccountId !== userId) throw new HttpError(403, "ha_link_account_changed");
+  const key = DEVICE_LINK_RECEIPT_PREFIX + "power:" + digest([userId, input.requestId]);
+  const payload = digest(input);
+  const saved = mapDomainErrors(() => writeTx(getDb().db, tx => {
+    const prior = tx.select().from(idempotencyKey).where(and(eq(idempotencyKey.key, key), eq(idempotencyKey.userId, userId))).get();
+    if (prior) {
+      const receipt = JSON.parse(prior.responseJson) as { payload: string; assetIds: string[] };
+      if (payload !== receipt.payload) throw new HttpError(409, "ha_repair_changed");
+      return receipt.assetIds;
+    }
+    const { reviewKey, choices } = powerReadingReview(tx, input.alertIds);
+    const selected = choices.filter(choice => input.selected.includes(choice.alertId));
+    if (reviewKey !== input.reviewKey || selected.length !== input.selected.length) throw new HttpError(409, "ha_repair_changed");
+    const ctx = userContext(session, tx);
+    for (const choice of selected) repairReviewedLink(tx, ctx, choice, true);
+    const assetIds = selected.map(choice => choice.assetId);
+    tx.insert(idempotencyKey).values({ key, userId, createdAtMs: nowMs(), responseJson: JSON.stringify({ payload, assetIds }) }).run();
+    return assetIds;
+  }));
+  for (const id of saved) revalidateLinks(id);
+  return { count: saved.length };
 });
 
 /**

@@ -1,0 +1,51 @@
+import { expect, test } from "@playwright/test";
+import { haFixtureKey, login, nextClientIp } from "./fixtures";
+
+test("review power readings from the bell and reconnect only those selected, even if the reply is lost", async ({ page }, testInfo) => {
+  const key = haFixtureKey(testInfo.project.name);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/notifications?includeAcknowledged=1" });
+  const button = "Review power readings";
+  const main = page.getByRole("main");
+  await main.getByRole("button", { name: button }).click();
+  const panel = (circuit: string) => new RegExp(`sensor.panel_${key}_${circuit}_former`);
+  await expect(main.getByRole("checkbox", { name: panel("heater") })).toBeVisible();
+  await expect(main.getByRole("checkbox").first()).toBeFocused();
+  await main.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(main.getByRole("button", { name: button })).toBeFocused();
+
+  await page.getByRole("button", { name: /^Notifications,/ }).click();
+  const bell = page.getByRole("dialog", { name: "Notifications", exact: true });
+  const group = bell.getByRole("region", { name: "Home Assistant connections" });
+  await group.getByRole("button", { name: button }).press("Enter");
+  const suggestions = group.getByRole("region", { name: "Suggested power readings" });
+  await expect(suggestions.getByRole("button", { name: "Reconnect selected" })).toBeDisabled();
+  await expect(suggestions).toContainText(`sensor.panel_${key}_pump_current`);
+  await expect(suggestions).toContainText("Panel pump meter · sensor · power · W");
+  await expect(suggestions).not.toContainText(`sensor.fixture_${key}_old_power`);
+  await expect(group.getByRole("button", { name: /Mark .*connection warnings as seen/ })).toHaveCount(0);
+  await suggestions.getByRole("checkbox", { name: panel("pump") }).check();
+  await expect(suggestions.getByRole("button", { name: "Reconnect 1 reading", exact: true })).toBeEnabled();
+  await suggestions.getByRole("checkbox", { name: panel("heater") }).check();
+  expect(await suggestions.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  await expect(suggestions.getByRole("button", { name: "Reconnect 2 readings" })).toBeInViewport({ ratio: 0.9 });
+  const saves: string[] = [];
+  await page.route("**/notifications?includeAcknowledged=1", async route => {
+    const req = route.request();
+    if (req.method() !== "POST" || !req.headers()["next-action"]) return route.continue();
+    saves.push(req.postData()!);
+    if (saves.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort("failed");
+  });
+  await suggestions.getByRole("button", { name: "Reconnect 2 readings" }).click();
+  await expect(suggestions.getByRole("checkbox", { name: panel("pump") })).toBeDisabled();
+  await suggestions.getByRole("button", { name: "Confirm reconnection" }).click();
+  await expect(suggestions).toHaveCount(0);
+  expect(saves).toHaveLength(2);
+  expect(saves[0]).toBe(saves[1]);
+  await expect(bell.getByText(`Panel ${key}`, { exact: true })).toHaveCount(0);
+  await bell.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(main.getByRole("link", { name: `Panel ${key} pump connection` })).toHaveCount(0);
+  await expect(main.getByRole("link", { name: `Panel ${key} heater connection` })).toHaveCount(0);
+});

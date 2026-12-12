@@ -8,8 +8,10 @@ import {
   asset,
   assetHaLink,
   backupRun,
+  haEntity,
   haNotifyCommand,
   haSyncRun,
+  location,
   processMetric,
   user,
   type AppAlertKind,
@@ -126,6 +128,8 @@ export interface AlertRow {
   groupSize: number;
   /** Number of units in the bell's connection review. Zero outside the summary. */
   connectionUnits?: number;
+  /** Cheap eligibility hint. Replacement discovery runs only on explicit review. */
+  isPowerReading?: boolean;
   firstSeenAtMs: number;
   lastSeenAtMs: number;
   seenCount: number;
@@ -317,6 +321,37 @@ export function countBellGroups(tx: Db, unseenOnly: boolean) {
   return tx.select({ n: countDistinct(groups.bucket) }).from(groups).get()?.n ?? 0;
 }
 
+const missingPowerReading = and(eq(appAlert.kind, "ha_link_missing"), eq(assetHaLink.linkState, "missing"),
+  eq(assetHaLink.linkKind, "entity"), eq(assetHaLink.role, "power"))!;
+
+/** Recheck the whole unit, including its already-seen warnings. A battery, control,
+ * enabled rule or open episode keeps that unit in the detailed review flow. */
+export function routinePowerSources(tx: Db, ids: string[]) {
+  const groups = bellGroups(tx, false);
+  return tx.select({
+    alertId: appAlert.id, assetId: asset.id, linkId: assetHaLink.id, room: location.name,
+    since: appAlert.firstSeenAtMs, seen: appAlert.acknowledgedAtMs,
+  }).from(appAlert)
+    .innerJoin(assetHaLink, linkJoin)
+    .innerJoin(groups, and(eq(groups.key, bellKey), eq(groups.bucket, "connections")))
+    .innerJoin(asset, eq(asset.id, assetHaLink.assetId))
+    .leftJoin(location, eq(location.id, asset.locationId))
+    .innerJoin(haEntity, eq(haEntity.registryId, assetHaLink.haEntityRegistryId))
+    .where(and(openAlertFilter(), inArray(appAlert.id, ids), missingPowerReading,
+      eq(asset.isVirtual, false), isNull(asset.replacedByAssetId), eq(haEntity.domain, "sensor"),
+      sql`${haEntity.removedAtMs} IS NOT NULL AND ${haEntity.registryId} <> ${haEntity.entityId}
+        AND NOT EXISTS (SELECT 1 FROM ha_entity reused WHERE reused.removed_at_ms IS NULL
+          AND reused.entity_id=${assetHaLink.entityIdSnapshot})
+        AND EXISTS (SELECT 1 FROM ha_device d WHERE d.device_id=${haEntity.deviceId}
+          AND d.disabled_by IS NULL AND d.removed_at_ms IS NULL AND d.entry_type IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM asset_ha_link other
+          LEFT JOIN ha_entity peer ON peer.registry_id=other.ha_entity_registry_id
+          WHERE other.id<>${assetHaLink.id} AND other.link_state IN ('active','renamed','missing')
+            AND coalesce(other.ha_device_id,peer.device_id)=${haEntity.deviceId}
+            AND (other.asset_id<>${asset.id} OR (other.role='power' AND other.link_state='missing')))`))
+    .orderBy(asc(asset.name), asc(appAlert.id)).limit(9).all();
+}
+
 export function readAlerts(tx: Db, limit = 25, options: { offset?: number; unseenOnly?: boolean; bell?: boolean } = {}): AlertRow[] {
   const filter = openAlertFilter(options.unseenOnly);
   const fields = {
@@ -340,6 +375,7 @@ export function readAlerts(tx: Db, limit = 25, options: { offset?: number; unsee
     entityId: appAlert.entityId,
     linkedAssetId: assetHaLink.assetId,
     linkedAssetName: asset.name,
+    isPowerReading: sql<boolean>`CASE WHEN ${missingPowerReading} THEN 1 ELSE 0 END`.mapWith(Boolean),
     firstSeenAtMs: appAlert.firstSeenAtMs,
     lastSeenAtMs: appAlert.lastSeenAtMs,
     seenCount: appAlert.seenCount,

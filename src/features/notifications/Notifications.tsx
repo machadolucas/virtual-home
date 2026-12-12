@@ -7,6 +7,7 @@ import { Badge, Button, IconButton, Sheet } from "@/ui";
 import { formatInstant } from "@/features/maintenance/dueDate";
 import { acknowledgeAlert } from "@/server/actions/settings/household";
 import { subscribeHouseholdActivity } from "@/features/events/householdActivity";
+import { PowerReadingReview } from "./PowerReadingReview";
 import type { NotificationSnapshot } from "@/server/queries/notifications";
 
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -212,6 +213,7 @@ function NotificationList({ data, error, refreshing, retry, includeAcknowledged,
   const individual = groups.filter(group => (group[0]?.connectionUnits ?? 0) <= 1);
   const repairCount = repairs[0]?.[0]?.connectionUnits ?? 0;
   const routineIds = repairs.flat().map(alert => alert.id);
+  const powerIds = (repairCount ? repairs.flat() : alerts).filter(alert => alert.isPowerReading).map(alert => alert.id).sort();
   const cards = individual.length + (repairCount ? 1 : 0);
   return <div className="space-y-3">
     {error ? <div className="flex flex-wrap items-center gap-2">
@@ -229,11 +231,14 @@ function NotificationList({ data, error, refreshing, retry, includeAcknowledged,
     {data && !alerts.length ? <p className="text-sm text-ink-3">{includeAcknowledged ? "No recorded alerts are open." : compact
       ? "No unseen alerts. Open the full list for previously seen alerts and background sensor reports."
       : "No unseen alerts. Choose “All open alerts” for previously seen alerts and background sensor reports."}</p> : null}
-    <ul className="divide-y divide-line">{individual.map(renderGroup)}</ul>
-    {repairCount > 1 && (
-      <section aria-label="Home Assistant connections" className="rounded-lg border border-line p-3">
+    {repairCount > 1 && <ul className="divide-y divide-line">{individual.map(renderGroup)}</ul>}
+    <section aria-label={repairCount > 1 ? "Home Assistant connections" : undefined}
+      className={repairCount > 1 ? "rounded-lg border border-line p-3" : "empty:hidden"}>
+      {repairCount > 1 && <>
         <h3 className="font-semibold">Check connections on {repairCount} devices</h3>
-        <p className="mt-1 text-sm text-ink-2">Renames update automatically. These connections are missing. Select a device to review it.</p>
+        <p className="mt-1 text-sm text-ink-2">Renames update automatically. Select a device to review missing connections.</p>
+      </>}
+      <PowerReadingReview alertIds={powerIds} disabled={pending !== null || error} refresh={retry}>
         {!includeAcknowledged && routineIds.length > 1 && <div className="mt-2 space-y-1">
           <Button size="sm" variant="secondary" disabled={pending !== null || error} loading={pending === "connections"}
             onClick={() => void markSeen("connections", { routineConnections: true, alertIds: routineIds, page: compact ? undefined : data?.page })}>
@@ -241,10 +246,13 @@ function NotificationList({ data, error, refreshing, retry, includeAcknowledged,
           </Button>
           <p className="text-xs text-ink-3">Only the warnings listed below. They stay in All open alerts until repaired.</p>
         </div>}
+      </PowerReadingReview>
+      {repairCount > 1 && <>
         <ul className="mt-2 divide-y divide-line">{repairs.map(renderGroup)}</ul>
         {repairCount > repairs.length && <Link href="/notifications?includeAcknowledged=1" onClick={onNavigate} className="mt-2 block text-sm underline">Show all {repairCount} devices in Notifications</Link>}
-      </section>
-    )}
+      </>}
+    </section>
+    {repairCount <= 1 && <ul className="divide-y divide-line">{individual.map(renderGroup)}</ul>}
     {data && !compact && onPageChange && (data.hasPrevious || data.hasNext) ? <nav aria-label="Notification pages" className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
       <Button variant="secondary" size="sm" disabled={!data.hasPrevious} onClick={() => onPageChange(data.page - 1)}>Previous</Button>
       <span className="text-xs text-ink-3" aria-live="polite">{(data.page - 1) * data.limit + 1}–{Math.min(data.page * data.limit, data.total)} of {data.total} alerts</span>

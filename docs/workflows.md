@@ -207,6 +207,13 @@ warnings available without repeating the count. In the bell you can mark the lis
 connection warnings as seen together. If the set changes, review the refreshed list first.
 This leaves the links, warnings that need individual review and maintenance history untouched.
 
+If a power reading disappears, choose **Review power readings** in the bell or Notifications.
+The review looks for a single compatible reading on the same Home Assistant device.
+Compare the previous and proposed names, tick the readings you recognise and select **Reconnect**.
+Each selection reconnects the original equipment and clears its warning. If the reply is lost,
+**Confirm reconnection** checks that same selection. A reused address, shared device, competing
+match or rule needs individual review. Opening the list never changes a connection.
+
 When multiple units of the same model have the same routine work from the same manual page,
 due date, schedule and assignment, expand the row on Today to see each unit and room. Work,
 snoozes and history stay separate. A grouped phone reminder opens Today with your own and shared

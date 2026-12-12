@@ -346,6 +346,29 @@ async function seedMissingEquipmentLinks(handle: DbHandle): Promise<void> {
       tx.insert(assetHaLink).values({ id: product, assetId: product, linkKind: "device", haDeviceId: product,
         role: "status", linkState: "active", createdAtMs: at, updatedAtMs: at }).run();
 
+      // Two independent meters on one panel. Each missing reading has one replacement.
+      const panel = `fixture-panel-${viewport}`;
+      tx.insert(asset).values({ id: panel, name: `Panel ${viewport}`, status: "installed", category: "other",
+        createdAtMs: at, updatedAtMs: at }).run();
+      for (const circuit of ["pump", "heater"]) {
+        const deviceId = `${panel}-${circuit}`;
+        tx.insert(haDevice).values({ deviceId, name: `Panel ${circuit} meter`, firstSeenMs: at, lastSeenMs: at }).run();
+        for (const phase of ["former", "current"]) {
+          const registryId = `${deviceId}-${phase}`;
+          const entityId = `sensor.panel_${viewport}_${circuit}_${phase}`;
+          tx.insert(haEntity).values({ registryId, deviceId, entityId, domain: "sensor", name: `${circuit} watts`,
+            deviceClass: "power", unitOfMeasurement: "W", removedAtMs: phase === "former" ? at : null,
+            firstSeenMs: at, lastSeenMs: at }).run();
+          if (phase !== "former") continue;
+          tx.insert(assetHaLink).values({ id: registryId, assetId: panel, linkKind: "entity", haEntityRegistryId: registryId,
+            role: "power", entityIdSnapshot: entityId, linkState: "missing", linkStateChangedAtMs: at,
+            createdAtMs: at, updatedAtMs: at }).run();
+          tx.insert(appAlert).values({ id: registryId, kind: "ha_link_missing", severity: "warning", entityTable: "asset_ha_link",
+            entityId: registryId, title: `Panel ${viewport} ${circuit} connection`, firstSeenAtMs: at, lastSeenAtMs: at,
+            dedupeKey: `ha_link_missing:${registryId}` }).run();
+        }
+      }
+
       const id = `fixture-repair-${viewport}`;
       tx.insert(asset).values({ id, name: `Fixture ${viewport} energy meter`, status: "installed", category: "other", createdAtMs: at, updatedAtMs: at }).run();
       tx.insert(haDevice).values({ deviceId: id, name: `Fixture ${viewport} meter device`, firstSeenMs: at, lastSeenMs: at }).run();
