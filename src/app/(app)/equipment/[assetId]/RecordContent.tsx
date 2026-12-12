@@ -29,7 +29,6 @@ import {
 } from "@/features/assets/labels";
 import { installationDateLabel } from "@/features/assets/installationDate";
 import { formatQuantity } from "@/features/inventory/units";
-import { EquipmentHaControls } from "@/features/assets/EquipmentHaControls";
 import { AssetCloseUpPhotos } from "@/features/assets/AssetCloseUpPhotos";
 import { EquipmentManualUpload } from "@/features/assets/EquipmentManualUpload";
 import { NewProcedureButton } from "@/features/maintenance/NewProcedureButton";
@@ -293,8 +292,8 @@ export default async function EquipmentDetailPage({
                 {isActiveUnit && <NewProcedureButton accountId={session.user.id} equipment={{ id: asset.id, name: asset.name }} />}
                 {scheduleMaintenance}
                 {addWork}
-                {isActiveUnit && !detail.haLinks.length && <AddLinkDialog key={session.user.id + ":" + asset.id} assetId={asset.id}
-                  accountId={session.user.id} links={[]} label="Link Home Assistant" />}
+                {isActiveUnit && canReplace && !detail.haLinks.length && <AddLinkDialog key={session.user.id + ":" + asset.id} assetId={asset.id}
+                  accountId={session.user.id} links={[]} overview />}
               </div>
             </Panel>
           )}
@@ -522,8 +521,8 @@ export default async function EquipmentDetailPage({
           </TabsPanel>
           <TabsPanel value="connections" className="flex flex-col gap-4 pt-4">
           <Panel title="Home Assistant">
-            <EquipmentHaControls key={asset.id} assetId={asset.id} />
-            <LinksPanel
+            <LinksPanel key={JSON.stringify([asset.id, session.user.id])}
+              canAdd={isActiveUnit && canReplace}
               focusedLinkId={firstValue(query["tab"]) === "connections" ? firstValue(query["link"]) : undefined}
               assetId={asset.id}
               links={detail.haLinks.map((link) => ({
@@ -727,6 +726,7 @@ function toFormInitial(
   const { asset } = detail;
   return {
     assetId: asset.id,
+    followsDeviceName: detail.haLinks.some(link => link.followsDeviceName),
     name: asset.name,
     category: asset.category,
     manufacturer: asset.manufacturer ?? "",

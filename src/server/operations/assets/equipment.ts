@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 import { revalidatePath, type OperationActor } from "@/server/operations/core";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
 import { asset, assetConsumable, assetHaLink, attachment, EQUIPMENT_CREATE_RECEIPT_PREFIX, EQUIPMENT_FROM_FILE_RECEIPT_PREFIX, idempotencyKey, location, maintenancePlan, systemAsset } from "@/db/schema";
@@ -290,6 +290,11 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
         !(before.status === "planned" && status === "installed" && input.expectedStatus === "planned")) {
         throw new ConflictError("equipment_status_changed", "Review the equipment’s current status.", { status: before.status });
       }
+      // An untouched title in a parked form must not undo a background device rename.
+      const name = input.name === input.expectedName ? before.name : input.name;
+      if (input.expectedName !== undefined && before.name !== input.expectedName && name !== before.name) {
+        throw new ConflictError("equipment_name_changed", "The equipment name changed.", { name: before.name });
+      }
       const guardedNotes = input.expectedNotes !== undefined;
       const notes = guardedNotes && input.notes === undefined ? before.notes : input.notes ?? null;
       if (guardedNotes && (before.notes || null) !== input.expectedNotes && notes !== before.notes) {
@@ -315,7 +320,7 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
         });
       }
       const next = {
-        name: input.name,
+        name,
         category: input.category,
         manufacturer: input.manufacturer ?? null,
         ...(input.expectedIdentifiers
@@ -337,6 +342,10 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
         updatedBy: ctx.actorUserId,
       };
       tx.update(asset).set(next).where(eq(asset.id, input.assetId)).run();
+      if (name !== before.name) {
+        tx.update(assetHaLink).set({ importedDeviceName: null, updatedAtMs: next.updatedAtMs, updatedBy: ctx.actorUserId })
+          .where(and(eq(assetHaLink.assetId, input.assetId), isNotNull(assetHaLink.importedDeviceName))).run();
+      }
 
       const changes: Record<string, [unknown, unknown]> = {};
       for (const [key, value] of Object.entries(next)) {
@@ -349,7 +358,7 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
           entityTable: "asset",
           entityId: input.assetId,
           action: "updated",
-          summary: `equipment ${input.name} updated`,
+          summary: `equipment ${name} updated`,
           changes,
         });
       }

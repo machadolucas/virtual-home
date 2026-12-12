@@ -5,6 +5,8 @@
  * be visible rather than silent, the same registry id coming back must resurrect its row, and the
  * canonical battery entity must be the `%` one and not the `AAA` battery-type sensor.
  */
+import { readFileSync } from "node:fs";
+import { auditLog, appAlert } from "@/db/schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { writeTx, type DbHandle } from "@/db/client";
@@ -179,6 +181,62 @@ describe("registry cache", () => {
         `SELECT canonical_battery_entity_id FROM ha_device WHERE device_id = 'dev_door_sensor'`,
       )?.canonical_battery_entity_id,
     ).toBe("reg_door_battery_voltage");
+  });
+
+  it("recovers proven imports once and follows device IDs even when titles swap", () => {
+    const devices = [{ id: "east", name: "East" }, { id: "west", name: "West" }];
+    applyRegistryList(handle, "device", devices, T0);
+    for (const [id, name, deviceId] of [["one", "East", "east"], ["two", "West", "west"],
+      ["manual", "East", "east"], ["edited", "West", "west"], ["repaired", "East", "east"]] as const) {
+      seedAsset(handle, { id, name });
+      const link = linkDevice(handle, { assetId: id, deviceId });
+      if (id === "manual") continue;
+      writeTx(handle.db, tx => {
+        const base = { atMs: T0, actorKind: "user" as const, action: "created" };
+        tx.insert(auditLog).values([
+          { ...base, id: "l-" + id, entityTable: "asset_ha_link", entityId: link, summary: `linked device ${name} as primary` },
+          { ...base, id: "a-" + id, entityTable: "asset", entityId: id, summary: `created from Home Assistant device ${name} with 1 link(s)` },
+        ]).run();
+        if (id === "edited") tx.insert(auditLog).values({ ...base, id: "edit", entityTable: "asset", entityId: id,
+          action: "updated", summary: "edited", changesJson: JSON.stringify({ name: ["Custom", name] }) }).run();
+        if (id === "repaired") tx.insert(auditLog).values({ ...base, id: "repair", entityTable: "asset_ha_link",
+          entityId: link, action: "ha_link_repaired", summary: "repaired" }).run();
+      });
+    }
+    const backfill = readFileSync("drizzle/0034_follow_imported_device_names.sql", "utf8").split("--> statement-breakpoint")[1]!;
+    writeTx(handle.db, () => { handle.sqlite.prepare(backfill).run(); });
+    const swapped = [{ id: "west", name: "East" }, { id: "east", name: "East", name_by_user: "West" }];
+    applyRegistryList(handle, "device", swapped, T0 + 1);
+    applyRegistryList(handle, "device", swapped, T0 + 2);
+    expect(rows(handle, `SELECT a.id,a.name,l.ha_device_id idHa,l.imported_device_name tracked
+      FROM asset a JOIN asset_ha_link l ON a.id=l.asset_id ORDER BY a.id`)).toEqual([
+      { id: "edited", name: "West", idHa: "west", tracked: null },
+      { id: "manual", name: "East", idHa: "east", tracked: null },
+      { id: "one", name: "West", idHa: "east", tracked: "West" },
+      { id: "repaired", name: "East", idHa: "east", tracked: null },
+      { id: "two", name: "East", idHa: "west", tracked: "East" },
+    ]);
+    expect(rows(handle, "SELECT id FROM audit_log WHERE entity_table='asset' AND actor_kind='worker'")).toHaveLength(2);
+    expect(rows(handle, "SELECT id FROM app_alert")).toEqual([]);
+    applyRegistryList(handle, "device", [{ id: "east", name: "   " }, { id: "west", name: "New", disabled_by: "user" }], T0 + 3);
+    expect(rows(handle, "SELECT id FROM audit_log WHERE entity_table='asset' AND actor_kind='worker'")).toHaveLength(2);
+    applyRegistryList(handle, "device", [{ id: "east", name: "Window" }, { id: "west", name: "East" }], T0 + 4);
+    expect(one(handle, "SELECT name FROM asset WHERE id='one'")).toEqual({ name: "Window" });
+  });
+
+  it("resolves only historic informational notices covered by registry history", () => {
+    applySnapshot(handle, snapshotOf(registry), T0);
+    registry.entities.find(entry => entry.id === DOOR_CONTACT)!.entity_id = "binary_sensor.new_contact";
+    writeTx(handle.db, tx => {
+      for (const [id, registryId, severity] of [["old", DOOR_CONTACT, "info"], ["warning", DOOR_CONTACT, "warning"],
+        ["unproven", DOOR_BATTERY, "info"]] as const) {
+        tx.insert(appAlert).values({ id, title: id, severity, kind: "ha_entity_renamed", entityTable: "ha_entity", entityId: registryId,
+          dedupeKey: `ha_entity_renamed:${registryId}:${id}`, firstSeenAtMs: T0, lastSeenAtMs: T0 }).run();
+      }
+    });
+    applySnapshot(handle, snapshotOf(registry), T0 + 1);
+    expect(rows(handle, "SELECT id FROM app_alert WHERE resolved_at_ms IS NOT NULL")).toEqual([{ id: "old" }]);
+    expect(rows(handle, "SELECT id FROM ha_entity_rename")).toHaveLength(1);
   });
 
   it("records a rename in history and keeps the link active without raising an alert", () => {

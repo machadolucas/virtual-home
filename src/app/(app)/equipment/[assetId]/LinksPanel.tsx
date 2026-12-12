@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { EquipmentHaControls } from "@/features/assets/EquipmentHaControls";
 import { AddLinkDialog } from "./AddLinkDialog";
 import { RepairLinkDialog } from "./RepairLinkDialog";
 import { Link2, Link2Off } from "lucide-react";
@@ -35,24 +36,30 @@ type ReviewedLink = { accountId: string; state: LinkRow["linkState"]; targetId: 
 const changedMessages = { ha_repair_changed: "This connection changed. Review it again before continuing.",
   ha_link_account_changed: "Sign back into the account that opened this equipment." };
 
-/** Only missing links need repair. Renames follow the same registry entry. */
-export function LinksPanel({
-  assetId,
-  links,
-  focusedLinkId,
-  accountId,
-}: {
+interface LinksPanelProps {
   assetId: string;
+  canAdd: boolean;
   links: readonly LinkRow[];
   focusedLinkId?: string;
   accountId: string;
+}
+
+export function LinksPanel(props: LinksPanelProps) {
+  return <EquipmentHaControls assetId={props.assetId} readingsAccount={props.accountId}>
+    {displayed => <LinkList {...props} displayed={displayed} />}
+  </EquipmentHaControls>;
+}
+
+/** Only missing links need repair. Renames follow the same registry entry. */
+function LinkList({ assetId, canAdd, links, focusedLinkId, accountId, displayed }: LinksPanelProps & {
+  displayed: ReadonlySet<string>;
 }) {
   const ordered = focusedLinkId ? [...links.filter(link => link.id === focusedLinkId), ...links.filter(link => link.id !== focusedLinkId)] : links;
   return (
     <div className="flex flex-col gap-4">
       {links.length === 0 ? (
         <p className="text-sm leading-6 text-ink-2">
-          Link a reading or control from Home Assistant to see it on this equipment.
+          {canAdd ? "Connect a whole device or choose one reading or control." : "No recorded connections."}
         </p>
       ) : (
         <ul className="flex list-none flex-col divide-y divide-line">
@@ -85,7 +92,8 @@ export function LinksPanel({
                   <Badge tone={meta.tone} size="sm">
                     {meta.label}
                   </Badge>
-                  {link.linkState === "missing" ? null : link.state === null ? (
+                  {!link.haEntityRegistryId || displayed.has(link.haEntityRegistryId)
+                    || !["active", "renamed"].includes(link.linkState) ? null : link.state === null ? (
                     <span className="text-xs text-ink-3">no reading cached</span>
                   ) : (
                     <span className="vh-tnum text-xs text-ink-2">
@@ -129,9 +137,9 @@ export function LinksPanel({
         </ul>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
+      {canAdd && <div className="flex flex-wrap items-center gap-2">
         <AddLinkDialog key={accountId + ":" + assetId} assetId={assetId} accountId={accountId} links={links} />
-      </div>
+      </div>}
     </div>
   );
 }

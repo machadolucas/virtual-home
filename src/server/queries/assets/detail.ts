@@ -69,6 +69,7 @@ export interface HaLinkEntry {
   linkStateChangedAtMs: number | null;
   haDeviceId: string | null;
   haDeviceName: string | null;
+  followsDeviceName?: boolean;
   haEntityRegistryId: string | null;
   /** Live entity id from the registry cache; falls back to the snapshot when the entry is gone. */
   entityId: string | null;
@@ -456,6 +457,7 @@ export function readHaLinks(tx: Db, assetId: string): HaLinkEntry[] {
       linkStateChangedAtMs: assetHaLink.linkStateChangedAtMs,
       haDeviceId: assetHaLink.haDeviceId,
       haDeviceName: haDevice.name,
+      importedName: assetHaLink.importedDeviceName,
       haDeviceNameByUser: haDevice.nameByUser,
       entityName: entityDisplayName(),
       haEntityRegistryId: assetHaLink.haEntityRegistryId,
@@ -483,6 +485,7 @@ export function readHaLinks(tx: Db, assetId: string): HaLinkEntry[] {
       linkStateChangedAtMs: row.linkStateChangedAtMs,
       haDeviceId: row.haDeviceId,
       haDeviceName: row.haDeviceNameByUser ?? row.haDeviceName,
+      followsDeviceName: row.importedName !== null,
       entityName: row.entityName,
       haEntityRegistryId: row.haEntityRegistryId,
       entityId: row.entityId,

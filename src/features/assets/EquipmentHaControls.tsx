@@ -1,19 +1,60 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Lightbulb, Power, RefreshCw, SlidersHorizontal, Thermometer, Palette } from "lucide-react";
 import type { EquipmentHaControlsResponse, HaControlEntity, HaControlCommand } from "@/domain/haControl";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { Button, Switch } from "@/ui";
 
+import type { LinkedReading } from "@/server/queries/ha/equipmentDevices";
 import { request, sendEquipmentCommand } from "./equipmentControlClient";
 
 type Command = HaControlCommand;
+type EquipmentResponse = EquipmentHaControlsResponse & { readings?: LinkedReading[] };
+
+function readingTitle({ name, address }: LinkedReading) {
+  if (name && name !== address) return name;
+  const words = address.slice(address.indexOf(".") + 1).replace(/_+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : address;
+}
+
+function Readings({ rows }: { rows: LinkedReading[] }) {
+  const names = new Set<string>();
+  const repeated = new Set<string>();
+  for (const row of rows) {
+    const name = readingTitle(row);
+    if (names.has(name)) repeated.add(name);
+    names.add(name);
+  }
+  function reading(row: LinkedReading) {
+    const name = readingTitle(row);
+    const unavailable = !row.state || row.state === "unknown" || row.state === "unavailable";
+    return <div key={row.registryId} className="flex items-start justify-between gap-3 py-1 text-sm [overflow-wrap:anywhere]">
+      <dt className="min-w-0" title={row.address}>{name}
+        {repeated.has(name) && <span className="block text-xs text-ink-3">{row.address}</span>}
+      </dt>
+      <dd className={`vh-tnum max-w-40 text-right ${unavailable ? "text-ink-3" : "font-medium"}`}>
+        {row.state === null ? "No reading yet" : unavailable ? "Unavailable" : [row.state, row.unit].filter(Boolean).join(" ")}
+      </dd>
+    </div>;
+  }
+  return <section aria-label="Device readings">
+    <dl className="divide-y divide-line">{rows.slice(0, 3).map(reading)}</dl>
+    {rows.length > 3 && <details>
+      <summary className="cursor-pointer py-2 text-sm text-accent-text">Show {rows.length - 3} more {rows.length === 4 ? "reading" : "readings"}</summary>
+      <dl className="max-h-60 divide-y divide-line overflow-y-auto">{rows.slice(3).map(reading)}</dl>
+    </details>}
+  </section>;
+}
 
 /** Same controls in the equipment page and viewer. State is observed from HA, never guessed on send. */
-export function EquipmentHaControls({ assetId }: { assetId: string }) {
+export function EquipmentHaControls({ assetId, readingsAccount, children }: {
+  assetId: string;
+  readingsAccount?: string;
+  children?: (displayed: ReadonlySet<string>) => ReactNode;
+}) {
   const active = useRecordActivity();
-  const [data, setData] = useState<EquipmentHaControlsResponse | null>(null);
+  const [data, setData] = useState<EquipmentResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
   const reading = useRef<AbortController | null>(null);
@@ -25,14 +66,15 @@ export function EquipmentHaControls({ assetId }: { assetId: string }) {
     const controller = new AbortController();
     reading.current = controller;
     try {
-      const value = await request<EquipmentHaControlsResponse>(base, { signal: controller.signal });
+      const value = await request<EquipmentResponse>(base, { signal: controller.signal,
+        headers: readingsAccount ? { "x-vh-equipment-readings": readingsAccount } : undefined });
       if (!controller.signal.aborted) { setData(value); setError(null); }
     } catch (err) {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Could not load controls.");
     } finally {
       if (reading.current === controller) reading.current = null;
     }
-  }, [base]);
+  }, [base, readingsAccount]);
 
   useEffect(() => {
     if (!active) return;
@@ -42,19 +84,26 @@ export function EquipmentHaControls({ assetId }: { assetId: string }) {
     return () => { mounted.current = false; reading.current?.abort(); reading.current = null; clearTimeout(start); clearInterval(timer); };
   }, [active, refresh]);
 
-  if (data?.entities.length === 0 && !error) return null;
-  return (
+  const readings = data?.readings ?? [];
+  // Connection details should never repeat a cached value beside the refreshing one.
+  const displayed = new Set([...(data?.entities ?? []), ...readings].map(row => row.registryId));
+  const hideControls = data?.entities.length === 0 && !readings.length && !error;
+  return <>
+    {!hideControls && (
     <section aria-label="Home Assistant controls" className="flex flex-col gap-2 rounded-md border border-line p-2">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="flex items-center gap-1.5 text-xs font-medium"><SlidersHorizontal className="size-4" aria-hidden="true" />Device controls</h3>
-        <Button size="sm" variant="ghost" icon={<RefreshCw aria-hidden="true" />} aria-label="Refresh device controls" title="Refresh device controls" onClick={() => void refresh()} />
+        <h3 className="flex items-center gap-1.5 text-xs font-medium"><SlidersHorizontal className="size-4" aria-hidden="true" />{readings.length ? data?.entities.length ? "Readings and controls" : "Device readings" : "Device controls"}</h3>
+        <Button size="sm" variant="ghost" icon={<RefreshCw aria-hidden="true" />} aria-label={readings.length ? "Refresh readings and controls" : "Refresh device controls"} title="Refresh" onClick={() => void refresh()} />
       </div>
       {!data && !error && <p role="status" className="text-xs text-ink-3">Loading controls…</p>}
       {error && <p role="alert" className="text-xs text-overdue">{error}</p>}
-      {data && !data.connected && <p className="text-xs text-ink-3">Home Assistant is disconnected.</p>}
+      {data && !data.connected && <p className="text-xs text-ink-3">Home Assistant is disconnected.{readings.length > 0 && " Showing last known readings."}</p>}
+      {readings.length > 0 && !error && <Readings rows={readings} />}
       {data?.entities.map((entity) => <EntityControls key={`${assetId}:${entity.registryId}`} entity={entity} base={base} connected={data.connected && !error} refresh={refresh} />)}
     </section>
-  );
+    )}
+    {children?.(displayed)}
+  </>;
 }
 
 function EntityControls({ entity, base, connected, refresh }: {

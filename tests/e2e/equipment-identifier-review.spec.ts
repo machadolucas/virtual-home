@@ -11,6 +11,7 @@ function equipmentEditor(page: Page) {
     edit: record.getByRole("button", { name: "Edit details", exact: true }),
     save: record.getByRole("group", { name: "Equipment form actions", exact: true })
       .getByRole("button", { name: "Save changes", exact: true }),
+    title: record.getByRole("textbox", { name: /^Name/ }),
     model: textbox("Model"), serial: textbox("Serial number"),
     manufacturer: textbox("Manufacturer"), productCode: textbox("Product code"),
   };
@@ -45,16 +46,17 @@ test("an ordinary edit preserves a peer’s identifiers and can keep a newer mod
     const otherPage = await otherContext.newPage();
     await login(otherPage, "lucas", { next: path });
     const peer = equipmentEditor(otherPage);
-    async function peerSaves(model: string, serial: string) {
+    async function peerSaves(model: string, serial: string, title: string) {
       await otherPage.bringToFront();
       await peer.edit.press("Enter");
+      await peer.title.fill(title);
       await peer.model.fill(model);
       await peer.serial.fill(serial);
       await peer.save.press("Enter");
       await expect(peer.edit).toBeVisible();
     }
 
-    await peerSaves("M-02", "002-I");
+    await peerSaves("M-02", "002-I", name + " East");
     await page.bringToFront();
     await expect(member.manufacturer).toHaveValue("Fixture works");
     await member.save.press("Enter");
@@ -62,15 +64,22 @@ test("an ordinary edit preserves a peer’s identifiers and can keep a newer mod
     await page.reload();
     await member.edit.press("Enter");
     await expect(member.manufacturer).toHaveValue("Fixture works");
+    await expect(member.title).toHaveValue(name + " East");
     await expect(member.model).toHaveValue("M-02");
     await expect(member.serial).toHaveValue("002-I");
 
+    await member.title.fill("My fixture");
     await member.model.fill("My model");
     await member.serial.fill("");
     await member.productCode.fill("Keep my product code");
     await otherPage.reload();
-    await peerSaves("M-03", "003-O");
+    await peerSaves("M-03", "003-O", name + " West");
     await page.bringToFront();
+    await member.save.press("Enter");
+    await expect(member.title).toHaveValue("My fixture");
+    await expect(member.save).toBeDisabled();
+    await member.record.getByRole("button", { name: "Use saved name", exact: true }).press("Enter");
+    await expect(member.title).toHaveValue(name + " West");
     await member.save.press("Enter");
     await expect(member.record.getByText("Saved model · M-03", { exact: true })).toBeVisible();
     await expect(member.record.getByText("Saved serial number · 003-O", { exact: true })).toBeVisible();
@@ -90,6 +99,7 @@ test("an ordinary edit preserves a peer’s identifiers and can keep a newer mod
     await otherPage.bringToFront();
     await otherPage.reload();
     await peer.edit.press("Enter");
+    await expect(peer.title).toHaveValue(name + " West");
     await expect(peer.model).toHaveValue("M-03");
     await expect(peer.serial).toBeEmpty();
     await expect(peer.productCode).toHaveValue("Keep my product code");

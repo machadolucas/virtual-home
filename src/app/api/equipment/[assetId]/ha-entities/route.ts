@@ -1,7 +1,6 @@
 import { z } from "zod";
-import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { asset } from "@/db/schema/assets";
+import { linkTarget } from "@/server/queries/ha/equipmentDevices";
 import { authed, HttpError, notFound } from "@/server/api/handler";
 import { listLinkableEntities } from "@/server/queries/ha/registry";
 
@@ -13,7 +12,7 @@ export const GET = authed<{ params: Promise<{ assetId: string }> }>(async (sessi
   const params = new URL(request.url).searchParams;
   const { q, page } = input.parse({ q: params.get("q") ?? "", page: params.get("page") ?? 1 });
   const { db } = getDb();
-  if (!db.select({ id: asset.id }).from(asset).where(eq(asset.id, assetId)).get()) throw notFound("equipment_not_found");
+  if (!linkTarget(db, assetId)) throw notFound("equipment_not_found");
   const size = 20;
   const { entities, truncated } = listLinkableEntities(db, { assetId, query: q, offset: (page - 1) * size, limit: size });
   return Response.json({ entities, hasMore: truncated }, { headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } });

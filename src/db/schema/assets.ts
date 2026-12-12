@@ -384,6 +384,8 @@ export const assetHaLink = sqliteTable(
     role: text("role").$type<HaLinkRole>().notNull(),
     /** Last-known `entity_id`; renameable, so never an identity. */
     entityIdSnapshot: text("entity_id_snapshot"),
+    /** Last title supplied by the linked device. Null for independent or manually named equipment. */
+    importedDeviceName: text("imported_device_name"),
     uniqueIdSnapshot: text("unique_id_snapshot"),
     platformSnapshot: text("platform_snapshot"),
     linkState: text("link_state").$type<HaLinkState>().notNull().default("active"),

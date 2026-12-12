@@ -365,6 +365,23 @@ async function seedHaImportDevices(handle: DbHandle): Promise<void> {
         originalName: "Paging sample " + suffix, domain: "sensor", firstSeenMs: at, lastSeenMs: at }).run();
     }
     for (const viewport of E2E_HA_FIXTURE_KEYS) {
+      const monitor = `fixture-monitor-${viewport}`;
+      tx.insert(haDevice).values({ deviceId: monitor, name: `Fixture ${viewport} monitor`, manufacturer: "Synthetic",
+        model: "Enviro unit", areaId: room ? "fixture-display-area" : null, firstSeenMs: at, lastSeenMs: at }).run();
+      for (const kind of ["temperature", "battery", "relay"]) {
+        const domain = kind === "relay" ? "switch" : "sensor";
+        const registryId = `${monitor}-${kind}`;
+        const entityId = `${domain}.monitor_${viewport}_${kind}`;
+        const state = kind === "relay" ? "off" : kind === "battery" ? "68" : "unavailable";
+        const name = kind === "temperature" ? "Lämpökäyrä" : kind === "battery" ? "Monitor charge" : "Fan relay";
+        tx.insert(haEntity).values({ registryId, deviceId: monitor, entityId, domain, name,
+          entityCategory: kind === "battery" ? "diagnostic" : null, liveState: state, liveRestored: false,
+          liveAtMs: at, firstSeenMs: at, lastSeenMs: at }).run();
+        tx.insert(haEntityState).values({ entityId, registryId, state, lastChangedMs: at, lastUpdatedMs: at, observedAtMs: at,
+          attributesJson: JSON.stringify(domain === "sensor" ? { device_class: kind, unit_of_measurement: kind === "battery" ? "%" : "°C" } : {}) }).run();
+      }
+      tx.update(haDevice).set({ canonicalBatteryEntityId: `${monitor}-battery` }).where(eq(haDevice.deviceId, monitor)).run();
+
       const deviceId = `e2e-${viewport}-motion`;
       tx.insert(haDevice).values({ deviceId, name: `E2E ${viewport} motion`, manufacturer: "Synthetic", model: "Test sensor", firstSeenMs: at, lastSeenMs: at }).run();
       for (const kind of ["occupancy", "temperature", "humidity", "illuminance", "battery", "signal"]) {

@@ -519,6 +519,7 @@ describe("importHaDevice", () => {
     expect(result.created).toBe(true);
     expect(result.linkCount).toBe(2);
     const row = world.handle.db.select().from(asset).where(eq(asset.id, result.assetId)).get();
+    expect(world.handle.db.select().from(assetHaLink).where(eq(assetHaLink.haDeviceId, deviceId)).get()?.importedDeviceName).toBeNull();
     expect(row?.manufacturer).toBe("Parmair");
     expect(row?.modelName).toBe("MAC 120");
     // Never a fabricated install date: HA knows when it first saw the device, not when it went in.
@@ -617,6 +618,8 @@ describe("importHaDevice", () => {
       .where(eq(assetHaLink.linkKind, "entity"))
       .all();
     expect(entityLinks.map((link) => link.role).sort()).toEqual(["power", "status"]);
+    expect(world.handle.db.select().from(assetHaLink).where(eq(assetHaLink.linkKind, "device")).all()
+      .map(link => link.importedDeviceName)).toEqual(["Parmair MAC 120", "Parmair MAC 120"]);
     expect(entityLinks.map((link) => link.haEntityRegistryId).sort()).toEqual(
       [first.registryId, second.registryId].sort(),
     );

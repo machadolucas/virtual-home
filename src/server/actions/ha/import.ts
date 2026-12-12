@@ -150,6 +150,7 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
           insertDeviceLink(tx, ctx, {
             assetId,
             deviceId: device.deviceId,
+            importedTitle: created ? input.name : undefined,
             // `primary` is unique per asset, so a device link on an asset that already has a
             // primary entity link would collide. `status` is the honest fallback: the device row
             // says "this hardware", not "this reading".
@@ -265,7 +266,9 @@ export const importHaDevices = action(importDevicesInput, async (input, session)
           })
           .run();
 
-        insertDeviceLink(tx, ctx, { assetId, deviceId, role: "primary", atMs: at });
+        insertDeviceLink(tx, ctx, {
+          assetId, deviceId, role: "primary", atMs: at, importedTitle: device.nameByUser ?? device.name ?? undefined,
+        });
         for (const selectedEntity of selectedDevice.entities) {
           const entity = tx
             .select({ deviceId: haEntity.deviceId, removedAtMs: haEntity.removedAtMs })

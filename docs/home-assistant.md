@@ -199,6 +199,14 @@ A sole matching reading on the same device is selected for review when no other 
 is involved. Saving still requires confirmation. A changed target identity invalidates that review.
 Repairing or retiring the connection resolves its own warning. Entity-specific rules stay on their original registry ID.
 
+An equipment title taken directly from a whole-device import follows that device’s registry ID.
+The worker updates the title on sync, records the previous name in history and leaves the bell
+quiet. A local rename ends this automatically. A device linked later or chosen as a replacement
+cannot take over an existing title. Older cards qualify only with both original import records
+and no local name edit. Two devices can exchange names without exchanging their equipment,
+history or controls. Historic informational rename alerts with registry history are resolved on
+the next full sync.
+
 ## Battery dedupe
 
 HA typically exposes several related entities per battery device:
@@ -388,8 +396,23 @@ saving. The choice applies to this unit. Open **Connections** to select individu
 The whole-device link and one unambiguous battery percentage reading are suggested by default.
 The full Home Assistant settings page also offers bulk import with confirmed area mappings.
 
-From an unlinked equipment record, choose **Link Home Assistant**. For additional entities use
-**Connections → Link an entity**. Search by reading name, device, room or entity ID. Results from
+### Connect from an existing equipment record
+
+Choose **Link Home Assistant** from the equipment overview, or **Link a device** in Connections.
+Search by device, room, model or reading. The picker ranks devices by existing linked readings,
+confirmed area mappings, name and manufacturer/model agreement. These are clues only. Review
+the device, its readings and control count, and any other equipment already using it. Linking
+uses the device registry ID and leaves recorded equipment details and an existing primary intact.
+When a canonical battery percentage is available, a checkbox offers to link it in the same save.
+You can instead choose **One reading or control**. A change to the selected device, control scope,
+battery eligibility or sharing requires another review. Ordinary telemetry updates do not.
+
+Connections refreshes whole-device measurements with the controls. Open the extra readings
+to see the rest. The card distinguishes unavailable readings and missing data from a measured
+zero and flags a disconnected integration. Configuration text, buttons and notifications are
+excluded from the readings list. The individual controls and 3D views use their existing scope.
+
+For additional entities use **Connections → Link an entity**. Search by reading name, device, room or entity ID. Results from
 a device already connected to this equipment appear first. Select a result to review its role,
 add an optional note or confirm the link. A role defaults to a status reading unless an
 unoccupied role clearly matches the entity. Replacing a whole-device primary requires an explicit

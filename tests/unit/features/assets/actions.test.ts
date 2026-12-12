@@ -6,6 +6,7 @@
  * references and leaves backward-looking ones alone — so an eleven-year service record survives a
  * swap, and the box currently on the wall does not falsely claim eleven years of maintenance.
  */
+import { importHaDevice } from "@/server/actions/ha/import";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray } from "drizzle-orm";
 
@@ -55,10 +56,16 @@ import {
   haDevice,
   haEntity,
   haEntityState,
+  haReview,
+  locationMapping,
   maintenancePlan,
   systemAsset,
 } from "@/db/schema";
 import { defaultEquipmentEntityRole } from "@/features/assets/equipmentEntityRole";
+import { GET as controls } from "@/app/api/equipment/[assetId]/controls/route";
+import { GET as devices } from "@/app/api/equipment/[assetId]/ha-devices/route";
+import { equipmentDeviceChoices, linkTarget } from "@/server/queries/ha/equipmentDevices";
+import { connectEquipmentDevice } from "@/server/actions/assets/connectDevice";
 import { listLinkableEntities } from "@/server/queries/ha/registry";
 import { missingRepairSource, readRepairChoices } from "@/server/queries/assets/repair";
 import { listEquipment } from "@/server/queries/assets/list";
@@ -223,6 +230,27 @@ describe("createEquipment", () => {
 });
 
 describe("updateEquipment", () => {
+  it("keeps background renames on untouched forms, and breaking the name link requires a deliberate edit", async () => {
+    const { deviceId } = seedHaDevice();
+    const expectedName = "MYGGBETT door sensor";
+    const { assetId } = unwrap(await importHaDevice({ deviceId, name: expectedName, category: "safety",
+      locationId: world.locationId, entities: [] }));
+    const db = world.handle.db;
+    const link = () => db.select().from(assetHaLink).where(eq(assetHaLink.assetId, assetId)).get();
+    expect(link()?.importedDeviceName).toBe(expectedName);
+    writeTx(db, tx => {
+      tx.update(asset).set({ name: "Office contact" }).where(eq(asset.id, assetId)).run();
+      tx.update(assetHaLink).set({ importedDeviceName: "Office contact" }).where(eq(assetHaLink.assetId, assetId)).run();
+    });
+    const draft = { assetId, name: expectedName, expectedName, category: "safety", locationId: world.locationId, notes: "Serviced" };
+    unwrap(await updateEquipment(draft));
+    expect(db.select().from(asset).where(eq(asset.id, assetId)).get()).toMatchObject({ name: "Office contact", notes: "Serviced" });
+    expect(link()?.importedDeviceName).toBe("Office contact");
+    expect(await updateEquipment({ ...draft, name: "Local title" })).toMatchObject({ ok: false, error: "equipment_name_changed" });
+    unwrap(await updateEquipment({ ...draft, name: "Local title", expectedName: "Office contact" }));
+    expect(link()).toMatchObject({ importedDeviceName: null, haDeviceId: deviceId, linkState: "active" });
+  });
+
   it("refuses to make a unit its own parent", async () => {
     const assetId = seedAsset(world);
     expect(
@@ -1210,5 +1238,116 @@ describe("equipment trash", () => {
       ),
     ).toBe("equipment_not_deletable");
     expect(world.handle.db.select().from(asset).where(eq(asset.id, assetId)).all()).toHaveLength(1);
+  });
+});
+
+describe("Connect a whole device from the equipment record", () => {
+  function prepare() {
+    const db = world.handle.db;
+    const assetId = seedAsset(world);
+    const { deviceId, registryId, entityId } = seedHaDevice();
+    writeTx(db, tx => {
+      tx.insert(haArea).values({ areaId: "test-area", name: "Räkkihuone", lastSeenMs: 1 }).run();
+      tx.insert(locationMapping).values({ id: "fixture-room", locationId: world.locationId, haKind: "area", haId: "test-area",
+        source: "confirmed", createdAtMs: 1, updatedAtMs: 1 }).run();
+      tx.update(haDevice).set({ name: "Zeta", model: "Sample", areaId: "test-area", identifiersJson: '[["fixture","private-identifier"]]',
+        canonicalBatteryEntityId: registryId }).where(eq(haDevice.deviceId, deviceId)).run();
+      tx.update(asset).set({ manufacturer: "Ikea", modelName: "Sample" }).where(eq(asset.id, assetId)).run();
+      tx.insert(haEntityState).values({ registryId, entityId, state: "unknown", lastUpdatedMs: 1, observedAtMs: 1,
+        lastChangedMs: 1, attributesJson: JSON.stringify({ friendly_name: "Garage charge" }) }).run();
+      tx.insert(haEntity).values({ registryId: "light-control", deviceId, domain: "light", entityId: "light.beacon",
+        firstSeenMs: 1, lastSeenMs: 1 }).run();
+    });
+    const read = (query = "") => equipmentDeviceChoices(db, linkTarget(db, assetId)!, { query });
+    const input = { assetId, deviceId, reviewKey: read().devices[0]!.reviewKey, includeBattery: true,
+      expectedAccountId: world.user.id, idempotencyKey: newId() };
+    return { db, assetId, deviceId, registryId, input, read };
+  }
+
+  it("searches visible readings, ranks confirmed room and model before pagination, and guards private previews", async () => {
+    const { read, db, assetId, deviceId } = prepare();
+    for (let i = 0; i < 13; i++) seedHaDevice();
+    const page = read();
+    expect(page.hasMore).toBe(true);
+    expect(page.devices[0]).toMatchObject({ id: deviceId, reasons: ["Same area", "Same make and model"],
+      role: "primary", controlCount: 1, readingCount: 2, battery: { name: "Garage charge", state: "unknown" } });
+    expect(read("rakkihuone garage").devices.map(d => d.id)).toEqual([deviceId]);
+    const get = (account: string) => devices(new Request("http://localhost/api/equipment/test/ha-devices?q=beacon",
+      { headers: { "x-vh-account": account } }), { params: Promise.resolve({ assetId }) });
+    const response = await get(world.user.id);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(await response.json()).toEqual({ ...page, devices: [page.devices[0]], hasMore: false });
+    expect(JSON.stringify(page)).not.toContain("private-identifier");
+    expect((await get("another-account")).status).toBe(403);
+    writeTx(db, tx => tx.update(haEntity).set({ hiddenBy: "user" }).where(eq(haEntity.registryId, "light-control")).run());
+    expect(read("beacon").devices).toEqual([]);
+    mocks.userId.current = null;
+    expect((await get(world.user.id)).status).toBe(401);
+  });
+
+  it("links battery and device atomically, accepting normal telemetry changes but never reusing a receipt for a changed selection", async () => {
+    const { db, read, registryId, input, deviceId } = prepare();
+    expect(expectRefusal(await connectEquipmentDevice({ ...input, expectedAccountId: "different" }))).toBe("ha_link_account_changed");
+    writeTx(db, tx => tx.update(haEntityState).set({ state: "52" }).where(eq(haEntityState.registryId, registryId)).run());
+    const result = unwrap(await connectEquipmentDevice(input));
+    expect(result.batteryLinked).toBe(true);
+    expect(unwrap(await connectEquipmentDevice(input))).toEqual(result);
+    expect(expectRefusal(await connectEquipmentDevice({ ...input, includeBattery: false }))).toBe("ha_device_changed");
+    const rows = db.select().from(assetHaLink).all();
+    expect(rows).toHaveLength(2);
+    expect(rows).toContainEqual(expect.objectContaining({ role: "primary", haDeviceId: deviceId, id: result.linkId }));
+    expect(rows).toContainEqual(expect.objectContaining({ role: "battery_level", haEntityRegistryId: registryId }));
+    expect(read().devices).toHaveLength(0);
+  });
+
+  it("shows whole-device readings only for the current account and current address, preserving controls-only clients", async () => {
+    const { db, assetId, deviceId, registryId } = prepare();
+    const linked = unwrap(await linkHaDevice({ assetId, deviceId, role: "primary" }));
+    const response = (account?: string) => controls(new Request("http://localhost/api/equipment/test/controls",
+      { headers: account ? { "x-vh-equipment-readings": account } : {} }), { params: Promise.resolve({ assetId }) });
+    async function readings() { return (await (await response(world.user.id)).json()).readings; }
+    expect((await response("someone-else")).status).toBe(403);
+    expect(await (await response()).json()).not.toHaveProperty("readings");
+    expect(await readings()).toMatchObject([{ name: "Garage charge", state: "unknown", unit: "%" }]);
+    writeTx(db, tx => {
+      tx.insert(haEntity).values({ registryId: "private", entityId: "text.settings", deviceId,
+        name: "Text settings", domain: "text", firstSeenMs: 1, lastSeenMs: 1 }).run();
+      tx.update(haEntity).set({ entityId: "sensor.new_address" }).where(eq(haEntity.registryId, registryId)).run();
+    });
+    expect(await readings()).toMatchObject([{ address: "sensor.new_address", state: null }]);
+    writeTx(db, tx => tx.update(haEntityState).set({ entityId: "sensor.new_address", state: "0" })
+      .where(eq(haEntityState.registryId, registryId)).run());
+    expect(await readings()).toMatchObject([{ address: "sensor.new_address", state: "0" }]);
+    writeTx(db, tx => tx.update(assetHaLink).set({ linkState: "retired" }).where(eq(assetHaLink.id, linked.linkId)).run());
+    expect(await readings()).toEqual([]);
+  });
+
+  it("preserves an existing primary, shows shared readings and respects a battery opt-out", async () => {
+    const { input, db, read, assetId, registryId } = prepare();
+    const other = seedAsset(world, { name: "Test meter" });
+    unwrap(await linkHaEntity({ assetId: other, registryId, role: "primary" }));
+    expect(expectRefusal(await connectEquipmentDevice(input))).toBe("ha_device_changed");
+    unwrap(await linkHaEntity({ assetId, registryId: "light-control", role: "primary" }));
+    const current = read().devices[0]!;
+    expect(current).toMatchObject({ role: "status", otherEquipment: ["Test meter"] });
+    expect(current.reasons).toContain("Already linked by a reading");
+    const result = unwrap(await connectEquipmentDevice({ ...input, reviewKey: current.reviewKey, includeBattery: false }));
+    expect(result.batteryLinked).toBe(false);
+    expect(db.select().from(assetHaLink).where(eq(assetHaLink.id, result.linkId)).get()?.role).toBe("status");
+  });
+
+  it.each(["removed", "ignored", "battery changed", "controls changed", "hardware changed", "retired"])("requires review after %s", async change => {
+    const { input, db, deviceId, assetId, registryId } = prepare();
+    writeTx(db, tx => {
+      if (change === "retired") tx.update(asset).set({ status: "retired" }).where(eq(asset.id, assetId)).run();
+      if (change === "removed") tx.update(haDevice).set({ removedAtMs: 3 }).where(eq(haDevice.deviceId, deviceId)).run();
+      if (change === "ignored") tx.insert(haReview).values({ kind: "device", registryId: deviceId, ignored: true, updatedAtMs: 1, updatedBy: world.user.id }).run();
+      if (change === "battery changed") tx.update(haEntity).set({ unitOfMeasurement: "V" }).where(eq(haEntity.registryId, registryId)).run();
+      if (change === "controls changed") tx.update(haEntity).set({ disabledBy: "user" }).where(eq(haEntity.registryId, "light-control")).run();
+      if (change === "hardware changed") tx.update(haDevice).set({ identifiersJson: "[]" }).where(eq(haDevice.deviceId, deviceId)).run();
+    });
+    expect(expectRefusal(await connectEquipmentDevice(input))).toBe("ha_device_changed");
+    if (change === "retired") expect(expectRefusal(await linkHaEntity({ assetId, registryId, role: "status" }))).toBe("ha_target_inactive");
+    expect(db.select().from(assetHaLink).all()).toHaveLength(0);
   });
 });

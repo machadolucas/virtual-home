@@ -15,7 +15,8 @@
  *    warning naming the asset, because silence here looks exactly like "the sensor is fine".
  *  - **One transaction per sync.** The web must never observe a half-updated registry.
  *
- * The one deliberate automation: when the *same registry id* reappears, the row is resurrected and
+ * Device titles follow the original import until edited locally. When the *same registry id*
+ * reappears, the row is resurrected and
  * its links go back to `active`. That is not the "replacement" case §7.2 forbids automating — the
  * identity is unchanged, so no physical-identity claim is being made on the owner's behalf.
  */
@@ -519,6 +520,32 @@ function toDeviceRecord(
   };
 }
 
+/** The link identifies the device. Title equality only guards against a local edit.
+ * Read the complete list before writing, including when two devices exchange names. */
+function followImportedNames(tx: Db, nowMs: number): void {
+  const changes = tx.all<{
+    assetId: string; linkId: string; previous: string; title: string; updated: number;
+  }>(sql`SELECT a.id assetId,l.id linkId,a.name previous,a.updated_at_ms updated,
+      trim(coalesce(d.name_by_user,d.name)) title
+    FROM asset_ha_link l JOIN asset a ON a.id=l.asset_id JOIN ha_device d ON d.device_id=l.ha_device_id
+    WHERE l.link_kind='device' AND l.link_state IN ('active','renamed') AND l.imported_device_name=a.name
+      AND a.status IN ('planned','installed') AND d.removed_at_ms IS NULL AND d.disabled_by IS NULL
+      AND trim(coalesce(d.name_by_user,d.name))<>a.name`);
+  for (const change of changes) {
+    const { assetId, linkId, previous } = change;
+    const title = change.title.trim();
+    if (!title || title === previous || title.length > 200 || /[\p{Cc}]/u.test(title)) continue;
+    tx.update(asset).set({ name: title, updatedBy: null, updatedAtMs: Math.max(nowMs, change.updated + 1) })
+      .where(eq(asset.id, assetId)).run();
+    tx.update(assetHaLink).set({ importedDeviceName: title, updatedBy: null, updatedAtMs: nowMs })
+      .where(eq(assetHaLink.id, linkId)).run();
+    writeAudit(tx, {
+      entityTable: "asset", entityId: assetId, action: "updated",
+      summary: "Equipment name followed Home Assistant", changes: { name: [previous, title] },
+    }, nowMs);
+  }
+}
+
 function syncDevices(
   tx: Db,
   entries: readonly HaDeviceRegistryEntry[],
@@ -609,6 +636,7 @@ function syncDevices(
     );
   }
 
+  followImportedNames(tx, nowMs);
   counters.devicesSeen = next.length;
   counters.additionsDetected += diff.added.length;
   counters.removalsDetected += diff.removed.length;
@@ -1082,6 +1110,11 @@ function applyAll(
       syncAreas(tx, lists.areas, nowMs, counters);
       syncDevices(tx, lists.devices, nowMs, counters);
       syncEntities(tx, lists.entities, nowMs, counters, states);
+      // Retire the historical informational notices only when the rename history is present.
+      tx.run(sql`UPDATE app_alert SET resolved_at_ms=${nowMs} WHERE resolved_at_ms IS NULL
+        AND kind='ha_entity_renamed' AND severity='info' AND entity_table='ha_entity'
+        AND instr(dedupe_key, 'ha_entity_renamed:' || entity_id || ':')=1
+        AND EXISTS (SELECT 1 FROM ha_entity_rename r WHERE r.registry_id=app_alert.entity_id)`);
       // Older repairs, removals and equipment retirements could leave a warning behind. Resolve
       // only registry-link warnings whose exact link no longer needs attention (never a rule alert).
       tx.run(sql`UPDATE app_alert SET resolved_at_ms=${nowMs} WHERE resolved_at_ms IS NULL

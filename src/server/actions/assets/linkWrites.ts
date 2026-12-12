@@ -95,6 +95,7 @@ export function insertDeviceLink(
   input: {
     assetId: string;
     deviceId: string;
+    importedTitle?: string;
     role: HaLinkRole;
     notes?: string | null;
     atMs: number;
@@ -126,6 +127,8 @@ export function insertDeviceLink(
       assetId: input.assetId,
       linkKind: "device",
       haDeviceId: input.deviceId,
+      importedDeviceName: input.importedTitle && input.importedTitle === (device.nameByUser ?? device.name)
+        ? input.importedTitle : null,
       haEntityRegistryId: null,
       role,
       entityIdSnapshot: null,

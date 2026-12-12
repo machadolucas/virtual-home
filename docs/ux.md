@@ -768,6 +768,13 @@ House page must not break on a hand-edited row.
 
 ### HA entity selection and bulk import
 
+An unconnected equipment record offers **Link Home Assistant**. Choose **Whole device** to see
+available readings and controls together. Matches explain which details agree, including confirmed
+room mappings, equipment names and manufacturer plus model. Search by reading, device or room.
+Review the device and any other equipment sharing it. A suitable battery percentage can be linked
+for low-battery checks in the same step. **Link device** keeps the equipment's existing details.
+Choose **One reading or control** for a single entity. Both paths are also available in **Connections**.
+
 Entities belonging to equipment's active HA device links appear first in the entity picker, before
 its result limit is applied. Disabled and hidden entries are filtered before limiting; enabled diagnostic and config
 entities, including battery sensors, remain available. Associated entries are marked “This equipment’s device”.

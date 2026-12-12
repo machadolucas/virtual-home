@@ -109,6 +109,7 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
   await expect(linkDialog).toBeHidden();
   await page.reload();
   await connectionsTab.click();
+  await expect(page.getByRole("region", { name: "Device readings" }).getByTitle(occupancy)).toContainText("occupancy");
   await expect(page.getByText(occupancy, { exact: true })).toBeVisible();
   await expect(page.getByText("Primary", { exact: true })).toBeVisible();
 
@@ -202,6 +203,7 @@ test("link a late registry reading by friendly name, with optional details and a
   const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
   const overview = unit.getByRole("tabpanel", { name: "Overview" });
   await overview.getByRole("button", { name: "Link Home Assistant", exact: true }).press("Enter");
+  await page.getByRole("dialog", { name: "Link a Home Assistant device" }).getByRole("radio", { name: "One reading or control" }).press("Enter");
   const dialog = page.getByRole("dialog", { name: "Link a Home Assistant entity" });
   const search = dialog.getByRole("searchbox", { name: "Search Home Assistant", exact: true });
   await search.fill("paging sample");

@@ -117,6 +117,7 @@ export const updateAssetInput = assetFields.extend({
   assetId: z.string().min(1),
   status: z.enum(ASSET_STATUSES).optional(),
   expectedStatus: z.enum(ASSET_STATUSES).optional(),
+  expectedName: z.string().optional(),
   expectedNotes: z.string().nullable().optional(),
   expectedIdentifiers: equipmentIdentifiers.optional(),
   expectedInstallationDate: z.object({
