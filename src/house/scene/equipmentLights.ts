@@ -96,7 +96,8 @@ interface ProjectionEntry {
 }
 
 /**
- * Make model surfaces diffuse receivers and full-geometry occluders. `clipShadows=false` is
+ * Keep ordinary model surfaces matte while retaining authored highlights on metallic trim.
+ * Both receive light and act as full-geometry occluders. `clipShadows=false` is
  * deliberate: cutaway/focus clipping changes what the camera sees, while the original wall and
  * door geometry continues to block a neighbouring room's light.
  */
@@ -113,7 +114,7 @@ export function prepareEquipmentLightSurfaces(index: SceneIndex, assets: Iterabl
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const material of materials) {
         const standard = material as THREE.MeshStandardMaterial;
-        if ("roughness" in standard && standard.roughness < 0.94) {
+        if ("roughness" in standard && standard.metalness === 0 && standard.roughness < 0.94) {
           standard.roughness = 0.94;
           changed = true;
         }

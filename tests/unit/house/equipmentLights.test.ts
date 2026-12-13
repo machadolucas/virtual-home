@@ -215,14 +215,17 @@ describe("live equipment lights", () => {
     layer.dispose();
   });
 
-  it("makes surfaces matte shadow receivers while leaving cutaway out of shadow clipping", () => {
+  it("keeps authored metal highlights and matte walls while leaving cutaways out of shadow clipping", () => {
     const material = new THREE.MeshStandardMaterial({ roughness: 0.4 });
     material.clipShadows = true;
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(), material);
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({
+      metalness: 0.55, roughness: 0.38, clipShadows: true,
+    }));
     const scan = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
     const index = {
       assets: new Map([
-        ["shell", { id: "shell", meshes: [mesh] }],
+        ["shell", { id: "shell", meshes: [mesh, trim] }],
         ["scan", { id: "scan", meshes: [scan] }],
       ]),
       manifest: {
@@ -238,6 +241,8 @@ describe("live equipment lights", () => {
     expect(mesh.receiveShadow).toBe(true);
     expect(material.roughness).toBe(0.94);
     expect(material.clipShadows).toBe(false);
+    expect(trim.castShadow && trim.receiveShadow).toBe(true);
+    expect(trim.material).toMatchObject({ metalness: 0.55, roughness: 0.38, clipShadows: false });
     expect(scan.castShadow).toBe(false);
     expect(scan.receiveShadow).toBe(false);
     expect(prepareEquipmentLightSurfaces(index)).toBe(false);

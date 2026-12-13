@@ -644,8 +644,9 @@ changes to visible casters invalidate lights in reach of their old and new bound
 Colour/brightness changes reuse depth maps, as does rotating a settled view.
 All active fixtures also have small luminous source cores in one instanced draw call, independent of
 shadow capacity; these follow HA colour/brightness and fade to off without an idle render loop.
-Classic surfaces use at least 0.94 roughness. Enhanced surfaces read roughness from the finish
-map. The renderer retains `NoToneMapping`. Unchanged sensor updates do not request
+Classic nonmetal surfaces use at least 0.94 roughness. Materials with positive metalness keep
+their authored roughness. Enhanced finishes read roughness from the finish map.
+The renderer retains `NoToneMapping`. Unchanged sensor updates do not request
 a frame.
 
 `asset_placement.light_aim_yaw_deg` and `light_aim_pitch_deg` are nullable physical beam angles,
