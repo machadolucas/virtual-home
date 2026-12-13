@@ -433,10 +433,7 @@ export function useSceneSync(): void {
       const index = runtime.index;
       const routes = runtime.routes;
       if (!index || !routes) return;
-      // One predicate for "is this run present on the viewed date" (planned, installed, removed),
-      // shared with the inspector so the two can never disagree.
-      // The "Infrastructure routes" checkbox defaulted to *off* while the lines were drawn
-      // regardless — a control showing the opposite of the screen. It is honoured now.
+      // Geometry, labels and inspector share the same route visibility rules.
       const visible = s.routes.filter((route) => isRouteVisible(route, s));
       const overlayCount = index.overlay.floorGroups.size;
       const changed = routes.set(visible, { tubes: !s.performanceMode, loadedAssets: s.loadedAssetIds });

@@ -85,6 +85,7 @@ export interface RouteSlice {
   endRouteDraft(): void;
   selectPoint(index: number | null): void;
   toggleSystem(system: RouteSystem): void;
+  setInfrastructureVisible(visible: boolean): void;
   toggleRouteKind(kind: RouteKind): void;
   setActiveRoutesOnly(activeRoutesOnly: boolean): void;
   showRouteInView(routeId: RouteId): void;
@@ -100,9 +101,19 @@ const ALL_SYSTEMS: RouteSystem[] = [
   "drainage",
   "other",
 ];
-const ALL_ROUTE_KINDS: RouteKind[] = [
-  "duct", "pipe", "cable", "valve", "outlet", "switch", "junction", "access-point", "other",
-];
+function routeKindVisibility(visible: boolean): Record<RouteKind, boolean> {
+  return {
+    duct: visible,
+    pipe: visible,
+    cable: visible,
+    valve: visible,
+    outlet: visible,
+    switch: visible,
+    junction: visible,
+    "access-point": visible,
+    other: visible,
+  };
+}
 
 /**
  * A draft edit, mirrored into `routes` whenever that run is already in the list.
@@ -139,10 +150,7 @@ export const createRouteSlice: StateCreator<HouseStore, Mutators, [], RouteSlice
     RouteSystem,
     boolean
   >,
-  visibleRouteKinds: Object.fromEntries(ALL_ROUTE_KINDS.map((kind) => [kind, true])) as Record<
-    RouteKind,
-    boolean
-  >,
+  visibleRouteKinds: routeKindVisibility(true),
   activeRoutesOnly: false,
   dataError: null,
 
@@ -334,10 +342,17 @@ export const createRouteSlice: StateCreator<HouseStore, Mutators, [], RouteSlice
   toggleSystem: (system) =>
     set((s) => ({ visibleSystems: { ...s.visibleSystems, [system]: !s.visibleSystems[system] } })),
 
-  toggleRouteKind: (kind) =>
-    set((s) => ({
-      visibleRouteKinds: { ...s.visibleRouteKinds, [kind]: !s.visibleRouteKinds[kind] },
-    })),
+  setInfrastructureVisible: (visible) => set((s) => ({
+    layers: { ...s.layers, routes: visible },
+    visibleRouteKinds: routeKindVisibility(visible),
+  })),
+
+  toggleRouteKind: (kind) => set((s) => s.layers.routes
+    ? { visibleRouteKinds: { ...s.visibleRouteKinds, [kind]: !s.visibleRouteKinds[kind] } }
+    : {
+        layers: { ...s.layers, routes: true },
+        visibleRouteKinds: { ...routeKindVisibility(false), [kind]: true },
+      }),
 
   setActiveRoutesOnly: (activeRoutesOnly) => set({ activeRoutesOnly }),
 

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { idleFrames, openHouse, openHouseSession, openViewSection, vh, waitForHook, waitForStableFrames } from "./helpers/house";
+import { closeViewSettings, idleFrames, openHouse, openHouseSession, openViewSection, vh, waitForHook, waitForStableFrames } from "./helpers/house";
 import type { Route } from "@/house/model/types";
 
 const MODEL_ID = "fixture-house";
@@ -182,7 +182,7 @@ test("documented direction animates and can return to demand idle", async ({ pag
 });
 
 
-test("active pipe and duct scope composes with independent kind and system switches", async ({ page }) => {
+test("active pipe and duct scope composes with independent kind and system switches", async ({ page, isMobile }) => {
   const base: Route = {
     id: "active-pipe",
     modelId: MODEL_ID,
@@ -242,8 +242,23 @@ test("active pipe and duct scope composes with independent kind and system switc
   await expect(heating).toBeVisible();
   await expect.poll(count).toBe(6);
 
+  const master = page.getByRole("checkbox", { name: "Show all infrastructure", exact: true });
+  const routeLabels = page.getByTestId("vh-canvas-host").locator("ul.sr-only")
+    .getByRole("button", { name: base.name, exact: true, includeHidden: true });
+  await expect(master).toHaveAttribute("aria-checked", "mixed");
+  await expect(routeLabels).toHaveCount(2);
+  await master.click();
+  await expect.poll(count).toBe(7);
+  await master.click();
+  await expect.poll(count).toBe(0);
+  await expect(routeLabels).toHaveCount(0);
+  await master.click();
+  await expect.poll(count).toBe(7);
+  await expect(routeLabels).toHaveCount(2);
+
   await active.click();
-  await page.getByRole("button", { name: "View", exact: true }).click();
+  await closeViewSettings(page);
+  if (isMobile) await page.getByRole("button", { name: "Browse / Add", exact: true }).click();
   await page.getByRole("searchbox", { name: "Search the property" }).fill("Retained test water pipe");
   await page.getByRole("list", { name: "House items" })
     .getByRole("button", { name: /^Retained test water pipe/ }).click();

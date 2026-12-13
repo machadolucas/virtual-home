@@ -60,19 +60,26 @@ test("the desktop route inspector can restore eligible view switches with no ren
   expect(await page.evaluate(() => document.createElement("canvas").getContext("webgl2") === null)).toBe(true);
 
   await openViewSection(page, "Visibility");
-  const layer = page.getByRole("switch", { name: "Infrastructure routes", exact: true });
+  const master = page.getByRole("checkbox", { name: "Show all infrastructure", exact: true });
   const ducts = page.getByRole("switch", { name: "Ducts", exact: true });
   const pipes = page.getByRole("switch", { name: "Pipes", exact: true });
   const activeOnly = page.getByRole("switch", { name: "Active pipes and ducts only", exact: true });
   const ventilation = page.getByRole("checkbox", { name: "Ventilation", exact: true });
   const water = page.getByRole("checkbox", { name: "Water", exact: true });
   await expect(ventilation).toBeChecked();
+  await expect(master).toBeChecked();
+  await pipes.click();
+  await expect(master).toHaveAttribute("aria-checked", "mixed");
+  await master.click();
+  await expect(master).toBeChecked();
+  await expect(pipes).toBeChecked();
   await activeOnly.click();
   await ventilation.uncheck();
   await water.uncheck();
-  await ducts.click();
-  await pipes.click();
-  await layer.click();
+  await master.click();
+  await expect(master).not.toBeChecked();
+  await expect(ducts).not.toBeChecked();
+  await expect(pipes).not.toBeChecked();
   await closeViewSettings(page);
 
   const search = page.getByRole("searchbox", { name: "Search the property", exact: true });
@@ -83,7 +90,8 @@ test("the desktop route inspector can restore eligible view switches with no ren
   await search.fill(duct.name);
   await browse.getByRole("button", { name: new RegExp(`^${duct.name}`) }).click();
   await expect(status).toHaveText("Hidden in this view");
-  for (const setting of ["Infrastructure routes", "Ducts", "Ventilation"]) {
+  await expect(visibility.getByText("Show all infrastructure is off.", { exact: true })).toBeVisible();
+  for (const setting of ["Ducts", "Ventilation"]) {
     await expect(visibility.getByText(`The ${setting} switch is off.`, { exact: true })).toBeVisible();
   }
   await show.press("Enter");
@@ -91,7 +99,8 @@ test("the desktop route inspector can restore eligible view switches with no ren
   await expect(status).toBeFocused();
   await expect(show).toHaveCount(0);
   await openViewSection(page, "Visibility");
-  for (const enabled of [layer, ducts, ventilation, activeOnly]) await expect(enabled).toBeChecked();
+  await expect(master).toHaveAttribute("aria-checked", "mixed");
+  for (const enabled of [ducts, ventilation, activeOnly]) await expect(enabled).toBeChecked();
   for (const disabled of [pipes, water]) await expect(disabled).not.toBeChecked();
   await closeViewSettings(page);
 

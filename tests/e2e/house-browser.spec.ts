@@ -86,6 +86,7 @@ test("whole-property search finds room contents and Outside opens its own scope"
   await expect(list.getByRole("button", { name: /^Reading chair/ })).toHaveCount(0);
   const chips = page.getByRole("group", { name: "Browse category" });
   const unplaced = page.getByRole("region", { name: "Equipment not placed yet" });
+  await expect(page.locator('[aria-label="Equipment not placed yet"] ~ [aria-label="House items"]')).toBeVisible();
   const toggle = unplaced.getByRole("button", { name: "Not placed yet 1", exact: true });
   const spare = unplaced.getByRole("button", { name: "Place Spare sensor in the model", exact: true });
   await toggle.press("Enter");

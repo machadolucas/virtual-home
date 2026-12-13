@@ -146,6 +146,7 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
         {includesFurniture && furniture.loading && !furniture.error && " · Loading furniture…"}
         {equipmentIncomplete && (state.equipmentStatus === "partial" ? " · Some equipment could not be loaded" : " · Loading equipment…")}
       </p>
+      {unplacedMatches.length > 0 && <PlaceableList items={unplacedMatches} searching={searching} />}
       <ul className="flex flex-col gap-1" aria-label="House items">
         {rows.map(({ node, location }) => {
           const outside = node.kind === "outside";
@@ -176,7 +177,6 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
         })}
       </ul>
       {!count && !incomplete?<div className="py-4 text-sm text-ink-3"><MapPin className="mb-2 size-5"/>{searching?"No matching items. Try another name or location.":"Nothing here yet. Use Add to record an item."}</div>:null}
-      {unplacedMatches.length > 0 && <PlaceableList items={unplacedMatches} searching={searching} />}
       {includesInfrastructure && (endpointMatches.length > 0 || !searching || endpointsIncomplete) && (
         <section aria-label="Inlets, outlets and shutoffs" className="space-y-2 border-t border-line pt-3">
           <div className="flex flex-wrap items-baseline justify-between gap-1">

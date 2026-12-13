@@ -31,13 +31,16 @@ import {
 import { ALL_LAYERS, type LayerId, type WallMode } from "@/house/model/types";
 import { displayNameForNode } from "@/house/model/labelPreferences";
 import { ROUTE_KIND_LABEL, ROUTE_KIND_ORDER } from "@/house/model/propertyTree";
-import { Button, Switch } from "@/ui";
+import { Button, Checkbox, Switch } from "@/ui";
 import { resetRenderingPreferences } from "@/house/store/renderingPreferences";
 import { useHouseRuntime, useHouseStore, useShallow } from "../hooks/useHouseStore";
 import { DaylightControl } from "./DaylightControl";
 import { DetailedLightControl } from "./DetailedLightControl";
 
-const LAYER_LABELS: Record<LayerId, string> = {
+const STANDALONE_LAYERS = ALL_LAYERS.filter((layer) => layer !== "routes");
+type StandaloneLayer = Exclude<LayerId, "routes">;
+
+const LAYER_LABELS: Record<StandaloneLayer, string> = {
   structure: "Structure (trusses, footings)",
   scanReferences: "Scan reference",
   yard: "Yard",
@@ -45,11 +48,10 @@ const LAYER_LABELS: Record<LayerId, string> = {
   equipment: "Equipment",
   trees: "Trees",
   furnishings: "Furniture",
-  routes: "Infrastructure routes",
   annotations: "Notes",
 };
 
-const LAYER_ICONS: Record<LayerId, LucideIcon> = {
+const LAYER_ICONS: Record<StandaloneLayer, LucideIcon> = {
   structure: Building2,
   scanReferences: ScanLine,
   yard: Trees,
@@ -57,7 +59,6 @@ const LAYER_ICONS: Record<LayerId, LucideIcon> = {
   trees: Trees,
   equipment: Box,
   furnishings: Armchair,
-  routes: Route,
   annotations: StickyNote,
 };
 
@@ -144,7 +145,7 @@ export function ViewToolbar({ section }: { section: "layers" | "rendering" | "pr
         </legend>
         <div className="grid grid-cols-1 gap-x-4 lg:grid-cols-2">
         <Toggle icon={EyeOff} checked={state.equipmentOcclusion} onChange={setEquipmentOcclusion} label="Hide occluded equipment" />
-        {ALL_LAYERS.map((layer) => (
+        {STANDALONE_LAYERS.map((layer) => (
           <Toggle
             key={layer}
             icon={LAYER_ICONS[layer]}
@@ -158,7 +159,7 @@ export function ViewToolbar({ section }: { section: "layers" | "rendering" | "pr
 
       <fieldset className="flex flex-col gap-1">
         <legend className="text-xs font-medium uppercase tracking-wide text-ink-3">
-          Infrastructure types
+          Infrastructure
         </legend>
         <InfrastructureKindToggles />
       </fieldset>
@@ -172,13 +173,14 @@ export function ViewToolbar({ section }: { section: "layers" | "rendering" | "pr
 
 const ALWAYS_VISIBLE_ROUTE_KINDS = new Set(["pipe", "duct", "cable", "other"]);
 
-/** Shared by the desktop Layers tab and the simplified phone controls. */
-export function InfrastructureKindToggles({ phone = false }: { phone?: boolean }) {
-  const { routes, visibleRouteKinds, activeRoutesOnly, setActiveRoutesOnly } = useHouseStore(
+function InfrastructureKindToggles() {
+  const { routes, routesVisible, visibleRouteKinds, activeRoutesOnly, setInfrastructureVisible, setActiveRoutesOnly } = useHouseStore(
     useShallow((s) => ({
       routes: s.routes,
+      routesVisible: s.layers.routes,
       visibleRouteKinds: s.visibleRouteKinds,
       activeRoutesOnly: s.activeRoutesOnly,
+      setInfrastructureVisible: s.setInfrastructureVisible,
       setActiveRoutesOnly: s.setActiveRoutesOnly,
     })),
   );
@@ -186,20 +188,28 @@ export function InfrastructureKindToggles({ phone = false }: { phone?: boolean }
   const kinds = ROUTE_KIND_ORDER.filter(
     (kind) => ALWAYS_VISIBLE_ROUTE_KINDS.has(kind) || routes.some((route) => route.kind === kind),
   );
+  const allChecked = routesVisible && kinds.every((kind) => visibleRouteKinds[kind]);
+  const someChecked = routesVisible && kinds.some((kind) => visibleRouteKinds[kind]);
   return (
-    <div className={phone ? "flex flex-col" : "grid grid-cols-1 gap-x-4 lg:grid-cols-2"}>
+    <div className="grid grid-cols-1 gap-x-4 lg:grid-cols-2">
+      <Checkbox
+        checked={allChecked || (someChecked ? "indeterminate" : false)}
+        onCheckedChange={(checked) => setInfrastructureVisible(checked === true)}
+        label={<span className="font-semibold">Show all infrastructure</span>}
+        className="lg:col-span-2"
+      />
       <Switch
         checked={activeRoutesOnly}
         onCheckedChange={setActiveRoutesOnly}
         controlPosition="start"
         label="Active pipes and ducts only"
-        compact={!phone}
-        className={phone ? "min-h-11 px-3 text-sm" : "text-xs lg:col-span-2"}
+        compact
+        className="text-xs lg:col-span-2"
       />
       {kinds.map((kind) => (
         <Switch
           key={kind}
-          checked={visibleRouteKinds[kind]}
+          checked={routesVisible && visibleRouteKinds[kind]}
           onCheckedChange={() => toggleRouteKind(kind)}
           controlPosition="start"
           label={
@@ -208,8 +218,8 @@ export function InfrastructureKindToggles({ phone = false }: { phone?: boolean }
               {ROUTE_KIND_LABEL[kind]}
             </span>
           }
-          compact={!phone}
-          className={phone ? "min-h-11 px-3 text-sm" : "text-xs"}
+          compact
+          className="text-xs"
         />
       ))}
     </div>

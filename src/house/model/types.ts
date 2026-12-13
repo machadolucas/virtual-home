@@ -167,8 +167,6 @@ export const DEFAULT_LAYERS: Record<LayerId, boolean> = {
   equipment: true,
   trees: true,
   furnishings: true,
-  // On, because it now controls something: while nothing read this flag the lines were drawn
-  // anyway, so `false` described the screen incorrectly in the one direction that matters.
   routes: true,
   annotations: true,
 };

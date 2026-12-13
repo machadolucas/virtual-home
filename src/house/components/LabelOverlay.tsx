@@ -22,6 +22,7 @@ import { haStore, readingConnection } from "@/house/store/haStore";
 import { equipmentLabelReading, labelMeasurements } from "@/house/model/equipmentLabel";
 import { displayNameForNode, labelVisibleForNode } from "@/house/model/labelPreferences";
 import { focusContextFor } from "@/house/model/focusContext";
+import { isRouteVisible } from "@/house/model/routeVisibility";
 
 /**
  * The pooled label chip, as arbitrary variants on the host (the buttons are created
@@ -82,6 +83,14 @@ export function useLabelAnchors(): LabelAnchor[] {
       treesVisible: s.layers.trees,
     })),
   );
+  const routeView = useHouseStore(useShallow((s) => ({
+    layers: s.layers,
+    visibleRouteKinds: s.visibleRouteKinds,
+    visibleSystems: s.visibleSystems,
+    activeRoutesOnly: s.activeRoutesOnly,
+    renovationDate: s.renovationDate,
+    routeDraft: s.routeDraft,
+  })));
 
   return useMemo(() => {
     const manifest = runtime.manifest;
@@ -163,6 +172,7 @@ export function useLabelAnchors(): LabelAnchor[] {
     }
 
     for (const route of routes) {
+      if (!isRouteVisible(route, routeView)) continue;
       const first = route.points[0];
       const last = route.points[route.points.length - 1];
       for (const [i, point] of [first, last].entries()) {
@@ -183,6 +193,7 @@ export function useLabelAnchors(): LabelAnchor[] {
     runtime.manifest,
     placements,
     routes,
+    routeView,
     activeFloorId,
     focusSelection,
     labelPreferences,

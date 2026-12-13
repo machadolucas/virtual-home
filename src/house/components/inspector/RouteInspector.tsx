@@ -87,7 +87,7 @@ export function RouteInspector({ routeId }: { routeId: RouteId }) {
   const blockers = routeVisibilityBlockers(route, view);
   const canShow = canShowRouteInView(route, blockers);
   const hiddenReasons = {
-    layer: "The Infrastructure routes switch is off.",
+    layer: "Show all infrastructure is off.",
     kind: `The ${ROUTE_KIND_LABEL[route.kind]} switch is off.`,
     system: `The ${ROUTE_SYSTEM_LABEL[route.system]} switch is off.`,
     "active-only": "Active pipes and ducts only excludes this route.",

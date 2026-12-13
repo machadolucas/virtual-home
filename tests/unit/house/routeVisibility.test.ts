@@ -41,14 +41,56 @@ function filteredStore() {
   const state = store.getState();
   state.setRoutes([duct, formerPipe]);
   state.setSelection({ kind: "route", id: duct.id });
-  state.setLayer("routes", false);
   state.toggleRouteKind("duct");
   state.toggleRouteKind("pipe");
+  state.setLayer("routes", false);
   state.toggleSystem("ventilation");
   state.toggleSystem("water");
   state.setActiveRoutesOnly(true);
   return store;
 }
+
+describe("all infrastructure visibility", () => {
+  it("hides every kind together and can restore either one kind or all kinds", () => {
+    const store = createHouseStore();
+    const state = store.getState();
+    const kinds = Object.keys(state.visibleRouteKinds) as Array<Route["kind"]>;
+    const routes = kinds.map((kind) => ({ ...duct, id: `test-${kind}`, kind }));
+    state.setRoutes(routes);
+    state.setLayer("equipment", false);
+    state.toggleRouteKind("cable");
+    expect(routes.filter((route) => isRouteVisible(route, store.getState()))).toHaveLength(kinds.length - 1);
+
+    state.setInfrastructureVisible(true);
+    expect(routes.every((route) => isRouteVisible(route, store.getState()))).toBe(true);
+    state.setInfrastructureVisible(false);
+    expect(routes.some((route) => isRouteVisible(route, store.getState()))).toBe(false);
+    expect(Object.values(store.getState().visibleRouteKinds).some(Boolean)).toBe(false);
+
+    state.toggleRouteKind("valve");
+    expect(routes.filter((route) => isRouteVisible(route, store.getState())).map((route) => route.kind)).toEqual(["valve"]);
+    state.setInfrastructureVisible(true);
+    expect(routes.every((route) => isRouteVisible(route, store.getState()))).toBe(true);
+    expect(store.getState().layers.equipment).toBe(false);
+  });
+
+  it("keeps independent route filters and the editor draft when toggled", () => {
+    const store = filteredStore();
+    store.setState({ routeDraft: formerPipe, renovationDate: "2022-01-01" });
+    const before = store.getState();
+
+    before.setInfrastructureVisible(false);
+    before.setInfrastructureVisible(true);
+    const after = store.getState();
+
+    expect(after.visibleSystems).toBe(before.visibleSystems);
+    expect(after.activeRoutesOnly).toBe(true);
+    expect(after.renovationDate).toBe("2022-01-01");
+    expect(after.routeDraft).toBe(formerPipe);
+    expect(after.routes).toBe(before.routes);
+    expect(routeVisibilityBlockers(duct, after)).toEqual(["system", "date"]);
+  });
+});
 
 describe("reopening a model fix", () => {
   it.each(["mr", "vr"] as const)("restores a native %s view independently of desktop filters and framing", async (mode) => {

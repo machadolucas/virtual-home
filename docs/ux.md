@@ -87,8 +87,9 @@ missing.
 
 Use the Property browser to find places or add items. Breadcrumbs narrow the list to a place.
 Search accepts name and location words in any order, including Finnish room names. Category buttons
-refine the results. **Clear** returns to the previous place and category. Unplaced equipment has its
-own count. Select its name to open the equipment record or **Place** to position it on the map.
+refine the results. **Clear** returns to the previous place and category. **Not placed yet** appears
+above placed equipment and has its own count. Select an item's name to open the equipment record
+or **Place** to position it on the map.
 A scoped list includes unplaced equipment only when its assigned room belongs there. Selecting
 a row inspects it, its chevron browses into it, and Frame is an explicit camera action. The Outside
 row opens its browse scope directly. The search shortcut expands a collapsed browser, and F6 cycles
@@ -105,6 +106,9 @@ expanded equipment label remains open, and outside interactions collapse it.
 Camera, floors/walls, fullscreen and image export remain immediately available. View opens one
 popover with Visibility, Cut and separation, Lighting, Appearance and Advanced disclosures. There
 are no nested view/rendering tabs. All existing rendering controls and preference scopes remain.
+Under Visibility, **Show all infrastructure** turns all route types on or off together. A dash
+means some types are on. Selecting it turns them all on. The system, active-service and
+renovation-date filters still apply.
 The route inspector names the filters hiding the selected route. For an active pipe or duct, it
 can turn on the corresponding presentation switches without changing the historical date or
 the current active-only setting.
