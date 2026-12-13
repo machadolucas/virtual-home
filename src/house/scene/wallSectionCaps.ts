@@ -7,9 +7,19 @@ import type { AssetEntry, SceneIndex } from "./SceneIndex";
 type PlanPoint = [number, number];
 type Triangle = [THREE.Vector3, THREE.Vector3, THREE.Vector3];
 type Face = { mesh: THREE.Mesh; floorId: string };
-type Section = { mesh: THREE.Mesh; entry: AssetEntry; height: number; surfaceId: string };
+type SectionSources = {
+  top: THREE.Mesh;
+  reveals: readonly THREE.Mesh[];
+  sides: readonly THREE.Mesh[];
+};
+type Section = { mesh: THREE.Mesh; entry: AssetEntry; height: number; sources: SectionSources };
 
 const EPS = 1e-7;
+const NO_FACES: readonly THREE.Mesh[] = [];
+
+function sameFaces(a: readonly THREE.Mesh[], b: readonly THREE.Mesh[]): boolean {
+  return a === b || (a.length === b.length && a.every((mesh, i) => mesh === b[i]));
+}
 
 function cross(a: PlanPoint, b: PlanPoint, p: PlanPoint): number {
   return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
@@ -225,7 +235,8 @@ export class WallSectionCaps {
     }
     for (const [wall, cut] of cutting) {
       const source = this.wallFaces.get(wall)!;
-      const openingReveals = this.reveals.get(wall) ?? [];
+      const openingReveals = this.reveals.get(wall) ?? NO_FACES;
+      const sides = source.mesh.userData.vhInvalidWallCap ? this.sideFaces.get(wall) ?? NO_FACES : NO_FACES;
       // A wall starts at the occupied floor. Ignore section planes below its base.
       const side = this.index.surfaceMesh.get(cut.surfaceId)!;
       if (!side.geometry.boundingBox) side.geometry.computeBoundingBox();
@@ -238,20 +249,32 @@ export class WallSectionCaps {
       }
       source.mesh.parent.updateWorldMatrix(true, false);
       const localHeight = cut.height - source.mesh.parent.matrixWorld.elements[13]!;
-      if (existing && existing.surfaceId === cut.surfaceId && Math.abs(existing.height - localHeight) < EPS) {
-        if (!existing.mesh.visible) { existing.mesh.visible = true; changed = true; }
+      if (
+        existing &&
+        Math.abs(existing.height - localHeight) < EPS &&
+        existing.sources.top === source.mesh &&
+        sameFaces(existing.sources.reveals, openingReveals) &&
+        sameFaces(existing.sources.sides, sides)
+      ) {
+        // The camera-facing side can change selection ownership without changing the solid cap.
+        if (!existing.mesh.visible || this.index.meshSurfaceId.get(existing.mesh) !== cut.surfaceId) {
+          existing.mesh.visible = true;
+          this.index.meshSurfaceId.set(existing.mesh, cut.surfaceId);
+          changed = true;
+        }
         continue;
       }
-      const geometry = wallSectionGeometry(source.mesh, openingReveals, cut.height, this.sideFaces.get(wall));
+      const geometry = wallSectionGeometry(source.mesh, openingReveals, cut.height, sides);
+      const sources = { top: source.mesh, reveals: openingReveals, sides };
       if (existing) {
         existing.entry.disposables.geometries.delete(existing.mesh.geometry);
         existing.mesh.geometry.dispose();
         existing.mesh.geometry = geometry;
         existing.mesh.visible = true;
         existing.entry.disposables.geometries.add(geometry);
-        existing.surfaceId = cut.surfaceId;
+        existing.sources = sources;
         existing.height = localHeight;
-        this.index.meshSurfaceId.set(existing.mesh, existing.surfaceId);
+        this.index.meshSurfaceId.set(existing.mesh, cut.surfaceId);
       } else {
         const sourceMaterial = source.mesh.material;
         if (Array.isArray(sourceMaterial)) { geometry.dispose(); continue; }
@@ -267,7 +290,7 @@ export class WallSectionCaps {
         entry.disposables.geometries.add(geometry);
         entry.disposables.materials.add(material);
         this.index.meshSurfaceId.set(cap, cut.surfaceId);
-        this.sections.set(wall, { mesh: cap, entry, height: localHeight, surfaceId: cut.surfaceId });
+        this.sections.set(wall, { mesh: cap, entry, height: localHeight, sources });
       }
       changed = true;
     }

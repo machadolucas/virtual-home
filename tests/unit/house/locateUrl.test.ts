@@ -41,6 +41,24 @@ function fixture(initial = equipment) {
 }
 
 describe("incoming House links", () => {
+  it("opens directly on the house, keeps subsequent overview moves animated and switches floors atomically", async () => {
+    const { runtime, store, controls } = fixture("");
+    const setup = { ...controls, setLookAt: vi.fn(), saveState: vi.fn() };
+    const camera = makeCameraApi({ current: setup as unknown as CameraControls }, runtime, false);
+    await camera.overview({ immediate: true });
+    expect(setup.setLookAt.mock.calls[0]?.at(-1)).toBe(false);
+    expect(setup.update).toHaveBeenCalledWith(0);
+    await camera.overview();
+    expect(setup.setLookAt.mock.calls[1]?.at(-1)).toBe(true);
+    expect(setup.saveState).toHaveBeenCalledOnce();
+    store.getState().setProjection("ortho");
+    const changed = vi.fn();
+    store.subscribe(changed);
+    store.getState().isolateFloor("f-lower", "perspective");
+    expect(changed).toHaveBeenCalledOnce();
+    expect(store.getState()).toMatchObject({ activeFloorId: "f-lower", projection: "perspective", viewMode: "floor" });
+  });
+
   it("keeps the selection usable without a renderer and frames it when the canvas returns", async () => {
     const { nav, store, fit } = fixture("?sel=room:r-l-a");
     store.setState({ phase: "loading", canvasUnavailable: true });

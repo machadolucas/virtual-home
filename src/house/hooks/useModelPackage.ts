@@ -12,11 +12,22 @@
  * populated `<SetupState>`.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { preload } from "react-dom";
+import { assetUrl, planTiers } from "@/house/model/assetTiers";
 import { crossCheck, hasErrors } from "@/house/model/crossref";
 import { buildManifestIndex } from "@/house/model/manifestIndex";
 import { formatZodIssues, safeParseManifest } from "@/house/model/schema";
-import { fetchManifestJson, fetchStatus } from "@/house/scene/loadAssets";
+import type { PackageIssue } from "@/house/store/slices/model";
 import type { HouseRuntime } from "../runtime";
+
+interface StatusResponse {
+  installed: boolean;
+  modelId: string | null;
+  fingerprint: string | null;
+  assets: Array<{ id: string; present: boolean }>;
+  diagnostics: Array<{ severity: string; code: string; message: string; ids?: string[] }>;
+  issues: PackageIssue[];
+}
 
 export function useModelPackage(runtime: HouseRuntime): { reload: () => void } {
   const [nonce, setNonce] = useState(0);
@@ -68,6 +79,7 @@ export function useModelPackage(runtime: HouseRuntime): { reload: () => void } {
         const index = buildManifestIndex(parsed.data);
         const diagnostics = [...crossCheck(parsed.data), ...status.diagnostics.map(toDiagnostic)];
         const missingAssetIds = status.assets.filter((a) => !a.present).map((a) => a.id);
+        const tier0AssetIds = planTiers(index)[0]?.assets.map(a => a.id) ?? [];
 
         runtime.manifest = index;
         store.getState().setPackage({
@@ -77,7 +89,7 @@ export function useModelPackage(runtime: HouseRuntime): { reload: () => void } {
           diagnostics,
           issues: status.issues,
           missingAssetIds,
-          tier0AssetIds: [],
+          tier0AssetIds,
         });
 
         if (hasErrors(diagnostics)) {
@@ -87,6 +99,13 @@ export function useModelPackage(runtime: HouseRuntime): { reload: () => void } {
             diagnostics.filter((d) => d.severity === "error").map((d) => `${d.code}: ${d.message}`),
           );
           return;
+        }
+        // On a cold visit the canvas bundle can still be downloading. Let the browser
+        // start just the authenticated shell transfers while it waits for GLTFLoader.
+        if (!runtime.gl && !store.getState().canvasUnavailable) {
+          for (const id of tier0AssetIds) if (!missingAssetIds.includes(id)) {
+            preload(assetUrl(runtime.base, id, status.fingerprint), { as: "fetch", crossOrigin: "anonymous" });
+          }
         }
         store.getState().setPhase("loading");
       } catch (err) {
@@ -112,6 +131,20 @@ export function useModelPackage(runtime: HouseRuntime): { reload: () => void } {
 function toDiagnostic(d: { severity: string; code: string; message: string; ids?: string[] }) {
   const severity = d.severity === "error" ? "error" : d.severity === "warning" ? "warning" : "info";
   return { severity, code: d.code, message: d.message, ids: d.ids } as const;
+}
+
+/** Discover the current fingerprint while the lazy canvas downloads. */
+async function fetchStatus(base: string, signal: AbortSignal): Promise<StatusResponse> {
+  const res = await fetch(`${base}/status`, { cache: "no-store", credentials: "same-origin", signal });
+  if (!res.ok) throw new Error(`status ${res.status}`);
+  return (await res.json()) as StatusResponse;
+}
+
+async function fetchManifestJson(base: string, fingerprint: string, signal: AbortSignal): Promise<unknown> {
+  const res = await fetch(`${base}/manifest?v=${encodeURIComponent(fingerprint)}`, { credentials: "same-origin", signal });
+  if (res.status === 409) throw new Error("stale_fingerprint");
+  if (!res.ok) throw new Error(`manifest ${res.status}`);
+  return res.json();
 }
 
 /** A placeholder index so the setup state can render before any manifest exists. */

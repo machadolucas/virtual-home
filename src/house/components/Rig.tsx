@@ -192,7 +192,7 @@ export function Rig() {
         touches-one={bindings.oneTouch}
         touches-two={projection === "ortho" ? ACTION.TOUCH_ZOOM_TRUCK : ACTION.TOUCH_DOLLY_TRUCK}
         makeDefault
-        smoothTime={reduced ? 0 : 0.25}
+        smoothTime={reduced ? 0 : viewMode === "floor" ? 0.1 : 0.25}
         draggingSmoothTime={reduced ? 0 : 0.125}
         minDistance={0.6}
         maxDistance={140}

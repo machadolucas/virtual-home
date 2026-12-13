@@ -24,7 +24,7 @@ function fixtureResponse() {
 }
 
 function callbacks() {
-  return { onAsset: vi.fn(), onFail: vi.fn(), onProgress: vi.fn() };
+  return { onAsset: vi.fn(), onFail: vi.fn(), onProgress: vi.fn(), onBatch: vi.fn() };
 }
 
 class FixtureBitmap {
@@ -53,6 +53,91 @@ afterEach(() => {
 });
 
 describe("package tier loading", () => {
+  it("publishes a quick shell as a single scene update, including isolated failures", async () => {
+    const pending = Promise.withResolvers<Response>();
+    const parsed = Promise.withResolvers<void>();
+    const root = new THREE.Group();
+    vi.spyOn(GLTFLoader.prototype, "parseAsync").mockImplementation(async () => {
+      parsed.resolve();
+      return { scene: root, scenes: [root] } as GLTF;
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(fixtureResponse()).mockReturnValueOnce(pending.promise));
+    const tier: Tier = { ...shell, assets: [...shell.assets, { ...shell.assets[0]!, id: "fixture-broken" }] };
+    const cb = callbacks();
+    const scene = new THREE.Scene();
+    cb.onAsset.mockImplementation((_id, root: THREE.Group) => scene.add(root));
+    const store = createHouseStore();
+    cb.onBatch.mockImplementation(({ loaded, failed }) => {
+      expect(scene.children).toEqual([root]);
+      store.getState().publishAssetResults(loaded, failed);
+    });
+    const update = vi.fn();
+    store.subscribe(update);
+    const task = loadTier(tier, { base, fingerprint, signal: new AbortController().signal, token: 1, currentToken: () => 1 }, cb);
+
+    await parsed.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(scene.children).toEqual([]);
+    expect(update).not.toHaveBeenCalled();
+    pending.resolve(new Response(null, { status: 503 }));
+
+    const result = { loaded: ["fixture-lower"], failed: ["fixture-broken"] };
+    await expect(task).resolves.toEqual(result);
+    expect(cb.onBatch).toHaveBeenCalledExactlyOnceWith(result);
+    expect(update).toHaveBeenCalledOnce();
+    expect(store.getState()).toMatchObject({ loadedAssetIds: result.loaded, failedAssetIds: result.failed });
+  });
+
+  it("shows a partial shell during a slow transfer, then flushes the remainder immediately", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = Promise.withResolvers<Response>();
+      vi.spyOn(GLTFLoader.prototype, "parseAsync").mockImplementation(async () => {
+        const scene = new THREE.Group();
+        return { scene, scenes: [scene] } as GLTF;
+      });
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(fixtureResponse()).mockReturnValueOnce(pending.promise));
+      const tier = { ...shell, assets: [...shell.assets, { ...shell.assets[0]!, id: "fixture-slow" }] };
+      const cb = callbacks();
+      const task = loadTier(tier, { base, fingerprint, signal: new AbortController().signal, token: 1, currentToken: () => 1 }, cb);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(cb.onBatch).toHaveBeenCalledExactlyOnceWith({ loaded: ["fixture-lower"], failed: [] });
+      pending.resolve(fixtureResponse());
+      await expect(task).resolves.toEqual({ loaded: ["fixture-lower", "fixture-slow"], failed: [] });
+      expect(cb.onBatch).toHaveBeenLastCalledWith({ loaded: ["fixture-slow"], failed: [] });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("disposes a root staged before the optional layer was turned off", async () => {
+    const pending = Promise.withResolvers<Response>();
+    const parsed = Promise.withResolvers<void>();
+    const { root, secondary, geometry, bitmap } = texturedAsset();
+    const disposed = vi.spyOn(geometry, "dispose");
+    vi.spyOn(GLTFLoader.prototype, "parseAsync").mockImplementation(async () => {
+      parsed.resolve();
+      return { scene: root, scenes: [root, secondary] } as GLTF;
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(fixtureResponse()).mockReturnValueOnce(pending.promise));
+    const tier: Tier = { ...shell, name: "structure", assets: [...shell.assets, { ...shell.assets[0]!, id: "fixture-beam" }] };
+    const cb = callbacks();
+    let token = 1;
+    const task = loadTier(tier, { base, fingerprint, signal: new AbortController().signal, token, currentToken: () => token }, cb);
+
+    await parsed.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    token++;
+    pending.resolve(new Response(null, { status: 503 }));
+
+    await expect(task).resolves.toEqual({ loaded: [], failed: [] });
+    expect(cb.onAsset).not.toHaveBeenCalled();
+    expect(cb.onFail).not.toHaveBeenCalled();
+    expect(cb.onBatch).not.toHaveBeenCalled();
+    expect(disposed).toHaveBeenCalledOnce();
+    expect(bitmap.close).toHaveBeenCalledOnce();
+  });
+
   it("aborts the first transfer without cancelling a replacement for the same URL", async () => {
     const first = new AbortController();
     const second = new AbortController();
@@ -213,12 +298,29 @@ describe("package asset ownership", () => {
       diagnostics: [], issues: [], missingAssetIds: [], tier0AssetIds: [],
     };
     store.getState().setPackage(loadedPackage);
-    store.getState().assetFailed("fixture-lower");
-    store.getState().assetLoaded("fixture-lower");
+    store.getState().publishAssetResults([], ["fixture-lower"]);
+    store.getState().publishAssetResults(["fixture-lower"], []);
     expect(store.getState().failedAssetIds).toEqual([]);
-    store.getState().assetFailed("fixture-upper");
+    store.getState().publishAssetResults([], ["fixture-upper"]);
     store.getState().setPackage({ ...loadedPackage, fingerprint: "fixture-v2" });
     expect(store.getState().loadedAssetIds).toEqual([]);
     expect(store.getState().failedAssetIds).toEqual([]);
+  });
+
+  it("publishes the same loaded ids again when a new scene uses the same package", () => {
+    const store = createHouseStore();
+    store.getState().publishAssetResults(["fixture-lower"], ["fixture-upper"]);
+    const onLoaded = vi.fn();
+    store.subscribe((state) => state.loadedAssetIds, onLoaded);
+
+    store.getState().beginAssetLoad();
+    expect(store.getState()).toMatchObject({ phase: "loading", loadedAssetIds: [], failedAssetIds: [] });
+    store.getState().publishAssetResults(["fixture-lower"], []);
+    store.getState().publishAssetResults(["fixture-lower"], []);
+
+    expect(onLoaded.mock.calls).toEqual([
+      [[], ["fixture-lower"]],
+      [["fixture-lower"], []],
+    ]);
   });
 });

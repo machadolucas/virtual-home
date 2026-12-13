@@ -116,6 +116,13 @@ order in which the client fetches them. `planTiers` schedules:
 This is a client-side scheduling decision, recorded here because it deviates from reading the
 manifest's ordering as a load order. On a phone, tiers 2 and 3 are never loaded at all.
 
+The validated manifest supplies the shell URLs for preloading during a cold canvas download.
+Requests use the same authenticated, fingerprinted URLs as the loader. Parsed roots publish
+together when a tier finishes. If shell transfers are still pending after 90 ms from the first
+completion, available results publish as a batch. This repeats for later arrivals. The final
+completion flushes immediately. A cancelled load disposes any unattached roots. The loading
+percentage counts completed shell assets, including individual failures.
+
 `Promise.allSettled`, never `Promise.all`: one failed asset degrades the workspace
 (`phase: 'degraded'`, the asset named in the setup panel) instead of failing it.
 
@@ -601,7 +608,9 @@ the installed visible fixture count; it adds render passes and shadow memory rat
 conservative per-pass shader-resource limit that reserves texture samplers for daylight and model maps
 and varying vectors for standard-material inputs; it is not an FPS benchmark or measured device
 maximum. When active lights fit one pass they render directly with daylight. Larger pools use
-spatial groups with the first active group in the daylight pass. Additional groups contribute
+groups packed by active light type and position with the first group in the daylight pass.
+Dormant slots do no shadow work. Changing floors fits the visible fixtures immediately and
+keeps previously used materials available for a return visit. Additional groups contribute
 linear HDR light within conservative screen bounds. When the camera settles, the renderer caches
 these view-dependent contributions. They are invalidated by camera,
 geometry, material or relevant light changes. Real shadow maps are reused while valid; geometry

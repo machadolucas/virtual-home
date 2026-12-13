@@ -137,7 +137,12 @@ function AdaptiveDetail({ dpr }: { dpr: [number, number] }) {
       runtime.restoreRenderQuality = undefined;
     };
   }, [motion, runtime]);
-  useFrame(({ camera }) => motion.sample(camera));
+  useFrame(({ camera }) => {
+    // The camera mounts before the model. Its initial framing is the baseline
+    // for motion tracking, so avoid a downscale and resize on the opening frame.
+    const { phase, loadedAssetIds } = runtime.store.getState();
+    if (loadedAssetIds.length && phase !== "loading") motion.sample(camera);
+  });
   return null;
 }
 /* eslint-enable react-hooks/immutability */

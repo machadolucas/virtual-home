@@ -74,7 +74,7 @@ function surfaceState(c: Changes, material: THREE.Material) {
   c.add(m.version); c.add(m.transparent); c.add(m.depthWrite); c.add(m.depthTest);
   c.add(m.blending); c.add(m.colorWrite); c.add(m.vertexColors); c.add(m.wireframe);
   c.add(m.polygonOffset); c.add(m.polygonOffsetFactor); c.add(m.polygonOffsetUnits);
-  c.add(m.clipIntersection); c.planes(m.clippingPlanes);
+  c.add(m.clipIntersection); c.add(m.clippingPlanes);
   // Selection changes emissive only. That term belongs entirely to the base pass.
   c.uniform(m.color);
   c.add(m.metalness); c.add(m.roughness); c.uniform(m.normalScale); c.add(m.bumpScale);
@@ -121,6 +121,10 @@ const center = new THREE.Vector3();
 function invalidateShadows(lights: readonly LocalLight[], box: THREE.Box3) {
   for (const l of lights) {
     if (l.shadow.needsUpdate || !l.castShadow) continue;
+    // A cached spot depth map only covers its shadow camera. In particular a floor
+    // above a downlight can be shown/hidden without changing a pixel in that map.
+    if (l instanceof THREE.SpotLight && l.shadow.map && !box.isEmpty() &&
+        !l.shadow.getFrustum().intersectsBox(box)) continue;
     if (!l.distance || box.isEmpty() || box.distanceToPoint(center.setFromMatrixPosition(l.matrixWorld)) <= l.distance)
       l.shadow.needsUpdate = true;
   }
@@ -210,9 +214,6 @@ export class BatchState {
       this.items.delete(o);
       changed = true;
     }
-    for (const [m, record] of this.variants) if (record.frame !== this.frame) {
-      record.dispose(); this.variants.delete(m);
-    }
     if (changed) this.revision++;
     if (shadows) for (const l of this.lights)
       if (l instanceof THREE.DirectionalLight && l.castShadow) l.shadow.needsUpdate = true;
@@ -221,8 +222,15 @@ export class BatchState {
 
   private checkMaterial(c: Changes, m: THREE.Material) {
     c.add(m);
+    c.add(m.userData.vhFinishRevision);
+    c.planes(m.clippingPlanes);
     let pair = this.variants.get(m);
-    if (!pair) this.variants.set(m, pair = new Variants());
+    if (!pair) {
+      // The material owner disposes a model or overlay on removal. Merely switching
+      // floors or dropping to a single pass keeps its compiled programs available.
+      this.variants.set(m, pair = new Variants());
+      m.addEventListener("dispose", this.releaseMaterial);
+    }
     if (pair.frame === this.frame) return false;
     pair.frame = this.frame;
     surfaceState(pair.state, m);
@@ -230,6 +238,12 @@ export class BatchState {
     pair.dispose();
     return true;
   }
+
+  private releaseMaterial = ({ target }: { target: THREE.Material }) => {
+    target.removeEventListener("dispose", this.releaseMaterial);
+    this.variants.get(target)?.dispose();
+    this.variants.delete(target);
+  };
 
   private variant(m: THREE.Material, reaches: boolean) {
     const pair = this.variants.get(m)!;
@@ -251,9 +265,13 @@ export class BatchState {
     for (const { object, material } of this.items.values()) object.material = material;
   }
 
-  clear() {
-    for (const record of this.variants.values()) record.dispose();
-    this.items.clear(); this.variants.clear(); this.lights.length = 0;
+  resetVisibility() {
+    this.items.clear(); this.lights.length = 0;
     this.cores = undefined;
+  }
+
+  clear() {
+    for (const target of this.variants.keys()) this.releaseMaterial({ target });
+    this.resetVisibility();
   }
 }

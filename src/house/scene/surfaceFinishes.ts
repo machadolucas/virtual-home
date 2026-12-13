@@ -89,7 +89,8 @@ class Binding {
   }
 
   setFinish(finish: SurfaceFinish | null, texture: THREE.Texture | null) {
-    if (sameFinish(finish, this.applied)) return;
+    if (sameFinish(finish, this.applied) && this.uniforms.vhFinishMap.value === texture) return;
+    const changeProgram = !!this.applied !== !!finish;
     if (finish && texture) {
       this.uniforms.vhPattern.value.copy(patternTransform(finish));
       this.material.onBeforeCompile = this.compile;
@@ -102,8 +103,10 @@ class Binding {
     }
     this.uniforms.vhFinishMap.value = texture;
     this.applied = finish;
-    // Also invalidates cached direct-light passes. All patterns share one shader program.
-    this.material.needsUpdate = true;
+    // The map and pattern are uniforms shared with the direct-light variant. Swapping
+    // them dirties colour caches without recreating materials or recompiling shaders.
+    if (changeProgram) this.material.needsUpdate = true;
+    else this.material.userData.vhFinishRevision = (this.material.userData.vhFinishRevision ?? 0) + 1;
   }
 }
 
@@ -115,27 +118,34 @@ interface Options {
   immersiveMode: string | null;
 }
 
-type Load = (kind: FinishKind, ready: (texture: THREE.Texture) => void) => void;
+type Load = (kind: FinishKind, ready: (texture: THREE.Texture) => void, failed: () => void) => void;
 
-function loadTexture(kind: FinishKind, ready: (texture: THREE.Texture) => void) {
-  new THREE.TextureLoader().load(`/finishes/${kind}.png`, ready, undefined, () => {
-    // The model's original material stays intact if the local map cannot be decoded.
+const loadTexture: Load = (kind, ready, failed) => {
+  const image = new Image();
+  image.decoding = "async";
+  image.fetchPriority = "low";
+  image.src = `/finishes/${kind}.png`;
+  void image.decode().then(() => ready(new THREE.Texture(image)), () => {
     console.warn(`[house] Could not load the ${kind} finish`);
+    failed();
   });
-}
+};
 
 /** One owner for the whole viewer, including optional tiers and direct light passes.
  * Existing colours, authored texture maps and scan references are never overwritten. */
 export class SurfaceFinishes {
   private readonly bindings: Binding[] = [];
   private readonly maps = new Map<FinishKind, THREE.Texture | null>();
+  private readonly neutral = new THREE.DataTexture(new Uint8Array([128, 232, 128, 128]), 1, 1);
   private readonly detail = new THREE.Uniform(1);
   private disposed = false;
   private moving = false;
   private phone = false;
 
   constructor(private readonly read: () => Options, private readonly invalidate: () => void,
-    private readonly anisotropy: number, private readonly load: Load = loadTexture) {}
+    private readonly anisotropy: number, private readonly load: Load = loadTexture) {
+    this.neutral.needsUpdate = true;
+  }
 
   add(index: SceneIndex, entry: AssetEntry) {
     if (index.manifest.assets.get(entry.id)?.kind === "scan-reference") return;
@@ -162,7 +172,9 @@ export class SurfaceFinishes {
       return;
     }
     if (!this.maps.has(f.kind)) {
-      this.maps.set(f.kind, null);
+      // Start with one neutral texel so the very first frame already uses the
+      // final shader. Only bindings waiting for this specific map need touching.
+      this.maps.set(f.kind, this.neutral);
       this.load(f.kind, map => {
         if (this.disposed) { map.dispose(); return; }
         map.wrapS = map.wrapT = THREE.RepeatWrapping;
@@ -171,12 +183,23 @@ export class SurfaceFinishes {
         map.anisotropy = Math.max(1, Math.min(this.anisotropy, 8));
         map.minFilter = THREE.LinearMipmapLinearFilter;
         map.needsUpdate = true;
-        this.maps.set(f.kind, map);
-        this.sync();
-      });
+        this.setMap(f.kind, map);
+      }, () => this.setMap(f.kind, null));
     }
     const map = this.maps.get(f.kind) ?? null;
     b.setFinish(map ? f : null, map);
+  }
+
+  private setMap(kind: FinishKind, map: THREE.Texture | null) {
+    if (this.disposed) return;
+    this.maps.set(kind, map);
+    let changed = false;
+    for (const binding of this.bindings) {
+      if (binding.applied?.kind !== kind) continue;
+      binding.setFinish(map ? binding.applied : null, map);
+      changed = true;
+    }
+    if (changed) this.invalidate();
   }
 
   sync(phone = this.phone) {
@@ -197,7 +220,8 @@ export class SurfaceFinishes {
     this.disposed = true;
     for (const b of this.bindings) b.setFinish(null, null);
     this.bindings.length = 0;
-    for (const texture of this.maps.values()) texture?.dispose();
+    this.neutral.dispose();
+    for (const texture of this.maps.values()) if (texture !== this.neutral) texture?.dispose();
     this.maps.clear();
   }
 }

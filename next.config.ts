@@ -45,6 +45,11 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
+        // Generated, non-household PNGs. Keep reloads from revalidating every pattern.
+        source: "/finishes/:path*",
+        headers: [{ key: "Cache-Control", value: "private, max-age=86400" }, { key: "Vary", value: "Cookie" }],
+      },
+      {
         source: "/sw.js",
         headers: [
           { key: "Content-Type", value: "application/javascript; charset=utf-8" },

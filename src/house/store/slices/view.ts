@@ -84,7 +84,7 @@ export interface ViewSlice {
   setViewMode(mode: ViewMode): void;
   setTool(tool: CanvasTool): void;
   setCameraOverride(held: boolean): void;
-  isolateFloor(floorId: FloorId | null): void;
+  isolateFloor(floorId: FloorId | null, projection?: Projection): void;
   setProjection(projection: Projection): void;
   setWallMode(mode: WallMode, explicit?: boolean): void;
   setCut(cut: Partial<ViewSlice["cut"]>): void;
@@ -165,11 +165,12 @@ export const createViewSlice: StateCreator<HouseStore, Mutators, [], ViewSlice> 
   setInputPreset: (inputPreset) => set({ inputPreset }),
   setCameraOverride: (cameraOverride) => set({ cameraOverride }),
 
-  isolateFloor: (activeFloorId) =>
-    set(() =>
+  isolateFloor: (activeFloorId, projection) =>
+    set((s) =>
       activeFloorId
         ? {
             activeFloorId,
+            projection: projection ?? s.projection,
             // A floor shortcut becomes the new reveal context. Keeping a previously framed room
             // or piece of equipment here lets that older floor win in `focusContextFor`, so the
             // requested storey can remain hidden even though its floor button is active.
@@ -185,6 +186,7 @@ export const createViewSlice: StateCreator<HouseStore, Mutators, [], ViewSlice> 
           }
         : {
             activeFloorId: null,
+            projection: projection ?? s.projection,
             selection: null,
             focusSelection: null,
             viewMode: "overview" as ViewMode,

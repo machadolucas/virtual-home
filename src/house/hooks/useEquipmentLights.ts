@@ -22,6 +22,7 @@ import { defaultSymbol, isPlacementSymbol } from "../scene/symbols";
 import { isVisibleUp } from "../scene/applyVisibility";
 import {
   EquipmentLightLayer,
+  LIGHT_FADE_SECONDS,
   prepareEquipmentLightSurfaces,
   type EquipmentLightSpec,
 } from "../scene/equipmentLights";
@@ -98,6 +99,7 @@ export function useEquipmentLights() {
     let requestedLimit = runtime.store.getState().detailedLightLimit;
     let budgetTimer: ReturnType<typeof setTimeout> | null = null;
     let shadowInputs: unknown[] = [];
+    let activeFloor = runtime.store.getState().activeFloorId;
     let hardwareIndex: typeof runtime.index = null;
     let hardwareAssets = -1;
     let hardwareLimit = detailedLightHardwareLimit(gl.capabilities.maxTextures, gl.capabilities.maxVaryings);
@@ -142,6 +144,7 @@ export function useEquipmentLights() {
     };
     const update = () => {
       const state = runtime.store.getState();
+      lastOcclusionRevision.current = runtime.occlusionRevision;
       if (state.detailedLightBatched && !gl.extensions.has("EXT_color_buffer_float")) {
         state.setDetailedLightBatched(false);
         state.setDetailedLightError("Batched lighting needs floating-point render targets. Using single-pass lighting.");
@@ -183,7 +186,7 @@ export function useEquipmentLights() {
       const candidates: EquipmentLightSpec[] = [];
       let pointCount = 0, spotCount = 0;
       watchedLights.clear();
-      if (index && manifest && state.layers.equipment) {
+      if (index?.assets.size && manifest && state.layers.equipment && state.phase !== "loading") {
         for (const saved of state.placements) {
           const draft = state.editing?.placementId === saved.id ? state.editing : null;
           const p = draft ? { ...saved, position: draft.physical, rotationYDeg: draft.rotationYDeg, ledLengthM: draft.ledLengthM, lightAim: draft.lightAim, symbol: draft.symbol, floorId: draft.floorId, roomId: draft.roomId, surfaceId: draft.surfaceId, mount: draft.mount } : saved;
@@ -269,6 +272,13 @@ export function useEquipmentLights() {
         projections,
         state.illumination.softShadows,
       );
+      // Geometry changes storeys in one step. Do not mix the departing floor's
+      // lamps into the incoming frame or compile a temporary combined layout.
+      // Normal HA events on the visible floor retain the short colour/level fades.
+      if (activeFloor !== state.activeFloorId) {
+        activeFloor = state.activeFloorId;
+        if (changed) layer.tick(LIGHT_FADE_SECONDS);
+      }
       if (layer.shadowsDirty || surfacesChanged || refreshOccluders) gl.shadowMap.needsUpdate = true;
       if (changed || surfacesChanged || refreshOccluders) {
         runtime.invalidate();
@@ -289,7 +299,8 @@ export function useEquipmentLights() {
         // Keep slider feedback immediate, but compile only the settled budget during a drag.
         if (budgetTimer !== null) clearTimeout(budgetTimer);
         budgetTimer = setTimeout(() => { budgetTimer = null; requestedLimit = runtime.store.getState().detailedLightLimit; update(); }, 180);
-      } else if (lightSettingsChanged(next, previous)) update();
+      } else if (lightSettingsChanged(next, previous) ||
+          (next.phase === "loading") !== (previous.phase === "loading")) update();
     });
     const offHa = haStore.subscribe((next, previous) => {
       const connected = readingConnection(next) === "open";
@@ -331,9 +342,8 @@ export function useEquipmentLights() {
       index &&
       (preparedIndex.current.index !== index || preparedIndex.current.assetCount !== index.assets.size)
     ) {
-      // The house store survives a client-side navigation, so `assetLoaded(id)` can be a no-op on
-      // re-entry even though a brand-new SceneIndex and meshes were built. Detect the scene itself
-      // so those meshes always become shadow receivers/occluders and the new maps render once.
+      // The house store survives client-side navigation. Detect a new SceneIndex
+      // even when a remount loads exactly the same asset IDs.
       sceneChanged = true;
     }
     if (lastOcclusionRevision.current !== runtime.occlusionRevision) {

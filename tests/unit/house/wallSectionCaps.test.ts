@@ -1,7 +1,100 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { expect, it } from "vitest";
-import { wallSectionGeometry } from "@/house/scene/wallSectionCaps";
+import { buildManifestIndex } from "@/house/model/manifestIndex";
+import { ClipGroups } from "@/house/scene/clipGroups";
+import { resolveOwnership } from "@/house/scene/picker";
+import { createSceneIndex, indexAsset } from "@/house/scene/SceneIndex";
+import { wallSectionGeometry, WallSectionCaps } from "@/house/scene/wallSectionCaps";
+import { FIXTURE_DIR, loadManifest } from "./glb";
+
+function sectionFixture() {
+  const manifest = loadManifest(FIXTURE_DIR);
+  const frontId = "s-w-l-ab--r-l-a";
+  const backId = "s-w-l-ab--r-l-b";
+  const topId = "test-wall-top";
+  const revealId = "s-o-l-door-reveal";
+  const reveal = manifest.surfaces.find((surface) => surface.id === revealId)!;
+  reveal.nodeRefs = [{ assetId: "fixture-upper", nodeName: revealId }];
+  manifest.surfaces.push({
+    id: topId,
+    kind: "other",
+    role: "wall-top",
+    nodeRefs: [{ assetId: "fixture-lower", nodeName: topId }],
+    elementId: "e-w-l-ab",
+    defaultColor: "#ffffff",
+  });
+  const index = createSceneIndex(buildManifestIndex(manifest));
+  const root = new THREE.Group();
+  const front = new THREE.Mesh(new THREE.PlaneGeometry(5, 2.4));
+  front.name = frontId;
+  front.position.set(0, 1.2, -.1);
+  const back = new THREE.Mesh(new THREE.PlaneGeometry(5, 2.4));
+  back.name = backId;
+  back.position.set(0, 1.2, .1);
+  const top = new THREE.Mesh(new THREE.PlaneGeometry(5, .2).rotateX(-Math.PI / 2));
+  top.name = topId;
+  top.position.y = 2.4;
+  root.add(front, back, top);
+  root.updateMatrixWorld(true);
+  const entry = indexAsset(index, "fixture-lower", root);
+  const caps = new WallSectionCaps(index, new ClipGroups(["f-lower"]));
+  const update = (surfaceId: string, height = .9) => caps.update(new Map([[surfaceId, height]]));
+  const section = () => entry.meshes.find((mesh) => mesh.name === "vh-wall-section-e-w-l-ab")!;
+  const hit = (x = 0) => {
+    section().updateWorldMatrix(true, false);
+    return new THREE.Raycaster(new THREE.Vector3(x, 6, 0), new THREE.Vector3(0, -1, 0))
+      .intersectObject(section())[0];
+  };
+  return { index, root, caps, frontId, backId, revealId, update, section, hit };
+}
+
+it("reuses wall cap geometry across floor visibility and cut face changes while picking the active side", () => {
+  const { index, root, caps, frontId, backId, update, section, hit } = sectionFixture();
+  expect(update(frontId)).toBe(true);
+  const geometry = section().geometry;
+  expect(resolveOwnership(hit()!, index).surfaceId).toBe(frontId);
+
+  root.visible = false;
+  update(frontId);
+  expect(index.pickables).not.toContain(section());
+  root.visible = true;
+  expect(update(backId)).toBe(true);
+  expect(index.pickables).toContain(section());
+  expect(section().geometry).toBe(geometry);
+  expect(resolveOwnership(hit()!, index).surfaceId).toBe(backId);
+  expect(update(backId)).toBe(false);
+
+  expect(update(backId, 1.2)).toBe(true);
+  expect(section().geometry).not.toBe(geometry);
+  expect(hit()?.point.y).toBeCloseTo(1.2);
+  caps.dispose();
+});
+
+it("rebuilds the cap when a later asset supplies its opening reveal", () => {
+  const { index, caps, frontId, revealId, update, section, hit } = sectionFixture();
+  update(frontId);
+  const geometry = section().geometry;
+  expect(hit()).toBeDefined();
+
+  const jamb = new THREE.PlaneGeometry(.2, 2).rotateY(Math.PI / 2);
+  const left = jamb.clone().translate(-.5, 1, 0);
+  const right = jamb.clone().translate(.5, 1, 0);
+  const reveal = new THREE.Mesh(mergeGeometries([left, right])!);
+  reveal.name = revealId;
+  const openings = new THREE.Group();
+  openings.add(reveal);
+  indexAsset(index, "fixture-upper", openings);
+
+  expect(update(frontId)).toBe(true);
+  expect(section().geometry).not.toBe(geometry);
+  expect(hit()).toBeUndefined();
+  expect(hit(.6)?.point.y).toBeCloseTo(.9);
+  caps.dispose();
+  jamb.dispose();
+  left.dispose();
+  right.dispose();
+});
 
 it("caps a diagonal wall around the opening but leaves the full walk-through clear", () => {
   const wall = new THREE.Group();

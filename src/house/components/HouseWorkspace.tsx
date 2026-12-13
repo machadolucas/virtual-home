@@ -201,7 +201,6 @@ function WorkspaceBody({
       missingAssetIds: s.missingAssetIds,
       failedAssetIds: s.failedAssetIds,
       fatal: s.fatal,
-      loaded: s.loadedAssetIds.length,
       announcement: s.announcement,
       editing: s.editing !== null,
       adjusting: !!s.editing?.placementId,
@@ -369,38 +368,43 @@ function useDataHydration(runtime: HouseRuntime) {
     if (!modelId || !fingerprint) return;
     let cancelled = false;
     const store = runtime.store;
+    const isCurrent = () => !cancelled
+      && store.getState().modelId === modelId && store.getState().fingerprint === fingerprint;
     void loadHouseRoutes(runtime);
 
+    // Labels and placements are independent. Start placements now so the HA stream and
+    // equipment deep links do not wait for the labels request.
+    void runtime.dataApi.listLabelPreferences(modelId).then((labelPreferences) => {
+      if (isCurrent()) store.getState().hydrateLabelPreferences(labelPreferences);
+    }).catch((err: unknown) => {
+      if (isCurrent() && !(err instanceof NotPersistedError)) store.getState().setDataError(messageOf(err));
+    });
+
     void (async () => {
-      try {
-        const labelPreferences = await runtime.dataApi.listLabelPreferences(modelId);
-        if (!cancelled) store.getState().hydrateLabelPreferences(labelPreferences);
-      } catch (err) {
-        if (!cancelled && !(err instanceof NotPersistedError))
-          store.getState().setDataError(messageOf(err));
-      }
       let equipmentListsComplete = true;
       try {
         const placements = await runtime.dataApi.listPlacements(modelId);
-        if (!cancelled) {
+        if (isCurrent()) {
           store.getState().setPlacements(placements);
           setPlacementResult({ fingerprint, status: "ready" });
         }
       } catch (err) {
         equipmentListsComplete = false;
-        if (!cancelled) setPlacementResult({ fingerprint, status: "failed" });
-        if (!cancelled && !(err instanceof NotPersistedError))
-          store.getState().setDataError(messageOf(err));
+        if (isCurrent()) {
+          setPlacementResult({ fingerprint, status: "failed" });
+          if (!(err instanceof NotPersistedError)) store.getState().setDataError(messageOf(err));
+        }
       }
+      if (!isCurrent()) return;
       try {
         const options = await runtime.dataApi.listEquipmentPlacementOptions(modelId);
-        if (!cancelled) store.getState().setEquipmentPlacementOptions(options);
+        if (isCurrent()) store.getState().setEquipmentPlacementOptions(options);
       } catch (err) {
         equipmentListsComplete = false;
-        if (!cancelled && !(err instanceof NotPersistedError))
+        if (isCurrent() && !(err instanceof NotPersistedError))
           store.getState().setDataError(messageOf(err));
       }
-      if (!cancelled) store.getState().setRoomEquipmentLoad({
+      if (isCurrent()) store.getState().setRoomEquipmentLoad({
         fingerprint, status: equipmentListsComplete ? "ready" : "partial",
       });
     })();
@@ -633,9 +637,7 @@ function useShortcutHandlers(
         const s = get();
         const floorId = floorIdByIndex(s.index?.floorOrder ?? [], n);
         if (!floorId) return;
-        s.setProjection("perspective");
-        s.isolateFloor(floorId);
-        s.setViewMode("floor");
+        s.isolateFloor(floorId, "perspective");
         void runtime.camera?.frameFloor(floorId);
       },
       allFloors() {
@@ -898,15 +900,11 @@ function useRegionCycling(
 // ---------------------------------------------------------------------------
 
 function LoadProgress() {
-  const { phase, loaded, total } = useHouseStore(
-    useShallow((s) => ({
-      phase: s.phase,
-      loaded: s.loadedAssetIds.length,
-      total: s.tier0AssetIds.length || s.index?.defaultAssetIds.length || 0,
-    })),
-  );
-  if (phase === "ready" || phase === "interactive" || phase === "degraded") return null;
-  const pct = total > 0 ? Math.round((loaded / total) * 100) : 0;
+  const phase = useHouseStore((s) => s.phase);
+  const pct = useHouseStore(s => s.phase === "loading" && s.tier0AssetIds.length
+    ? Math.round(100 * s.tier0AssetIds.filter(id => s.loadedAssetIds.includes(id) || s.failedAssetIds.includes(id)).length / s.tier0AssetIds.length)
+    : 0);
+  if (phase !== "idle" && phase !== "validating" && phase !== "loading") return null;
   return (
     <div
       className="pointer-events-none absolute inset-x-0 bottom-0 p-3"

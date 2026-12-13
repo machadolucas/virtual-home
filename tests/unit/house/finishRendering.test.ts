@@ -101,6 +101,36 @@ describe("packed surface detail", () => {
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 
+  it("uses the final program from first paint, swaps the shared texel and falls back on decode failure", () => {
+    const { index } = buildScene(FIXTURE_DIR);
+    const [id, other] = [...index.surfaceMesh.keys()];
+    const pine = index.surfaceMesh.get(id!)!.material as THREE.MeshStandardMaterial;
+    const tile = index.surfaceMesh.get(other!)!.material as THREE.MeshStandardMaterial;
+    const original = tile.onBeforeCompile;
+    const state = { finishes: { [id!]: defaultFinish("pine"), [other!]: defaultFinish("tile") },
+      enhancedRendering: true, performanceMode: false, immersiveMode: null, immersiveLowDetail: false };
+    const requests = new Map<string, { ready: (map: THREE.Texture) => void; failed: () => void }>();
+    const redraw = vi.fn();
+    const finishes = new SurfaceFinishes(() => state, redraw, 4, (kind, ready, failed) => requests.set(kind, { ready, failed }));
+    for (const entry of index.assets.values()) finishes.add(index, entry);
+    const direct = directLightMaterial(pine);
+    const uniform = shaderOf(direct).uniforms.vhFinishMap!;
+    expect(uniform.value).toBe(shaderOf(tile).uniforms.vhFinishMap!.value);
+    const dispose = vi.spyOn(uniform.value as THREE.Texture, "dispose");
+    const version = pine.version;
+    const texture = new THREE.Texture();
+    requests.get("pine")!.ready(texture);
+    expect(uniform.value).toBe(texture);
+    expect(pine.version).toBe(version);
+    expect(redraw).toHaveBeenCalledOnce();
+    requests.get("tile")!.failed();
+    expect(tile.onBeforeCompile).toBe(original);
+    expect(hasSurfaceFinish(tile)).toBe(false);
+    finishes.dispose();
+    direct.dispose();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
   it("ignores late loads and keeps authored maps when no finish override exists", () => {
     const { index } = buildScene(FIXTURE_DIR);
     const state = { finishes: {}, enhancedRendering: true, performanceMode: false, immersiveMode: null, immersiveLowDetail: false };

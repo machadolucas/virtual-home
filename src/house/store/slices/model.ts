@@ -38,8 +38,8 @@ export interface ModelSlice {
     missingAssetIds: AssetId[];
     tier0AssetIds: AssetId[];
   }): void;
-  assetLoaded(id: AssetId): void;
-  assetFailed(id: AssetId): void;
+  beginAssetLoad(): void;
+  publishAssetResults(loaded: readonly AssetId[], failed: readonly AssetId[]): void;
   setFatal(code: string, message: string, details?: string[]): void;
   resetModel(): void;
 }
@@ -79,16 +79,29 @@ export const createModelSlice: StateCreator<HouseStore, Mutators, [], ModelSlice
         : {}),
     })),
 
-  assetLoaded: (id) =>
+  beginAssetLoad: () =>
     set((s) => ({
-      loadedAssetIds: s.loadedAssetIds.includes(id) ? s.loadedAssetIds : [...s.loadedAssetIds, id],
-      failedAssetIds: s.failedAssetIds.includes(id) ? s.failedAssetIds.filter((failed) => failed !== id) : s.failedAssetIds,
+      phase: "loading",
+      ...(s.loadedAssetIds.length ? { loadedAssetIds: [] } : {}),
+      ...(s.failedAssetIds.length ? { failedAssetIds: [] } : {}),
     })),
 
-  assetFailed: (id) =>
-    set((s) =>
-      s.failedAssetIds.includes(id) ? {} : { failedAssetIds: [...s.failedAssetIds, id] },
-    ),
+  publishAssetResults: (loaded, failed) => {
+    if (!loaded.length && !failed.length) return;
+    set((s) => {
+      const loadedAssetIds = [...new Set([...s.loadedAssetIds, ...loaded])];
+      const successful = new Set(loaded);
+      const failedAssetIds = [...new Set([...s.failedAssetIds, ...failed])].filter((id) => !successful.has(id));
+      const loadedChanged = loadedAssetIds.length !== s.loadedAssetIds.length;
+      const failedChanged = failedAssetIds.length !== s.failedAssetIds.length
+        || failedAssetIds.some((id, i) => id !== s.failedAssetIds[i]);
+      if (!loadedChanged && !failedChanged) return s;
+      return {
+        loadedAssetIds: loadedChanged ? loadedAssetIds : s.loadedAssetIds,
+        failedAssetIds: failedChanged ? failedAssetIds : s.failedAssetIds,
+      };
+    });
+  },
 
   setFatal: (code, message, details) => set({ phase: "failed", fatal: { code, message, details } }),
 

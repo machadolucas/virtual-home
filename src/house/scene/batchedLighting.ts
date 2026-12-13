@@ -17,9 +17,49 @@ export function lightBatches(lights: readonly LocalLight[], size: number): Local
   return result;
 }
 
+/** Pack only emitting sources. Three compiles a different shader for each point/spot
+ * count, so fill whole groups of one kind first and keep spatial locality within each kind.
+ * A short last group can borrow dormant slots to reuse a small set of shader widths. */
+export function activeLightBatches(slots: readonly LocalLight[], limit: number): LocalLight[][] {
+  const points: LocalLight[] = [], spots: LocalLight[] = [];
+  const sparePoints: LocalLight[] = [], spareSpots: LocalLight[] = [];
+  for (const light of slots) {
+    const spot = light instanceof THREE.SpotLight;
+    if (light.intensity > 0) (spot ? spots : points).push(light);
+    else if (!light.shadow.autoUpdate) (spot ? spareSpots : sparePoints).push(light);
+  }
+  if (!points.length && !spots.length) return [];
+  const groups: LocalLight[][] = [];
+  const tail: LocalLight[] = [];
+  for (const kind of [spots, points]) {
+    if (kind.length < limit) { tail.push(...kind); continue; }
+    for (const chunk of lightBatches(kind, limit)) {
+      if (chunk.length === limit) groups.push(chunk);
+      else tail.push(...chunk);
+    }
+  }
+  if (tail.length > limit) groups.push(tail.splice(0, limit));
+  if (tail.length) {
+    const n = tail.filter(l => l instanceof THREE.SpotLight).length;
+    const pointCount = tail.length - n;
+    const pad = (count: number, spare: LocalLight[]) => {
+      if (!count) return;
+      const width = count <= 2 ? count : Math.ceil(count / 4) * 4;
+      tail.push(...spare.slice(0, Math.min(limit - tail.length, width - count)));
+    };
+    pad(n, spareSpots);
+    pad(pointCount, sparePoints);
+    groups.push(tail);
+  }
+  return groups;
+}
+
 /** Same PBR direct-light calculation as the ordinary pass, without repeating ambient/emissive. */
 export function directLightMaterial(source: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
   const result = source.clone();
+  // Clip groups adjust these planes in place while navigating. Keep their live
+  // references so a cut-height change needn't recreate any direct materials.
+  result.clippingPlanes = source.clippingPlanes;
   const originalCompile = source.onBeforeCompile;
   result.onBeforeCompile = (shader, renderer) => {
     originalCompile.call(source, shader, renderer);
@@ -45,6 +85,7 @@ export function directLightMaterial(source: THREE.MeshStandardMaterial): THREE.M
 function darkMaterial(source: THREE.Material): THREE.Material {
   if (source instanceof THREE.ShaderMaterial) {
     const result = source.clone();
+    result.clippingPlanes = source.clippingPlanes;
     result.uniforms = source.uniforms;
     result.onBeforeCompile = (shader, renderer) => {
       source.onBeforeCompile(shader, renderer);
@@ -128,6 +169,7 @@ export class BatchedLighting {
   moving = false;
   private readonly accumulation = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
   private readonly scratch = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
+  private readonly samples: number;
   private readonly quadScene = new THREE.Scene();
   private readonly quadCamera = new THREE.Camera();
   private readonly copy = new THREE.ShaderMaterial({
@@ -142,7 +184,7 @@ export class BatchedLighting {
 
   constructor(private readonly renderer: THREE.WebGLRenderer, private readonly scene: THREE.Scene,
     private readonly settings: () => { enabled: boolean; size: number; lights: readonly LocalLight[] }) {
-    this.scratch.samples = renderer.getContext().getContextAttributes()?.antialias ? Math.min(4, renderer.capabilities.maxSamples) : 0;
+    this.samples = renderer.getContext().getContextAttributes()?.antialias ? Math.min(4, renderer.capabilities.maxSamples) : 0;
     this.originalRender = renderer.render;
     this.originalBound = renderer.render.bind(renderer);
     this.quad.frustumCulled = false;
@@ -162,26 +204,22 @@ export class BatchedLighting {
   private render(camera: THREE.Camera, config: ReturnType<BatchedLighting["settings"]>): void {
     const gl = this.renderer;
     const slots = config.lights.filter(l => l.visible);
-    const active = slots.filter(l => l.intensity > 0);
-    const limit = Math.max(1, config.size);
-    // A few active lights may be scattered across a much larger pool of allocated slots.
-    // Keep a fixed layout within the limit. Only sort spatially for actual overflow.
-    const batches = active.length > limit
-      ? lightBatches(slots, limit).filter(batch => batch.some(l => l.intensity > 0)) : [];
-    let base = batches.shift() ?? active;
-    if (active.length && active.length <= limit) {
-      base = slots.length <= limit ? slots : active.concat(slots.filter(l => l.intensity === 0).slice(0, limit - active.length));
-    }
+    const batches = activeLightBatches(slots, Math.max(1, config.size));
+    const base = batches.shift() ?? [];
     this.stats.batches = base.length ? batches.length + 1 : 0;
     if (!base.length) {
       // We won't observe any removals while every source is off. Old depth must be
       // refreshed when a dormant source becomes visible again.
       if (this.state.lights.length) for (const l of slots) l.shadow.needsUpdate = true;
-      this.suspend();
+      this.state.resetVisibility();
     } else {
       const shadows = this.state.update(this.scene, slots, batches.length > 0);
-      if (shadows || base.some(l => l.castShadow && l.shadow.needsUpdate)) gl.shadowMap.needsUpdate = true;
+      if (shadows || base.some(l => l.intensity && l.castShadow && l.shadow.needsUpdate)) gl.shadowMap.needsUpdate = true;
     }
+    // Three renders even a zero-intensity cube shadow (six views). A dormant slot must
+    // still remember any geometry changes when the corresponding lamp comes back on.
+    const deferred = slots.filter(l => !l.intensity && l.shadow.needsUpdate);
+    for (const l of deferred) l.shadow.needsUpdate = false;
     const selected = new Set(base);
     for (const l of slots) l.visible = selected.has(l);
     try {
@@ -195,6 +233,7 @@ export class BatchedLighting {
         this.combine(camera, batches);
       }
     } finally {
+      for (const l of deferred) l.shadow.needsUpdate = true;
       for (const l of slots) l.visible = true;
     }
   }
@@ -203,11 +242,17 @@ export class BatchedLighting {
     const gl = this.renderer;
     const output = gl.getRenderTarget();
     const size = output ? new THREE.Vector2(output.width, output.height) : gl.getDrawingBufferSize(new THREE.Vector2());
-    const key = `${size.x}:${size.y}`;
+    const samples = this.moving ? 0 : this.samples;
+    const key = `${size.x}:${size.y}:${samples}`;
     if (this.frameSize !== key) {
       this.releasePasses();
       this.accumulation.setSize(size.x, size.y);
+      // setSize releases the old target on resize. A samples-only change needs
+      // the same release when the drawing buffer dimensions stay constant.
+      if (this.scratch.samples !== samples && this.scratch.width === size.x && this.scratch.height === size.y)
+        this.scratch.dispose();
       this.scratch.setSize(size.x, size.y);
+      this.scratch.samples = samples;
       this.frameSize = key;
     }
     const previous = { autoClear: gl.autoClear, color: gl.getClearColor(new THREE.Color()), alpha: gl.getClearAlpha(),

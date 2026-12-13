@@ -18,7 +18,7 @@ import type { VentilationFeedback } from "@/domain/ventilationFeedback";
 import { pickFurnishingBody, selectFurnishing } from "../scene/furnishingSelection";
 import { pickEquipmentBody } from "../scene/objectPlacement";
 import { useEffect, useRef, type RefObject } from "react";
-import type { Scene } from "three";
+import type { Scene, WebGLRenderer } from "three";
 import { useFrame, useThree } from "@react-three/fiber";
 import { groupsOf } from "@/house/model/explodeGroups";
 import { OVERVIEW_PRESET } from "@/house/model/visibilityPlan";
@@ -32,7 +32,7 @@ import { CLICK_SLOP_MOUSE, CLICK_SLOP_TOUCH, Picker, type PickResult } from "@/h
 import { RouteLayer } from "@/house/scene/routes";
 import { SurfaceFinishes } from "@/house/scene/surfaceFinishes";
 import { createSceneIndex, indexAsset, makeNonPickable, type SceneIndex } from "@/house/scene/SceneIndex";
-import type { Selection } from "@/house/model/types";
+import type { LoadPhase, Selection } from "@/house/model/types";
 import { baseSelect, type HouseRuntime } from "@/house/runtime";
 import type { ManifestIndex } from "@/house/model/manifestIndex";
 import { useHouseRuntime, useHouseStore } from "../hooks/useHouseStore";
@@ -55,6 +55,7 @@ export function SceneRoot() {
   const camera = useThree((s) => s.camera);
   const invalidate = useThree((s) => s.invalidate);
   const phase = useHouseStore((s) => s.phase);
+  const packageFailed = phase === "failed";
   const fingerprint = useHouseStore((s) => s.fingerprint);
   const structureLayer = useHouseStore((s) => s.layers.structure);
   const scanLayer = useHouseStore((s) => s.layers.scanReferences);
@@ -164,7 +165,7 @@ export function SceneRoot() {
     const manifest = runtime.manifest;
     const index = runtime.index;
     const clip = runtime.clip;
-    if (!manifest || !index || !clip || !fingerprint || phase === "failed" || phase === "idle") return;
+    if (!manifest || !index || !clip || !fingerprint || packageFailed) return;
 
     const controller = new AbortController();
     // React 19 StrictMode double-mounts this effect; the token makes a late `onAsset` from the
@@ -176,6 +177,8 @@ export function SceneRoot() {
     const stale = () => controller.signal.aborted || currentToken() !== token;
 
     void (async () => {
+      // The canvas can remount while the workspace retains its store and package fingerprint.
+      store.getState().beginAssetLoad();
       const tiers = planTiers(manifest);
       const ctx = {
         base: runtime.base,
@@ -187,7 +190,6 @@ export function SceneRoot() {
 
       const first = tiers[0];
       if (first) {
-        store.getState().setPhase("loading");
         const result = await loadTier(first, ctx, callbacks);
         if (stale()) return;
         if (result.loaded.length === 0 && first.assets.length > 0) {
@@ -196,15 +198,15 @@ export function SceneRoot() {
         }
         // Interactive the moment the shell is indexed, coloured and framed.
         store.getState().applyOverview();
-        // Fire-and-forget: the transition promise resolves only when frames render, and under
-        // frameloop="demand" awaiting it here stalled the phase (and the later tiers) until the
-        // user interacted. The pump in useDemandFrames drives the animation regardless.
-        void runtime.camera?.overview();
+        // Start at the intended pose. Flying in from the camera's temporary mount
+        // position churns render targets while the first textures are arriving.
+        void runtime.camera?.overview({ immediate: true });
         store.getState().setPhase(result.failed.length ? "degraded" : "interactive");
       }
 
       for (const tier of tiers.slice(1)) {
         if (stale()) return;
+        if (tier.assets.length === 0) continue;
         if (store.getState().phase !== "degraded") store.getState().setPhase("enriching");
         await loadTier(tier, ctx, callbacks);
       }
@@ -215,13 +217,12 @@ export function SceneRoot() {
     return () => {
       controller.abort();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runtime, scene, fingerprint, phase === "failed"]);
+  }, [runtime, scene, gl, fingerprint, packageFailed]);
 
   // Optional tiers each have one owner. Turning Scan off never cancels a Structure transfer.
-  const optionalReady = !phone && ["interactive", "enriching", "ready", "degraded"].includes(phase);
-  useOptionalTier(runtime, scene, fingerprint, tokenRef, optionalReady && structureLayer, "structure", structureTier);
-  useOptionalTier(runtime, scene, fingerprint, tokenRef, optionalReady && scanLayer, "scanReferences", scanTier);
+  const optionalReady = !phone && canLoadOptionalTier(phase);
+  useOptionalTier(runtime, scene, gl, fingerprint, tokenRef, optionalReady && structureLayer, "structure", structureTier);
+  useOptionalTier(runtime, scene, gl, fingerprint, tokenRef, optionalReady && scanLayer, "scanReferences", scanTier);
 
   // ---- pointer handling ------------------------------------------------
   useEffect(() => {
@@ -378,19 +379,25 @@ function assetCallbacks(runtime: HouseRuntime, scene: Scene, index: SceneIndex, 
       if (entry.edges) clip.attach(entry.edges, index.clipGroupOf.get(assetId) ?? "site");
       if (index.manifest.assets.get(assetId)?.kind === "scan-reference") makeNonPickable(entry);
       runtime.surfaceFinishes?.add(index, entry);
-      store.getState().assetLoaded(assetId);
-      runtime.invalidate();
     },
     onFail(assetId, error) {
-      store.getState().assetFailed(assetId);
       console.warn(`[house] asset ${assetId} failed to load`, error);
     },
+    onBatch({ loaded, failed }) {
+      store.getState().publishAssetResults(loaded, failed);
+      if (loaded.length > 0) runtime.invalidate();
+    },
   };
+}
+
+function canLoadOptionalTier(phase: LoadPhase) {
+  return phase === "interactive" || phase === "enriching" || phase === "ready" || phase === "degraded";
 }
 
 function useOptionalTier(
   runtime: HouseRuntime,
   scene: Scene,
+  gl: WebGLRenderer,
   fingerprint: string | null,
   tokenRef: RefObject<number>,
   enabled: boolean,
@@ -399,7 +406,8 @@ function useOptionalTier(
 ) {
   useEffect(() => {
     const { manifest, index, clip } = runtime;
-    if (!enabled || !manifest || !index || !clip || !fingerprint) return;
+    if (!enabled || !manifest || !index || !clip || !fingerprint
+        || !canLoadOptionalTier(runtime.store.getState().phase)) return;
     const tier = makeTier(manifest);
     const assets = tier.assets.filter((asset) => !index.assets.has(asset.id));
     if (assets.length === 0) return;
@@ -413,11 +421,12 @@ function useOptionalTier(
       token,
       currentToken: () => {
         const state = runtime.store.getState();
-        return state.fingerprint === fingerprint && state.layers[layer] ? tokenRef.current : -1;
+        return state.fingerprint === fingerprint && state.layers[layer] && canLoadOptionalTier(state.phase)
+          ? tokenRef.current : -1;
       },
     }, assetCallbacks(runtime, scene, index, clip));
     return () => controller.abort();
-  }, [runtime, scene, fingerprint, tokenRef, enabled, layer, makeTier]);
+  }, [runtime, scene, gl, fingerprint, tokenRef, enabled, layer, makeTier]);
 }
 
 export { OVERVIEW_PRESET };

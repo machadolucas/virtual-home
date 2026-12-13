@@ -17,7 +17,7 @@ room scale. A separate texture or dynamic shadow pass for each surface would mag
 | Light lookup and surface preparation | On relevant Home Assistant changes, scene changes and light settings. Unrelated sensor events leave the light pool alone. |
 | No local lights or a single active group | Ordinary daylight draw including all active lights within the hardware limit. No HDR copy or combine draws. |
 | Multiple groups | Daylight and the first active group share one draw of the scene. The remaining groups use additive linear light and preserve the original alpha. |
-| Camera movement | A 0.75 resolution multiplier on each axis shades about 44% fewer pixels. The viewer skips relief and writing screen caches until 180 ms of stillness. |
+| Camera movement | A 0.75 resolution multiplier on each axis shades about 44% fewer pixels. The viewer skips relief, offscreen multisampling and writing screen caches until 180 ms of stillness. |
 | Additional light groups at rest | Reuse unchanged contributions up to 96 MiB of cached colour. A larger frame streams the excess through scratch space. Scratch, depth, MSAA, shadow maps and accumulation storage are additional. |
 | Local shadows | Changing a caster checks its previous and current bounds against the light ranges. Camera, tint and brightness leave depth intact. |
 | Sun shadow | Project the site bounds and explosion allowance into light space. Tighter coverage improves texel density at the same map size. |
@@ -29,6 +29,28 @@ output through a new private uniform, include the value in the cache inputs or b
 material version. Local light ranges also bound a conservative scissor rectangle. When the box
 crosses the near plane the renderer uses the full viewport. Off-range surfaces still supply depth.
 
+## Opening the house and changing floors
+
+The package check runs alongside the lazy canvas download. Once the manifest passes validation,
+the browser can preload the authenticated shell files while it waits for the renderer. Labels
+and equipment placements load independently. A burst of asset completions triggers one update
+of visibility, markers and routes. On slow connections the shell still appears progressively.
+The first camera pose is the overview. Later navigation keeps its animations and respects
+reduced motion. Floor moves use a shorter smoothing time.
+
+A floor shortcut applies projection and isolation together. A wall cut that changes which
+face owns the pick target reuses its geometry while the section height and source faces match.
+Direct and unlit materials follow the lifetime of the source material, even if a floor disappears
+or the new floor fits a single lighting pass. The variants share the live clipping planes.
+
+The renderer packs emitting fixtures into the fewest passes the hardware limit allows. Full
+groups of the same kind use a common shader layout, sorted spatially. A partial group may use
+spare, dark slots to round each count above two to the next multiple of four within the limit.
+These slots keep their depth maps dirty until they emit again. This avoids drawing six views
+for an idle point light. Changes outside a cached spotlight's shadow frustum leave its map
+alone. A floor switch applies its visible lights immediately, avoiding a temporary shader for
+two sets of fixtures. Home Assistant brightness and colour changes still fade.
+
 ## Materials
 
 The viewer projects metre-scale coordinates from the authored pose at asset load. Horizontal
@@ -39,6 +61,11 @@ linear data sampling, mipmaps and up to 8× anisotropy. Each finished surface ne
 one varying. The tint remains the existing sRGB material colour. A short contact gradient near
 the floor of a room wall affects indirect diffuse light only. It approximates some occlusion
 at the joint without a screen-space pass.
+
+The first draw uses the finish shader with one shared neutral texel while the full maps decode
+at low fetch priority. Map arrival replaces the sampler value in both lighting paths and
+invalidates the affected colour cache. Generated PNGs can remain in the private browser cache
+for a day. The authenticated house model keeps its separate fingerprint-based cache policy.
 
 `node scripts/make-finish-textures.mjs` regenerates the original patterns and small greyscale
 swatches. Keep the per-image repeat counts aligned with `FINISH_REPEATS`. The eleven packed maps

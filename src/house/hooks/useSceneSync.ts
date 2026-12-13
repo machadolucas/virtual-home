@@ -64,8 +64,9 @@ export function useSceneSync(): void {
         refreshCaps = true;
         caps?.dispose();
         sectionIndex = index;
-        caps = new WallSectionCaps(index, clip);
+        caps = null;
       }
+      if (!caps && cuts.size > 0) caps = new WallSectionCaps(index, clip);
       const wallsChanged = clip.setFocusCuts(cuts);
       const capsChanged = (refreshCaps || wallsChanged) && (caps?.update(cuts) ?? false);
       return capsChanged || wallsChanged;
@@ -141,7 +142,6 @@ export function useSceneSync(): void {
 
     const applyFocusCuts = (s: HouseStore, clearWhenInactive: boolean) => {
       const manifest = runtime.manifest;
-      const resolvedFocus = resolveFocus(s);
       if (!manifest || !runtime.clip) return;
       const treesChanged = runtime.clip.setTreeContextCut(s.wallMode === "cut" || s.wallMode === "contextual");
       if (treesChanged) { runtime.occlusionRevision++; runtime.invalidate(); }
@@ -164,8 +164,11 @@ export function useSceneSync(): void {
         if (wallsChanged) { runtime.occlusionRevision++; runtime.invalidate(); }
         return;
       }
-      const focuses = contextualRoomFocuses(s, resolvedFocus);
-      if (s.wallMode !== "contextual" || focuses.length === 0 || !runtime.camera3d) {
+      const camera3d = runtime.camera3d;
+      const focuses = s.wallMode === "contextual" && camera3d
+        ? contextualRoomFocuses(s, resolveFocus(s))
+        : [];
+      if (focuses.length === 0 || !camera3d) {
         if (clearWhenInactive) {
           const wallsChanged = setFocusCuts(new Map(), true);
           if (wallsChanged) { runtime.occlusionRevision++; runtime.invalidate(); }
@@ -173,7 +176,7 @@ export function useSceneSync(): void {
         return;
       }
       const cuts = new Map<string, number>();
-      const camera = runtime.camera3d.getWorldPosition(new THREE.Vector3());
+      const camera = camera3d.getWorldPosition(new THREE.Vector3());
       for (const focus of focuses) {
         if (!focus.roomId || !focus.floorId) continue;
         const room = manifest.rooms.get(focus.roomId);

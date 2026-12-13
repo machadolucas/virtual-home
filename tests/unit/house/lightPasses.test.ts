@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { expect, it, vi } from "vitest";
-import { BatchedLighting, lightRect } from "@/house/scene/batchedLighting";
+import { activeLightBatches, BatchedLighting, directLightMaterial, lightRect } from "@/house/scene/batchedLighting";
+import { BatchState } from "@/house/scene/batchState";
 
 /** Exercise the real render interceptor, scene and targets. Only the GPU submission is a spy. */
 function harness() {
@@ -19,13 +20,15 @@ function harness() {
     return l;
   });
   scene.add(mesh, sun, ...lights);
-  const draws: { lights: number[]; sun: boolean; scissor: boolean; shadow: boolean }[] = [];
+  const draws: { lights: number[]; sun: boolean; scissor: boolean; shadow: boolean; maps: number[]; samples?: number }[] = [];
   let target: THREE.WebGLRenderTarget | null = null;
   let fail = false;
   const renderer = {
     render(s: THREE.Scene) {
       if (s !== scene) return;
       draws.push({ lights: lights.flatMap((l, i) => l.visible ? [i] : []), sun: sun.visible,
+        maps: lights.flatMap((l, i) => l.visible && l.shadow.needsUpdate && renderer.shadowMap.needsUpdate ? [i] : []),
+        samples: target?.samples,
         scissor: !!target?.scissorTest, shadow: renderer.shadowMap.needsUpdate });
       if (!sun.visible && fail) throw new Error("driver failure");
       if (renderer.shadowMap.needsUpdate)
@@ -46,6 +49,105 @@ function harness() {
   const render = () => { draws.length = 0; renderer.render(scene, camera); return draws; };
   return { scene, camera, mesh, lights, sun, renderer, batching, original, settings, render, fail: () => { fail = true; } };
 }
+
+it("packs sparse active pools into the minimum number of passes without dropping a light", () => {
+  const slots = Array.from({ length: 64 }, (_, i) => {
+    const light = i % 2 ? new THREE.PointLight() : new THREE.SpotLight();
+    light.intensity = i % 3 ? 0 : 1;
+    light.shadow.autoUpdate = false;
+    return light;
+  });
+  const active = slots.filter(l => l.intensity);
+  for (const limit of [1, 4, 6, 10, 12, 16, 26, 64]) {
+    const groups = activeLightBatches(slots, limit);
+    expect(groups.length).toBe(Math.ceil(active.length / limit));
+    expect(groups.every(g => g.length <= limit && g.some(l => l.intensity))).toBe(true);
+    const sent = groups.flat().filter(l => l.intensity);
+    expect(sent.length).toBe(active.length);
+    expect(new Set(sent)).toEqual(new Set(active));
+  }
+});
+
+it("does no depth work for dormant shader slots and refreshes them on activation", () => {
+  const { render, settings, lights, scene, batching } = harness();
+  const spare = lights[0]!.clone();
+  lights.push(spare);
+  scene.add(spare);
+  for (const l of lights) { l.shadow.autoUpdate = false; l.shadow.needsUpdate = true; }
+  spare.intensity = 0;
+  settings.size = 10;
+  expect(render()).toMatchObject([{ lights: [0, 1, 2, 3], maps: [0, 1, 2] }]);
+  expect(spare.shadow.needsUpdate).toBe(true);
+  spare.intensity = 0.1;
+  expect(render()).toMatchObject([{ lights: [0, 1, 2, 3], maps: [3] }]);
+  batching.dispose();
+});
+
+it("keeps direct materials across floor visibility, clip and pass changes until the owner disposes", () => {
+  const { scene, lights, mesh, batching } = harness();
+  const state = new BatchState(m => directLightMaterial(m as THREE.MeshStandardMaterial), m => m.clone());
+  const source = mesh.material;
+  const stats = { litSurfaces: 0, unlitSurfaces: 0 };
+  state.update(scene, lights, true);
+  state.apply(lights, stats);
+  const direct = mesh.material;
+  const dispose = vi.spyOn(direct, "dispose");
+  state.restore();
+  mesh.visible = false;
+  state.update(scene, lights, false);
+  state.resetVisibility();
+  mesh.visible = true;
+  source.clippingPlanes![0]!.constant = 4;
+  state.update(scene, lights, true);
+  state.apply(lights, stats);
+  expect(mesh.material).toBe(direct);
+  expect(direct.clippingPlanes![0]!.constant).toBe(4);
+  state.restore();
+  expect(dispose).not.toHaveBeenCalled();
+  source.dispose();
+  expect(dispose).toHaveBeenCalledOnce();
+  state.clear();
+  expect(dispose).toHaveBeenCalledOnce();
+  batching.dispose();
+});
+
+it("ignores geometry behind a cached spotlight but detects a caster entering or leaving its beam", () => {
+  const { scene, mesh, batching } = harness();
+  const state = new BatchState(m => m.clone(), m => m.clone());
+  const spot = new THREE.SpotLight(0xffffff, 1, 8, Math.PI / 6);
+  spot.position.y = 2;
+  spot.castShadow = true;
+  scene.add(spot, spot.target);
+  mesh.position.y = 4;
+  state.update(scene, [spot], false);
+  spot.shadow.map = new THREE.WebGLRenderTarget(1, 1);
+  spot.shadow.updateMatrices(spot);
+  spot.shadow.needsUpdate = false;
+  mesh.visible = false;
+  state.update(scene, [spot], false);
+  expect(spot.shadow.needsUpdate).toBe(false);
+  mesh.visible = true;
+  mesh.position.y = 0;
+  state.update(scene, [spot], false);
+  expect(spot.shadow.needsUpdate).toBe(true);
+  spot.shadow.needsUpdate = false;
+  mesh.position.y = 4;
+  state.update(scene, [spot], false);
+  expect(spot.shadow.needsUpdate).toBe(true);
+  state.clear();
+  spot.dispose();
+  batching.dispose();
+});
+
+it("restores multi-sampling when a camera move ends even at constant resolution", () => {
+  const { render, batching } = harness();
+  expect(render()[0]?.samples).toBe(4);
+  batching.moving = true;
+  expect(render()[0]?.samples).toBe(0);
+  batching.moving = false;
+  expect(render()[0]?.samples).toBe(4);
+  batching.dispose();
+});
 
 it("takes the normal path for zero or one active group and keeps every slot on return", () => {
   const { render, renderer, lights, batching, original, settings } = harness();
@@ -74,6 +176,9 @@ it("caches only additional groups and invalidates their mutable inputs with no s
   expect(serializations).toBe(0);
   expect(batching.stats.reused).toBe(2);
   material.emissive.set(0xff4488);
+  expect(render()).toHaveLength(1);
+  material.userData.vhFinishRevision = 1;
+  expect(render()).toHaveLength(3);
   expect(render()).toHaveLength(1);
   lights[1]!.color.g = 0.3;
   expect(render()).toMatchObject([{ sun: true }, { lights: [1], scissor: true, shadow: false }]);

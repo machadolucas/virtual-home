@@ -22,7 +22,7 @@ import type { HouseDataApi } from "./store/dataApi";
 import type { HouseStoreApi } from "./store/createHouseStore";
 
 export interface CameraApi {
-  overview(): Promise<void>;
+  overview(options?: { immediate?: boolean }): Promise<void>;
   fitBox(box: THREE.Box3, opts?: { padding?: number; clampPolar?: boolean }): Promise<void>;
   frameRoom(roomId: string): Promise<void>;
   frameFloor(floorId: string): Promise<void>;

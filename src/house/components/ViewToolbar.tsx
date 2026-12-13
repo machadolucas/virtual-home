@@ -271,12 +271,11 @@ const WALL_MODES: ReadonlyArray<{
 /** Compact floor-by-building controls that stay on the model rather than in the bottom drawer. */
 export function FloorControls({ inline = false }: { inline?: boolean }) {
   const runtime = useHouseRuntime();
-  const { index, activeFloorId, isolateFloor, setProjection, labelPreferences, wallMode, setWallMode } = useHouseStore(
+  const { index, activeFloorId, isolateFloor, labelPreferences, wallMode, setWallMode } = useHouseStore(
     useShallow((s) => ({
       index: s.index,
       activeFloorId: s.activeFloorId,
       isolateFloor: s.isolateFloor,
-      setProjection: s.setProjection,
       labelPreferences: s.labelPreferences,
       wallMode: s.wallMode,
       setWallMode: s.setWallMode,
@@ -285,8 +284,7 @@ export function FloorControls({ inline = false }: { inline?: boolean }) {
   if (!index) return null;
 
   const focusFloor = (floorId: string) => {
-    setProjection("perspective");
-    isolateFloor(floorId);
+    isolateFloor(floorId, "perspective");
     void runtime.camera?.frameFloor(floorId);
   };
 
@@ -302,8 +300,7 @@ export function FloorControls({ inline = false }: { inline?: boolean }) {
             icon={House}
             pressed={activeFloorId === null}
             onClick={() => {
-              setProjection("perspective");
-              isolateFloor(null);
+              isolateFloor(null, "perspective");
               void runtime.camera?.overview();
             }}
           />

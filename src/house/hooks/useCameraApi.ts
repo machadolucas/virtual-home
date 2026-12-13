@@ -69,7 +69,7 @@ export function makeCameraApi(
   };
 
   const api: CameraApi = {
-    async overview() {
+    async overview(options) {
       const target = runtime.manifest ? centreOfProperty() : OVERVIEW_TARGET;
       await withControls(async (controls) => {
         await controls.setLookAt(
@@ -79,8 +79,9 @@ export function makeCameraApi(
           target[0],
           target[1],
           target[2],
-          transition,
+          transition && !options?.immediate,
         );
+        if (options?.immediate) controls.update(0);
         if (!savedOnce) {
           controls.saveState();
           savedOnce = true;
