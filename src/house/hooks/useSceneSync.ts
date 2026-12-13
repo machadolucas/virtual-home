@@ -8,10 +8,8 @@
  * The one place where store state becomes scene mutation.
  *
  * Each subscription is narrow, and each ends in exactly one imperative call plus (where something
- * visual actually changed) one `invalidate()`. Everything the resolver owns — visibility, colours,
- * clipping, explode offsets, highlighting, markers, routes — is re-applied in full from the pure
- * plan rather than diffed, because a full re-resolve of ~500 booleans is microseconds and a diff
- * is where the "model is in a weird state" bugs live.
+ * visual actually changed) one `invalidate()`. Visibility and colours still resolve their complete
+ * plans. The scene layers reuse geometry, instance slots and clipping planes across those changes.
  */
 import { useEffect } from "react";
 import * as THREE from "three";
@@ -56,6 +54,10 @@ export function useSceneSync(): void {
 
     let sectionIndex: SceneIndex | null = null;
     let caps: WallSectionCaps | null = null;
+    let allCutOffsets: typeof runtime.offsets | null = null;
+    const worldCamera = new THREE.Vector3();
+    const box = new THREE.Box3();
+    const centre = new THREE.Vector3();
 
     const setFocusCuts = (cuts: ReadonlyMap<string, number>, refreshCaps: boolean) => {
       const { index, clip } = runtime;
@@ -92,7 +94,7 @@ export function useSceneSync(): void {
         if (surface.kind !== "wall" || manifest.floorOfSurface.get(sid) !== floorId) continue;
         const mesh = index.surfaceMesh.get(sid);
         if (!mesh) continue;
-        const centre = new THREE.Box3().setFromObject(mesh).getCenter(new THREE.Vector3());
+        box.setFromObject(mesh).getCenter(centre);
         centres.set(sid, [centre.x, centre.y, centre.z]);
       }
       wallCentresByFloor.set(floorId, centres);
@@ -146,6 +148,9 @@ export function useSceneSync(): void {
       const treesChanged = runtime.clip.setTreeContextCut(s.wallMode === "cut" || s.wallMode === "contextual");
       if (treesChanged) { runtime.occlusionRevision++; runtime.invalidate(); }
       if (s.wallMode === "cut") {
+        // All cut is independent of the camera. Explode replaces the offset map, while a
+        // visibility or asset update explicitly refreshes caps even at the same heights.
+        if (!clearWhenInactive && sectionIndex === runtime.index && allCutOffsets === runtime.offsets) return;
         const cuts = new Map<string, number>();
         for (const floor of manifest.floors.values()) {
           const wallFaces = [...manifest.surfaces.values()]
@@ -161,9 +166,11 @@ export function useSceneSync(): void {
           }
         }
         const wallsChanged = setFocusCuts(cuts, clearWhenInactive);
+        allCutOffsets = runtime.offsets;
         if (wallsChanged) { runtime.occlusionRevision++; runtime.invalidate(); }
         return;
       }
+      allCutOffsets = null;
       const camera3d = runtime.camera3d;
       const focuses = s.wallMode === "contextual" && camera3d
         ? contextualRoomFocuses(s, resolveFocus(s))
@@ -176,7 +183,7 @@ export function useSceneSync(): void {
         return;
       }
       const cuts = new Map<string, number>();
-      const camera = camera3d.getWorldPosition(new THREE.Vector3());
+      const camera = camera3d.getWorldPosition(worldCamera);
       for (const focus of focuses) {
         if (!focus.roomId || !focus.floorId) continue;
         const room = manifest.rooms.get(focus.roomId);
@@ -248,8 +255,11 @@ export function useSceneSync(): void {
         loaded: s.loadedAssetIds,
         focusSelection: s.focusSelection,
         placements: s.placements,
-        editing: s.editing,
-        routeDraft: s.routeDraft,
+        editing: s.editing !== null,
+        // A symbol and its guides track their own draft. Only a package body moves shell meshes.
+        bodyDraft: s.editing?.placementId && runtime.index?.placementBodies.has(s.editing.placementId)
+          ? s.editing : null,
+        routeEditing: s.routeDraft !== null,
       }),
       () => {
         wallCentresByFloor.clear();
@@ -339,10 +349,11 @@ export function useSceneSync(): void {
       if (!index || !markers || !runtime.manifest) return;
       const ha = haStore.getState();
       const now = Date.now();
+      const connection = readingConnection(ha);
       const groupOf = (p: Placement) =>
         p.surfaceId ? clipGroupOf(runtime.manifest!, p.surfaceId) : p.floorId;
       const stateOf = (p: Placement) =>
-        markerStateKey(readEntityState(ha.entities, placementEntityReference(p.entityId, p.linkedEntities)), readingConnection(ha), now);
+        markerStateKey(readEntityState(ha.entities, placementEntityReference(p.entityId, p.linkedEntities)), connection, now);
       const symbolOf = (p: Placement) =>
         isPlacementSymbol(p.symbol)
           ? p.symbol
@@ -358,8 +369,7 @@ export function useSceneSync(): void {
       // The draft rides along as one more marker, so the thing being placed is **visible while
       // being placed**. Before this, a new placement was invisible until saved: the only feedback
       // was three numbers in the panel, which is a poor way to tell whether a lamp is where you
-      // meant. It is never persisted — the draft is client state and `set()` rebuilds from
-      // scratch on the next change.
+      // meant. The draft stays in client state.
       const draft = s.editing;
       const withDraft: Placement[] =
         draft === null
@@ -398,12 +408,10 @@ export function useSceneSync(): void {
       const drawn = withDraft.filter(p => (p.symbol === "tree" ? s.layers.trees : s.layers.equipment)
         && !hasPlacementBody(index, p.id, p.floorId));
 
-      markers.set(drawn, stateOf, groupOf, symbolOf);
-      applyExplode(index, s.explode);
-      // A tree marker may have created a new clipping material after the visibility subscription ran.
-      // Reapply the active wall mode so its first rendered frame already has the correct cap.
-      runtime.refreshFocusClipping?.();
-      runtime.invalidate();
+      const overlayCount = index.overlay.floorGroups.size;
+      const changed = markers.set(drawn, stateOf, groupOf, symbolOf);
+      if (s.explode.enabled && overlayCount !== index.overlay.floorGroups.size) applyExplode(index, s.explode);
+      if (changed) runtime.invalidate();
     };
     apply(presentedHouse(store.getState()));
     return store.subscribe(
@@ -430,9 +438,10 @@ export function useSceneSync(): void {
       // The "Infrastructure routes" checkbox defaulted to *off* while the lines were drawn
       // regardless — a control showing the opposite of the screen. It is honoured now.
       const visible = s.routes.filter((route) => isRouteVisible(route, s));
-      routes.set(visible, { tubes: !s.performanceMode });
-      if (s.explode.enabled) applyExplode(index, s.explode);
-      runtime.invalidate();
+      const overlayCount = index.overlay.floorGroups.size;
+      const changed = routes.set(visible, { tubes: !s.performanceMode, loadedAssets: s.loadedAssetIds });
+      if (s.explode.enabled && overlayCount !== index.overlay.floorGroups.size) applyExplode(index, s.explode);
+      if (changed) runtime.invalidate();
     };
     apply(presentedHouse(store.getState()));
     return store.subscribe(
@@ -463,10 +472,11 @@ export function useSceneSync(): void {
       if (!markers) return;
       const ha = haStore.getState();
       const now = Date.now();
+      const connection = readingConnection(ha);
       let changed = false;
       for (const p of runtime.store.getState().placements) {
         if (!p.entityId) continue;
-        const key = markerStateKey(readEntityState(ha.entities, placementEntityReference(p.entityId, p.linkedEntities)), readingConnection(ha), now);
+        const key = markerStateKey(readEntityState(ha.entities, placementEntityReference(p.entityId, p.linkedEntities)), connection, now);
         if (markers.setStateColor(p.id, key)) changed = true;
       }
       if (changed) runtime.invalidate();

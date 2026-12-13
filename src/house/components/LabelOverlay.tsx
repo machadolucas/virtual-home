@@ -10,7 +10,7 @@
  * carries the real tab stops, so a keyboard user reaches every visible marker even though the
  * pooled buttons are recycled (and therefore `tabIndex={-1}`).
  */
-import { useEffect, useMemo, useRef } from "react";
+import { useMemo } from "react";
 import { cn } from "@/ui/cn";
 import { roomBox } from "@/house/model/framingBoxes";
 import { clipGroupOf } from "@/house/model/explodeGroups";
@@ -245,33 +245,32 @@ export interface LabelProjectorProps {
 export function LabelProjector({ hostRef, anchors }: LabelProjectorProps) {
   const runtime = useHouseRuntime();
   const phone = useIsPhone();
-  const anchorsRef = useRef<readonly LabelAnchor[]>(anchors);
-  useEffect(() => {
-    anchorsRef.current = anchors;
-  }, [anchors]);
-
-  useLabelProjection(hostRef, anchorsRef, runtime, {
+  useLabelProjection(hostRef, anchors, runtime, {
     sizes: phone ? PHONE_POOL : DESKTOP_POOL,
-    subscribeBadgeChanges: (refresh) => {
-      const entities = haStore.subscribe((state) => state.entities, refresh);
-      const connection = haStore.subscribe(readingConnection, refresh);
-      return () => {
-        entities();
-        connection();
-      };
-    },
-    badgeText: (anchor, expanded) => {
-      const ha = haStore.getState();
-      return equipmentLabelReading(
-        anchor.entityId,
-        anchor.linkedEntities ?? [],
-        ha.entities,
-        readingConnection(ha),
-        Date.now(),
-        expanded,
-      );
-    },
+    subscribeBadgeChanges,
+    badgeText: badgeTextFor,
   });
 
   return null;
+}
+
+function subscribeBadgeChanges(refresh: () => void): () => void {
+  const entities = haStore.subscribe((state) => state.entities, refresh);
+  const connection = haStore.subscribe(readingConnection, refresh);
+  return () => {
+    entities();
+    connection();
+  };
+}
+
+function badgeTextFor(anchor: LabelAnchor, expanded: boolean) {
+  const ha = haStore.getState();
+  return equipmentLabelReading(
+    anchor.entityId,
+    anchor.linkedEntities ?? [],
+    ha.entities,
+    readingConnection(ha),
+    Date.now(),
+    expanded,
+  );
 }

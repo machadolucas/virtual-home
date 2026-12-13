@@ -40,6 +40,15 @@ export interface MarkerGroupState {
   ids: PlacementId[];
 }
 
+interface MarkerGroup extends MarkerGroupState {
+  symbol: PlacementSymbol;
+  placements: Placement[];
+  stateClasses: string[];
+  colors: number[];
+  matrixChanged: boolean;
+  colorChanged: boolean;
+}
+
 /**
  * One instanced mesh per (explode group × symbol).
  *
@@ -52,9 +61,25 @@ type MarkerKey = string;
 
 const keyOf = (group: ExplodeGroup, symbol: PlacementSymbol): MarkerKey => `${group}::${symbol}`;
 
+/** A hidden mesh can accumulate edits between renders. Keep at most one pending upload range. */
+function markInstanceRange(attribute: THREE.InstancedBufferAttribute, index: number): void {
+  const count = attribute.itemSize;
+  const start = index * count;
+  const range = attribute.updateRanges[0];
+  if (!range) {
+    attribute.addUpdateRange(start, count);
+    return;
+  }
+  const end = Math.max(start + count, range.start + range.count);
+  range.start = Math.min(start, range.start);
+  range.count = end - range.start;
+}
+
 export class MarkerLayer {
-  private readonly material: THREE.MeshStandardMaterial;
-  private readonly groups = new Map<MarkerKey, MarkerGroupState & { group: ExplodeGroup; symbol: PlacementSymbol }>();
+  private readonly materials = new Map<ExplodeGroup, THREE.MeshStandardMaterial>();
+  private readonly groups = new Map<MarkerKey, MarkerGroup>();
+  private readonly groupsByMesh = new WeakMap<THREE.Object3D, MarkerGroup>();
+  private readonly locations = new Map<PlacementId, { group: MarkerGroup; index: number }>();
   private readonly matrix = new THREE.Matrix4();
   private readonly quaternion = new THREE.Quaternion();
   private readonly euler = new THREE.Euler();
@@ -65,15 +90,20 @@ export class MarkerLayer {
   constructor(
     private readonly index: SceneIndex,
     private readonly clip: ClipGroups,
-  ) {
-    this.material = new THREE.MeshStandardMaterial({ roughness: 0.94, metalness: 0 });
-  }
+  ) {}
 
-  private groupFor(group: ExplodeGroup, symbol: PlacementSymbol): MarkerGroupState {
+  private groupFor(group: ExplodeGroup, symbol: PlacementSymbol): MarkerGroup {
     const key = keyOf(group, symbol);
     let state = this.groups.get(key);
     if (!state) {
-      const material = symbol === "tree" ? this.material.clone() : this.material;
+      // Clipping planes are shared within a floor only. Attaching the next
+      // floor to the same material would replace the previous floor's planes.
+      let base = this.materials.get(group);
+      if (!base) {
+        base = new THREE.MeshStandardMaterial({ roughness: 0.94, metalness: 0 });
+        this.materials.set(group, base);
+      }
+      const material = symbol === "tree" ? base.clone() : base;
       if (symbol === "tree") material.vertexColors = true;
       const mesh = new THREE.InstancedMesh(
         symbolGeometry(symbol),
@@ -89,88 +119,132 @@ export class MarkerLayer {
       mesh.instanceColor = new THREE.InstancedBufferAttribute(
         new Float32Array(MARKER_CAPACITY * 3),
         3,
-      );
+      ).setUsage(THREE.DynamicDrawUsage);
+      // Initial bufferData uploads the whole array; discard pending ranges on that upload too.
+      for (const attr of [mesh.instanceMatrix, mesh.instanceColor]) {
+        attr.onUpload(() => attr.clearUpdateRanges());
+      }
       mesh.count = 0;
-      mesh.frustumCulled = false; // instances span a whole floor
+      // Refit on instance changes below. The same bounds also keep distant
+      // symbols out of each of the six point-light shadow views.
       if (symbol === "tree") this.clip.attachTree(mesh, group);
       else this.clip.attach(mesh, group);
       overlayGroup(this.index, group).add(mesh);
-      state = { mesh, ids: [], group, symbol };
+      state = { mesh, ids: [], symbol, placements: [], stateClasses: [], colors: [],
+        matrixChanged: false, colorChanged: false };
       this.groups.set(key, state);
+      this.groupsByMesh.set(mesh, state);
     }
     return state;
   }
 
-  /** Rebuild all groups from the placement list. Positions are physical, never exploded. */
+  /** Reconcile immutable placement records in their existing slots. Positions stay physical. */
   set(
     placements: readonly Placement[],
     stateOf: (p: Placement) => string,
     groupOf: (p: Placement) => ExplodeGroup,
     symbolOf: (p: Placement) => PlacementSymbol = () => "generic",
-  ): void {
+  ): boolean {
+    let locationsChanged = false;
     for (const state of this.groups.values()) {
       state.mesh.count = 0;
-      state.ids.length = 0;
+      state.matrixChanged = false;
+      state.colorChanged = false;
     }
     for (const p of placements) {
       const symbol = symbolOf(p);
       const state = this.groupFor(groupOf(p), symbol);
       if (state.mesh.count >= MARKER_CAPACITY) continue;
       const i = state.mesh.count;
-      // Yaw matters now that symbols have a front: a wall lamp's shade has to point away from the
-      // wall it is bolted to, which is the rotation the wall snap already solved for.
-      this.position.set(p.position[0], p.position[1], p.position[2]);
-      const panel = symbol === "solar_panel" ? p.solarPanel ?? DEFAULT_SOLAR_PANEL_CONFIG : null;
-      this.euler.set(THREE.MathUtils.degToRad(panel?.tiltDeg ?? 0), THREE.MathUtils.degToRad(p.rotationYDeg ?? 0), 0, "YXZ");
-      this.unitScale.fromArray(equipmentSymbolScale(p));
-      if (isDirectionalSymbol(symbol)) {
-        const aim = p.lightAim ?? defaultLightAim(symbol, p.rotationYDeg);
-        this.euler.set(THREE.MathUtils.degToRad(-aim.pitchDeg), THREE.MathUtils.degToRad(aim.yawDeg), 0, "YXZ");
+      if (state.placements[i] !== p) this.setTransform(state, i, p);
+      state.placements[i] = p;
+      if (state.ids[i] !== p.id) {
+        state.ids[i] = p.id;
+        locationsChanged = true;
       }
-      this.quaternion.setFromEuler(this.euler);
-      this.matrix.compose(this.position, this.quaternion, this.unitScale);
-      state.mesh.setMatrixAt(i, this.matrix);
-      this.color.setHex(symbol === "tree" ? 0xffffff : markerColor(stateOf(p)));
-      state.mesh.setColorAt(i, this.color);
-      state.ids.push(p.id);
+      state.stateClasses[i] = symbol === "tree" ? "unlinked" : stateOf(p);
+      if (this.writeColor(state, i)) state.colorChanged = true;
       state.mesh.count = i + 1;
     }
+    let changed = false;
     for (const state of this.groups.values()) {
-      state.mesh.instanceMatrix.needsUpdate = true;
-      // Picking and stacking use instance bounds; discard bounds from the previous placement set.
-      state.mesh.boundingSphere = null;
-      state.mesh.boundingBox = null;
-      if (state.mesh.instanceColor) state.mesh.instanceColor.needsUpdate = true;
+      const count = state.mesh.count;
+      state.mesh.visible = count > 0;
+      if (state.matrixChanged) state.mesh.instanceMatrix.needsUpdate = true;
+      if (state.ids.length !== count) locationsChanged = true;
+      if (state.matrixChanged || state.ids.length !== count) {
+        // Picking and stacking use instance bounds; discard them when geometry or count changes.
+        state.mesh.boundingSphere = null;
+        state.mesh.boundingBox = null;
+        changed = true;
+      }
+      if (state.colorChanged && state.mesh.instanceColor) {
+        state.mesh.instanceColor.needsUpdate = true;
+        changed = true;
+      }
+      state.placements.length = state.ids.length = state.stateClasses.length = state.colors.length = count;
     }
+    if (locationsChanged) {
+      this.locations.clear();
+      for (const state of this.groups.values()) {
+        for (const [index, id] of state.ids.entries()) {
+          if (!this.locations.has(id)) this.locations.set(id, { group: state, index });
+        }
+      }
+    }
+    return changed || locationsChanged;
+  }
+
+  private setTransform(state: MarkerGroup, i: number, p: Placement): void {
+    const { symbol, mesh } = state;
+    this.position.fromArray(p.position);
+    const panel = symbol === "solar_panel" ? p.solarPanel ?? DEFAULT_SOLAR_PANEL_CONFIG : null;
+    this.euler.set(THREE.MathUtils.degToRad(panel?.tiltDeg ?? 0), THREE.MathUtils.degToRad(p.rotationYDeg ?? 0), 0, "YXZ");
+    this.unitScale.fromArray(equipmentSymbolScale(p));
+    if (isDirectionalSymbol(symbol)) {
+      const aim = p.lightAim ?? defaultLightAim(symbol, p.rotationYDeg);
+      this.euler.set(THREE.MathUtils.degToRad(-aim.pitchDeg), THREE.MathUtils.degToRad(aim.yawDeg), 0, "YXZ");
+    }
+    this.quaternion.setFromEuler(this.euler);
+    this.matrix.compose(this.position, this.quaternion, this.unitScale);
+    if (state.placements[i] && this.matrix.elements.every((value, component) =>
+      Math.fround(value) === mesh.instanceMatrix.array[i * 16 + component])) return;
+    mesh.setMatrixAt(i, this.matrix);
+    markInstanceRange(mesh.instanceMatrix, i);
+    state.matrixChanged = true;
+  }
+
+  private writeColor(state: MarkerGroup, i: number): boolean {
+    const hex = state.symbol === "tree" ? 0xffffff : markerColor(state.stateClasses[i]!);
+    if (state.colors[i] === hex) return false;
+    state.colors[i] = hex;
+    state.mesh.setColorAt(i, this.color.setHex(hex));
+    markInstanceRange(state.mesh.instanceColor!, i);
+    return true;
   }
 
   /** Recolour one marker in place. Returns true when a colour actually changed (→ invalidate). */
   setStateColor(placementId: PlacementId, stateClass: string): boolean {
-    const hex = markerColor(stateClass);
+    const location = this.locations.get(placementId);
+    if (!location || location.group.symbol === "tree") return false;
+    const { group, index } = location;
+    group.stateClasses[index] = stateClass;
+    if (!this.writeColor(group, index)) return false;
+    group.mesh.instanceColor!.needsUpdate = true;
+    return true;
+  }
+
+  refreshPalette(): void {
     for (const state of this.groups.values()) {
-      const i = state.ids.indexOf(placementId);
-      if (i < 0 || !state.mesh.instanceColor) continue;
-      if (state.symbol === "tree") return false;
-      const attr = state.mesh.instanceColor;
-      this.color.setHex(hex);
-      if (
-        Math.abs((attr.getX(i) ?? 0) - this.color.r) < 1e-6 &&
-        Math.abs((attr.getY(i) ?? 0) - this.color.g) < 1e-6 &&
-        Math.abs((attr.getZ(i) ?? 0) - this.color.b) < 1e-6
-      )
-        return false;
-      state.mesh.setColorAt(i, this.color);
-      attr.needsUpdate = true;
-      return true;
+      let changed = false;
+      for (let i = 0; i < state.ids.length; i++) if (this.writeColor(state, i)) changed = true;
+      if (changed) state.mesh.instanceColor!.needsUpdate = true;
     }
-    return false;
   }
 
   /** `hit.instanceId` → placement id. */
   placementAt(mesh: THREE.Object3D, instanceId: number): PlacementId | null {
-    for (const state of this.groups.values())
-      if (state.mesh === mesh) return state.ids[instanceId] ?? null;
-    return null;
+    return this.groupsByMesh.get(mesh)?.ids[instanceId] ?? null;
   }
 
   get meshes(): THREE.InstancedMesh[] {
@@ -179,17 +253,20 @@ export class MarkerLayer {
 
   dispose(): void {
     for (const state of this.groups.values()) {
+      this.groupsByMesh.delete(state.mesh);
       state.mesh.removeFromParent();
       state.mesh.dispose();
       state.mesh.customDepthMaterial?.dispose();
       state.mesh.customDistanceMaterial?.dispose();
-      if (state.mesh.material !== this.material) {
+      if (state.symbol === "tree") {
         const materials = Array.isArray(state.mesh.material) ? state.mesh.material : [state.mesh.material];
         for (const material of materials) material.dispose();
       }
     }
     this.groups.clear();
-    this.material.dispose();
+    this.locations.clear();
+    for (const material of this.materials.values()) material.dispose();
+    this.materials.clear();
     // The symbol geometries are shared and immutable, so they outlive one layer on purpose:
     // disposing them here would pull the geometry out from under a second workspace mounting.
   }

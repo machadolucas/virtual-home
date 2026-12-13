@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { expect, it, vi } from "vitest";
 import { activeLightBatches, BatchedLighting, directLightMaterial, lightRect } from "@/house/scene/batchedLighting";
 import { BatchState } from "@/house/scene/batchState";
+import { lightVolumes } from "@/house/scene/lightBounds";
 
 /** Exercise the real render interceptor, scene and targets. Only the GPU submission is a spy. */
 function harness() {
@@ -83,6 +84,19 @@ it("does no depth work for dormant shader slots and refreshes them on activation
   batching.dispose();
 });
 
+it("keeps single-pass shadow slots asleep through unrelated refreshes", () => {
+  const { render, settings, lights, renderer, batching } = harness();
+  settings.enabled = false;
+  renderer.shadowMap.enabled = true;
+  for (const l of lights) { l.shadow.autoUpdate = false; l.shadow.needsUpdate = true; }
+  lights[1]!.intensity = 0;
+  expect(render()).toMatchObject([{ lights: [0, 1, 2], maps: [0, 2] }]);
+  expect(lights[1]!.shadow.needsUpdate).toBe(true);
+  lights[1]!.intensity = 1;
+  expect(render()).toMatchObject([{ maps: [1] }]);
+  batching.dispose();
+});
+
 it("keeps direct materials across floor visibility, clip and pass changes until the owner disposes", () => {
   const { scene, lights, mesh, batching } = harness();
   const state = new BatchState(m => directLightMaterial(m as THREE.MeshStandardMaterial), m => m.clone());
@@ -147,6 +161,42 @@ it("restores multi-sampling when a camera move ends even at constant resolution"
   batching.moving = false;
   expect(render()[0]?.samples).toBe(4);
   batching.dispose();
+});
+
+it("updates the world once across passes and defers offscreen groups until they are visible", () => {
+  const { render, lights, scene, camera, batching } = harness();
+  const update = vi.spyOn(scene, "updateMatrixWorld");
+  lights[2]!.position.x = 100;
+  lights[2]!.shadow.needsUpdate = true;
+  expect(render()).toMatchObject([{ lights: [0] }, { lights: [1] }]);
+  expect(update).toHaveBeenCalledOnce();
+  expect(scene.matrixWorldAutoUpdate).toBe(true);
+  expect(lights[2]!.shadow.needsUpdate).toBe(true);
+  camera.position.x = 100;
+  expect(render()).toMatchObject([{ lights: [0] }, { lights: [2], shadow: true }]);
+  expect(lights[2]!.shadow.needsUpdate).toBe(false);
+  batching.dispose();
+});
+
+it("bounds a spotlight by its beam including rim and interior extrema, even on an oblique axis", () => {
+  const spot = new THREE.SpotLight(0xffcc88, 1, 4, Math.PI / 7);
+  spot.position.set(1, 2, -10);
+  spot.updateMatrixWorld();
+  for (const axis of [new THREE.Vector3(0, -1, 0), new THREE.Vector3(-0.2, 0.1, -1).normalize(),
+    new THREE.Vector3(1, 1, 1).normalize()]) {
+    spot.target.position.copy(spot.position).add(axis);
+    spot.target.updateMatrixWorld();
+    const { box } = lightVolumes([spot])[0]!;
+    const orientation = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis);
+    expect(box.containsPoint(spot.position)).toBe(true);
+    expect(box.containsPoint(spot.position.clone().addScaledVector(axis, -spot.distance))).toBe(false);
+    for (let i = 0; i <= 8; i++) for (let j = 0; j < 32; j++) {
+      const a = i * spot.angle / 8, phi = j * Math.PI / 16;
+      const point = new THREE.Vector3(Math.sin(a) * Math.cos(phi), Math.sin(a) * Math.sin(phi), Math.cos(a))
+        .applyQuaternion(orientation).multiplyScalar(spot.distance).add(spot.position);
+      expect(box.containsPoint(point)).toBe(true);
+    }
+  }
 });
 
 it("takes the normal path for zero or one active group and keeps every slot on return", () => {

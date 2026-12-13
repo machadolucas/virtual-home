@@ -30,7 +30,7 @@ export class Highlighter {
   private selected: SurfaceId[] = [];
   private hovered: SurfaceId | null = null;
   private outline: THREE.LineSegments | null = null;
-  private outlineGeometry: THREE.BufferGeometry | null = null;
+  private outlineSource: THREE.BufferGeometry | null = null;
   private readonly outlineMaterial: THREE.LineBasicMaterial;
 
   constructor(private readonly parent: THREE.Object3D) {
@@ -78,23 +78,24 @@ export class Highlighter {
     mat.emissiveIntensity = k;
   }
 
-  /** Rebuilt only when the selection changes — never per frame. */
+  /** Reuse the edge buffer across hover changes and refresh the source mesh's placement. */
   private updateOutline(index: SceneIndex, clip: ClipGroups, primary: SurfaceId | null): void {
     const mesh = primary ? index.surfaceMesh.get(primary) : undefined;
     if (!mesh?.geometry || mesh.userData.vhInvalidWallCap) {
       if (this.outline) this.outline.visible = false;
       return;
     }
-    this.outlineGeometry?.dispose();
-    this.outlineGeometry = new THREE.EdgesGeometry(mesh.geometry, 25);
     if (!this.outline) {
-      this.outline = new THREE.LineSegments(this.outlineGeometry, this.outlineMaterial);
+      this.outlineSource = mesh.geometry;
+      this.outline = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 25), this.outlineMaterial);
       this.outline.name = "vh-selection-outline";
       this.outline.renderOrder = 999;
       this.outline.frustumCulled = false;
       this.parent.add(this.outline);
-    } else {
-      this.outline.geometry = this.outlineGeometry;
+    } else if (this.outlineSource !== mesh.geometry) {
+      this.outline.geometry.dispose();
+      this.outline.geometry = new THREE.EdgesGeometry(mesh.geometry, 25);
+      this.outlineSource = mesh.geometry;
     }
     this.outline.visible = true;
     // The outline must be clipped by the same planes as its surface, or it survives the cutaway.
@@ -125,10 +126,10 @@ export class Highlighter {
   dispose(): void {
     if (this.outline) {
       this.outline.removeFromParent();
+      this.outline.geometry.dispose();
       this.outline = null;
     }
-    this.outlineGeometry?.dispose();
-    this.outlineGeometry = null;
+    this.outlineSource = null;
     this.outlineMaterial.dispose();
   }
 }

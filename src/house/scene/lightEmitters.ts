@@ -20,6 +20,7 @@ export class LightEmitters {
   private readonly localAxis = new THREE.Vector3(1, 0, 0);
   private capacity = 64;
   private dirty = false;
+  private transformsDirty = false;
 
   constructor(private readonly parent: THREE.Group) {
     this.mesh = this.createMesh();
@@ -30,7 +31,6 @@ export class LightEmitters {
     mesh.name = "vh-live-emitting-cores";
     mesh.count = 0;
     mesh.visible = false;
-    mesh.frustumCulled = false;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(this.capacity * 3), 3);
     mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
@@ -66,10 +66,11 @@ export class LightEmitters {
       // A lamp's bright emitter remains recognizable without multiplying its surface illumination.
       entry.target.setRGB(...spec.color, THREE.SRGBColorSpace).multiplyScalar(Math.min(3, spec.brightness * 3));
     }
-    this.dirty = true;
+    this.dirty = this.transformsDirty = true;
   }
 
   tick(delta: number): boolean {
+    if (!this.dirty) return false;
     let moving = false;
     const amount = Math.min(1, delta / 0.045);
     for (const [id, entry] of this.entries) {
@@ -77,9 +78,11 @@ export class LightEmitters {
       const distance = Math.abs(entry.color.r - entry.target.r) + Math.abs(entry.color.g - entry.target.g) + Math.abs(entry.color.b - entry.target.b);
       if (distance < 0.002) entry.color.copy(entry.target);
       else moving = true;
-      if (entry.color.r + entry.color.g + entry.color.b === 0) this.entries.delete(id);
+      if (entry.color.r + entry.color.g + entry.color.b === 0) {
+        this.entries.delete(id);
+        this.transformsDirty = true;
+      }
     }
-    if (!moving && !this.dirty) return false;
     if (this.entries.size > this.capacity) {
       this.capacity = 2 ** Math.ceil(Math.log2(this.entries.size));
       this.mesh.removeFromParent();
@@ -88,13 +91,19 @@ export class LightEmitters {
     }
     let i = 0;
     for (const entry of this.entries.values()) {
-      this.matrix.compose(entry.position, entry.rotation, entry.scale);
-      this.mesh.setMatrixAt(i, this.matrix);
+      if (this.transformsDirty) {
+        this.matrix.compose(entry.position, entry.rotation, entry.scale);
+        this.mesh.setMatrixAt(i, this.matrix);
+      }
       this.mesh.setColorAt(i++, entry.color);
     }
     this.mesh.count = i;
     this.mesh.visible = i > 0;
-    this.mesh.instanceMatrix.needsUpdate = true;
+    if (this.transformsDirty) {
+      this.mesh.instanceMatrix.needsUpdate = true;
+      this.mesh.boundingSphere = this.mesh.boundingBox = null;
+      this.transformsDirty = false;
+    }
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
     this.dirty = moving;
     return true;

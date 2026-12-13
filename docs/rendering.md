@@ -51,6 +51,34 @@ for an idle point light. Changes outside a cached spotlight's shadow frustum lea
 alone. A floor switch applies its visible lights immediately, avoiding a temporary shader for
 two sets of fixtures. Home Assistant brightness and colour changes still fade.
 
+## Rendering a moving view
+
+The renderer updates world transforms once for all passes in a frame. A finite spotlight uses
+the bounds of its outer cone intersected with its range sphere. The same conservative bounds
+limit surface shading, colour-cache copies and compositing. An additional light group entirely
+outside the camera skips its draw and copy. Its dirty shadow maps stay pending until needed.
+The base draw always runs. Keeping out-of-range surfaces in the depth buffer prevents light
+leaking through walls.
+
+When PCF shadows need refreshing, nearby opaque surfaces with the same floor transform and
+sidedness share a depth mesh. Each batch copies the original positions and triangle indices
+once and follows the floor matrix during explosion. A change to the set of visible members
+rebuilds that batch. The normal camera, editing tools and raycasters still see individual
+surfaces. Transparent, displaced, shadow-clipped, custom-depth and movable objects keep their
+own shadow draws. This relies on Three's WebGL shadow renderer consulting shadow-camera layers.
+Layer 30 is reserved for these temporary draws. XR and cameras with custom layers bypass them.
+Check layer selection and frustum dispatch when upgrading Three.
+
+World-space boxes on static surfaces reject misses before triangle tests or draw submission.
+Picking visits boxes nearest first and stops only after a valid hit beats all remaining boxes.
+An opening made by a cutaway can therefore expose another pick target. Hover runs at most once
+per frame. Clicks still test the current pointer immediately.
+
+Overlay projection reuses the camera matrix, skips offscreen targets and avoids rewriting
+unchanged pixel positions. Occlusion reuses the scene's blocker list across camera poses.
+Equipment marker changes update the affected instance ranges. Route geometry survives an
+equivalent filter or a palette change, preserving animation progress.
+
 ## Materials
 
 The viewer projects metre-scale coordinates from the authored pose at asset load. Horizontal
@@ -115,6 +143,9 @@ The same lamp family can have several beam angles and peak intensities.
 The Node tests use synthetic assets, Three.js objects and a renderer spy. Measure CPU cost with
 a warm scene and identical camera paths, active counts, drawing-buffer sizes and per-pass limits.
 Track the median and 95th percentile separately. The renderer spy cannot measure GPU time.
+Compare shadow submissions across all six faces of a point light as well as a spotlight and
+the sun. Check world-space triangles, winding and visible membership before and after a floor
+change. Exercise a dirty light outside the view and then move it back into view.
 On a WebGL test machine, compare the same camera at rest and in motion, test transparent PNG
 capture, switch lamps and cut walls, and check for shader errors and idle frames. Use
 `house-light-batches.spec.ts`, `house-lights.spec.ts` and the House viewer suite.

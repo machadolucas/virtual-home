@@ -1,5 +1,8 @@
 import * as THREE from "three";
 import { BatchState, Changes, type LocalLight } from "./batchState";
+import type { SceneIndex } from "./SceneIndex";
+import { ShadowBatches } from "./shadowBatches";
+import { lightVolumes, type LightVolume } from "./lightBounds";
 
 interface CachedPass { target: THREE.WebGLRenderTarget; inputs: Changes }
 
@@ -119,15 +122,22 @@ function darkMaterial(source: THREE.Material): THREE.Material {
 /** Bound a whole light group by the projection of its range boxes. Crossing the near
  * plane, unbounded lights and uncertain bounds always fall back to the full frame. */
 export function lightRect(batch: readonly LocalLight[], viewProjection: THREE.Matrix4, size: THREE.Vector2) {
+  return projectedRect(lightVolumes(batch), viewProjection, size);
+}
+
+/** null means the full frame. An empty projection is a distinct result so
+ * groups outside the camera don't request a render, a colour cache or a blit. */
+function projectedRect(volumes: LightVolume[], viewProjection: THREE.Matrix4, size: THREE.Vector2) {
   const corner = new THREE.Vector4();
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(viewProjection);
+  let visible = false;
   let left = 1, right = -1, bottom = 1, top = -1;
-  for (const light of batch) {
-    if (!light.intensity) continue;
-    const r = light.distance;
-    if (!r) return null;
-    const e = light.matrixWorld.elements;
+  for (const { sphere, box } of volumes) {
+    if (!Number.isFinite(sphere.radius)) return null;
+    if (!frustum.intersectsBox(box)) continue;
+    visible = true;
     for (let i = 0; i < 8; i++) {
-      corner.set(e[12] + (i & 1 ? r : -r), e[13] + (i & 2 ? r : -r), e[14] + (i & 4 ? r : -r), 1)
+      corner.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z, 1)
         .applyMatrix4(viewProjection);
       if (corner.w <= 0 || corner.z <= -corner.w) return null;
       const x = corner.x / corner.w, y = corner.y / corner.w;
@@ -135,6 +145,7 @@ export function lightRect(batch: readonly LocalLight[], viewProjection: THREE.Ma
       bottom = Math.min(bottom, y); top = Math.max(top, y);
     }
   }
+  if (!visible) return undefined;
   const x = Math.max(0, Math.floor((left + 1) * size.x / 2) - 2);
   const y = Math.max(0, Math.floor((bottom + 1) * size.y / 2) - 2);
   const width = Math.min(size.x, Math.ceil((right + 1) * size.x / 2) + 2) - x;
@@ -163,6 +174,7 @@ export class BatchedLighting {
   private readonly originalRender: THREE.WebGLRenderer["render"];
   private readonly originalBound: THREE.WebGLRenderer["render"];
   private readonly passes = new Map<string, CachedPass>();
+  private readonly depth = new ShadowBatches();
   private readonly state = new BatchState(
     m => m instanceof THREE.MeshStandardMaterial ? directLightMaterial(m) : darkMaterial(m), darkMaterial,
   );
@@ -183,25 +195,52 @@ export class BatchedLighting {
   readonly stats = { rendered: 0, reused: 0, batches: 0, litSurfaces: 0, unlitSurfaces: 0 };
 
   constructor(private readonly renderer: THREE.WebGLRenderer, private readonly scene: THREE.Scene,
-    private readonly settings: () => { enabled: boolean; size: number; lights: readonly LocalLight[] }) {
+    private readonly settings: () => { enabled: boolean; size: number; lights: readonly LocalLight[]; index?: SceneIndex | null }) {
     this.samples = renderer.getContext().getContextAttributes()?.antialias ? Math.min(4, renderer.capabilities.maxSamples) : 0;
     this.originalRender = renderer.render;
     this.originalBound = renderer.render.bind(renderer);
     this.quad.frustumCulled = false;
     this.quadScene.add(this.quad);
     renderer.render = (scene, camera) => {
+      if (this.running || scene !== this.scene) { this.originalBound(scene, camera); return; }
       const config = settings();
-      if (renderer.xr?.isPresenting || this.running || scene !== this.scene || !config.enabled || !config.lights.length ||
-          !renderer.extensions.has("EXT_color_buffer_float")) {
-        if (!config.enabled || !config.lights.length || renderer.xr?.isPresenting) this.suspend();
+      if (renderer.xr?.isPresenting) {
+        this.suspend();
+        this.originalBound(scene, camera); return;
+      }
+      const batched = config.enabled && config.lights.length && renderer.extensions.has("EXT_color_buffer_float");
+      if (!batched) {
+        this.suspend();
+        if (config.lights.some(l => l.visible && l.intensity && l.castShadow && l.shadow.needsUpdate))
+          renderer.shadowMap.needsUpdate = true;
+      }
+      const index = renderer.shadowMap.enabled && renderer.shadowMap.type === THREE.PCFShadowMap ? config.index : null;
+      if (!batched && !(renderer.shadowMap.enabled && renderer.shadowMap.needsUpdate)) {
         this.originalBound(scene, camera); return;
       }
       this.running = true;
-      try { this.render(camera, config); } finally { this.running = false; }
+      const auto = this.scene.matrixWorldAutoUpdate;
+      try {
+        // All passes share the same pose. Three would otherwise traverse the
+        // entire hierarchy again for each submission, including hidden floors.
+        if (auto) this.scene.updateMatrixWorld();
+        this.scene.matrixWorldAutoUpdate = false;
+        if (batched) this.render(camera, config, index);
+        else {
+          if (index) this.depth.prepare(this.scene, index, camera);
+          const deferred = deferDormantShadows(config.lights);
+          try { this.originalBound(scene, camera); }
+          finally { for (const l of deferred) l.shadow.needsUpdate = true; }
+        }
+      } finally {
+        this.depth.restore();
+        this.scene.matrixWorldAutoUpdate = auto;
+        this.running = false;
+      }
     };
   }
 
-  private render(camera: THREE.Camera, config: ReturnType<BatchedLighting["settings"]>): void {
+  private render(camera: THREE.Camera, config: ReturnType<BatchedLighting["settings"]>, index?: SceneIndex | null): void {
     const gl = this.renderer;
     const slots = config.lights.filter(l => l.visible);
     const batches = activeLightBatches(slots, Math.max(1, config.size));
@@ -216,10 +255,11 @@ export class BatchedLighting {
       const shadows = this.state.update(this.scene, slots, batches.length > 0);
       if (shadows || base.some(l => l.intensity && l.castShadow && l.shadow.needsUpdate)) gl.shadowMap.needsUpdate = true;
     }
-    // Three renders even a zero-intensity cube shadow (six views). A dormant slot must
-    // still remember any geometry changes when the corresponding lamp comes back on.
-    const deferred = slots.filter(l => !l.intensity && l.shadow.needsUpdate);
-    for (const l of deferred) l.shadow.needsUpdate = false;
+    if (index && (gl.shadowMap.needsUpdate || batches.some(batch =>
+      batch.some(l => l.intensity && l.castShadow && l.shadow.needsUpdate)))) {
+      this.depth.prepare(this.scene, index, camera);
+    }
+    const deferred = deferDormantShadows(slots);
     const selected = new Set(base);
     for (const l of slots) l.visible = selected.has(l);
     try {
@@ -281,6 +321,7 @@ export class BatchedLighting {
       this.originalBound(this.scene, camera);
       this.stats.rendered++;
       gl.setRenderTarget(this.accumulation);
+      gl.autoClear = false; // The quad overwrites every pixel in the target.
       this.blit(this.scratch);
       this.scene.background = null;
       this.scene.environment = null;
@@ -288,17 +329,19 @@ export class BatchedLighting {
       for (const l of lights) l.visible = false;
       if (cores) cores.visible = false;
       for (const [i, batch] of batches.entries()) {
+        const volumes = lightVolumes(batch);
+        const rect = projectedRect(volumes, viewProjection, size);
+        if (rect === undefined) continue;
         const id = ids[i];
         let cached = id ? this.passes.get(id) : undefined;
         if (id && !cached) {
           cached = { target: new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, depthBuffer: false }), inputs: new Changes() };
           this.passes.set(id, cached);
         }
-        const rect = lightRect(batch, viewProjection, size);
         const dirtyShadow = batch.some(light => light.castShadow && light.shadow.needsUpdate);
         if (!cached || changedPass(cached.inputs, this.state.revision, camera, gl.clippingPlanes, batch) || dirtyShadow) {
           for (const light of batch) light.visible = true;
-          this.state.apply(batch, this.stats);
+          this.state.apply(batch, this.stats, volumes);
           gl.shadowMap.needsUpdate = dirtyShadow;
           // Never scissor shadow-map construction. Only the local-light colour pass is bounded.
           this.scratch.scissorTest = !!rect && !dirtyShadow;
@@ -308,7 +351,10 @@ export class BatchedLighting {
           this.originalBound(this.scene, camera);
           this.stats.rendered++;
           if (cached) {
+            cached.target.scissorTest = !!rect;
+            if (rect) cached.target.scissor.copy(rect);
             gl.setRenderTarget(cached.target);
+            gl.autoClear = false;
             this.blit(this.scratch);
           }
           for (const light of batch) light.visible = false;
@@ -368,7 +414,16 @@ export class BatchedLighting {
 
   dispose(): void {
     this.renderer.render = this.originalRender;
+    this.depth.dispose();
     this.suspend();
     this.copy.dispose(); this.quad.geometry.dispose();
   }
+}
+
+// Three renders even a zero-intensity cube shadow (six views). Keep the dirty
+// flag across the draw until that lamp actually emits again.
+function deferDormantShadows(lights: readonly LocalLight[]) {
+  const deferred = lights.filter(l => !l.intensity && l.shadow.needsUpdate);
+  for (const l of deferred) l.shadow.needsUpdate = false;
+  return deferred;
 }

@@ -22,8 +22,10 @@ function hierarchyVisible(object: THREE.Object3D): boolean {
 }
 
 function hasVisibleMaterial(mesh: THREE.Mesh): boolean {
-  const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-  return materials.some((material) => material.visible && material.opacity > 0);
+  const { material } = mesh;
+  return Array.isArray(material)
+    ? material.some((entry) => entry.visible && entry.opacity > 0)
+    : material.visible && material.opacity > 0;
 }
 
 function isDescendantOf(object: THREE.Object3D, ancestor: THREE.Object3D): boolean {
@@ -63,8 +65,8 @@ function intersectsSegmentBounds(ray: THREE.Ray, box: THREE.Box3, far: number): 
 /**
  * Demand-driven visibility test for DOM equipment markers.
  *
- * `beginFrame` snapshots the camera and current physical surface meshes once. Calls to
- * `isOccluded` then raycast only that snapshot; overlay equipment, routes and editing guides never
+ * Scene and camera snapshots can be refreshed independently. Calls to
+ * `isOccluded` raycast only that snapshot; overlay equipment, routes and editing guides never
  * enter it. A private double-sided raycast material makes walls block labels from either face
  * without touching their rendered materials.
  */
@@ -76,15 +78,31 @@ export class EquipmentOcclusion {
   private readonly raycastMaterial = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
   private readonly proxies = new WeakMap<THREE.Mesh, THREE.Mesh>();
   private readonly intersections: THREE.Intersection[] = [];
-  private blockers: Blocker[] = [];
+  private readonly blockers: Blocker[] = [];
   private camera: THREE.Camera | null = null;
+  private cameraSource: THREE.Camera | null = null;
   private clip: ClipGroups | null = null;
 
   beginFrame(index: SceneIndex, clip: ClipGroups | null, camera: THREE.Camera): void {
-    camera.updateMatrixWorld(true);
-    this.camera = camera;
+    camera.updateWorldMatrix(true, false);
+    this.sampleCamera(camera);
+    this.refreshBlockers(index, clip);
+  }
+
+  sampleCamera(camera: THREE.Camera): void {
+    if (this.cameraSource !== camera || !this.camera) {
+      this.camera = camera.clone();
+      this.cameraSource = camera;
+    }
+    this.camera.matrixWorld.copy(camera.matrixWorld);
+    this.camera.matrixWorldInverse.copy(camera.matrixWorldInverse);
+    this.camera.projectionMatrix.copy(camera.projectionMatrix);
+    this.camera.projectionMatrixInverse.copy(camera.projectionMatrixInverse);
+  }
+
+  refreshBlockers(index: SceneIndex, clip: ClipGroups | null): void {
     this.clip = clip;
-    this.blockers = [];
+    this.blockers.length = 0;
 
     for (const [surfaceId, source] of index.surfaceMesh) {
       // Explode and other presentation transforms live above the mesh. Pull those matrices into
@@ -115,6 +133,14 @@ export class EquipmentOcclusion {
         group,
       });
     }
+  }
+
+  reset(): void {
+    this.blockers.length = 0;
+    this.intersections.length = 0;
+    this.camera = null;
+    this.cameraSource = null;
+    this.clip = null;
   }
 
   isOccluded(world: THREE.Vector3): boolean {

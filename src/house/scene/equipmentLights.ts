@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type { Vec3 } from "../model/types";
 import { LEGACY_POINT_INTENSITY, LEGACY_SPOT_INTENSITY, type FixtureLightOptics } from "../model/lightProfiles";
-import type { SceneIndex } from "./SceneIndex";
+import type { AssetEntry, SceneIndex } from "./SceneIndex";
 import { LightEmitters } from "./lightEmitters";
 
 /** Fixed light slots keep shader programs stable when HA lights switch on and off. */
@@ -100,9 +100,9 @@ interface ProjectionEntry {
  * deliberate: cutaway/focus clipping changes what the camera sees, while the original wall and
  * door geometry continues to block a neighbouring room's light.
  */
-export function prepareEquipmentLightSurfaces(index: SceneIndex): boolean {
+export function prepareEquipmentLightSurfaces(index: SceneIndex, assets: Iterable<AssetEntry> = index.assets.values()): boolean {
   let changed = false;
-  for (const entry of index.assets.values()) {
+  for (const entry of assets) {
     if (index.manifest.assets.get(entry.id)?.kind === "scan-reference") continue;
     for (const mesh of entry.meshes) {
       if (!mesh.castShadow || !mesh.receiveShadow) {

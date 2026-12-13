@@ -10,13 +10,15 @@
  *
  * The pool size is the hard cap on labels, so a label cloud is structurally impossible.
  */
-import { useEffect, useMemo, useRef } from "react";
-import { useFrame } from "@react-three/fiber";
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useFrame, useThree, type RootState } from "@react-three/fiber";
 import * as THREE from "three";
 import type { RefObject } from "react";
 import type { ExplodeGroup, PlacementLinkedEntity, Selection } from "@/house/model/types";
 import type { EquipmentLabelReading } from "@/house/model/equipmentLabel";
-import { isVisibleUp } from "@/house/scene/applyVisibility";
+import type { ManifestIndex } from "@/house/model/manifestIndex";
+import { OverlayNode, OverlayProjection } from "@/house/scene/overlayProjection";
+import { useNow } from "./useReducedMotion";
 import type { HouseRuntime } from "../runtime";
 
 export type LabelKind = "building" | "room" | "equipment" | "route";
@@ -90,16 +92,23 @@ export const DESKTOP_POOL: LabelPoolSizes = { labels: 28, badges: 20 };
 export const PHONE_POOL: LabelPoolSizes = { labels: 16, badges: 8 };
 export const LABEL_DETAILS_EVENT = "vh-show-label-details";
 
-interface PooledLabel {
-  el: HTMLButtonElement;
-  anchorId: string | null;
-  badgeEnabled: boolean;
-  expandable: boolean;
+class PooledLabel extends OverlayNode<HTMLButtonElement> {
+  anchorId: string | null = null;
+  badgeEnabled = false;
+  textAnchor: LabelAnchor | null = null;
+  textTier: LabelTier | null = null;
+  textReading: EquipmentLabelReading | null = null;
+  expanded = false;
+}
+
+class ClusterBadge extends OverlayNode<HTMLDivElement> {
+  count = 0;
 }
 
 export class LabelPool {
   readonly labels: PooledLabel[] = [];
-  readonly badges: HTMLDivElement[] = [];
+  readonly badges: ClusterBadge[] = [];
+  private readings = new WeakMap<LabelAnchor, { expanded: boolean; reading: EquipmentLabelReading | null }>();
 
   constructor(
     host: HTMLElement,
@@ -112,36 +121,46 @@ export class LabelPool {
       el.tabIndex = -1; // the real tab order lives in the hidden <ul> rendered by React
       el.className = "vh-label";
       el.hidden = true;
+      el.style.maxWidth = "calc(100% - 16px)";
+      el.style.whiteSpace = "nowrap";
+      el.style.overflowWrap = "anywhere";
       el.addEventListener("click", () => {
         const entry = this.labels[i];
         if (entry?.anchorId) onActivate(entry.anchorId);
       });
       host.appendChild(el);
-      this.labels.push({ el, anchorId: null, badgeEnabled: false, expandable: false });
+      this.labels.push(new PooledLabel(el));
     }
     for (let i = 0; i < sizes.badges; i++) {
       const el = document.createElement("div");
       el.className = "vh-label-cluster";
       el.hidden = true;
       host.appendChild(el);
-      this.badges.push(el);
+      this.badges.push(new ClusterBadge(el));
     }
   }
 
   hideAll(): void {
-    for (const entry of this.labels) {
-      entry.el.hidden = true;
-      entry.el.removeAttribute("data-anchor");
-      entry.anchorId = null;
-      entry.badgeEnabled = false;
-      entry.expandable = false;
-    }
-    for (const badge of this.badges) badge.hidden = true;
+    for (const entry of this.labels) hideLabel(entry);
+    for (const badge of this.badges) badge.hide();
+  }
+
+  clearReadings(): void {
+    this.readings = new WeakMap();
+  }
+
+  reading(anchor: LabelAnchor, expanded: boolean, getReading: LabelProjectionOptions["badgeText"]): EquipmentLabelReading | null {
+    if (!getReading) return null;
+    const known = this.readings.get(anchor);
+    if (known?.expanded === expanded) return known.reading;
+    const reading = getReading(anchor, expanded);
+    this.readings.set(anchor, { expanded, reading });
+    return reading;
   }
 
   dispose(): void {
     for (const entry of this.labels) entry.el.remove();
-    for (const badge of this.badges) badge.remove();
+    for (const badge of this.badges) badge.el.remove();
     this.labels.length = 0;
     this.badges.length = 0;
   }
@@ -156,6 +175,17 @@ interface Candidate {
   selected: boolean;
 }
 
+function projectionBuffers() {
+  return {
+    target: new THREE.Vector3(),
+    world: new THREE.Vector3(),
+    outsideEnvelopes: [] as THREE.Box3[],
+    cells: new Map<number, Candidate>(),
+    candidates: [] as Candidate[],
+    sorted: [] as Candidate[],
+  };
+}
+
 export interface LabelProjectionOptions {
   sizes?: LabelPoolSizes;
   badgeText?: (anchor: LabelAnchor, expanded: boolean) => EquipmentLabelReading | null;
@@ -164,10 +194,11 @@ export interface LabelProjectionOptions {
 
 export function useLabelProjection(
   hostRef: RefObject<HTMLDivElement | null>,
-  anchorsRef: RefObject<readonly LabelAnchor[]>,
+  anchors: readonly LabelAnchor[],
   runtime: HouseRuntime,
   opts: LabelProjectionOptions = {},
 ): void {
+  const anchorsRef = useRef(anchors);
   const poolRef = useRef<LabelPool | null>(null);
   const tierRef = useRef<LabelTier["name"] | null>(null);
   const expandedRef = useRef<Set<string>>(new Set());
@@ -176,10 +207,29 @@ export function useLabelProjection(
   const badgeText = opts.badgeText;
   const subscribeBadgeChanges = opts.subscribeBadgeChanges;
   const sizes = useMemo(() => opts.sizes ?? DESKTOP_POOL, [opts.sizes]);
+  const freshnessTick = useNow();
+  const getCanvas = useThree((state) => state.get);
+  const projector = useMemo(() => new OverlayProjection(), []);
+  const scratch = useRef<ReturnType<typeof projectionBuffers> | null>(null);
+  const lastFrame = useRef<{
+    pool: LabelPool;
+    anchors: readonly LabelAnchor[];
+    manifest: HouseRuntime["manifest"];
+    index: HouseRuntime["index"];
+    clip: HouseRuntime["clip"];
+    offsets: HouseRuntime["offsets"];
+    revision: number;
+    occlusionBatch: number;
+    equipmentOcclusion: boolean;
+    intactEnvelope: boolean;
+    tierName: LabelTier["name"];
+    selectedId: string | null;
+    tool: ReturnType<HouseRuntime["store"]["getState"]>["tool"];
+  } | null>(null);
 
   useEffect(() => {
-    badgeTextRef.current = badgeText;
-  }, [badgeText]);
+    anchorsRef.current = anchors;
+  }, [anchors]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -235,86 +285,118 @@ export function useLabelProjection(
       host.removeEventListener(LABEL_DETAILS_EVENT, showAccessibleDetails);
       pool.dispose();
       poolRef.current = null;
+      lastFrame.current = null;
     };
   }, [hostRef, anchorsRef, runtime, sizes]);
 
   useEffect(() => {
-    if (!subscribeBadgeChanges) return;
-    return subscribeBadgeChanges(() => {
-      const pool = poolRef.current;
-      if (pool)
-        refreshVisibleLabels(
-          pool,
-          anchorsRef.current ?? [],
-          tierRef.current,
-          badgeTextRef.current,
-          expandedRef.current,
-        );
-    });
-  }, [anchorsRef, subscribeBadgeChanges]);
+    badgeTextRef.current = badgeText;
+    refreshReadings(poolRef.current, anchorsRef.current ?? [], tierRef.current, badgeText, expandedRef.current);
+  }, [anchorsRef, badgeText, freshnessTick]);
 
-  useFrame(({ camera, size }) => {
+  useEffect(() => subscribeBadgeChanges?.(() => {
+    refreshReadings(poolRef.current, anchorsRef.current ?? [], tierRef.current, badgeTextRef.current, expandedRef.current);
+  }), [anchorsRef, subscribeBadgeChanges]);
+
+  const draw = useCallback(({ camera, size }: Pick<RootState, "camera" | "size">) => {
     const pool = poolRef.current;
-    const anchors = anchorsRef.current;
-    if (!pool || !anchors) return;
+    if (!pool) return;
 
-    const target = runtime.camera?.pose().target ?? [0, 0, 0];
-    const distance = camera.position.distanceTo(new THREE.Vector3(...target));
+    const { target, world, cells, candidates, sorted, outsideEnvelopes } = scratch.current ??= projectionBuffers();
+    target.set(0, 0, 0);
+    runtime.controls?.getTarget(target);
+    const distance = camera.position.distanceTo(target);
     const tierName = tierFor(distance, tierRef.current);
     tierRef.current = tierName;
     const tier = TIER_CONTENT[tierName];
 
-    const cells = new Map<number, Candidate>();
-    const v = new THREE.Vector3();
-    const { selection, equipmentOcclusion, tool } = runtime.store.getState();
-    if (equipmentOcclusion && runtime.index) occlusion.beginFrame(runtime.index, runtime.clip, camera, runtime.occlusionRevision, runtime.invalidate);
+    const { manifest, index, clip, offsets, occlusionRevision: revision } = runtime;
+    const { selection, equipmentOcclusion, tool, roofVisible, ceilingsVisible, cut } = runtime.store.getState();
+    const selectedId = selection?.kind === "equipment" ? selection.id : null;
+    const intactEnvelope = roofVisible && ceilingsVisible && !cut.enabled;
+    const occludes = equipmentOcclusion && !!index;
+    if (equipmentOcclusion && index) occlusion.beginFrame(index, clip, camera, revision, runtime.invalidate);
+    const occlusionBatch = occludes ? occlusion.batches : -1;
+    const moved = projector.update(camera, size.width, size.height);
+    const previous = lastFrame.current;
+    if (!moved && previous?.pool === pool && previous.anchors === anchors && previous.manifest === manifest &&
+      previous.index === index && previous.clip === clip && previous.offsets === offsets &&
+      previous.revision === revision && previous.occlusionBatch === occlusionBatch &&
+      previous.equipmentOcclusion === equipmentOcclusion &&
+      previous.tierName === tierName && previous.intactEnvelope === intactEnvelope &&
+      previous.selectedId === selectedId && previous.tool === tool) return;
+    lastFrame.current = {
+      pool, anchors, manifest, index, clip, offsets, revision, occlusionBatch, equipmentOcclusion,
+      tierName, intactEnvelope, selectedId, tool,
+    };
+
+    cells.clear();
+    outsideEnvelopes.length = 0;
+    if (intactEnvelope && manifest) {
+      for (const envelope of envelopesFor(manifest)) {
+        if (!envelope.margin.containsPoint(camera.position)) outsideEnvelopes.push(envelope.bounds);
+      }
+    }
 
     for (const anchor of anchors) {
-      const selected =
-        anchor.kind === "equipment" &&
-        selection?.kind === "equipment" &&
-        anchor.selection.kind === "equipment" &&
-        selection.id === anchor.selection.id;
+      const selected = anchor.kind === "equipment" && anchor.selection.kind === "equipment" &&
+        selectedId === anchor.selection.id;
       // A focused equipment marker always gets its reading, even if the camera lands within a
       // semantic-zoom hysteresis band intended for room labels.
       if (!tier.kinds.has(anchor.kind) && !selected) continue;
-      if (!isGroupOnScreen(runtime, anchor.group)) continue;
-      const offset = runtime.offsets.get(anchor.group) ?? 0;
-      v.set(anchor.world[0], anchor.world[1] + offset, anchor.world[2]);
+      if (!projector.groupVisible(index, anchor.group)) continue;
+      const offset = offsets.get(anchor.group) ?? 0;
+      world.set(anchor.world[0], anchor.world[1] + offset, anchor.world[2]);
       // Clipped away by the cutaway? Then its label is gone too.
-      if (runtime.clip && !runtime.clip.keeps(anchor.group, v)) continue;
+      if (clip?.keeps(anchor.group, world) === false || !projector.project(world, 40)) continue;
       if (anchor.kind === "equipment" && equipmentOcclusion) {
-        const target = anchor.occlusionWorld ?? anchor.world;
-        if (occlusion.isOccluded(new THREE.Vector3(target[0], target[1] + offset, target[2]))) continue;
-      } else if (!selected && isBehindEnvelope(runtime, anchor, camera)) continue;
+        const mount = anchor.occlusionWorld ?? anchor.world;
+        if (occludes && occlusion.isOccluded(world.set(mount[0], mount[1] + offset, mount[2]))) continue;
+      } else if (!selected && anchor.kind !== "building" && outsideEnvelopes.length > 0) {
+        world.fromArray(anchor.world);
+        if (outsideEnvelopes.some((bounds) => bounds.containsPoint(world))) continue;
+      }
 
-      v.project(camera);
-      if (v.z < -1 || v.z > 1) continue;
-      const x = (v.x * 0.5 + 0.5) * size.width;
-      const y = (-v.y * 0.5 + 0.5) * size.height;
-      if (x < -40 || y < -40 || x > size.width + 40 || y > size.height + 40) continue;
-
+      const { x, y, depth } = projector;
       const cell = (Math.floor(x / CELL_PX) << 12) ^ Math.floor(y / CELL_PX);
-      const prev = cells.get(cell);
-      if (!prev) cells.set(cell, { anchor, x, y, depth: v.z, count: 1, selected });
-      else if ((selected && !prev.selected) || (selected === prev.selected && v.z < prev.depth))
-        cells.set(cell, { anchor, x, y, depth: v.z, count: prev.count + 1, selected });
-      else prev.count++;
+      let candidate = cells.get(cell);
+      if (!candidate) {
+        candidate = candidates[cells.size] ?? { anchor, x, y, depth, count: 0, selected };
+        candidates[cells.size] = candidate;
+        cells.set(cell, candidate);
+        candidate.count = 0;
+      }
+      if (candidate.count === 0 || (selected && !candidate.selected) ||
+        (selected === candidate.selected && depth < candidate.depth)) {
+        candidate.anchor = anchor;
+        candidate.x = x;
+        candidate.y = y;
+        candidate.depth = depth;
+        candidate.selected = selected;
+      }
+      candidate.count++;
     }
 
-    write(pool, cells, tier, badgeTextRef.current, expandedRef.current, tool);
-  });
+    sorted.length = 0;
+    for (const candidate of cells.values()) sorted.push(candidate);
+    sorted.sort(byDepth);
+    write(pool, sorted, tier, badgeTextRef.current, expandedRef.current, tool);
+  }, [anchors, runtime, occlusion, projector]);
+  useFrame(draw);
+  // Preferences and a phone breakpoint can alter the DOM without requesting a WebGL frame.
+  useEffect(() => { draw(getCanvas()); }, [draw, getCanvas, sizes]);
 }
+
+const byDepth = (a: Candidate, b: Candidate) => a.depth - b.depth;
 
 function write(
   pool: LabelPool,
-  cells: Map<number, Candidate>,
+  sorted: readonly Candidate[],
   tier: LabelTier,
-  badgeText?: LabelProjectionOptions["badgeText"],
-  expanded = new Set<string>(),
-  tool: "orbit" | "pan" | "select" | "place" = "select",
+  badgeText: LabelProjectionOptions["badgeText"],
+  expanded: ReadonlySet<string>,
+  tool: "orbit" | "pan" | "select" | "place",
 ): void {
-  const sorted = [...cells.values()].sort((a, b) => a.depth - b.depth);
   let labelIndex = 0;
   let badgeIndex = 0;
 
@@ -322,74 +404,90 @@ function write(
     if (candidate.count > 1 && !candidate.selected) {
       const badge = pool.badges[badgeIndex++];
       if (!badge) continue;
-      badge.hidden = false;
-      badge.textContent = `+${candidate.count - 1}`;
-      badge.style.transform = `translate3d(${Math.round(candidate.x)}px, ${Math.round(candidate.y)}px, 0)`;
+      if (badge.count !== candidate.count) {
+        badge.count = candidate.count;
+        badge.el.textContent = `+${candidate.count - 1}`;
+      }
+      badge.place(candidate.x, candidate.y);
       continue;
     }
     const slot = pool.labels[labelIndex++];
     if (!slot) continue;
     const { anchor } = candidate;
-    slot.anchorId = anchor.id;
+    if (slot.anchorId !== anchor.id) {
+      slot.anchorId = anchor.id;
+      slot.el.setAttribute("data-anchor", anchor.id);
+    }
     slot.badgeEnabled = anchor.kind === "equipment" || tier.badges || candidate.selected;
-    slot.el.hidden = false;
-    slot.el.style.pointerEvents = tool === "select" || (tool === "orbit" && anchor.kind === "equipment") ? "auto" : "none";
-    slot.el.style.transform = `translate3d(${Math.round(candidate.x)}px, ${Math.round(candidate.y)}px, 0)`;
-    writeLabelText(slot, anchor, tier, badgeText, expanded.has(anchor.id));
-    slot.el.setAttribute("data-anchor", anchor.id);
+    const pointer = tool === "select" || (tool === "orbit" && anchor.kind === "equipment") ? "auto" : "none";
+    if (slot.el.style.pointerEvents !== pointer) slot.el.style.pointerEvents = pointer;
+    const isExpanded = expanded.has(anchor.id);
+    const reading = slot.badgeEnabled ? pool.reading(anchor, isExpanded, badgeText) : null;
+    writeLabelText(slot, anchor, tier, reading, isExpanded);
+    slot.place(candidate.x, candidate.y);
   }
 
   for (let i = labelIndex; i < pool.labels.length; i++) {
     const slot = pool.labels[i];
-    if (!slot) continue;
-      slot.el.hidden = true;
-      // A pooled slot is reassigned by depth order every frame. Leaving the old anchor on a hidden
-      // slot made two elements claim the same `data-anchor`, and anything that had found the label
-      // by it (a test, a script) kept holding the hidden one after the label moved slots.
-      slot.el.removeAttribute("data-anchor");
-      slot.anchorId = null;
-      slot.badgeEnabled = false;
-      slot.expandable = false;
+    if (slot) hideLabel(slot);
   }
   for (let i = badgeIndex; i < pool.badges.length; i++) {
-    const badge = pool.badges[i];
-    if (badge) badge.hidden = true;
+    pool.badges[i]?.hide();
   }
+}
+
+function hideLabel(slot: PooledLabel): void {
+  slot.hide();
+  // Slots are reassigned by depth. A hidden slot must release its public anchor ID.
+  if (slot.anchorId === null) return;
+  slot.el.removeAttribute("data-anchor");
+  slot.anchorId = null;
+  slot.badgeEnabled = false;
 }
 
 function writeLabelText(
   slot: PooledLabel,
   anchor: LabelAnchor,
   tier: LabelTier,
-  badgeText: LabelProjectionOptions["badgeText"],
+  badge: EquipmentLabelReading | null,
   expanded: boolean,
 ): void {
-  const badge = slot.badgeEnabled && badgeText ? badgeText(anchor, expanded) : null;
-  const showExpanded = expanded && (badge?.expandable ?? false);
-  slot.el.style.maxWidth = "calc(100% - 16px)";
-  slot.el.style.whiteSpace = showExpanded ? "normal" : "nowrap";
-  slot.el.style.overflowWrap = showExpanded ? "normal" : "anywhere";
-  slot.el.style.width = showExpanded ? "min(18rem, calc(100% - 16px))" : "";
-  slot.el.style.borderRadius = showExpanded ? "0.5rem" : "";
-  slot.el.style.padding = showExpanded ? ".5rem .625rem" : "";
-  slot.expandable = badge?.expandable ?? false;
+  const expandable = badge?.expandable ?? false;
+  const showExpanded = expanded && expandable;
+  if (slot.textAnchor === anchor && slot.textTier === tier && slot.textReading === badge &&
+    slot.expanded === showExpanded) return;
+  slot.textAnchor = anchor;
+  slot.textTier = tier;
+  slot.textReading = badge;
+  if (slot.expanded !== showExpanded) {
+    slot.expanded = showExpanded;
+    slot.el.style.whiteSpace = showExpanded ? "normal" : "nowrap";
+    slot.el.style.overflowWrap = showExpanded ? "normal" : "anywhere";
+    slot.el.style.width = showExpanded ? "min(18rem, calc(100% - 16px))" : "";
+    slot.el.style.borderRadius = showExpanded ? "0.5rem" : "";
+    slot.el.style.padding = showExpanded ? ".5rem .625rem" : "";
+  }
   const prefix = badge?.text ? `${anchor.text} · ${badge.text}` : anchor.text;
   const battery = badge?.batteryPercent;
-  const contentKey = `${prefix}\0${battery ?? ""}\0${expanded}\0${JSON.stringify(badge?.details ?? [])}`;
+  const details = showExpanded ? JSON.stringify(badge?.details) : "";
+  const contentKey = `${prefix}\0${battery ?? ""}\0${showExpanded}\0${details}`;
   if (slot.el.dataset.contentKey !== contentKey) {
     slot.el.dataset.contentKey = contentKey;
-    writeLabelContent(slot.el, anchor.text, badge, expanded);
+    writeLabelContent(slot.el, anchor.text, badge, showExpanded);
   }
   const className = `vh-label vh-label-${anchor.kind}${tier.compact ? " vh-label-compact" : ""}${
     badge ? ` ${badge.className}` : ""
   }${showExpanded ? " vh-label-expanded" : ""}`;
   if (slot.el.className !== className) slot.el.className = className;
-  if (anchor.kind === "equipment" && slot.expandable)
-    slot.el.setAttribute("aria-expanded", String(showExpanded));
-  else slot.el.removeAttribute("aria-expanded");
+  const ariaExpanded = anchor.kind === "equipment" && expandable ? String(showExpanded) : null;
+  if (slot.el.getAttribute("aria-expanded") !== ariaExpanded) {
+    if (ariaExpanded === null) slot.el.removeAttribute("aria-expanded");
+    else slot.el.setAttribute("aria-expanded", ariaExpanded);
+  }
   const accessibleReading = badge?.text ? `, ${badge.text}` : "";
-  const action = slot.expandable ? `, ${showExpanded ? "hide" : "show"} linked readings` : "";
-  slot.el.setAttribute("aria-label", `${anchor.text}${accessibleReading}${action}`);
+  const action = expandable ? `, ${showExpanded ? "hide" : "show"} linked readings` : "";
+  const ariaLabel = `${anchor.text}${accessibleReading}${action}`;
+  if (slot.el.getAttribute("aria-label") !== ariaLabel) slot.el.setAttribute("aria-label", ariaLabel);
 }
 
 type LabelIcon = NonNullable<EquipmentLabelReading["details"]>[number]["icon"];
@@ -543,69 +641,48 @@ function refreshVisibleLabels(
 ): void {
   if (!tierName) return;
   const tier = TIER_CONTENT[tierName];
+  const byId = new Map(anchors.map((anchor) => [anchor.id, anchor]));
   for (const slot of pool.labels) {
     if (slot.el.hidden || !slot.anchorId) continue;
-    const anchor = anchors.find((candidate) => candidate.id === slot.anchorId);
-    if (anchor) writeLabelText(slot, anchor, tier, badgeText, expanded.has(anchor.id));
+    const anchor = byId.get(slot.anchorId);
+    if (!anchor) continue;
+    const isExpanded = expanded.has(anchor.id);
+    const reading = slot.badgeEnabled ? pool.reading(anchor, isExpanded, badgeText) : null;
+    writeLabelText(slot, anchor, tier, reading, isExpanded);
   }
 }
 
-function isGroupOnScreen(runtime: HouseRuntime, group: ExplodeGroup): boolean {
-  const index = runtime.index;
-  if (!index) return true;
-  if (index.hiddenGroups.has(group)) return false;
-  const nodes = index.floorNodes.get(group);
-  if (!nodes || nodes.length === 0) return true;
-  return nodes.some(isVisibleUp);
+function refreshReadings(
+  pool: LabelPool | null,
+  anchors: readonly LabelAnchor[],
+  tierName: LabelTier["name"] | null,
+  badgeText: LabelProjectionOptions["badgeText"],
+  expanded: ReadonlySet<string>,
+): void {
+  if (!pool) return;
+  pool.clearReadings();
+  refreshVisibleLabels(pool, anchors, tierName, badgeText, expanded);
 }
 
-/**
- * Rule 4 of the occlusion policy: an interior anchor, an exterior camera and an intact envelope
- * means the label is behind a wall. This single logical rule removes the "labels floating over the
- * closed exterior" problem when precise equipment occlusion is disabled.
- */
-function isBehindEnvelope(
-  runtime: HouseRuntime,
-  anchor: LabelAnchor,
-  camera: THREE.Camera,
-): boolean {
-  const manifest = runtime.manifest;
-  if (!manifest) return false;
-  const state = runtime.store.getState();
-  if (!state.roofVisible || !state.ceilingsVisible || state.cut.enabled) return false;
-  if (anchor.kind === "building") return false;
+/** Bounds and the camera margin for the intact-envelope label rule. */
+const boundsCache = new WeakMap<ManifestIndex, { bounds: THREE.Box3; margin: THREE.Box3 }[]>();
 
-  for (const building of manifest.buildings.keys()) {
-    const box = boundsOf(runtime, building);
-    if (!box) continue;
-    const point = new THREE.Vector3(anchor.world[0], anchor.world[1], anchor.world[2]);
-    if (!box.containsPoint(point)) continue;
-    const outside = box.clone().expandByScalar(0.4);
-    if (!outside.containsPoint(camera.position)) return true;
+function envelopesFor(manifest: ManifestIndex) {
+  const known = boundsCache.get(manifest);
+  if (known) return known;
+  const envelopes: { bounds: THREE.Box3; margin: THREE.Box3 }[] = [];
+  const point = new THREE.Vector3();
+  for (const buildingId of manifest.buildings.keys()) {
+    const bounds = new THREE.Box3();
+    for (const asset of manifest.assetsByBuilding.get(buildingId) ?? []) {
+      if (asset.kind === "scan-reference" || !asset.bounds) continue;
+      const { min, max } = asset.bounds;
+      if (!min || !max) continue;
+      bounds.expandByPoint(point.fromArray(min));
+      bounds.expandByPoint(point.fromArray(max));
+    }
+    if (!bounds.isEmpty()) envelopes.push({ bounds, margin: bounds.clone().expandByScalar(0.4) });
   }
-  return false;
-}
-
-const boundsCache = new WeakMap<HouseRuntime, Map<string, THREE.Box3 | null>>();
-
-function boundsOf(runtime: HouseRuntime, buildingId: string): THREE.Box3 | null {
-  let perRuntime = boundsCache.get(runtime);
-  if (!perRuntime) boundsCache.set(runtime, (perRuntime = new Map()));
-  if (perRuntime.has(buildingId)) return perRuntime.get(buildingId) ?? null;
-  const manifest = runtime.manifest;
-  if (!manifest) return null;
-  const box = new THREE.Box3();
-  for (const asset of manifest.assetsByBuilding.get(buildingId) ?? []) {
-    if (asset.kind === "scan-reference") continue;
-    if (asset.bounds?.min && asset.bounds.max)
-      box.union(
-        new THREE.Box3(
-          new THREE.Vector3(...asset.bounds.min),
-          new THREE.Vector3(...asset.bounds.max),
-        ),
-      );
-  }
-  const result = box.isEmpty() ? null : box;
-  perRuntime.set(buildingId, result);
-  return result;
+  boundsCache.set(manifest, envelopes);
+  return envelopes;
 }

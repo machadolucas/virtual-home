@@ -3,6 +3,7 @@ import type { ClipGroups } from "./clipGroups";
 import type { EquipmentLightProjectionSpec, EquipmentLightSpec } from "./equipmentLights";
 import type { SceneIndex } from "./SceneIndex";
 import { isVisibleUp } from "./applyVisibility";
+import { nearestSurfaceHit } from "./surfaceBounds";
 
 const POINT_RAYS: ReadonlyArray<readonly [string, THREE.Vector3]> = [
   ["floor", new THREE.Vector3(0, -1, 0)],
@@ -18,6 +19,7 @@ interface CachedRayHit {
 }
 
 export interface EquipmentLightProjectionCache {
+  targets?: THREE.Mesh[];
   hits: Map<string, { key: string; rays: CachedRayHit[] }>;
 }
 
@@ -38,13 +40,19 @@ export function projectOverflowLight(
 ): EquipmentLightProjectionSpec[] {
   const range = spec.optics?.rangeM ?? (spec.spot ? 8 : 5);
   const coneAngle = spec.optics?.angle ?? Math.PI / 7;
-  const cacheKey = JSON.stringify([spec.spot, spec.position, spec.direction, range, coneAngle]);
+  const edgeAngle = spec.optics ? coneAngle * 0.74 : Math.PI / 10;
+  const cacheKey = JSON.stringify([spec.spot, spec.position, spec.direction, range, edgeAngle]);
   const cached = cache?.hits.get(spec.id);
   let rayHits = cached?.key === cacheKey ? cached.rays : undefined;
   if (!rayHits) {
-    const rays = spec.spot ? spotRays(spec.direction, spec.optics ? coneAngle * 0.74 : Math.PI / 10) : POINT_RAYS;
-    const targets = [...index.surfaceMesh.values()];
-    for (const surface of targets) surface.updateWorldMatrix(true, false);
+    const rays = spec.spot ? spotRays(spec.direction, edgeAngle) : POINT_RAYS;
+    let targets = cache?.targets;
+    if (!targets) {
+      targets = [...index.surfaceMesh.values()];
+      // The cache belongs to one physical pose. All overflow sources share it.
+      for (const surface of targets) surface.updateWorldMatrix(true, false);
+      if (cache) cache.targets = targets;
+    }
     if (targets.length === 0) return [];
     rayHits = rays.map(([rayId, rayDirection]) => ({
       rayId,
@@ -132,7 +140,7 @@ function firstPhysicalHit(
     0.03,
     far,
   );
-  return raycaster.intersectObjects(targets, false)[0] ?? null;
+  return nearestSurfaceHit(raycaster, targets);
 }
 
 function spotRays(direction: EquipmentLightSpec["direction"], edgeAngle: number): Array<readonly [string, THREE.Vector3]> {

@@ -10,18 +10,13 @@
  * reports whether anything actually moved, so pinning "Dark" while the system was already dark
  * costs nothing and never wakes the GPU.
  *
- * The three palette-dependent layers are re-applied here in the same shape `useSceneSync` applies
- * them, from the store's current state — a full re-resolve, not a diff, for the reason recorded at
- * the top of that file.
+ * The existing marker instances and route buckets keep their geometry and semantic pick targets.
  */
 import { useEffect } from "react";
-import { clipGroupOf } from "@/house/model/explodeGroups";
-import type { Placement } from "@/house/model/types";
 import { highlightTargets } from "@/house/scene/highlight";
 import { refreshViewerPalette, subscribeToPalette } from "@/house/scene/palette";
-import { haStore, markerStateKey, placementEntityReference, readEntityState, readingConnection } from "@/house/store/haStore";
-import { isRouteVisible } from "@/house/model/routeVisibility";
 import type { HouseRuntime } from "@/house/runtime";
+import { presentedHouse } from "@/house/xr/presentation";
 import { useHouseRuntime } from "./useHouseStore";
 
 /**
@@ -51,8 +46,7 @@ export function usePaletteSync(): void {
 function reapply(runtime: HouseRuntime): void {
   const index = runtime.index;
   const clip = runtime.clip;
-  const manifest = runtime.manifest;
-  const s = runtime.store.getState();
+  const s = presentedHouse(runtime.store.getState());
 
   if (index && clip && runtime.highlighter) {
     runtime.highlighter.refreshPalette();
@@ -64,18 +58,6 @@ function reapply(runtime: HouseRuntime): void {
     });
   }
 
-  if (index && manifest && runtime.markers) {
-    const ha = haStore.getState();
-    const now = Date.now();
-    const groupOf = (p: Placement) =>
-      p.surfaceId ? clipGroupOf(manifest, p.surfaceId) : p.floorId;
-    const stateOf = (p: Placement) =>
-      markerStateKey(readEntityState(ha.entities, placementEntityReference(p.entityId, p.linkedEntities)), readingConnection(ha), now);
-    runtime.markers.set(s.placements, stateOf, groupOf);
-  }
-
-  if (index && runtime.routes) {
-    const visible = s.routes.filter((route) => isRouteVisible(route, s));
-    runtime.routes.set(visible, { tubes: !s.performanceMode });
-  }
+  runtime.markers?.refreshPalette();
+  runtime.routes?.refreshPalette();
 }

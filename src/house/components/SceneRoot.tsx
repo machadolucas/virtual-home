@@ -229,8 +229,15 @@ export function SceneRoot() {
     const el = gl.domElement;
     const down = { x: 0, y: 0, id: -1, moved: false };
     const slop = touch ? CLICK_SLOP_TOUCH : CLICK_SLOP_MOUSE;
+    let hoverFrame: number | undefined;
+    let hoverX = 0, hoverY = 0;
+    const cancelHover = () => {
+      if (hoverFrame !== undefined) cancelAnimationFrame(hoverFrame);
+      hoverFrame = undefined;
+    };
 
     const onPointerDown = (event: PointerEvent) => {
+      cancelHover();
       if (runtime.store.getState().immersiveMode) return;
       if (event.button !== 0 || event.shiftKey || runtime.store.getState().cameraOverride) { down.id = -1; return; }
       down.x = event.clientX;
@@ -239,32 +246,33 @@ export function SceneRoot() {
       down.moved = false;
     };
 
+    const refreshHover = () => {
+      hoverFrame = undefined;
+      const state = runtime.store.getState();
+      if (state.immersiveMode || down.id !== -1) return;
+      if (state.tool !== "select" && state.tool !== "orbit") {
+        if (state.hover) state.setHover(null);
+        return;
+      }
+      const index = runtime.index;
+      const clip = runtime.clip;
+      const picker = runtime.picker;
+      if (!index || !clip || !picker) return;
+      const hit = picker.pick(hoverX, hoverY, el.getBoundingClientRect(), camera, index, clip);
+      const body = pickEquipmentBody(runtime, hoverX, hoverY);
+      const next: Selection | null = body && (!hit || body.distance < hit.distance) ? { kind: "equipment", id: body.id } : hoverSelectionOf(hit);
+      if (!sameSelection(state.hover, next)) state.setHover(next);
+    };
     const onPointerMove = (event: PointerEvent) => {
       if (runtime.store.getState().immersiveMode) return;
       if (down.id === event.pointerId) {
         if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > slop) down.moved = true;
         return;
       }
-      if (touch) return; // no hover on touch
-      const index = runtime.index;
-      const clip = runtime.clip;
-      const picker = runtime.picker;
-      if (!index || !clip || !picker) return;
-      const hit = picker.pick(
-        event.clientX,
-        event.clientY,
-        el.getBoundingClientRect(),
-        camera,
-        index,
-        clip,
-      );
-      const tool = runtime.store.getState().tool;
-      const body = tool !== "place" ? pickEquipmentBody(runtime, event.clientX, event.clientY) : null;
-      const candidate: Selection | null = body && (!hit || body.distance < hit.distance) ? { kind: "equipment", id: body.id } : hoverSelectionOf(hit);
-      const next = tool === "select" || tool === "orbit" ? candidate : null;
-      const current = runtime.store.getState().hover;
-      if (sameSelection(current, next)) return;
-      runtime.store.getState().setHover(next);
+      if (touch) return;
+      hoverX = event.clientX;
+      hoverY = event.clientY;
+      hoverFrame ??= requestAnimationFrame(refreshHover);
     };
 
     const onPointerUp = (event: PointerEvent) => {
@@ -314,7 +322,10 @@ export function SceneRoot() {
       void runtime.camera?.frameSelection();
     };
 
-    const onPointerLeave = () => runtime.store.getState().setHover(null);
+    const onPointerLeave = () => {
+      cancelHover();
+      runtime.store.getState().setHover(null);
+    };
 
     el.addEventListener("pointerdown", onPointerDown);
     el.addEventListener("pointermove", onPointerMove);
@@ -322,6 +333,7 @@ export function SceneRoot() {
     el.addEventListener("pointerleave", onPointerLeave);
     el.addEventListener("dblclick", onDoubleClick);
     return () => {
+      cancelHover();
       el.removeEventListener("pointerdown", onPointerDown);
       el.removeEventListener("pointermove", onPointerMove);
       el.removeEventListener("pointerup", onPointerUp);

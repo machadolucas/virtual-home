@@ -4,6 +4,7 @@ import { classifyAirStream } from "@/domain/airStream";
 import { polylineLength } from "@/house/model/geometry2d";
 import { clipGroupOf } from "@/house/model/explodeGroups";
 import type {
+  AssetId,
   ExplodeGroup,
   Route,
   RouteCertainty,
@@ -77,6 +78,7 @@ interface Bucket {
   geometry: THREE.BufferGeometry;
   material: THREE.LineBasicMaterial | THREE.LineDashedMaterial;
   positions: number[];
+  themeColor: boolean;
 }
 
 /** A clipped physical run retains its position along the source route for stationary marks and flow. */
@@ -88,6 +90,7 @@ export interface RenderRoute extends Route {
 export class RouteLayer {
   private readonly buckets = new Map<string, Bucket>();
   private readonly solids: RouteSolids;
+  private desktopInput: { routes: readonly RenderRoute[]; tubes: boolean; loadedAssets: readonly AssetId[] } | null = null;
 
   constructor(
     private readonly index: SceneIndex,
@@ -98,13 +101,21 @@ export class RouteLayer {
   }
 
   /**
-   * Rebuild everything from the route list. Called when route data or the renovation-date filter
-   * changes — never per frame.
+   * Rebuild changed route geometry. Desktop filters can produce the same ordered set of immutable
+   * runs, but a newly loaded shell can change how a duct outlet matches its supporting surface.
    */
   set(routes: readonly RenderRoute[], opts: {
     tubes?: boolean;
+    loadedAssets?: readonly AssetId[];
     mixedReality?: { approximatePath: (route: Route) => boolean; outletNeighbors: readonly Route[] };
-  } = {}): void {
+  } = {}): boolean {
+    const tubes = !!opts.tubes;
+    const previous = this.desktopInput;
+    if (!opts.mixedReality && opts.loadedAssets && previous && previous.tubes === tubes && previous.loadedAssets === opts.loadedAssets &&
+      previous.routes.length === routes.length && routes.every((route, i) => previous.routes[i] === route)) {
+      return false;
+    }
+    this.desktopInput = null;
     this.clearGeometry();
 
     for (const route of routes) {
@@ -141,6 +152,7 @@ export class RouteLayer {
     this.solids.flush();
 
     for (const bucket of this.buckets.values()) {
+      if (bucket.positions.length === 0) continue;
       bucket.geometry.setAttribute(
         "position",
         new THREE.Float32BufferAttribute(bucket.positions, 3),
@@ -149,7 +161,18 @@ export class RouteLayer {
       // `LineSegments.computeLineDistances()` measures per segment, which is what we need.
       bucket.line.computeLineDistances();
       bucket.geometry.computeBoundingSphere();
-      bucket.line.visible = bucket.positions.length > 0;
+      bucket.line.visible = true;
+    }
+    if (!opts.mixedReality && opts.loadedAssets) {
+      this.desktopInput = { routes: [...routes], tubes, loadedAssets: opts.loadedAssets };
+    }
+    return true;
+  }
+
+  refreshPalette(): void {
+    const color = plannedColor();
+    for (const bucket of this.buckets.values()) {
+      if (bucket.themeColor) bucket.material.color.setHex(color);
     }
   }
 
@@ -184,7 +207,7 @@ export class RouteLayer {
     this.clip.attach(line, group);
     overlayGroup(this.index, group).add(line);
 
-    bucket = { line, geometry, material, positions: [] };
+    bucket = { line, geometry, material, positions: [], themeColor: style.lifecycle !== "installed" };
     this.buckets.set(key, bucket);
     return bucket;
   }
@@ -214,6 +237,8 @@ export class RouteLayer {
   private clearGeometry(): void {
     for (const bucket of this.buckets.values()) {
       bucket.positions.length = 0;
+      // Release the GPU attributes before replacing them on a still-live bucket.
+      if (bucket.geometry.hasAttribute("position")) bucket.geometry.dispose();
       bucket.geometry.deleteAttribute("position");
       bucket.geometry.deleteAttribute("lineDistance");
       bucket.line.visible = false;
@@ -222,7 +247,8 @@ export class RouteLayer {
   }
 
   dispose(): void {
-    this.clearGeometry();
+    this.desktopInput = null;
+    this.solids.clear();
     for (const bucket of this.buckets.values()) {
       bucket.line.removeFromParent();
       bucket.geometry.dispose();

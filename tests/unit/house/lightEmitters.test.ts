@@ -29,3 +29,24 @@ it("shows hundreds of live emitters in one draw and settles after state changes"
   emitters.dispose();
   expect(root.children).toHaveLength(0);
 });
+
+it("uploads emitter poses once across colour fade frames and refits the bounds on removal", () => {
+  const root = new THREE.Group();
+  const emitters = new LightEmitters(root);
+  const mesh = root.children[0] as THREE.InstancedMesh;
+  emitters.set([{ id: "fixture", spot: false, position: [1, 2, 3], direction: [0, -1, 0],
+    color: [1, 0.7, 0.4], brightness: 1 }]);
+  emitters.tick(0.01);
+  mesh.computeBoundingSphere();
+  const bounds = mesh.boundingSphere;
+  const pose = mesh.instanceMatrix.version, colour = mesh.instanceColor!.version;
+  expect(emitters.tick(0.01)).toBe(true);
+  expect(mesh.instanceMatrix.version).toBe(pose);
+  expect(mesh.instanceColor!.version).toBeGreaterThan(colour);
+  expect(mesh.boundingSphere).toBe(bounds);
+  emitters.set([]);
+  emitters.tick(0.16);
+  expect(mesh.boundingSphere).toBeNull();
+  expect(mesh.visible).toBe(false);
+  emitters.dispose();
+});

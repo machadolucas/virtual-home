@@ -94,6 +94,7 @@ export function useEquipmentLights() {
       enabled: runtime.store.getState().detailedLightBatched && !runtime.store.getState().performanceMode,
       size: runtime.store.getState().detailedLightHardwareMax,
       lights: layer.detailedLights,
+      index: runtime.index,
     }));
     runtime.batchedLighting = batching;
     let requestedLimit = runtime.store.getState().detailedLightLimit;
@@ -102,6 +103,8 @@ export function useEquipmentLights() {
     let activeFloor = runtime.store.getState().activeFloorId;
     let hardwareIndex: typeof runtime.index = null;
     let hardwareAssets = -1;
+    let preparedAssets = new WeakSet<object>();
+    let textureSlots = 3;
     let hardwareLimit = detailedLightHardwareLimit(gl.capabilities.maxTextures, gl.capabilities.maxVaryings);
     let batchRecovery: ReturnType<typeof setTimeout> | null = null;
     let finishRecovery: ReturnType<typeof setTimeout> | null = null;
@@ -153,14 +156,23 @@ export function useEquipmentLights() {
       const index = runtime.index;
       let surfacesChanged = false;
       if (hardwareIndex !== index || hardwareAssets !== (index?.assets.size ?? 0)) {
+        // Assets only append during this scene's lifetime. Loading the site,
+        // structure or a scan shouldn't rescan every material in the shell.
+        if (hardwareIndex !== index) {
+          preparedAssets = new WeakSet<object>();
+          textureSlots = 3;
+        }
         hardwareIndex = index;
         hardwareAssets = index?.assets.size ?? 0;
         preparedIndex.current = { index, assetCount: hardwareAssets };
-        if (index) surfacesChanged = prepareEquipmentLightSurfaces(index);
-        let textureSlots = 3;
-        for (const asset of index?.assets.values() ?? []) for (const mesh of asset.meshes) {
-          for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
-            textureSlots = Math.max(textureSlots, Object.values(material).filter((value) => value instanceof THREE.Texture).length + 1);
+        const fresh = index ? [...index.assets.values()].filter(asset => !preparedAssets.has(asset)) : [];
+        if (index) surfacesChanged = prepareEquipmentLightSurfaces(index, fresh);
+        for (const asset of fresh) {
+          preparedAssets.add(asset);
+          for (const mesh of asset.meshes) {
+            for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+              textureSlots = Math.max(textureSlots, Object.values(material).filter((value) => value instanceof THREE.Texture).length + 1);
+            }
           }
         }
         hardwareLimit = detailedLightHardwareLimit(gl.capabilities.maxTextures, gl.capabilities.maxVaryings, textureSlots);
@@ -249,23 +261,25 @@ export function useEquipmentLights() {
           .slice(0, FOCUSED_SHADOW_LIMIT)
           .forEach(candidate => { candidate.highResolutionShadow = true; });
       }
-      const offsetSignature = JSON.stringify([...runtime.offsets].sort(([a], [b]) => a.localeCompare(b)));
-      if (projectionCache.current.index !== index ||
-          projectionCache.current.assetCount !== (index?.assets.size ?? -1) ||
-          projectionCache.current.offsetSignature !== offsetSignature) {
-        projectionCache.current = {
-          index,
-          assetCount: index?.assets.size ?? -1,
-          offsetSignature,
-          rays: createEquipmentLightProjectionCache(),
-        };
-      }
       const activeClip = runtime.clip;
+      const overflow = candidates.length > detailedIds.size
+        ? candidates.filter(candidate => !detailedIds.has(candidate.id)) : [];
+      if (overflow.length && index) {
+        // Moving an authored equipment body changes the nearest physical hit
+        // just like an exploded floor. Visibility alone does not move a blocker.
+        const offsetSignature = JSON.stringify([
+          [...runtime.offsets], [...index.placementBodies.values()].map(({ pose }) => pose.matrixWorld.elements),
+        ]);
+        if (projectionCache.current.index !== index ||
+            projectionCache.current.assetCount !== index.assets.size ||
+            projectionCache.current.offsetSignature !== offsetSignature) {
+          projectionCache.current = {
+            index, assetCount: index.assets.size, offsetSignature, rays: createEquipmentLightProjectionCache(),
+          };
+        }
+      }
       const projections = index && activeClip
-        ? candidates
-            .filter((candidate) => !detailedIds.has(candidate.id))
-            .flatMap((candidate) => projectOverflowLight(candidate, index, activeClip, projectionCache.current.rays))
-        : [];
+        ? overflow.flatMap(candidate => projectOverflowLight(candidate, index, activeClip, projectionCache.current.rays)) : [];
       const changed = layer.set(
         candidates,
         budget,

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { lightVolumes } from "./lightBounds";
 
 export type LocalLight = THREE.PointLight | THREE.SpotLight;
 type Drawable = THREE.Mesh | THREE.Line | THREE.Points | THREE.Sprite;
@@ -30,7 +31,9 @@ export class Changes {
   }
 
   uniform(v: unknown) {
-    if (v instanceof THREE.Color) {
+    if (v === null || typeof v !== "object") {
+      this.add(v);
+    } else if (v instanceof THREE.Color) {
       this.add(v.r); this.add(v.g); this.add(v.b);
     } else if (v instanceof THREE.Texture) {
       if (v.matrixAutoUpdate) v.updateMatrix();
@@ -149,7 +152,7 @@ export class BatchState {
     this.lights.length = 0;
     let changed = false;
     let shadows = false;
-    scene.updateMatrixWorld();
+    if (scene.matrixWorldAutoUpdate) scene.updateMatrixWorld();
     scene.traverseVisible(o => {
       if (o instanceof THREE.Light) { this.lights.push(o); return; }
       if (o.name === "vh-live-emitting-cores") { this.cores = o; return; }
@@ -250,12 +253,10 @@ export class BatchState {
     return reaches ? pair.direct ??= this.makeDirect(m) : pair.dark ??= this.makeDark(m);
   }
 
-  apply(batch: readonly LocalLight[], stats: { litSurfaces: number; unlitSurfaces: number }) {
-    const ranges = batch.filter(l => l.intensity > 0).map(l => new THREE.Sphere(
-      new THREE.Vector3().setFromMatrixPosition(l.matrixWorld), l.distance || Infinity));
+  apply(batch: readonly LocalLight[], stats: { litSurfaces: number; unlitSurfaces: number }, ranges = lightVolumes(batch)) {
     for (const { object, material, box } of this.items.values()) {
       let reaches = false;
-      for (const sphere of ranges) if (box.intersectsSphere(sphere)) { reaches = true; break; }
+      for (const range of ranges) if (box.intersectsBox(range.box) && box.intersectsSphere(range.sphere)) { reaches = true; break; }
       if (reaches) stats.litSurfaces++; else stats.unlitSurfaces++;
       object.material = Array.isArray(material) ? material.map(m => this.variant(m, reaches)) : this.variant(material, reaches);
     }

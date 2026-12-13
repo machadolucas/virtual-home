@@ -10,18 +10,28 @@
  * State is never conveyed by hue alone: the dot's fill style (filled / hollow / dotted ring)
  * carries it too.
  */
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
-import { useFrame, useThree } from "@react-three/fiber";
+import { useFrame } from "@react-three/fiber";
 import { useStore } from "zustand";
-import { isVisibleUp } from "@/house/scene/applyVisibility";
 import { clipGroupOf } from "@/house/model/explodeGroups";
-import type { Placement } from "@/house/model/types";
+import type { ManifestIndex } from "@/house/model/manifestIndex";
+import type { ExplodeGroup, Placement } from "@/house/model/types";
+import { OverlayNode, OverlayProjection } from "@/house/scene/overlayProjection";
 import { classifyBattery, classifyState, haStore, placementEntityReference, readEntityState, readingConnection, type EntityState, type StateClass } from "@/house/store/haStore";
 import { useHouseRuntime, useHouseStore } from "../hooks/useHouseStore";
 import { useIsTouch, useNow } from "../hooks/useReducedMotion";
 
-/** Projects the marker buttons in `useFrame` and writes only transforms — no React re-render. */
+interface ProjectedMarker {
+  position: Placement["position"];
+  group: ExplodeGroup;
+  node: OverlayNode<HTMLElement>;
+}
+
+/** Conservative margin for the touch target and its pop shadow at the canvas edge. */
+const MARKER_EDGE_PADDING = 64;
+
+/** Projects the mounted marker buttons into their shared, canvas-relative DOM host. */
 export function MarkerDomLayer({ hostRef }: { hostRef: React.RefObject<HTMLDivElement | null> }) {
   const runtime = useHouseRuntime();
   const placements = useHouseStore((s) => s.placements);
@@ -30,49 +40,82 @@ export function MarkerDomLayer({ hostRef }: { hostRef: React.RefObject<HTMLDivEl
   const equipmentOcclusion = useHouseStore((s) => s.equipmentOcclusion);
   const occlusion = runtime.occlusion;
   useEffect(() => { runtime.invalidate(); }, [runtime, equipmentOcclusion]);
-  const camera = useThree((s) => s.camera);
-  const size = useThree((s) => s.size);
-  const nodesRef = useRef(new Map<string, HTMLElement>());
+  const projector = useMemo(() => new OverlayProjection(), []);
+  const point = useMemo(() => new THREE.Vector3(), []);
+  const nodesRef = useRef(new Map<string, OverlayNode<HTMLElement>>());
+  const markersRef = useRef<{
+    nodes: Map<string, OverlayNode<HTMLElement>>;
+    placements: readonly Placement[];
+    manifest: ManifestIndex;
+    markers: ProjectedMarker[];
+  } | null>(null);
+  const lastFrame = useRef<{
+    markers: ProjectedMarker[];
+    index: typeof runtime.index;
+    clip: typeof runtime.clip;
+    offsets: typeof runtime.offsets;
+    revision: number;
+    occlusionBatch: number;
+  } | null>(null);
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    const map = nodesRef.current;
-    map.clear();
-    for (const el of Array.from(host.querySelectorAll<HTMLElement>("[data-placement]"))) {
+    const map = new Map<string, OverlayNode<HTMLElement>>();
+    for (const el of host.querySelectorAll<HTMLElement>("[data-placement]")) {
       const id = el.dataset.placement;
-      if (id) map.set(id, el);
+      if (!id) continue;
+      const previous = nodesRef.current.get(id);
+      map.set(id, previous?.el === el ? previous : new OverlayNode(el));
     }
-  }, [hostRef, placements, equipmentVisible, treesVisible]);
+    nodesRef.current = map;
+    runtime.invalidate();
+  }, [hostRef, placements, equipmentVisible, treesVisible, runtime]);
 
-  const v = useRef(new THREE.Vector3()).current;
-  useFrame(() => {
-    const manifest = runtime.manifest;
-    if (!manifest || (!equipmentVisible && !treesVisible)) return;
-    if (equipmentOcclusion && runtime.index) occlusion.beginFrame(runtime.index, runtime.clip, camera, runtime.occlusionRevision, runtime.invalidate);
-    for (const p of placements) {
-      const el = nodesRef.current.get(p.id);
-      if (!el) continue;
-      const group = p.surfaceId ? clipGroupOf(manifest, p.surfaceId) : p.floorId;
-      if (runtime.index?.hiddenGroups.has(group)) { el.hidden = true; continue; }
-      const nodes = runtime.index?.floorNodes.get(group);
-      if (nodes?.length && !nodes.some(isVisibleUp)) { el.hidden = true; continue; }
-      const offset = runtime.offsets.get(group) ?? 0;
-      v.set(p.position[0], p.position[1] + offset, p.position[2]);
-      if (runtime.clip && !runtime.clip.keeps(group, v)) {
-        el.hidden = true;
+  useEffect(() => () => {
+    for (const node of nodesRef.current.values()) node.hide();
+  }, []);
+
+  useFrame(({ camera, size }) => {
+    const { manifest, index, clip, offsets, occlusionRevision: revision } = runtime;
+    const nodes = nodesRef.current;
+    if (!manifest) {
+      for (const node of nodes.values()) node.hide();
+      lastFrame.current = null;
+      return;
+    }
+    if (nodes.size === 0) return;
+    let prepared = markersRef.current;
+    if (prepared?.nodes !== nodes || prepared.placements !== placements || prepared.manifest !== manifest) {
+      const markers: ProjectedMarker[] = [];
+      for (const placement of placements) {
+        const node = nodes.get(placement.id);
+        if (!node) continue;
+        const group = placement.surfaceId ? clipGroupOf(manifest, placement.surfaceId) : placement.floorId;
+        markers.push({ position: placement.position, group, node });
+      }
+      prepared = { nodes, placements, manifest, markers };
+      markersRef.current = prepared;
+    }
+
+    const occludes = equipmentOcclusion && !!index;
+    if (equipmentOcclusion && index) occlusion.beginFrame(index, clip, camera, revision, runtime.invalidate);
+    const occlusionBatch = occludes ? occlusion.batches : -1;
+    const moved = projector.update(camera, size.width, size.height);
+    const previous = lastFrame.current;
+    if (!moved && previous?.markers === prepared.markers && previous.index === index &&
+      previous.clip === clip && previous.offsets === offsets && previous.revision === revision &&
+      previous.occlusionBatch === occlusionBatch) return;
+    lastFrame.current = { markers: prepared.markers, index, clip, offsets, revision, occlusionBatch };
+
+    for (const { position, group, node } of prepared.markers) {
+      point.set(position[0], position[1] + (offsets.get(group) ?? 0), position[2]);
+      if (!projector.groupVisible(index, group) || clip?.keeps(group, point) === false ||
+        !projector.project(point, MARKER_EDGE_PADDING) || (occludes && occlusion.isOccluded(point))) {
+        node.hide();
         continue;
       }
-      if (equipmentOcclusion && occlusion.isOccluded(v)) { el.hidden = true; continue; }
-      v.project(camera);
-      if (v.z < -1 || v.z > 1) {
-        el.hidden = true;
-        continue;
-      }
-      const x = (v.x * 0.5 + 0.5) * size.width;
-      const y = (-v.y * 0.5 + 0.5) * size.height;
-      el.hidden = false;
-      el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+      node.place(projector.x, projector.y);
     }
   });
 
@@ -103,7 +146,7 @@ export function MarkerButtons({ hostRef }: { hostRef: React.RefObject<HTMLDivEle
   );
 }
 
-function MarkerButton({ placement, placing, selected, size }: {
+const MarkerButton = memo(function MarkerButton({ placement, placing, selected, size }: {
   placement: Placement;
   placing: boolean;
   selected: boolean;
@@ -146,7 +189,7 @@ function MarkerButton({ placement, placing, selected, size }: {
       <span className={`mx-auto block h-2 w-2 rounded-full ${shape}`} aria-hidden="true" />
     </button>
   );
-}
+});
 
 function markerLabel(name: string, entity: EntityState | undefined, cls: StateClass): string {
   const state =

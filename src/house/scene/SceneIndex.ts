@@ -19,6 +19,7 @@ import type {
 } from "@/house/model/types";
 import type { AssetNodeInventory } from "@/house/model/visibilityPlan";
 import { invalidWallCap, withoutCapEdges } from "./invalidWallCaps";
+import { installSurfaceBounds } from "./surfaceBounds";
 import { collectSceneResources, type SceneResources } from "./dispose";
 
 export interface AssetEntry {
@@ -169,6 +170,7 @@ export function indexAsset(
     o.matrixAutoUpdate = false;
   });
   root.updateMatrixWorld(true);
+  for (const mesh of meshes) installSurfaceBounds(mesh);
 
   const invalidCaps = meshes.filter((mesh) => {
     const sid = index.meshSurfaceId.get(mesh);

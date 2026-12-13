@@ -30,6 +30,7 @@ export class ClipGroups {
   readonly planes = new Map<ExplodeGroup, [THREE.Plane, THREE.Plane]>();
   /** One fixed third plane per surface material for the transient low-wall focus cut. */
   private readonly focusPlanes = new Map<string, THREE.Plane[]>();
+  private readonly activeFocusCuts = new Set<string>();
   /** Shared by every tree and shadow material; each instance cuts above its own terrain origin. */
   private readonly treeCutHeight = { value: OFF };
   private readonly treeObjects = new WeakSet<THREE.Object3D>();
@@ -134,14 +135,25 @@ export class ClipGroups {
   /** Cut only the supplied wall surfaces down to `worldY`; all others keep their plane off. */
   setFocusCuts(cuts: ReadonlyMap<string, number>): boolean {
     let changed = false;
-    for (const [surfaceId, planes] of this.focusPlanes) {
-      const next = cuts.get(surfaceId) ?? OFF;
+    const set = (surfaceId: string, next: number) => {
+      const planes = this.focusPlanes.get(surfaceId);
+      if (!planes) return;
       for (const plane of planes) {
         if (Math.abs(plane.constant - next) < 1e-6) continue;
         plane.normal.set(0, -1, 0);
         plane.constant = next;
         changed = true;
       }
+    };
+    for (const surfaceId of this.activeFocusCuts) {
+      if (cuts.has(surfaceId)) continue;
+      set(surfaceId, OFF);
+      this.activeFocusCuts.delete(surfaceId);
+    }
+    for (const [surfaceId, next] of cuts) {
+      if (!this.focusPlanes.has(surfaceId)) continue;
+      set(surfaceId, next);
+      this.activeFocusCuts.add(surfaceId);
     }
     return changed;
   }

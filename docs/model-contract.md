@@ -611,7 +611,8 @@ maximum. When active lights fit one pass they render directly with daylight. Lar
 groups packed by active light type and position with the first group in the daylight pass.
 Dormant slots do no shadow work. Changing floors fits the visible fixtures immediately and
 keeps previously used materials available for a return visit. Additional groups contribute
-linear HDR light within conservative screen bounds. When the camera settles, the renderer caches
+linear HDR light within conservative screen bounds. An additional group whose light ranges miss
+the camera frustum can defer rendering until it comes into view. When the camera settles, the renderer caches
 these view-dependent contributions. They are invalidated by camera,
 geometry, material or relevant light changes. Real shadow maps are reused while valid; geometry
 updates invalidate the cached contributions and shadow data that depend on them. Surfaces outside a
@@ -767,8 +768,9 @@ other buildings retained as context. This applies even when equipment occlusion 
 
 Equipment occlusion uses world-space bounding boxes to reject irrelevant surfaces before triangle
 raycasts, stops at the first valid blocker, and shares results between labels and click targets at
-the same mounting coordinate. Camera changes are sampled at most ten times per second; visibility
-and clipping changes invalidate the cache immediately. A single trailing frame resolves the final
+the same mounting coordinate. Camera changes reuse the scene's blocker list and are sampled at
+most ten times per second. Visibility and clipping changes invalidate the cache immediately.
+A single trailing frame resolves the final
 camera pose. No timer keeps an idle view rendering. A read-only local CPU benchmark on the installed
 model with 200 synthetic targets over 15 passes reduced raw occlusion time from 1,370 ms to 20 ms
 with matching visibility results; this is a CPU geometry benchmark, not an end-to-end FPS claim.

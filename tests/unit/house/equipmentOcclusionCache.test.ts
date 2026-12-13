@@ -38,3 +38,35 @@ it("shares mount queries, caps camera updates, and schedules only one trailing f
   cache.dispose();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("reuses blocker bounds across camera samples, including uncached mounts during motion", () => {
+  vi.useFakeTimers();
+  const { index, clip } = buildScene(FIXTURE_DIR);
+  index.surfaceMesh.clear();
+  index.clipGroupOf.clear();
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(1, 4, 0.2), new THREE.MeshBasicMaterial());
+  index.surfaceMesh.set("wall", wall);
+  index.clipGroupOf.set("wall", "f-lower");
+  const transforms = vi.spyOn(wall, "updateWorldMatrix");
+  const cache = new EquipmentOcclusionCache();
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(0, 0, 5);
+  const invalidate = vi.fn();
+
+  cache.beginFrame(index, clip, camera, 0, invalidate, 0);
+  expect(cache.isOccluded(new THREE.Vector3(0, 0, -1))).toBe(true);
+  camera.position.x = 5;
+  cache.beginFrame(index, clip, camera, 0, invalidate, 30);
+  // The target enters the overlay after the camera moved. It must still be tested at the sampled pose.
+  expect(cache.isOccluded(new THREE.Vector3(0, 0.1, -1))).toBe(true);
+  cache.beginFrame(index, clip, camera, 0, invalidate, 100);
+  expect(cache.isOccluded(new THREE.Vector3(0, 0.1, -1))).toBe(false);
+  expect(transforms).toHaveBeenCalledTimes(1);
+
+  // A scene change bypasses the camera throttle and rebuilds the blocker bounds.
+  wall.position.x = 1;
+  cache.beginFrame(index, clip, camera, 1, invalidate, 110);
+  expect(cache.isOccluded(new THREE.Vector3(0, 0.1, -1))).toBe(true);
+  expect(transforms).toHaveBeenCalledTimes(2);
+  cache.dispose();
+});

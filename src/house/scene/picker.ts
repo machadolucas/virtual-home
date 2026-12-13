@@ -2,7 +2,7 @@
  * Clip-aware picking.
  *
  * `index.pickables` is precomputed by `applyVisibility`, so a click does no traversal:
- * `intersectObjects(list, false)`. Every hit is then tested against its own group's clipping
+ * nearby surface bounds are tested first. Every hit is tested against its own group's clipping
  * planes, because a fragment that the cutaway removed must not be selectable even though the
  * triangle is still there.
  *
@@ -20,6 +20,7 @@ import type {
 import type { ClipGroups } from "./clipGroups";
 import type { SceneIndex } from "./SceneIndex";
 import { isVisibleUp } from "./applyVisibility";
+import { nearestSurfaceHit } from "./surfaceBounds";
 import { canAttachSurface } from "../model/mountSurface";
 
 export interface PickResult {
@@ -72,11 +73,12 @@ export class Picker {
         -((clientY + dy - rect.top) / rect.height) * 2 + 1,
       );
       this.ray.setFromCamera(this.ndc, camera);
-      const hits = this.ray.intersectObjects(list, false);
-      for (const hit of hits) {
-        const sid = index.meshSurfaceId.get(hit.object) ?? (hit.object.userData.surfaceId as string | undefined);
+      const hit = nearestSurfaceHit(this.ray, list, candidate => {
+        const sid = index.meshSurfaceId.get(candidate.object) ?? (candidate.object.userData.surfaceId as string | undefined);
         const group = (sid && index.clipGroupOf.get(sid)) || "site";
-        if (!clip.keepsSurface(group, sid ?? null, hit.point)) continue;
+        return clip.keepsSurface(group, sid ?? null, candidate.point);
+      });
+      if (hit) {
         const result = resolveOwnership(hit, index);
         if (result.normal && result.normal.dot(this.ray.ray.direction) > 0) result.normal.negate();
         return result;
