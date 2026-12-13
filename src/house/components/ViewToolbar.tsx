@@ -219,16 +219,26 @@ export function InfrastructureKindToggles({ phone = false }: { phone?: boolean }
 /** One focused rendering task at a time; shared by the desktop tray and phone disclosure. */
 export function RenderingControls({ section = "all" }: { section?: "all" | "lighting" | "appearance" | "advanced" }) {
   const runtime = useHouseRuntime();
-  const { performanceMode, background } = useHouseStore(
-    useShallow((s) => ({ performanceMode: s.performanceMode, background: s.background })),
+  const { performanceMode, enhancedRendering, background } = useHouseStore(
+    useShallow((s) => ({ performanceMode: s.performanceMode, enhancedRendering: s.enhancedRendering, background: s.background })),
   );
   const setPerformanceMode = useHouseStore((s) => s.setPerformanceMode);
+  const setEnhancedRendering = useHouseStore((s) => s.setEnhancedRendering);
   const setBackground = useHouseStore((s) => s.setBackground);
 
   return (
     <div className="min-w-0">
       {section === "all" || section === "lighting" ? <div className="grid gap-3"><DetailedLightControl /><DaylightControl section="environment" /></div> : null}
-      {section === "all" || section === "advanced" ? <div className="grid gap-3"><Toggle icon={Gauge} checked={performanceMode} onChange={setPerformanceMode} label="Performance mode (pixel ratio 1)" /><DaylightControl section="quality" /></div> : null}
+      {section === "all" || section === "advanced" ? (
+        <div className="grid gap-3">
+          <div>
+            <Toggle icon={BrickWall} checked={enhancedRendering} onChange={setEnhancedRendering} label="Enhanced rendering" />
+            <p className="px-2 pt-1 text-xs text-ink-3">Surface finishes, fixture profiles and full detail when the camera stops. Turn off for the classic view.</p>
+          </div>
+          <Toggle icon={Gauge} checked={performanceMode} onChange={setPerformanceMode} label="Performance mode (pixel ratio 1)" />
+          <DaylightControl section="quality" />
+        </div>
+      ) : null}
       {section === "all" || section === "appearance" ? <HouseBackgroundControl value={background} onPreview={setBackground} className="max-w-2xl" /> : null}
       {section === "all" || section === "advanced" ? (
       <div className="flex items-center justify-between gap-3 border-t border-line px-2 py-1">

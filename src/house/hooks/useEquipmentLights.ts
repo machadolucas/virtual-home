@@ -6,13 +6,16 @@ import * as THREE from "three";
 import { detailedLightBudget, detailedLightHardwareLimit, SINGLE_PASS_LIGHT_MAX } from "../model/detailedLightBudget";
 import { clipGroupOf } from "../model/explodeGroups";
 import {
-  isLightEntity,
   isSpotlightSymbol,
   lightAppearance,
   lightDirection,
   lightSourcePosition,
+  placementLightEntity,
+  whiteLightTemperature,
 } from "../model/equipmentLight";
 import { isLedBar, ledLength, ledSource } from "../model/equipmentOptics";
+import { focusContextFor } from "../model/focusContext";
+import { fixtureLightOptics } from "../model/lightProfiles";
 import { BatchedLighting } from "../scene/batchedLighting";
 import { DetailedLightTrial } from "../scene/detailedLightTrial";
 import { defaultSymbol, isPlacementSymbol } from "../scene/symbols";
@@ -26,8 +29,35 @@ import {
   createEquipmentLightProjectionCache,
   projectOverflowLight,
 } from "../scene/equipmentLightProjection";
-import { classifyState, haStore, placementEntityReference, readEntityState, readingConnection } from "../store/haStore";
+import { entityStateKey, haStore, readEntityState, readingConnection, type EntityState } from "../store/haStore";
 import { useHouseRuntime } from "./useHouseStore";
+import type { HouseStore } from "../store/createHouseStore";
+
+const FOCUSED_SHADOW_LIMIT = 4;
+
+function lightSettingsChanged(next: HouseStore, previous: HouseStore): boolean {
+  return next.placements !== previous.placements || next.editing !== previous.editing ||
+    next.selection !== previous.selection || next.focusSelection !== previous.focusSelection ||
+    next.routeDraft !== previous.routeDraft || next.layers !== previous.layers ||
+    next.activeFloorId !== previous.activeFloorId || next.cut !== previous.cut ||
+    next.explode !== previous.explode || next.roofVisible !== previous.roofVisible ||
+    next.ceilingsVisible !== previous.ceilingsVisible || next.wallMode !== previous.wallMode ||
+    next.viewMode !== previous.viewMode || next.enhancedRendering !== previous.enhancedRendering ||
+    next.immersiveMode !== previous.immersiveMode || next.immersiveLowDetail !== previous.immersiveLowDetail ||
+    next.detailedLightAll !== previous.detailedLightAll ||
+    next.detailedLightExperimental !== previous.detailedLightExperimental ||
+    next.illumination.softShadows !== previous.illumination.softShadows;
+}
+
+function sameLightOutput(a: EntityState | undefined, b: EntityState | undefined, enhanced: boolean): boolean {
+  if (a === b) return true;
+  const left = a && lightAppearance(a, enhanced);
+  const right = b && lightAppearance(b, enhanced);
+  if (!left || !right) return !left && !right;
+  return left.intensity === right.intensity &&
+    left.color.every((channel, index) => channel === right.color[index]) &&
+    (!enhanced || Boolean(a && b && whiteLightTemperature(a) === whiteLightTemperature(b)));
+}
 
 export function useEquipmentLights() {
   const runtime = useHouseRuntime();
@@ -56,6 +86,7 @@ export function useEquipmentLights() {
     gl.shadowMap.enabled = true;
     gl.shadowMap.autoUpdate = false;
     gl.shadowMap.type = THREE.PCFShadowMap;
+    const phone = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 767px)") : null;
     runtime.equipmentLights = layer;
     if (!gl.extensions.has("EXT_color_buffer_float")) runtime.store.getState().setDetailedLightBatched(false);
     const batching = new BatchedLighting(gl, scene, () => ({
@@ -71,6 +102,8 @@ export function useEquipmentLights() {
     let hardwareAssets = -1;
     let hardwareLimit = detailedLightHardwareLimit(gl.capabilities.maxTextures, gl.capabilities.maxVaryings);
     let batchRecovery: ReturnType<typeof setTimeout> | null = null;
+    let finishRecovery: ReturnType<typeof setTimeout> | null = null;
+    const watchedLights = new Set<string>();
     const previousShaderError = gl.debug.onShaderError;
     const previousShaderChecks = gl.debug.checkShaderErrors;
     const trial = new DetailedLightTrial(() => {
@@ -83,6 +116,16 @@ export function useEquipmentLights() {
     });
     gl.debug.checkShaderErrors = true;
     gl.debug.onShaderError = (context, program, vertex, fragment) => {
+      if (runtime.store.getState().enhancedRendering && context.getShaderSource(fragment)?.includes("vhFinishMap")) {
+        finishRecovery ??= setTimeout(() => {
+          finishRecovery = null;
+          const state = runtime.store.getState();
+          if (!state.enhancedRendering) return;
+          state.setEnhancedRendering(false);
+          state.setDetailedLightError("Enhanced rendering is unavailable on this renderer. Restored classic rendering.");
+        }, 0);
+        return;
+      }
       if (runtime.store.getState().detailedLightBatched) {
         batchRecovery ??= setTimeout(() => {
           batchRecovery = null;
@@ -104,17 +147,17 @@ export function useEquipmentLights() {
         state.setDetailedLightError("Batched lighting needs floating-point render targets. Using single-pass lighting.");
         return;
       }
-      layer.root.traverse((object) => {
-        if (object instanceof THREE.PointLight || object instanceof THREE.SpotLight) object.shadow.radius = state.illumination.softShadows ? 2 : 0;
-      });
       const index = runtime.index;
+      let surfacesChanged = false;
       if (hardwareIndex !== index || hardwareAssets !== (index?.assets.size ?? 0)) {
         hardwareIndex = index;
         hardwareAssets = index?.assets.size ?? 0;
+        preparedIndex.current = { index, assetCount: hardwareAssets };
+        if (index) surfacesChanged = prepareEquipmentLightSurfaces(index);
         let textureSlots = 3;
         for (const asset of index?.assets.values() ?? []) for (const mesh of asset.meshes) {
           for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
-            textureSlots = Math.max(textureSlots, Object.values(material).filter((value) => value instanceof THREE.Texture).length);
+            textureSlots = Math.max(textureSlots, Object.values(material).filter((value) => value instanceof THREE.Texture).length + 1);
           }
         }
         hardwareLimit = detailedLightHardwareLimit(gl.capabilities.maxTextures, gl.capabilities.maxVaryings, textureSlots);
@@ -125,48 +168,64 @@ export function useEquipmentLights() {
         if (state.detailedLightHardwareMax !== hardwareLimit) state.setDetailedLightHardwareMax(hardwareLimit);
       }
       const nextShadowInputs = [index, index?.assets.size, [...(index?.hiddenGroups ?? [])].sort().join(","),
-        state.placements, state.editing, state.explode, state.layers, state.roofVisible, state.ceilingsVisible];
+        state.placements, state.editing, state.explode, state.layers, state.roofVisible, state.ceilingsVisible,
+        state.detailedLightBatched, state.performanceMode, state.immersiveMode];
       const refreshOccluders = nextShadowInputs.some((value, i) => value !== shadowInputs[i]);
       shadowInputs = nextShadowInputs;
       if (refreshOccluders) {
-        layer.invalidateShadows();
+        if (!state.detailedLightBatched || state.performanceMode || state.immersiveMode) layer.invalidateShadows();
         const sun = scene.getObjectByName("vh-daylight") as THREE.DirectionalLight | undefined;
         if (sun?.shadow) sun.shadow.needsUpdate = true;
       }
       const manifest = runtime.manifest;
       const ha = haStore.getState();
+      const live = readingConnection(ha) === "open";
       const candidates: EquipmentLightSpec[] = [];
-      const now = Date.now();
       let pointCount = 0, spotCount = 0;
+      watchedLights.clear();
       if (index && manifest && state.layers.equipment) {
         for (const saved of state.placements) {
           const draft = state.editing?.placementId === saved.id ? state.editing : null;
           const p = draft ? { ...saved, position: draft.physical, rotationYDeg: draft.rotationYDeg, ledLengthM: draft.ledLengthM, lightAim: draft.lightAim, symbol: draft.symbol, floorId: draft.floorId, roomId: draft.roomId, surfaceId: draft.surfaceId, mount: draft.mount } : saved;
-          const light = isLightEntity(p.entityId)
-            ? placementEntityReference(p.entityId, p.linkedEntities)
-            : p.linkedEntities?.find((link) => isLightEntity(link.entityId));
+          const light = placementLightEntity(p.entityId, p.linkedEntities);
           if (!light) continue;
           const group = p.surfaceId ? clipGroupOf(manifest, p.surfaceId) : p.floorId;
           if (index.hiddenGroups.has(group)) continue;
           const nodes = index.floorNodes.get(group);
           if (nodes?.length && !nodes.some(isVisibleUp)) continue;
-          const position: [number, number, number] = [p.position[0], p.position[1] + (runtime.offsets.get(group) ?? 0), p.position[2]];
-          if (runtime.clip && !runtime.clip.keeps(group, new THREE.Vector3(...position))) continue;
+          const offset = runtime.offsets.get(group) ?? 0;
+          if (runtime.clip && !runtime.clip.keeps(group, new THREE.Vector3(p.position[0], p.position[1] + offset, p.position[2]))) continue;
           const symbol = isPlacementSymbol(p.symbol) ? p.symbol : defaultSymbol({ category: p.category, entityId: p.entityId, mountKind: p.mount.kind, isOutdoor: !p.roomId });
-          if (isSpotlightSymbol(symbol)) spotCount++; else pointCount++;
+          const spot = isSpotlightSymbol(symbol);
+          if (spot) spotCount++; else pointCount++;
+          watchedLights.add(entityStateKey(light));
           const entity = readEntityState(ha.entities, light);
-          if (!entity) continue;
-          const appearance = lightAppearance({ ...entity, live: classifyState(entity, readingConnection(ha), now) === "live" });
+          if (!entity || !live) continue;
+          const appearance = lightAppearance(entity, state.enhancedRendering);
           if (!appearance || appearance.intensity <= 0) continue;
           const direction = lightDirection(symbol, p.lightAim, p.rotationYDeg);
           // Source follows the visible emitter, while the persisted coordinate remains its mount.
-          const source = isLedBar(symbol) ? ledSource(p.position, symbol, ledLength(p.ledLengthM), runtime.offsets.get(group) ?? 0) : lightSourcePosition(p.position, symbol, p.rotationYDeg, runtime.offsets.get(group) ?? 0);
-          candidates.push({ id: p.id, roomId: p.roomId ?? group, spot: isSpotlightSymbol(symbol), position: source, direction, color: appearance.color, brightness: appearance.intensity * (isLedBar(symbol) ? ledLength(p.ledLengthM) : 1) });
+          const bar = isLedBar(symbol);
+          const length = ledLength(p.ledLengthM);
+          const source = bar ? ledSource(p.position, symbol, length, offset) :
+            lightSourcePosition(p.position, symbol, p.rotationYDeg, offset);
+          const optics = state.enhancedRendering
+            ? fixtureLightOptics(p.lightProfile, spot, symbol, whiteLightTemperature(entity), length, p.rotationYDeg)
+            : undefined;
+          candidates.push({
+            id: p.id, roomId: p.roomId ?? group, spot, position: source, direction, color: appearance.color,
+            brightness: appearance.intensity * (!optics && bar ? length : 1),
+            optics,
+          });
         }
       }
       const selected = state.selection?.kind === "equipment" ? state.selection.id : null;
+      const focusedRoom = state.enhancedRendering && manifest
+        ? focusContextFor(manifest, state.focusSelection, id => state.placements.find(p => p.id === id),
+          !state.editing && !state.routeDraft)?.roomId : null;
       candidates.sort((a, b) =>
-        Number(b.id === selected) - Number(a.id === selected) || a.id.localeCompare(b.id));
+        Number(b.id === selected) - Number(a.id === selected) ||
+        Number(b.roomId === focusedRoom) - Number(a.roomId === focusedRoom) || a.id.localeCompare(b.id));
       const budget = detailedLightBudget(
         Math.min(
           state.detailedLightBatched && state.detailedLightAll ? pointCount + spotCount : requestedLimit,
@@ -180,6 +239,13 @@ export function useEquipmentLights() {
         ...candidates.filter((candidate) => !candidate.spot).slice(0, budget.point),
         ...candidates.filter((candidate) => candidate.spot).slice(0, budget.spot),
       ].map((candidate) => candidate.id));
+      if (state.enhancedRendering && !phone?.matches && !state.performanceMode && !state.immersiveMode &&
+          gl.capabilities.maxTextureSize >= 1024 && gl.capabilities.maxCubemapSize >= 256) {
+        candidates.filter(candidate => detailedIds.has(candidate.id) &&
+          (candidate.id === selected || candidate.roomId === focusedRoom))
+          .slice(0, FOCUSED_SHADOW_LIMIT)
+          .forEach(candidate => { candidate.highResolutionShadow = true; });
+      }
       const offsetSignature = JSON.stringify([...runtime.offsets].sort(([a], [b]) => a.localeCompare(b)));
       if (projectionCache.current.index !== index ||
           projectionCache.current.assetCount !== (index?.assets.size ?? -1) ||
@@ -195,26 +261,14 @@ export function useEquipmentLights() {
       const projections = index && activeClip
         ? candidates
             .filter((candidate) => !detailedIds.has(candidate.id))
-            .flatMap((candidate) => {
-              const patches = projectOverflowLight(
-                candidate,
-                index,
-                activeClip,
-                projectionCache.current.rays,
-              );
-              return patches.map((patch) => ({
-                ...patch,
-                color: candidate.color,
-                brightness: candidate.brightness,
-              }));
-            })
+            .flatMap((candidate) => projectOverflowLight(candidate, index, activeClip, projectionCache.current.rays))
         : [];
       const changed = layer.set(
         candidates,
         budget,
         projections,
+        state.illumination.softShadows,
       );
-      const surfacesChanged = index ? prepareEquipmentLightSurfaces(index) : false;
       if (layer.shadowsDirty || surfacesChanged || refreshOccluders) gl.shadowMap.needsUpdate = true;
       if (changed || surfacesChanged || refreshOccluders) {
         runtime.invalidate();
@@ -222,6 +276,7 @@ export function useEquipmentLights() {
     };
     refresh.current = update;
     update();
+    phone?.addEventListener("change", update);
     const offStore = runtime.store.subscribe((next, previous) => {
       if (next.detailedLightBatched !== previous.detailedLightBatched || next.performanceMode !== previous.performanceMode) {
         // The renderer switches modes immediately: shrink its pool in the same store notification,
@@ -234,17 +289,26 @@ export function useEquipmentLights() {
         // Keep slider feedback immediate, but compile only the settled budget during a drag.
         if (budgetTimer !== null) clearTimeout(budgetTimer);
         budgetTimer = setTimeout(() => { budgetTimer = null; requestedLimit = runtime.store.getState().detailedLightLimit; update(); }, 180);
-      } else update();
+      } else if (lightSettingsChanged(next, previous)) update();
     });
     const offHa = haStore.subscribe((next, previous) => {
-      if (next.entities !== previous.entities || readingConnection(next) !== readingConnection(previous)) update();
+      const connected = readingConnection(next) === "open";
+      if (connected !== (readingConnection(previous) === "open")) {
+        update();
+      } else if (connected && next.entities !== previous.entities) {
+        const enhanced = runtime.store.getState().enhancedRendering;
+        for (const key of watchedLights) {
+          if (sameLightOutput(next.entities[key], previous.entities[key], enhanced)) continue;
+          update();
+          break;
+        }
+      }
     });
-    // Expire readings even when no HA message arrives, without rendering unchanged frames.
-    const timer = setInterval(update, 30_000);
     return () => {
-      clearInterval(timer);
+      phone?.removeEventListener("change", update);
       trial.dispose();
       if (batchRecovery !== null) clearTimeout(batchRecovery);
+      if (finishRecovery !== null) clearTimeout(finishRecovery);
       batching.dispose();
       runtime.batchedLighting = null;
       gl.debug.onShaderError = previousShaderError;
@@ -270,11 +334,6 @@ export function useEquipmentLights() {
       // The house store survives a client-side navigation, so `assetLoaded(id)` can be a no-op on
       // re-entry even though a brand-new SceneIndex and meshes were built. Detect the scene itself
       // so those meshes always become shadow receivers/occluders and the new maps render once.
-      preparedIndex.current = { index, assetCount: index.assets.size };
-      prepareEquipmentLightSurfaces(index);
-      runtime.equipmentLights?.invalidateShadows();
-      gl.shadowMap.needsUpdate = true;
-      runtime.invalidate();
       sceneChanged = true;
     }
     if (lastOcclusionRevision.current !== runtime.occlusionRevision) {

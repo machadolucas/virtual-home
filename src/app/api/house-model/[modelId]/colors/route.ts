@@ -1,35 +1,28 @@
 /**
- * GET / PATCH /api/house-model/[modelId]/colors
- *
- * Surface colour overrides. Colouring mutates only the surface's own material (CLAUDE.md rule 7),
- * so a row here is `(modelId, surfaceId) → #rrggbb` and nothing else: no geometry, no transform.
- *
- * A row references the `model_revision` it was chosen against, which is what makes a stale surface
- * id detectable after a package swap. That revision is created by the model import pipeline, so
- * until an import has run this endpoint answers `409 model_revision_missing` and the workspace
- * keeps the user's colours in its store for the session (and says so).
+ * Surface colour and finish choices, keyed by semantic surface id and stamped with the current
+ * model revision for reconciliation. Both choices affect only the surface's own material.
  */
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { getDb, writeTx } from "@/db/client";
+import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
 import { modelRevision, surfaceColorOverride } from "@/db/schema";
+import { SurfaceFinishSchema, type SurfaceFinish } from "@/house/model/surfaceFinish";
+import type { Surface } from "@/house/model/types";
 import { authed, badRequest, conflict } from "@/server/api/handler";
 import { currentPackageForRequest, NO_STORE } from "@/server/house-model/http";
 
 type Ctx = { params: Promise<{ modelId: string }> };
 
+const Id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
 const WriteSchema = z.object({
-  surfaceId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/),
-  roomId: z
-    .string()
-    .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/)
-    .nullish(),
-  /** `null` deletes the override, restoring the manifest's `defaultColor`. */
-  colorHex: z
-    .string()
-    .regex(/^#[0-9a-f]{6}$/)
-    .nullable(),
+  surfaceId: Id,
+  roomId: Id.nullish(),
+  /** Missing leaves the channel alone. Null restores its automatic value. */
+  colorHex: z.string().regex(/^#[0-9a-f]{6}$/).nullable().optional(),
+  finish: SurfaceFinishSchema.nullable().optional(),
+}).refine((write) => write.colorHex !== undefined || write.finish !== undefined, {
+  message: "Include a colour or finish change",
 });
 
 const PatchSchema = z.object({
@@ -37,116 +30,131 @@ const PatchSchema = z.object({
   writes: z.array(WriteSchema).min(1).max(500),
 });
 
-export const GET = authed<Ctx>(async (_session, _req, ctx) => {
-  const { modelId } = await ctx.params;
-  const pkg = await currentPackageForRequest(modelId);
+function parseFinish(json: string | null): SurfaceFinish | undefined {
+  if (json === null) return undefined;
+  try {
+    const result = SurfaceFinishSchema.safeParse(JSON.parse(json));
+    return result.success ? result.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
-  const db = getDb().db;
+function readAppearance(db: Db, modelId: string, known: ReadonlyMap<string, Surface>) {
   const rows = db
     .select({
       surfaceId: surfaceColorOverride.surfaceId,
       colorHex: surfaceColorOverride.colorHex,
-      needsReconciliation: surfaceColorOverride.needsReconciliation,
+      finishJson: surfaceColorOverride.finishJson,
+      useModelColor: surfaceColorOverride.useModelColor,
     })
     .from(surfaceColorOverride)
     .where(eq(surfaceColorOverride.modelId, modelId))
     .all();
 
-  const overrides: Record<string, string> = {};
+  const colors: [string, string][] = [];
+  const finishes: [string, SurfaceFinish][] = [];
   const stale: string[] = [];
   for (const row of rows) {
-    // A colour for a surface this package no longer knows about is reported, never applied.
-    if (!pkg.manifest.surfaces.some((s) => s.id === row.surfaceId)) {
+    if (!known.has(row.surfaceId)) {
       stale.push(row.surfaceId);
       continue;
     }
-    overrides[row.surfaceId] = row.colorHex;
+    // Leave the colour absent for finish-only rows so clients use the live manifest's colour.
+    if (!row.useModelColor) colors.push([row.surfaceId, row.colorHex]);
+    const finish = parseFinish(row.finishJson);
+    if (finish) finishes.push([row.surfaceId, finish]);
   }
-  return Response.json({ overrides, stale }, { headers: NO_STORE });
+  return { overrides: Object.fromEntries(colors), finishes: Object.fromEntries(finishes), stale };
+}
+
+export const GET = authed<Ctx>(async (_session, _req, ctx) => {
+  const { modelId } = await ctx.params;
+  const pkg = await currentPackageForRequest(modelId);
+  const known = new Map(pkg.manifest.surfaces.map((surface) => [surface.id, surface]));
+  return Response.json(readAppearance(getDb().db, modelId, known), { headers: NO_STORE });
 });
 
 export const PATCH = authed<Ctx>(async (session, req, ctx) => {
   const { modelId } = await ctx.params;
   const pkg = await currentPackageForRequest(modelId);
-
   const body = PatchSchema.parse(await req.json());
   if (body.fingerprint !== pkg.fingerprint)
     throw conflict("stale_fingerprint", { fingerprint: pkg.fingerprint });
 
-  const known = new Map(pkg.manifest.surfaces.map((s) => [s.id, s]));
-  const unknown = body.writes.filter((w) => !known.has(w.surfaceId)).map((w) => w.surfaceId);
+  const known = new Map(pkg.manifest.surfaces.map((surface) => [surface.id, surface]));
+  const unknown = body.writes.filter((write) => !known.has(write.surfaceId)).map((write) => write.surfaceId);
   if (unknown.length) throw badRequest("unknown_surface", { surfaceIds: unknown });
 
   const db = getDb().db;
-  const revision = db
-    .select({ id: modelRevision.id })
-    .from(modelRevision)
-    .where(and(eq(modelRevision.modelId, modelId), eq(modelRevision.status, "current")))
-    .get();
-  if (!revision)
-    throw conflict("model_revision_missing", {
-      hint: "import the model package first (pnpm vh-admin model-import <dir>); colours stay local until then",
-    });
-
   const actor = typeof session.user.id === "string" ? session.user.id : null;
   const at = nowMs();
+  const appearance = writeTx(db, (tx) => {
+    const revision = tx
+      .select({ id: modelRevision.id })
+      .from(modelRevision)
+      .where(and(
+        eq(modelRevision.modelId, modelId),
+        eq(modelRevision.status, "current"),
+        eq(modelRevision.contentHash, pkg.fingerprint),
+      ))
+      .get();
+    if (!revision)
+      throw conflict("model_revision_missing", {
+        hint: "Import the model package first. Surface changes are available for this session.",
+      });
 
-  writeTx(db, (tx) => {
-    const removals = body.writes.filter((w) => w.colorHex === null).map((w) => w.surfaceId);
-    if (removals.length)
-      tx
-        .delete(surfaceColorOverride)
-        .where(
-          and(
-            eq(surfaceColorOverride.modelId, modelId),
-            inArray(surfaceColorOverride.surfaceId, removals),
-          ),
-        )
-        .run();
+    for (const write of body.writes) {
+      const surface = known.get(write.surfaceId)!;
+      const match = and(
+        eq(surfaceColorOverride.modelId, modelId),
+        eq(surfaceColorOverride.surfaceId, write.surfaceId),
+      );
+      const existing = tx
+        .select({
+          colorHex: surfaceColorOverride.colorHex,
+          finishJson: surfaceColorOverride.finishJson,
+          useModelColor: surfaceColorOverride.useModelColor,
+        })
+        .from(surfaceColorOverride)
+        .where(match)
+        .get();
+      const colorOverride = write.colorHex === undefined
+        ? (existing?.useModelColor ? null : existing?.colorHex ?? null)
+        : write.colorHex;
+      const finishJson = write.finish === undefined
+        ? existing?.finishJson ?? null
+        : write.finish && JSON.stringify(write.finish);
+      if (colorOverride === null && finishJson === null) {
+        if (existing) tx.delete(surfaceColorOverride).where(match).run();
+        continue;
+      }
 
-    for (const w of body.writes) {
-      if (w.colorHex === null) continue;
-      const roomId = w.roomId ?? known.get(w.surfaceId)?.roomId ?? null;
-      tx
-        .insert(surfaceColorOverride)
-        .values({
-          id: newId(),
-          modelId,
-          modelRevisionId: revision.id,
-          surfaceId: w.surfaceId,
-          roomId,
-          colorHex: w.colorHex,
-          needsReconciliation: false,
-          createdAtMs: at,
-          createdBy: actor,
-          updatedAtMs: at,
-          updatedBy: actor,
-        })
-        .onConflictDoUpdate({
-          target: [surfaceColorOverride.modelId, surfaceColorOverride.surfaceId],
-          set: {
-            colorHex: w.colorHex,
-            roomId,
-            modelRevisionId: revision.id,
-            needsReconciliation: false,
-            updatedAtMs: at,
-            updatedBy: actor,
-          },
-        })
-        .run();
+      const values = {
+        modelRevisionId: revision.id,
+        roomId: write.roomId ?? surface.roomId ?? null,
+        colorHex: colorOverride ?? surface.defaultColor.toLowerCase(),
+        useModelColor: colorOverride === null,
+        finishJson,
+        needsReconciliation: false,
+        updatedAtMs: at,
+        updatedBy: actor,
+      };
+      tx.insert(surfaceColorOverride).values({
+        ...values,
+        id: newId(),
+        modelId,
+        surfaceId: write.surfaceId,
+        createdAtMs: at,
+        createdBy: actor,
+      }).onConflictDoUpdate({
+        target: [surfaceColorOverride.modelId, surfaceColorOverride.surfaceId],
+        set: values,
+      }).run();
     }
+
+    return readAppearance(tx, modelId, known);
   });
 
-  const rows = db
-    .select({
-      surfaceId: surfaceColorOverride.surfaceId,
-      colorHex: surfaceColorOverride.colorHex,
-    })
-    .from(surfaceColorOverride)
-    .where(eq(surfaceColorOverride.modelId, modelId))
-    .all();
-
-  const overrides: Record<string, string> = {};
-  for (const row of rows) overrides[row.surfaceId] = row.colorHex;
-  return Response.json({ overrides }, { headers: NO_STORE });
+  return Response.json(appearance, { headers: NO_STORE });
 });

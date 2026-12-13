@@ -4,6 +4,7 @@ import { ClipGroups } from "@/house/scene/clipGroups";
 import { createEquipmentLightProjectionCache, projectOverflowLight } from "@/house/scene/equipmentLightProjection";
 import type { EquipmentLightSpec } from "@/house/scene/equipmentLights";
 import type { SceneIndex } from "@/house/scene/SceneIndex";
+import { fixtureLightOptics } from "@/house/model/lightProfiles";
 
 const source = (over: Partial<EquipmentLightSpec> = {}): EquipmentLightSpec => ({
   id: "lamp",
@@ -89,6 +90,19 @@ describe("overflow equipment-light projection", () => {
 
     expect(patches.filter((patch) => patch.surfaceId === "south")).toHaveLength(1);
     expect(patches[0]?.radius).toBeGreaterThanOrEqual(0.3);
+  });
+
+  it("attenuates with distance and stretches the projected footprint of a bar", () => {
+    const index = roomIndex();
+    const clip = new ClipGroups(["floor"]);
+    const optics = fixtureLightOptics(null, false, "led_bar_horizontal", null, 2, 0);
+    const near = projectOverflowLight(source({ optics, position: [0, 1, 0] }), index, clip)
+      .find(patch => patch.surfaceId === "floor");
+    const far = projectOverflowLight(source({ optics, position: [0, 2, 0] }), index, clip)
+      .find(patch => patch.surfaceId === "floor");
+    expect(near?.brightness).toBeGreaterThan(3 * (far?.brightness ?? Infinity));
+    expect(far?.axis?.[0]).toBeCloseTo(1);
+    expect(far?.halfLength).toBeCloseTo(1);
   });
 
   it("lets a hidden first face block the room behind it", () => {

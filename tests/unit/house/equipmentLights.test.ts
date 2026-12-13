@@ -169,6 +169,34 @@ describe("live equipment lights", () => {
     layer.dispose();
   });
 
+  it("reallocates only the prioritized shadow map and releases both old targets", () => {
+    const layer = new EquipmentLightLayer(new THREE.Scene());
+    const spot = { ...spec, id: "spot" };
+    const point = { ...spec, id: "point", spot: false };
+    layer.set([spot, point]);
+    const detailedSpot = layer.root.getObjectByName("vh-live-spot-0") as THREE.SpotLight;
+    const detailedPoint = layer.root.getObjectByName("vh-live-point-0") as THREE.PointLight;
+    const previous = new THREE.WebGLRenderTarget(256, 256);
+    const blur = new THREE.WebGLRenderTarget(256, 256);
+    let disposed = 0;
+    previous.addEventListener("dispose", () => { disposed++; });
+    blur.addEventListener("dispose", () => { disposed++; });
+    detailedSpot.shadow.map = previous;
+    detailedSpot.shadow.mapPass = blur;
+    detailedPoint.shadow.needsUpdate = false;
+
+    layer.set([{ ...spot, highResolutionShadow: true }, point]);
+    expect(detailedSpot.shadow.mapSize.x).toBe(512);
+    expect(detailedSpot.shadow.map).toBeNull();
+    expect(detailedSpot.shadow.mapPass).toBeNull();
+    expect(detailedSpot.shadow.needsUpdate).toBe(true);
+    expect(detailedPoint.shadow.mapSize.x).toBe(128);
+    expect(disposed).toBe(2);
+    layer.set([point]);
+    expect(detailedSpot.shadow.mapSize.x).toBe(256);
+    layer.dispose();
+  });
+
   it("grows and releases detailed slots when the user changes the total budget", () => {
     const layer = new EquipmentLightLayer(new THREE.Scene());
     const specs = Array.from({ length: 24 }, (_, i) => ({ ...spec, id: `lamp-${i}`, spot: false }));

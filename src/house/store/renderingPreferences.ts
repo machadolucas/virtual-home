@@ -17,6 +17,7 @@ const illuminationSchema = z.object({
 const schema = z.object({
   version: z.literal(1),
   performanceMode: z.boolean(),
+  enhancedRendering: z.boolean().default(true),
   detailedLightBatched: z.boolean(),
   detailedLightAll: z.boolean(),
   detailedLightLimit: z.number().int().min(0).max(DETAILED_LIGHT_SLIDER_MAX),
@@ -33,6 +34,7 @@ function preferencesOf(state: HouseStore): Preferences {
   return {
     version: 1,
     performanceMode: state.performanceMode,
+    enhancedRendering: state.enhancedRendering,
     detailedLightBatched: state.detailedLightBatched,
     detailedLightAll: state.detailedLightAll,
     detailedLightLimit: state.detailedLightLimit,
@@ -49,6 +51,7 @@ export function restoreRenderingPreferences(store: HouseStoreApi, text: string |
     const { illumination, performanceMode, detailedLightBatched, detailedLightAll, detailedLightLimit, detailedLightExperimental } = parsed.data;
     store.setState((state) => ({
       performanceMode, detailedLightBatched, detailedLightLimit, detailedLightExperimental,
+      enhancedRendering: parsed.data.enhancedRendering,
       detailedLightAll: detailedLightBatched && detailedLightAll,
       illumination: { ...state.illumination, ...illumination },
     }));
@@ -73,6 +76,7 @@ export function resetRenderingPreferences(store: HouseStoreApi): void {
   const { mode, atMs, latitude, longitude, northDeg, softShadows, intensity } = initialView.illumination;
   store.setState((state) => ({
     performanceMode: initialView.performanceMode,
+    enhancedRendering: initialView.enhancedRendering,
     detailedLightBatched: initialView.detailedLightBatched,
     detailedLightAll: initialView.detailedLightAll,
     detailedLightLimit: initialView.detailedLightLimit,

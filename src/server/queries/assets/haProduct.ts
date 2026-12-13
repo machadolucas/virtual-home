@@ -13,6 +13,7 @@ export interface ReportedProduct {
 
 type Row = {
   id: string;
+  deviceId: string;
   savedMake: string | null;
   savedModel: string | null;
   savedCode: string | null;
@@ -34,7 +35,7 @@ function label(text: string | null) {
  * Exclude shared devices and ambiguous or conflicting primary identities.
  * Serial numbers stay server-side outside the one signed-in equipment card. */
 function deviceRows(db: Db, ids: string[] | undefined, includeSerial: boolean) {
-  return db.all<Row>(sql`SELECT a.id, a.manufacturer savedMake, a.model_name savedModel,
+  return db.all<Row>(sql`SELECT a.id, d.device_id deviceId, a.manufacturer savedMake, a.model_name savedModel,
     a.product_code savedCode, d.manufacturer make, d.model, d.model_code code,
     ${includeSerial ? sql`a.serial_number savedSerial, d.serial_number serial` : sql`NULL savedSerial, NULL serial`}
     FROM asset a JOIN asset_ha_link l ON l.asset_id=a.id JOIN ha_device d ON d.device_id=l.ha_device_id
@@ -87,6 +88,8 @@ export interface EquipmentModel {
   modelName: string | null;
   modelCode: string | null;
   key: string | null;
+  /** Set only for a current, unambiguous linked device with compatible product details. */
+  haDeviceId: string | null;
 }
 
 /** Match manuals only on a complete, current product. Identical marketing names
@@ -97,17 +100,18 @@ export function equipmentModels(db: Db, ids?: string[]): Map<string, EquipmentMo
     id: asset.id, make: asset.manufacturer, model: asset.modelName, status: asset.status,
     replacedBy: asset.replacedByAssetId, virtual: asset.isVirtual,
   }).from(asset).where(ids && inArray(asset.id, ids)).all();
-  const devices = new Map(deviceRows(db, ids, false).map(row => [row.id, modelDetails(row)]));
+  const devices = new Map(deviceRows(db, ids, false).map(row => [row.id, row]));
   const result = new Map<string, EquipmentModel>();
   for (const unit of units) {
-    const device = devices.get(unit.id);
+    const row = devices.get(unit.id);
+    const device = row && modelDetails(row);
     const manufacturer = unit.make || device?.make || null;
     const modelName = unit.model || device?.model || null;
     const modelCode = device?.code ?? null;
     const product = unit.status === "installed" && !unit.replacedBy && !unit.virtual && device !== null
       ? productKey(manufacturer, modelName) : null;
     const key = product && JSON.stringify([product, productIdentifier(modelCode)]);
-    result.set(unit.id, { manufacturer, modelName, modelCode, key });
+    result.set(unit.id, { manufacturer, modelName, modelCode, key, haDeviceId: device && row ? row.deviceId : null });
   }
   return result;
 }

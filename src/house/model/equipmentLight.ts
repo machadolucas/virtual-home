@@ -12,8 +12,10 @@ export interface LightStateInput {
   entityId: string | null | undefined;
   state: string | null | undefined;
   brightness?: number | null;
+  colorMode?: string | null;
   rgbColor?: readonly [number, number, number] | null;
   hsColor?: readonly [number, number] | null;
+  xyColor?: readonly [number, number] | null;
   colorTempKelvin?: number | null;
   colorTempMireds?: number | null;
   /** False when the HA stream is disconnected or this reading is stale. */
@@ -46,6 +48,17 @@ const clamp = (value: number, min: number, max: number): number =>
 
 export function isLightEntity(entityId: string | null | undefined): boolean {
   return typeof entityId === "string" && entityId.startsWith("light.") && entityId.length > 6;
+}
+
+/** Use the same light identity for physical rendering and model lookup. */
+export function placementLightEntity<T extends { entityId: string; registryId?: string | null }>(
+  entityId: string | null | undefined,
+  links: readonly T[] | undefined,
+): T | { entityId: string; registryId?: null } | undefined {
+  if (entityId && isLightEntity(entityId)) {
+    return links?.find((link) => link.entityId === entityId) ?? { entityId };
+  }
+  return links?.find((link) => isLightEntity(link.entityId));
 }
 
 /** Symbols whose HA light should use a directional scene emitter and expose beam aiming. */
@@ -141,20 +154,48 @@ export function aimFromTarget(origin: Vec3, target: Vec3): LightAim | null {
  * Convert a normalized HA light state to scene-ready appearance. Non-light
  * domains and untrustworthy readings intentionally produce no emission.
  */
-export function lightAppearance(input: LightStateInput): LightAppearance | null {
+export function lightAppearance(input: LightStateInput, enhanced = true): LightAppearance | null {
   if (!isLightEntity(input.entityId) || input.live === false) return null;
   if (input.state?.toLocaleLowerCase() !== "on") return null;
 
   const brightness = finite(input.brightness);
   const intensity = brightness === null ? 1 : clamp(brightness, 0, 255) / 255;
-  const color =
-    rgb(input.rgbColor) ??
-    hs(input.hsColor) ??
-    kelvin(input.colorTempKelvin) ??
-    mireds(input.colorTempMireds) ??
-    kelvin(DEFAULT_LIGHT_COLOR_KELVIN)!;
+  const temperature = kelvin(reportedTemperature(input));
+  const color = (enhanced ? activeColor(input, temperature) :
+    rgb(input.rgbColor) ?? hs(input.hsColor) ?? temperature) ?? kelvin(DEFAULT_LIGHT_COLOR_KELVIN)!;
 
   return { intensity, color };
+}
+
+function activeColor(input: LightStateInput, temperature: Vec3 | null): Vec3 | null {
+  switch (input.colorMode) {
+    case "color_temp": return temperature;
+    case "hs": return hs(input.hsColor) ?? rgb(input.rgbColor);
+    case "xy": return rgb(input.rgbColor) ?? xy(input.xyColor) ?? hs(input.hsColor);
+    case "rgb":
+    case "rgbw":
+    case "rgbww": return rgb(input.rgbColor) ?? hs(input.hsColor) ?? xy(input.xyColor);
+    case "onoff":
+    case "brightness":
+    case "white": return null;
+    default: return rgb(input.rgbColor) ?? hs(input.hsColor) ?? temperature ?? xy(input.xyColor);
+  }
+}
+
+function reportedTemperature(input: LightStateInput): number | null {
+  const temperature = finite(input.colorTempKelvin);
+  if (temperature !== null && temperature > 0) return temperature;
+  const mireds = finite(input.colorTempMireds);
+  return mireds !== null && mireds > 0 ? 1_000_000 / mireds : null;
+}
+
+/** Use a temperature-dependent flux only for white output. */
+export function whiteLightTemperature(input: LightStateInput): number | null {
+  if (input.colorMode === "color_temp") return reportedTemperature(input);
+  if (!input.colorMode && !rgb(input.rgbColor) && !hs(input.hsColor)) {
+    return reportedTemperature(input);
+  }
+  return null;
 }
 
 function finite(value: number | null | undefined): number | null {
@@ -185,10 +226,24 @@ function hs(value: readonly [number, number] | null | undefined): Vec3 | null {
   return channels.map((channel) => channel + offset) as Vec3;
 }
 
-function mireds(value: number | null | undefined): Vec3 | null {
-  const valid = finite(value);
-  if (valid === null || valid <= 0) return null;
-  return kelvin(1_000_000 / valid);
+/** CIE xy chromaticity to normalized sRGB. Brightness is applied separately. */
+function xy(value: readonly [number, number] | null | undefined): Vec3 | null {
+  if (!value) return null;
+  const [x, y] = value;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y <= 0 || x + y > 1) return null;
+  const X = x / y;
+  const Z = (1 - x - y) / y;
+  const linear = [
+    Math.max(0, 3.2406 * X - 1.5372 - 0.4986 * Z),
+    Math.max(0, -0.9689 * X + 1.8758 + 0.0415 * Z),
+    Math.max(0, 0.0557 * X - 0.2040 + 1.0570 * Z),
+  ];
+  const peak = Math.max(...linear);
+  if (!Number.isFinite(peak) || peak <= 0) return null;
+  return linear.map((channel) => {
+    const normalized = channel / peak;
+    return normalized <= 0.0031308 ? 12.92 * normalized : 1.055 * normalized ** (1 / 2.4) - 0.055;
+  }) as Vec3;
 }
 
 /** Approximate a black-body colour in sRGB; HA commonly reports 2,000–6,500 K. */

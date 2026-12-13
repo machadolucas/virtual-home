@@ -18,7 +18,7 @@ interface CachedRayHit {
 }
 
 export interface EquipmentLightProjectionCache {
-  hits: Map<string, CachedRayHit[]>;
+  hits: Map<string, { key: string; rays: CachedRayHit[] }>;
 }
 
 export function createEquipmentLightProjectionCache(): EquipmentLightProjectionCache {
@@ -36,18 +36,21 @@ export function projectOverflowLight(
   clip: ClipGroups,
   cache?: EquipmentLightProjectionCache,
 ): EquipmentLightProjectionSpec[] {
-  const rays = spec.spot ? spotRays(spec.direction) : POINT_RAYS;
-  const cacheKey = JSON.stringify([spec.id, spec.spot, spec.position, spec.direction]);
-  let rayHits = cache?.hits.get(cacheKey);
+  const range = spec.optics?.rangeM ?? (spec.spot ? 8 : 5);
+  const coneAngle = spec.optics?.angle ?? Math.PI / 7;
+  const cacheKey = JSON.stringify([spec.spot, spec.position, spec.direction, range, coneAngle]);
+  const cached = cache?.hits.get(spec.id);
+  let rayHits = cached?.key === cacheKey ? cached.rays : undefined;
   if (!rayHits) {
+    const rays = spec.spot ? spotRays(spec.direction, spec.optics ? coneAngle * 0.74 : Math.PI / 10) : POINT_RAYS;
     const targets = [...index.surfaceMesh.values()];
     for (const surface of targets) surface.updateWorldMatrix(true, false);
     if (targets.length === 0) return [];
     rayHits = rays.map(([rayId, rayDirection]) => ({
       rayId,
-      hit: firstPhysicalHit(spec.position, rayDirection, spec.spot ? 8 : 5, targets),
+      hit: firstPhysicalHit(spec.position, rayDirection, range, targets),
     }));
-    cache?.hits.set(cacheKey, rayHits);
+    cache?.hits.set(spec.id, { key: cacheKey, rays: rayHits });
   }
 
   const patches: EquipmentLightProjectionSpec[] = [];
@@ -66,6 +69,8 @@ export function projectOverflowLight(
     // cone/cardinal samples only when they reach another physical face.
     const surfaceKey = surfaceId ?? hit.object.uuid;
     if (usedSurfaces.has(surfaceKey)) continue;
+    const reach = spec.optics ? receivingLight(spec, hit) : null;
+    if (reach && reach.brightness < 0.004) continue;
     usedSurfaces.add(surfaceKey);
 
     const sourceMaterial = Array.isArray(hit.object.material)
@@ -79,15 +84,39 @@ export function projectOverflowLight(
       matrixWorld: hit.object.matrixWorld.clone(),
       hitPoint: hit.point.toArray(),
       radius: spec.spot
-        ? THREE.MathUtils.clamp(hit.distance * Math.tan(Math.PI / 7), 0.3, 2.2)
+        ? THREE.MathUtils.clamp(hit.distance * Math.tan(coneAngle), 0.3, 2.2)
         : THREE.MathUtils.clamp(0.8 + hit.distance * 0.3, 0.8, 2.4),
       color: spec.color,
-      brightness: spec.brightness,
+      brightness: reach?.brightness ?? spec.brightness,
+      axis: reach?.axis,
+      halfLength: reach?.halfLength,
       clippingPlanes: sourceMaterial?.clippingPlanes ?? [],
       clipIntersection: sourceMaterial?.clipIntersection ?? false,
     });
   }
   return patches;
+}
+
+function receivingLight(spec: EquipmentLightSpec, hit: THREE.Intersection) {
+  const optics = spec.optics!;
+  const ray = new THREE.Vector3().subVectors(hit.point, new THREE.Vector3(...spec.position)).normalize();
+  const normal = hit.face?.normal.clone()
+    .applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld));
+  const incident = normal ? Math.abs(ray.dot(normal)) : 1;
+  const angle = spec.spot ? THREE.MathUtils.smoothstep(
+    ray.dot(new THREE.Vector3(...spec.direction)),
+    Math.cos(optics.angle),
+    Math.cos(optics.angle * (1 - optics.penumbra)),
+  ) : 1;
+  const cutoff = Math.max(0, 1 - (hit.distance / optics.rangeM) ** 4) ** 2;
+  const irradiance = spec.brightness * optics.intensity * incident * angle * cutoff /
+    Math.max(0.15, hit.distance ** 2);
+  const axis = optics.bar && normal ? new THREE.Vector3(...optics.bar.axis).projectOnPlane(normal) : null;
+  return {
+    brightness: irradiance / 8,
+    halfLength: optics.bar && axis ? Math.min(3, optics.bar.lengthM / 2) * axis.length() : undefined,
+    axis: axis?.normalize().toArray(),
+  };
 }
 
 function firstPhysicalHit(
@@ -106,7 +135,7 @@ function firstPhysicalHit(
   return raycaster.intersectObjects(targets, false)[0] ?? null;
 }
 
-function spotRays(direction: EquipmentLightSpec["direction"]): Array<readonly [string, THREE.Vector3]> {
+function spotRays(direction: EquipmentLightSpec["direction"], edgeAngle: number): Array<readonly [string, THREE.Vector3]> {
   const forward = new THREE.Vector3(...direction);
   if (forward.lengthSq() < 0.0001) return [];
   forward.normalize();
@@ -116,7 +145,6 @@ function spotRays(direction: EquipmentLightSpec["direction"]): Array<readonly [s
   const tangent = new THREE.Vector3().crossVectors(forward, reference).normalize();
   const bitangent = new THREE.Vector3().crossVectors(forward, tangent).normalize();
   const rays: Array<readonly [string, THREE.Vector3]> = [["center", forward]];
-  const edgeAngle = Math.PI / 10;
   for (let index = 0; index < 6; index++) {
     const angle = (index / 6) * Math.PI * 2;
     const edge = forward.clone().multiplyScalar(Math.cos(edgeAngle))

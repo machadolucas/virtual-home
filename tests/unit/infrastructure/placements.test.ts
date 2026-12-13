@@ -24,7 +24,7 @@ vi.mock("@/server/auth/session", () => ({
 
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
-import { asset, assetPlacement, location, modelRevision, haEntityState, haControlCommand, integrationStatus } from "@/db/schema";
+import { asset, assetHaLink, assetPlacement, location, modelRevision, haDevice, haEntity, haEntityState, haControlCommand, integrationStatus } from "@/db/schema";
 import { GET, PARTIAL_FIELDS, PUT } from "@/app/api/house-model/[modelId]/placements/route";
 import { POST as command } from "@/app/api/equipment/[assetId]/controls/route";
 import { GET as workspace } from "@/app/api/house-model/workspace/route";
@@ -72,6 +72,39 @@ it("returns equipment model metadata for detection profiles after saving and rel
   expect((await bodyOf<{ placement: PersistedPlacement }>(saved)).placement).toMatchObject({ modelName: "SML004" });
   const reloaded = await bodyOf<{ placements: PersistedPlacement[] }>(await list());
   expect(reloaded.placements).toEqual(expect.arrayContaining([expect.objectContaining({ modelName: "SML004" })]));
+});
+
+it("returns public optics from the selected light's linked device and falls back on a crossed link", async () => {
+  const seen = { firstSeenMs: 1, lastSeenMs: 1 };
+  writeTx(h.handle.db, tx => {
+    tx.insert(haDevice).values([
+      { ...seen, deviceId: "example-device", manufacturer: "Signify Netherlands B.V.", modelCode: "9290042357", serialNumber: "example-serial" },
+      { ...seen, deviceId: "other-device", manufacturer: "Example maker", model: "Unknown light" },
+    ]).run();
+    tx.insert(haEntity).values([
+      { ...seen, registryId: "example-light-id", entityId: "light.example", deviceId: "example-device", domain: "light" },
+      { ...seen, registryId: "other-light-id", entityId: "light.other", deviceId: "other-device", domain: "light" },
+    ]).run();
+    tx.insert(assetHaLink).values({
+      id: "example-device-link", assetId: equipmentId, linkKind: "device", haDeviceId: "example-device",
+      role: "primary", linkState: "active", createdAtMs: 1, updatedAtMs: 1,
+    }).run();
+  });
+  const saved = await bodyOf<{ placement: Placement }>(await put({ position: [1, 1, 1], symbol: "ceiling_spot" }));
+  expect(saved.placement.lightProfile).toEqual({ source: "model", label: "Philips Hue GU10", lumens: 345, peakCandela: 550, beamDeg: 36 });
+  expect(JSON.stringify(saved)).not.toContain("example-serial");
+  const listed = await bodyOf<{ placements: Placement[]; placementsRevision: string }>(await list());
+  expect(listed.placements[0]?.lightProfile).toEqual(saved.placement.lightProfile);
+
+  writeTx(h.handle.db, tx => {
+    tx.insert(assetHaLink).values({
+      id: "other-light-link", assetId: equipmentId, linkKind: "entity", haEntityRegistryId: "other-light-id",
+      role: "status", linkState: "active", createdAtMs: 1, updatedAtMs: 1,
+    }).run();
+  });
+  const updated = await bodyOf<typeof listed>(await list());
+  expect(updated.placements[0]).toMatchObject({ entityId: "light.other", lightProfile: { source: "estimated" } });
+  expect(updated.placementsRevision).not.toBe(listed.placementsRevision);
 });
 
 it("keeps confirmed room assignments independent of placement editor eligibility", async () => {

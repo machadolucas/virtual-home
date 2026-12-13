@@ -36,6 +36,7 @@ export function CaptureBridge({ hostRef, labelRef }: {
     if (!host) { request.reject(new Error("The 3D view is not ready.")); return; }
     try {
       request.beforeCapture?.();
+      runtime.restoreRenderQuality?.();
       void captureHouseView({ renderer: gl, scene, camera, host, labelHost: labelRef.current,
         background: runtime.store.getState().background }).then(request.resolve, request.reject);
     } catch (error) {

@@ -7,6 +7,7 @@ import { Focus, Move3d } from "lucide-react";
 import { displayNameForNode } from "@/house/model/labelPreferences";
 import { readableEntityName } from "@/domain/haReadings";
 import { diagnosticMeasurement, visibleMeasurement, formatEquipmentReading } from "@/house/model/equipmentLabel";
+import { isSpotlightSymbol, placementLightEntity } from "@/house/model/equipmentLight";
 import type { PlacementId, PlacementLinkedEntity } from "@/house/model/types";
 import {
   classifyBattery,
@@ -48,6 +49,8 @@ export function EquipmentInspector({ placementId }: { placementId: PlacementId }
   const room = placement.roomId ? index.rooms.get(placement.roomId) : undefined;
   const floor = index.floors.get(placement.floorId);
   const buildingIssues = room?.buildingId ? index.issuesByAffected.get(room.buildingId) ?? [] : [];
+  const light = placementLightEntity(placement.entityId, links);
+  const lightProfile = placement.lightProfile;
 
   return (
     <div className="flex flex-col gap-4">
@@ -83,6 +86,24 @@ export function EquipmentInspector({ placementId }: { placementId: PlacementId }
         <summary className="cursor-pointer text-xs font-medium text-ink">Device diagnostics ({diagnostics.length})</summary>
         <Readings links={diagnostics} connection={connection} />
       </details>}
+
+      {light && (
+        <section aria-label="Light profile" className="rounded-md border border-line px-3 py-2 text-xs">
+          <h3 className="font-medium text-ink">Light profile</h3>
+          <p className="mt-1 text-ink-2">
+            {lightProfile?.source === "model"
+              ? [
+                  lightProfile.label,
+                  lightProfile.warmLumens
+                    ? `${lightProfile.warmLumens}–${lightProfile.lumens} lm`
+                    : `${lightProfile.lumens} lm`,
+                  lightProfile.referenceLengthM ? `per ${lightProfile.referenceLengthM} m` : null,
+                  lightProfile.beamDeg && isSpotlightSymbol(placement.symbol) ? `${lightProfile.beamDeg}° beam` : null,
+                ].filter(Boolean).join(" · ")
+              : placement.symbol === "wifi_access_point" ? "Estimated status light" : "Estimated from fixture type"}
+          </p>
+        </section>
+      )}
 
       <details className="rounded-md border border-line px-3 py-2">
         <summary className="cursor-pointer text-xs font-medium text-ink">Placement measurements</summary>

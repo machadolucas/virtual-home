@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { SceneIndex } from "../scene/SceneIndex";
+import { hasSurfaceFinish } from "../scene/surfaceFinishes";
 
 import { FrameLog, type FrameArea } from "./frameLog";
 
@@ -55,7 +56,7 @@ export class WalkAppearance {
       const owner = surface?.elementId ? index.manifest.elements.get(surface.elementId)?.kind : undefined;
       const m = mesh.material;
       if (!(m instanceof THREE.MeshStandardMaterial)) continue;
-      const grain = !m.map && (role === "paving" || role === "ground") ? role : null;
+      const grain = !m.map && !hasSurfaceFinish(m) && (role === "paving" || role === "ground") ? role : null;
       const contrast = role === "door-threshold" ? "1.14"
         : role === "door-frame" || role === "door-jamb" || (role === "reveal" && (owner === "door" || owner === "opening"))
           ? "0.90" : null;

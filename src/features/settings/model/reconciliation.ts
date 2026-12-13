@@ -58,7 +58,7 @@ export const ENTITY_KIND_LABEL: Record<string, string> = {
   infra_endpoint: "Route endpoint",
   annotation: "Annotation",
   storage_place: "Storage place",
-  surface_color_override: "Surface colour",
+  surface_color_override: "Surface appearance",
 };
 
 /** What the import noticed. `node_missing` is by far the common one. */

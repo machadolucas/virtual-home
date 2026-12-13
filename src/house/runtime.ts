@@ -52,6 +52,8 @@ export interface HouseRuntime {
   markers: MarkerLayer | null;
   equipmentLights: EquipmentLightLayer | null;
   batchedLighting: import("./scene/batchedLighting").BatchedLighting | null;
+  restoreRenderQuality?: () => void;
+  surfaceFinishes?: import("./scene/surfaceFinishes").SurfaceFinishes;
   routes: RouteLayer | null;
   camera: CameraApi | null;
   /** The active three camera, published by `SceneRoot` for the picker and the editors. */

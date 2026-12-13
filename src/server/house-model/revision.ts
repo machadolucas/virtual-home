@@ -859,7 +859,7 @@ function assertRemapAvailable(
     if (clash) {
       throw new ConflictError(
         "remap_target_taken",
-        `another colour override already covers ${newNodeId}; remove or recolour that one first`,
+        `another surface appearance override already covers ${newNodeId}; reset that surface first`,
         { entityId, newNodeId, blockedBy: clash.id },
       );
     }

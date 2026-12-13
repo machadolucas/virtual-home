@@ -188,6 +188,8 @@ export interface Placement {
   equipmentId: string;
   /** Equipment model metadata used to select the optical guide; never inferred from its name. */
   modelName?: string | null;
+  /** Read-only optical profile for the linked light. */
+  lightProfile?: import("./lightProfiles").LightProfile;
   name: string;
   position: Vec3;
   rotationYDeg: number;

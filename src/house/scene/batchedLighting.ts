@@ -1,8 +1,7 @@
 import * as THREE from "three";
+import { BatchState, Changes, type LocalLight } from "./batchState";
 
-type LocalLight = THREE.PointLight | THREE.SpotLight;
-type Drawable = THREE.Mesh | THREE.Line | THREE.Points | THREE.Sprite;
-interface CachedPass { target: THREE.WebGLRenderTarget; signature: string }
+interface CachedPass { target: THREE.WebGLRenderTarget; inputs: Changes }
 
 /** Conservative finite-range test. Out-of-range surfaces remain depth/shadow occluders. */
 export function lightReachesBox(light: LocalLight, box: THREE.Box3): boolean {
@@ -76,40 +75,57 @@ function darkMaterial(source: THREE.Material): THREE.Material {
   return result;
 }
 
-function positionVersion(mesh: THREE.Mesh): number | undefined {
-  const p = mesh.geometry?.attributes.position;
-  return p instanceof THREE.InterleavedBufferAttribute ? p.data.version : p?.version;
+/** Bound a whole light group by the projection of its range boxes. Crossing the near
+ * plane, unbounded lights and uncertain bounds always fall back to the full frame. */
+export function lightRect(batch: readonly LocalLight[], viewProjection: THREE.Matrix4, size: THREE.Vector2) {
+  const corner = new THREE.Vector4();
+  let left = 1, right = -1, bottom = 1, top = -1;
+  for (const light of batch) {
+    if (!light.intensity) continue;
+    const r = light.distance;
+    if (!r) return null;
+    const e = light.matrixWorld.elements;
+    for (let i = 0; i < 8; i++) {
+      corner.set(e[12] + (i & 1 ? r : -r), e[13] + (i & 2 ? r : -r), e[14] + (i & 4 ? r : -r), 1)
+        .applyMatrix4(viewProjection);
+      if (corner.w <= 0 || corner.z <= -corner.w) return null;
+      const x = corner.x / corner.w, y = corner.y / corner.w;
+      left = Math.min(left, x); right = Math.max(right, x);
+      bottom = Math.min(bottom, y); top = Math.max(top, y);
+    }
+  }
+  const x = Math.max(0, Math.floor((left + 1) * size.x / 2) - 2);
+  const y = Math.max(0, Math.floor((bottom + 1) * size.y / 2) - 2);
+  const width = Math.min(size.x, Math.ceil((right + 1) * size.x / 2) + 2) - x;
+  const height = Math.min(size.y, Math.ceil((top + 1) * size.y / 2) + 2) - y;
+  return width > 0 && height > 0 && width * height < size.x * size.y ? new THREE.Vector4(x, y, width, height) : null;
 }
 
-function uniformKey(value: unknown): unknown {
-  if (value instanceof THREE.Texture) return [value.uuid, value.version];
-  if (value instanceof THREE.Matrix3 || value instanceof THREE.Matrix4) return value.elements;
-  if (value instanceof THREE.Color) return value.toArray();
-  if (value instanceof THREE.Vector2) return value.toArray();
-  if (value instanceof THREE.Vector3) return value.toArray();
-  if (value instanceof THREE.Vector4) return value.toArray();
-  if (Array.isArray(value)) return value.map(uniformKey);
-  return typeof value === "number" || typeof value === "string" || typeof value === "boolean" ? value : null;
+function changedPass(inputs: Changes, revision: number, camera: THREE.Camera, planes: THREE.Plane[], batch: LocalLight[]) {
+  inputs.add(revision);
+  inputs.array(camera.matrixWorld.elements); inputs.array(camera.projectionMatrix.elements);
+  inputs.add(camera.layers.mask); inputs.planes(planes);
+  for (const l of batch) {
+    inputs.array(l.matrixWorld.elements); inputs.uniform(l.color);
+    inputs.add(l.intensity); inputs.add(l.distance); inputs.add(l.decay); inputs.add(l.castShadow);
+    inputs.add(l.shadow.radius); inputs.add(l.shadow.mapSize.x); inputs.add(l.shadow.bias); inputs.add(l.shadow.normalBias);
+    if (l instanceof THREE.SpotLight) {
+      inputs.add(l.angle); inputs.add(l.penumbra); inputs.array(l.target.matrixWorld.elements);
+    }
+  }
+  return inputs.finish();
 }
 
-function materialKey(material: THREE.Material): string {
-  for (const value of Object.values(material)) if (value instanceof THREE.Texture && value.matrixAutoUpdate) value.updateMatrix();
-  const m = material as THREE.MeshStandardMaterial;
-  return JSON.stringify([m.uuid, m.version, m.visible, m.opacity, m.transparent, m.side, m.depthWrite,
-    Object.entries(m).filter(([, v]) => typeof v === "number" || typeof v === "boolean" || typeof v === "string" ||
-      v instanceof THREE.Color || v instanceof THREE.Vector2).map(([k, v]) => [k, uniformKey(v)]),
-    m instanceof THREE.ShaderMaterial ? Object.entries(m.uniforms).map(([key, u]) => [key, uniformKey(u.value)]) : null,
-    m.clippingPlanes?.map(p => [...p.normal.toArray(), p.constant]), m.clipIntersection, m.userData.vhTreeCutHeight?.value,
-    Object.values(m).filter(v => v instanceof THREE.Texture).map(t => [t.uuid, t.version, t.matrix.elements])]);
-}
-
-/** Full-resolution linear-light passes. View-dependent caching preserves PBR instead of baking
- * out reflections. Memory caps evict cached passes, never lower their resolution or skip lights. */
+/** Linear-light passes at the current drawing buffer resolution. The memory cap evicts
+ * cached contributions without changing the light budget. */
 export class BatchedLighting {
   private readonly originalRender: THREE.WebGLRenderer["render"];
   private readonly originalBound: THREE.WebGLRenderer["render"];
   private readonly passes = new Map<string, CachedPass>();
-  private readonly materials = new Map<THREE.Material, { key: string; direct: THREE.Material; dark: THREE.Material }>();
+  private readonly state = new BatchState(
+    m => m instanceof THREE.MeshStandardMaterial ? directLightMaterial(m) : darkMaterial(m), darkMaterial,
+  );
+  moving = false;
   private readonly accumulation = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
   private readonly scratch = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
   private readonly quadScene = new THREE.Scene();
@@ -117,11 +133,10 @@ export class BatchedLighting {
   private readonly copy = new THREE.ShaderMaterial({
     uniforms: { image: { value: null } }, depthTest: false, depthWrite: false,
     vertexShader: "varying vec2 vUv; void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}",
-    fragmentShader: "uniform sampler2D image; varying vec2 vUv; void main(){gl_FragColor=texture2D(image,vUv); #include <colorspace_fragment>\n}",
+    fragmentShader: "uniform sampler2D image; varying vec2 vUv; void main(){gl_FragColor=texture2D(image,vUv);\n#include <colorspace_fragment>\n}",
   });
   private readonly quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.copy);
   private frameSize = "";
-  private shadowGeometry = "";
   private running = false;
   readonly stats = { rendered: 0, reused: 0, batches: 0, litSurfaces: 0, unlitSurfaces: 0 };
 
@@ -130,21 +145,61 @@ export class BatchedLighting {
     this.scratch.samples = renderer.getContext().getContextAttributes()?.antialias ? Math.min(4, renderer.capabilities.maxSamples) : 0;
     this.originalRender = renderer.render;
     this.originalBound = renderer.render.bind(renderer);
-    this.copy.fragmentShader = this.copy.fragmentShader.replace("; #include", ";\n#include");
     this.quad.frustumCulled = false;
     this.quadScene.add(this.quad);
     renderer.render = (scene, camera) => {
       const config = settings();
       if (renderer.xr?.isPresenting || this.running || scene !== this.scene || !config.enabled || !config.lights.length ||
           !renderer.extensions.has("EXT_color_buffer_float")) {
-        if (!config.enabled || !config.lights.length) this.suspend();
+        if (!config.enabled || !config.lights.length || renderer.xr?.isPresenting) this.suspend();
         this.originalBound(scene, camera); return;
       }
-      this.render(camera, config);
+      this.running = true;
+      try { this.render(camera, config); } finally { this.running = false; }
     };
   }
 
   private render(camera: THREE.Camera, config: ReturnType<BatchedLighting["settings"]>): void {
+    const gl = this.renderer;
+    const slots = config.lights.filter(l => l.visible);
+    const active = slots.filter(l => l.intensity > 0);
+    const limit = Math.max(1, config.size);
+    // A few active lights may be scattered across a much larger pool of allocated slots.
+    // Keep a fixed layout within the limit. Only sort spatially for actual overflow.
+    const batches = active.length > limit
+      ? lightBatches(slots, limit).filter(batch => batch.some(l => l.intensity > 0)) : [];
+    let base = batches.shift() ?? active;
+    if (active.length && active.length <= limit) {
+      base = slots.length <= limit ? slots : active.concat(slots.filter(l => l.intensity === 0).slice(0, limit - active.length));
+    }
+    this.stats.batches = base.length ? batches.length + 1 : 0;
+    if (!base.length) {
+      // We won't observe any removals while every source is off. Old depth must be
+      // refreshed when a dormant source becomes visible again.
+      if (this.state.lights.length) for (const l of slots) l.shadow.needsUpdate = true;
+      this.suspend();
+    } else {
+      const shadows = this.state.update(this.scene, slots, batches.length > 0);
+      if (shadows || base.some(l => l.castShadow && l.shadow.needsUpdate)) gl.shadowMap.needsUpdate = true;
+    }
+    const selected = new Set(base);
+    for (const l of slots) l.visible = selected.has(l);
+    try {
+      // The first active group fits in the normal daylight pass. If it is the only one,
+      // avoid allocating, clearing and resolving any offscreen targets.
+      if (!batches.length) {
+        this.releaseTargets();
+        this.originalBound(this.scene, camera);
+        if (base.length) this.stats.rendered++;
+      } else {
+        this.combine(camera, batches);
+      }
+    } finally {
+      for (const l of slots) l.visible = true;
+    }
+  }
+
+  private combine(camera: THREE.Camera, batches: LocalLight[][]) {
     const gl = this.renderer;
     const output = gl.getRenderTarget();
     const size = output ? new THREE.Vector2(output.width, output.height) : gl.getDrawingBufferSize(new THREE.Vector2());
@@ -155,180 +210,120 @@ export class BatchedLighting {
       this.scratch.setSize(size.x, size.y);
       this.frameSize = key;
     }
-    this.running = true;
     const previous = { autoClear: gl.autoClear, color: gl.getClearColor(new THREE.Color()), alpha: gl.getClearAlpha(),
       viewport: gl.getViewport(new THREE.Vector4()), scissor: gl.getScissor(new THREE.Vector4()), scissorTest: gl.getScissorTest(),
       background: this.scene.background, environment: this.scene.environment, autoReset: gl.info.autoReset };
-    const drawables: { object: Drawable; material: THREE.Material | THREE.Material[]; box: THREE.Box3 }[] = [];
-    const lights: { light: THREE.Light; visible: boolean }[] = [];
-    const geometry: unknown[] = [];
-    const depthGeometry: unknown[] = [];
-    const usedMaterials = new Set<THREE.Material>();
-    this.scene.updateMatrixWorld();
     camera.updateMatrixWorld();
-    const local = new Set<THREE.Light>(config.lights);
-    this.scene.traverseVisible(object => {
-      if (object instanceof THREE.Light) lights.push({ light: object, visible: object.visible });
-      if (!(object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points || object instanceof THREE.Sprite)) return;
-      const list: THREE.Material[] = Array.isArray(object.material) ? object.material : [object.material];
-      const keys = list.map(m => {
-        usedMaterials.add(m);
-        const key = materialKey(m);
-        const cached = this.materials.get(m);
-        if (!cached || cached.key !== key) {
-          cached?.direct.dispose(); cached?.dark.dispose();
-          this.materials.set(m, { key, direct: m instanceof THREE.MeshStandardMaterial ? directLightMaterial(m) : darkMaterial(m), dark: darkMaterial(m) });
-        }
-        return key;
-      });
-      const isCore = object.name === "vh-live-emitting-cores";
-      // Cores are an unlit overlay, never an occluder for another light's cached contribution.
-      if (isCore) return;
-      const mesh = object as THREE.Mesh;
-      if (object.castShadow) depthGeometry.push([object.uuid, object.matrixWorld.elements, object.layers.mask, mesh.geometry?.uuid,
-        positionVersion(mesh), mesh.geometry?.index?.version, mesh.geometry?.drawRange,
-        mesh instanceof THREE.InstancedMesh ? [mesh.count, mesh.instanceMatrix.version] : null,
-        list.map(m => {
-          const source = m as THREE.MeshStandardMaterial;
-          return [m.opacity, m.alphaTest, m.alphaHash, m.alphaToCoverage, m.side, m.shadowSide, m.visible,
-            [source.alphaMap, source.map, source.displacementMap].map(t => t ? [t.uuid, t.version, t.matrix.elements] : null),
-            source.displacementScale, source.displacementBias, m.userData.vhTreeCutHeight?.value,
-            m.clipShadows ? m.clippingPlanes?.map(p => [...p.normal.toArray(), p.constant]) : null];
-        })]);
-      geometry.push([object.uuid, object.matrixWorld.elements, object.layers.mask, keys, mesh.geometry?.uuid,
-        Object.entries(mesh.geometry?.attributes ?? {}).map(([name, attr]) => [name, attr instanceof THREE.InterleavedBufferAttribute ? attr.data.version : attr.version]),
-        mesh.geometry?.index?.version, mesh.geometry?.drawRange,
-        mesh instanceof THREE.InstancedMesh ? [mesh.count, mesh.instanceMatrix.version, mesh.instanceColor?.version] : null]);
-      if (object instanceof THREE.InstancedMesh) object.computeBoundingBox();
-      drawables.push({ object, material: object.material, box: new THREE.Box3().setFromObject(object) });
-    });
-    const depthKey = JSON.stringify(depthGeometry);
-    if (depthKey !== this.shadowGeometry) {
-      for (const light of config.lights) light.shadow.needsUpdate = true;
-      this.shadowGeometry = depthKey;
+    const viewProjection = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const { lights, cores } = this.state;
+    // Do not write full-frame colour caches while the next camera pose will invalidate them.
+    const cacheCount = this.moving ? 0 : Math.floor(96 * 1024 * 1024 / Math.max(1, size.x * size.y * 8));
+    const ids = batches.slice(0, cacheCount).map(batch => batch.map(l => l.uuid).join(":"));
+    for (const [id, pass] of this.passes) if (!ids.includes(id)) {
+      pass.target.dispose(); this.passes.delete(id);
     }
-    const geometryKey = JSON.stringify([geometry, camera.matrixWorld.elements, camera.projectionMatrix.elements, camera.layers.mask, key, gl.clippingPlanes.map(p => [...p.normal.toArray(), p.constant])]);
-    const batches = lightBatches(config.lights, config.size);
-    this.stats.batches = batches.length;
-    const activeIds = new Set(batches.map(batch => batch.map(light => light.uuid).join(":")));
-    for (const [id, pass] of this.passes) if (!activeIds.has(id)) { pass.target.dispose(); this.passes.delete(id); }
-    const needed = new Set<string>();
-    // About 96 MiB for cached colour. Large canvases stream batches through one scratch target.
-    const cacheCount = Math.max(0, Math.floor(96 * 1024 * 1024 / (size.x * size.y * 8)));
+    const restoreViewport = () => {
+      gl.setRenderTarget(output);
+      gl.setViewport(previous.viewport); gl.setScissor(previous.scissor); gl.setScissorTest(previous.scissorTest);
+    };
     try {
       gl.info.autoReset = false;
       if (previous.autoReset) gl.info.reset();
       gl.autoClear = true;
       gl.setScissorTest(false);
-      for (const { light } of lights) if (local.has(light)) light.visible = false;
+      this.scratch.scissorTest = this.accumulation.scissorTest = false;
       gl.setRenderTarget(this.scratch);
       this.originalBound(this.scene, camera);
+      this.stats.rendered++;
       gl.setRenderTarget(this.accumulation);
-      this.copy.blending = THREE.NoBlending;
-      this.copy.uniforms.image!.value = this.scratch.texture;
-      this.originalBound(this.quadScene, this.quadCamera);
+      this.blit(this.scratch);
       this.scene.background = null;
       this.scene.environment = null;
       gl.setClearColor(0, 0);
-      for (const { light } of lights) light.visible = false;
-      const cores = this.scene.getObjectByName("vh-live-emitting-cores");
-      const coresVisible = cores?.visible ?? false;
+      for (const l of lights) l.visible = false;
       if (cores) cores.visible = false;
-      try {
-        for (const batch of batches) {
-          if (!batch.some(light => light.intensity > 0)) continue;
-          const id = batch.map(light => light.uuid).join(":");
-          const signature = JSON.stringify([geometryKey, batch.map(light => [light.uuid, light.matrixWorld.elements,
-            light.color.toArray(), light.intensity, light.distance, light.decay, light.shadow.radius,
-            light instanceof THREE.SpotLight ? [light.angle, light.penumbra, light.target.matrixWorld.elements] : null])]);
-          let cached = this.passes.get(id);
-          if (!cached && needed.size < cacheCount) {
-            cached = { target: new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, depthBuffer: false }), signature: "" };
-            this.passes.set(id, cached);
-          }
-          if (cached) needed.add(id);
-          const target = cached?.target ?? this.scratch;
-          const dirtyShadow = batch.some(light => light.shadow.needsUpdate);
-          if (!cached || cached.signature !== signature || dirtyShadow) {
-            for (const light of batch) light.visible = true;
-            const ranges = batch.filter(light => light.intensity > 0).map(light => ({
-              center: light.getWorldPosition(new THREE.Vector3()), distance: light.distance,
-            }));
-            for (const { object, material, box } of drawables) {
-              const reaches = ranges.some(light => light.distance === 0 || box.distanceToPoint(light.center) <= light.distance);
-              if (reaches) this.stats.litSurfaces++; else this.stats.unlitSurfaces++;
-              const replace = (m: THREE.Material) => this.materials.get(m)![reaches ? "direct" : "dark"];
-              object.material = Array.isArray(material) ? material.map(replace) : replace(material);
-            }
-            gl.shadowMap.needsUpdate = dirtyShadow;
-            gl.setRenderTarget(this.scratch);
-            gl.autoClear = true;
-            this.originalBound(this.scene, camera);
-            this.stats.rendered++;
-            if (cached) {
-              gl.setRenderTarget(cached.target);
-              this.copy.blending = THREE.NoBlending;
-              this.copy.uniforms.image!.value = this.scratch.texture;
-              this.originalBound(this.quadScene, this.quadCamera);
-              cached.signature = signature;
-            }
-            for (const light of batch) light.visible = false;
-          } else this.stats.reused++;
-          gl.setRenderTarget(this.accumulation);
-          gl.autoClear = false;
-          this.copy.uniforms.image!.value = target.texture;
-          this.copy.blending = THREE.CustomBlending;
-          this.copy.blendSrc = THREE.OneFactor;
-          this.copy.blendDst = THREE.OneFactor;
-          this.copy.blendSrcAlpha = THREE.ZeroFactor;
-          this.copy.blendDstAlpha = THREE.OneFactor;
-          this.originalBound(this.quadScene, this.quadCamera);
+      for (const [i, batch] of batches.entries()) {
+        const id = ids[i];
+        let cached = id ? this.passes.get(id) : undefined;
+        if (id && !cached) {
+          cached = { target: new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, depthBuffer: false }), inputs: new Changes() };
+          this.passes.set(id, cached);
         }
-      } finally { if (cores) cores.visible = coresVisible; }
-      gl.setRenderTarget(output);
-      gl.setViewport(previous.viewport);
-      gl.setScissor(previous.scissor);
-      gl.setScissorTest(previous.scissorTest);
+        const rect = lightRect(batch, viewProjection, size);
+        const dirtyShadow = batch.some(light => light.castShadow && light.shadow.needsUpdate);
+        if (!cached || changedPass(cached.inputs, this.state.revision, camera, gl.clippingPlanes, batch) || dirtyShadow) {
+          for (const light of batch) light.visible = true;
+          this.state.apply(batch, this.stats);
+          gl.shadowMap.needsUpdate = dirtyShadow;
+          // Never scissor shadow-map construction. Only the local-light colour pass is bounded.
+          this.scratch.scissorTest = !!rect && !dirtyShadow;
+          if (rect) this.scratch.scissor.copy(rect);
+          gl.setRenderTarget(this.scratch);
+          gl.autoClear = true;
+          this.originalBound(this.scene, camera);
+          this.stats.rendered++;
+          if (cached) {
+            gl.setRenderTarget(cached.target);
+            this.blit(this.scratch);
+          }
+          for (const light of batch) light.visible = false;
+        } else this.stats.reused++;
+        // The same rectangle is mandatory on reuse: scratch pixels outside it can be stale.
+        this.accumulation.scissorTest = !!rect;
+        if (rect) this.accumulation.scissor.copy(rect);
+        gl.setRenderTarget(this.accumulation);
+        gl.autoClear = false;
+        this.blit(cached?.target ?? this.scratch, true);
+      }
+      restoreViewport();
       gl.autoClear = true;
-      this.copy.blending = THREE.NoBlending;
-      this.copy.uniforms.image!.value = this.accumulation.texture;
-      this.originalBound(this.quadScene, this.quadCamera);
+      this.blit(this.accumulation);
+    } catch (error) {
+      this.releasePasses();
+      throw error;
     } finally {
-      for (const { object, material } of drawables) object.material = material;
-      for (const { light, visible } of lights) light.visible = visible;
+      this.state.restore();
+      for (const l of lights) l.visible = true;
+      if (cores) cores.visible = true;
       this.scene.background = previous.background;
       this.scene.environment = previous.environment;
       gl.setClearColor(previous.color, previous.alpha);
-      gl.setRenderTarget(output);
-      gl.setViewport(previous.viewport); gl.setScissor(previous.scissor); gl.setScissorTest(previous.scissorTest);
+      restoreViewport();
       gl.autoClear = previous.autoClear; gl.info.autoReset = previous.autoReset;
-      this.running = false;
-      for (const [id, pass] of this.passes) if (!needed.has(id)) { pass.target.dispose(); this.passes.delete(id); }
-      for (const [source, pair] of this.materials) if (!usedMaterials.has(source)) {
-        pair.direct.dispose(); pair.dark.dispose(); this.materials.delete(source);
-      }
     }
   }
 
-  private suspend(): void {
+  private blit(source: THREE.WebGLRenderTarget, add = false) {
+    this.copy.uniforms.image!.value = source.texture;
+    this.copy.blending = add ? THREE.CustomBlending : THREE.NoBlending;
+    if (add) {
+      this.copy.blendSrc = this.copy.blendDst = THREE.OneFactor;
+      this.copy.blendSrcAlpha = THREE.ZeroFactor;
+      this.copy.blendDstAlpha = THREE.OneFactor;
+    }
+    this.originalBound(this.quadScene, this.quadCamera);
+  }
+
+  private suspend() {
+    this.state.clear();
+    this.releaseTargets();
+  }
+
+  private releaseTargets() {
+    if (!this.frameSize) return;
     this.releasePasses();
-    for (const pair of this.materials.values()) { pair.direct.dispose(); pair.dark.dispose(); }
-    this.materials.clear();
-    if (this.frameSize) {
-      this.accumulation.dispose(); this.scratch.dispose(); this.frameSize = "";
-    }
+    this.accumulation.dispose(); this.scratch.dispose(); this.frameSize = "";
+    this.copy.uniforms.image!.value = null;
   }
 
-  private releasePasses(): void {
+  private releasePasses() {
     for (const pass of this.passes.values()) pass.target.dispose();
     this.passes.clear();
   }
 
   dispose(): void {
     this.renderer.render = this.originalRender;
-    this.releasePasses();
-    for (const pair of this.materials.values()) { pair.direct.dispose(); pair.dark.dispose(); }
-    this.materials.clear();
-    this.accumulation.dispose(); this.scratch.dispose(); this.copy.dispose(); this.quad.geometry.dispose();
+    this.suspend();
+    this.copy.dispose(); this.quad.geometry.dispose();
   }
 }

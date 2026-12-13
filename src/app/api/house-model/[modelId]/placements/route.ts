@@ -29,7 +29,7 @@ import { canMountSurface, canAttachSurface } from "@/house/model/mountSurface";
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { linkedEntitiesByAsset } from "@/server/queries/ha/placementReadings";
-import { getDb, writeTx } from "@/db/client";
+import { getDb, readTx, writeTx } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
 import {
   asset,
@@ -46,6 +46,7 @@ import {
   type SolarPanelConfig,
 } from "@/house/model/solarPanel";
 import { clientMount, placementRevisions, placementSnapshot, type PersistedPlacement } from "@/server/queries/placementSnapshot";
+import { placementLightProfiles } from "@/server/queries/ha/placementLightProfiles";
 import {
   canonicalEquipmentSize,
   DEFAULT_WOOD_STORAGE_SIZE,
@@ -466,7 +467,13 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
     )
     .get();
 
-  const linkedEntities = linkedEntitiesByAsset(db, [p.equipmentId]).get(p.equipmentId) ?? [];
+  const { linkedEntities, lightProfile } = readTx(db, tx => {
+    const links = linkedEntitiesByAsset(tx, [p.equipmentId]);
+    return {
+      linkedEntities: links.get(p.equipmentId) ?? [],
+      lightProfile: placementLightProfiles(tx, links).get(p.equipmentId),
+    };
+  });
 
   // The row was just written, so this is a read-back, not a hope.
   const storedId = existing?.id ?? stored?.id;
@@ -507,6 +514,7 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
     photoId: p.photoId ?? null,
     entityId: linkedEntities[0]?.entityId ?? null,
     linkedEntities,
+    lightProfile,
     symbol: p.symbol ?? null,
     solarPanel:
       p.symbol === "solar_panel"

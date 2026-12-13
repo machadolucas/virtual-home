@@ -88,7 +88,7 @@ household files that are never in `public/`.
 | `GET /status` | `private, no-store` | The discovery hop: hands the client the current fingerprint, per-asset presence and diagnostics |
 | `GET /manifest?v=<fingerprint>` | `private, max-age=31536000, immutable`, `ETag`, `Vary: Cookie` | `409 stale_fingerprint` when `?v=` is not the installed fingerprint |
 | `GET /assets/<assetId>?v=<fingerprint>` | same | `assetId` is an allow-list lookup in the manifest; the resolved path must pass `safeJoin` (no traversal, no symlink, `assets/<name>.glb` only) |
-| `GET`/`PATCH /colors` | `private, no-store` | Surface colour overrides |
+| `GET`/`PATCH /colors` | `private, no-store` | Independent surface colours and finishes |
 | `GET`/`PATCH /labels` | `private, no-store` | Household room/floor display names and label visibility; automatic names follow confirmed HA mappings |
 | `GET`/`PUT /placements`, `DELETE /placements/<id>` | `private, no-store` | Equipment placements, **including the mount** (§3.1) |
 | `GET`/`PUT`/`DELETE /furnishings` | `private, no-store` | Lightweight model-only furniture; `DELETE ?id=<furnishingId>` |
@@ -127,7 +127,7 @@ millimetres. Exploded and cutaway views are presentation transforms and have no 
 
 | Data | Table | Coverage |
 |---|---|---|
-| Surface colour | `surface_color_override` | **Complete.** `(modelId, surfaceId) → #rrggbb`, plus the `model_revision_id` the choice was made against. Reset deletes the row, restoring the manifest's `defaultColor` |
+| Surface appearance | `surface_color_override` | `(modelId, surfaceId)` stores a colour and/or finish with the revision ID. Resetting colour restores `defaultColor`. Automatic finish clears only the finish. Clearing both deletes the row. |
 | Area label preference | `model_label_preference` | Optional display name and visibility keyed by `(modelId, modelNodeId)`. Confirmed HA area/floor mappings supply automatic names without changing package ids; explicit preferences win. |
 | Equipment placement | `asset_placement` | Physical coordinates and all four mount kinds (§3.1) |
 | Furnishing | `furnishing` | Model-only kind, name, floor/room, physical position, yaw and width/depth/height. No equipment, maintenance, document or HA identity. |
@@ -560,11 +560,33 @@ Focus reveal is suspended while placement or route editing is active, restoring 
 picking. Ending the edit restores focus. Clearing focus or choosing Overview restores normal view
 controls. No package geometry or physical placement coordinates are changed.
 
+### Surface finishes and adaptive rendering
+
+Select a face, or open **Edit surface finishes** in a room. Automatic uses surface metadata and
+room type. Dry floors use pine boards and wet areas use matte ceramic tiles. These are editable
+defaults. Plain keeps the underlying surface. Width and height describe one board, tile or brick
+in metres, or a full repeat for continuous finishes. The inspector previews the pattern over the
+current tint. The model stores no generated UVs or textures.
+
+The authenticated `/colors` response includes `overrides` and `finishes` maps. Writes can contain
+`colorHex`, `finish` or both. Omission preserves a field and null resets it. A finish contains
+`kind`, `widthM`, `heightM` (0.01–30) and `rotationDeg` (−360 to 360). Migration 0037 preserves
+existing colours. A finish-only row has `use_model_color` set and follows future manifest colours.
+The optimistic client serializes batches of up to 500 and keeps newer edits when a response arrives.
+
+**Enhanced rendering** in Advanced is on by default and is remembered per device. Turning it
+off restores the classic material and lighting choices without erasing household edits. In the
+enhanced desktop and phone viewer the drawing buffer runs at 75% of its normal width and height
+during camera motion. A trailing frame restores full resolution after 180 ms. Capture forces a
+full-resolution frame immediately. Performance mode and XR keep their own resolution policies.
+See [Rendering](rendering.md) for the calculation, limitations and product sources.
+
 ### Live equipment lighting and physical beam direction
 
 Linked `light.*` entities illuminate nearby model surfaces while Home Assistant is connected and the
-state is `on`. Brightness scales the illumination; RGB, hue/saturation and colour-temperature values
-supply its colour. A light with no colour attribute uses a warm 2,700 K default. Unknown/unavailable
+state is `on`. Brightness scales the illumination. Enhanced rendering respects the active colour
+mode for RGB, XY, hue/saturation and colour temperature. A light with no colour attribute uses a
+warm 2,700 K default. Unknown/unavailable
 values emit no light. Light state is event-driven: an unchanged `on` state remains valid while the
 stream stays connected. State, brightness and colour changes fade over 160 ms; demand rendering asks
 for frames only until the fade settles. Downlight and spike-spot symbols use a narrow cone; other
@@ -578,9 +600,10 @@ performance mode caps it at 2). **All installed lights** removes the batched tot
 the installed visible fixture count; it adds render passes and shadow memory rather than shader inputs. Batched lighting is on by default. The hardware recommendation is a
 conservative per-pass shader-resource limit that reserves texture samplers for daylight and model maps
 and varying vectors for standard-material inputs; it is not an FPS benchmark or measured device
-maximum. Lights are grouped spatially and independently of camera position or intensity. Each group
-renders a full-resolution, linear HDR screen-space contribution which is then accumulated. These
-view-dependent contributions are cached, not baked into surface UVs, and are invalidated by camera,
+maximum. When active lights fit one pass they render directly with daylight. Larger pools use
+spatial groups with the first active group in the daylight pass. Additional groups contribute
+linear HDR light within conservative screen bounds. When the camera settles, the renderer caches
+these view-dependent contributions. They are invalidated by camera,
 geometry, material or relevant light changes. Real shadow maps are reused while valid; geometry
 updates invalidate the cached contributions and shadow data that depend on them. Surfaces outside a
 finite light's range use a cheaper unlit material in that pass while retaining depth, clipping and
@@ -602,15 +625,17 @@ rendered per receiving surface (five per point source, seven per spot). This rem
 local lighting method; it does not calculate global illumination or pixel-perfect secondary shadows.
 Raw ray hits are cached across camera and cutaway changes, and rebuilt for source motion, asset loads
 or exploded geometry. Visibility and clipping are checked separately against the cached hits.
-Point-light cube faces are 128 px and spotlight maps are 256 px. Pools resize only when their allocated budgets change, disposing removed lights and shadow maps.
+Point-light cube faces are 128 px and spotlight maps are 256 px. Enhanced desktop rendering can
+double each dimension for up to four selected or room-focused lights. Replaced maps are disposed.
 Budget changes settle for 180 ms before application so dragging the slider does not compile every
 intermediate shader. Ordinary HA on/off changes keep each pool and its zero-intensity slots stable. Individual
-shadow maps disable auto-update: moving/aiming a source dirties that source, and changed scene geometry
-dirties all sources. Colour/brightness changes reuse depth maps, as does rotating a settled view.
+shadow maps disable auto-update. Moving or aiming a source dirties that source. In batched mode,
+changes to visible casters invalidate lights in reach of their old and new bounds.
+Colour/brightness changes reuse depth maps, as does rotating a settled view.
 All active fixtures also have small luminous source cores in one instanced draw call, independent of
 shadow capacity; these follow HA colour/brightness and fade to off without an idle render loop.
-Model surfaces use at least 0.94 roughness, and local intensities plus the architectural fill are
-restrained to avoid clipped highlights under `NoToneMapping`. Unchanged sensor updates do not request
+Classic surfaces use at least 0.94 roughness. Enhanced surfaces read roughness from the finish
+map. The renderer retains `NoToneMapping`. Unchanged sensor updates do not request
 a frame.
 
 `asset_placement.light_aim_yaw_deg` and `light_aim_pitch_deg` are nullable physical beam angles,

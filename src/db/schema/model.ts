@@ -308,8 +308,8 @@ export const modelReconciliationItem = sqliteTable(
 );
 
 /**
- * Surface colouring chosen in the 3D workspace. Keyed by `model_id` + the package's semantic
- * `surface_id` so a colour survives a revision import; `model_revision_id` records which revision
+ * Surface appearance chosen in the 3D workspace. Keyed by `model_id` + the package's semantic
+ * `surface_id` so choices survive a revision import; `model_revision_id` records which revision
  * the choice was made against, which is what makes a stale surface id detectable.
  *
  * Colouring mutates only the surface's own material (CLAUDE.md rule 7) — there is no geometry here.
@@ -326,8 +326,10 @@ export const surfaceColorOverride = sqliteTable(
     surfaceId: text("surface_id").notNull(),
     /** Semantic room node id the surface belongs to, when known — for grouping in the UI. */
     roomId: text("room_id"),
-    /** Lowercase `#rrggbb`. */
+    /** Lowercase `#rrggbb`. For finish-only rows the live manifest supplies the displayed colour. */
     colorHex: text("color_hex").notNull(),
+    finishJson: text("finish_json"),
+    useModelColor: integer("use_model_color", { mode: "boolean" }).notNull().default(false),
     needsReconciliation: integer("needs_reconciliation", { mode: "boolean" })
       .notNull()
       .default(false),

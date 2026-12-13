@@ -17,10 +17,11 @@
  * one blend against the page).
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Canvas } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { backgroundStyle, DEFAULT_HOUSE_BACKGROUND, type HouseBackground } from "@/house/model/background";
-import { useHouseStore } from "../hooks/useHouseStore";
+import { useHouseRuntime, useHouseStore } from "../hooks/useHouseStore";
+import { MotionQuality } from "../scene/motionQuality";
 import { useIsPhone } from "../hooks/useReducedMotion";
 import { LabelHost, LabelProjector, useLabelAnchors } from "./LabelOverlay";
 import { XrBridge } from "../xr/XrBridge";
@@ -51,6 +52,7 @@ export function HouseCanvas({ background = DEFAULT_HOUSE_BACKGROUND }: HouseCanv
   const phone = useIsPhone();
   const immersive = useHouseStore(s => s.immersiveMode);
   const performanceMode = useHouseStore((s) => s.performanceMode);
+  const enhanced = useHouseStore((s) => s.enhancedRendering);
   const dpr = usePixelRatioCap(canvasHostRef, { phone, performanceMode });
 
   // One `invalidate()` per background change. Nothing in the scene depends on the background, so
@@ -98,6 +100,7 @@ export function HouseCanvas({ background = DEFAULT_HOUSE_BACKGROUND }: HouseCanv
         <Rig />
         <SceneRoot />
         <FurnishingLayer />
+        {enhanced && !immersive && !performanceMode && <AdaptiveDetail dpr={dpr} />}
         {!immersive && <RoutePointHandles />}
         {!immersive && <SnapIndicatorLayer />}
         {!immersive && <LabelProjector hostRef={hostRef} anchors={anchors} />}
@@ -111,6 +114,33 @@ export function HouseCanvas({ background = DEFAULT_HOUSE_BACKGROUND }: HouseCanv
     </div>
   );
 }
+
+/* eslint-disable react-hooks/immutability -- This hook owns the runtime's imperative quality controls. */
+function AdaptiveDetail({ dpr }: { dpr: [number, number] }) {
+  const runtime = useHouseRuntime();
+  const get = useThree((s) => s.get);
+  const motion = useMemo(() => new MotionQuality((moving) => {
+    const { gl, setDpr, viewport, invalidate } = get();
+    if (runtime.batchedLighting) runtime.batchedLighting.moving = moving;
+    runtime.surfaceFinishes?.setMoving(moving);
+    if (!gl.xr.isPresenting) {
+      const full = THREE.MathUtils.clamp(window.devicePixelRatio || 1, ...dpr);
+      const target = moving ? full * 0.75 : full;
+      if (viewport.dpr !== target) setDpr(target);
+    }
+    invalidate();
+  }), [runtime, get, dpr]);
+  useEffect(() => {
+    runtime.restoreRenderQuality = () => motion.restore();
+    return () => {
+      motion.restore();
+      runtime.restoreRenderQuality = undefined;
+    };
+  }, [motion, runtime]);
+  useFrame(({ camera }) => motion.sample(camera));
+  return null;
+}
+/* eslint-enable react-hooks/immutability */
 
 /**
  * Pixel-ratio policy: cap at 2, dropping to 1.5 above ~1.6 Mpx of canvas area, 1.5 on a phone and

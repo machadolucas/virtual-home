@@ -8,20 +8,51 @@
  * Persistence rules baked in here (CLAUDE.md rule 7):
  *  - coordinates are **physical** site metres, never exploded/cutaway presentation values;
  *  - every write carries `{ modelId, fingerprint }` so a package swap is detectable;
- *  - colouring writes a colour and nothing else — no geometry, ever.
+ *  - appearance writes affect only the targeted surface material.
  */
 import { unlinkRouteEndpoint } from "../model/routePlaces";
 import type { AnnotationDto, EndpointDto, EndpointWrite, RouteDto } from "@/features/projects/wire";
 import { mediumForSystem } from "@/features/projects/infraMedium";
 import type { Placement, RoomId, Route, SurfaceId } from "@/house/model/types";
 import type { HouseLabelPreferences } from "@/house/model/labelPreferences";
+import type { SurfaceFinish } from "@/house/model/surfaceFinish";
 import { routePointPlace } from "@/house/model/routePlaces";
 
 export interface ColorOverrideWrite {
   surfaceId: SurfaceId;
   roomId?: string | null;
-  /** `null` deletes the override, which restores the manifest's `defaultColor`. */
-  colorHex: string | null;
+  /** `null` restores the manifest colour. Omitted fields keep their current values. */
+  colorHex?: string | null;
+  /** `null` restores the automatic finish. */
+  finish?: SurfaceFinish | null;
+}
+
+export interface SurfaceAppearance {
+  overrides: Record<SurfaceId, string>;
+  finishes: Record<SurfaceId, SurfaceFinish>;
+}
+
+type SurfaceAppearanceResult = SurfaceAppearance & { sessionOnly?: true };
+
+export function applyAppearanceWrites(
+  appearance: SurfaceAppearance,
+  writes: readonly ColorOverrideWrite[],
+): SurfaceAppearance {
+  let overrides = appearance.overrides;
+  let finishes = appearance.finishes;
+  for (const { surfaceId, colorHex, finish } of writes) {
+    if (colorHex !== undefined) {
+      if (overrides === appearance.overrides) overrides = { ...overrides };
+      if (colorHex === null) delete overrides[surfaceId];
+      else overrides[surfaceId] = colorHex;
+    }
+    if (finish !== undefined) {
+      if (finishes === appearance.finishes) finishes = { ...finishes };
+      if (finish === null) delete finishes[surfaceId];
+      else finishes[surfaceId] = finish;
+    }
+  }
+  return { overrides, finishes };
 }
 
 export type SavedEndpoint = EndpointDto & { sessionOnly?: true };
@@ -99,12 +130,12 @@ export interface HouseDataApi {
     write: LabelPreferenceWrite,
   ): Promise<HouseLabelPreferences>;
 
-  listColorOverrides(modelId: string): Promise<Record<SurfaceId, string>>;
+  listColorOverrides(modelId: string, fingerprint: string): Promise<SurfaceAppearanceResult>;
   saveColorOverrides(
     modelId: string,
     fingerprint: string,
     writes: readonly ColorOverrideWrite[],
-  ): Promise<Record<SurfaceId, string>>;
+  ): Promise<SurfaceAppearanceResult>;
 
   listPlacements(modelId: string): Promise<Placement[]>;
   savePlacement(modelId: string, fingerprint: string, placement: Placement): Promise<Placement>;
@@ -179,6 +210,7 @@ export class NotPersistedError extends Error {
 export function createMemoryDataApi(
   seed: {
     overrides?: Record<SurfaceId, string>;
+    finishes?: Record<SurfaceId, SurfaceFinish>;
     placements?: Placement[];
     routes?: Route[];
     endpoints?: EndpointDto[];
@@ -188,7 +220,8 @@ export function createMemoryDataApi(
     labelPreferences?: HouseLabelPreferences;
   } = {},
 ): HouseDataApi {
-  const overrides = new Map<SurfaceId, string>(Object.entries(seed.overrides ?? {}));
+  const initialAppearance: SurfaceAppearance = { overrides: seed.overrides ?? {}, finishes: seed.finishes ?? {} };
+  const appearances = new Map<string, SurfaceAppearance>();
   const placements = new Map<string, Placement>((seed.placements ?? []).map((p) => [p.id, p]));
   const routes = new Map<string, Route>((seed.routes ?? []).map((r) => [r.id, r]));
   const endpoints = new Map<string, EndpointDto>((seed.endpoints ?? []).map((e) => [e.id, e]));
@@ -230,15 +263,14 @@ export function createMemoryDataApi(
       labelPreferences = { names, visibility, customNames, customVisibility };
       return labelPreferences;
     },
-    async listColorOverrides() {
-      return Object.fromEntries(overrides);
+    async listColorOverrides(modelId, fingerprint) {
+      return appearances.get(JSON.stringify([modelId, fingerprint])) ?? initialAppearance;
     },
-    async saveColorOverrides(_modelId, _fingerprint, writes) {
-      for (const w of writes) {
-        if (w.colorHex === null) overrides.delete(w.surfaceId);
-        else overrides.set(w.surfaceId, w.colorHex);
-      }
-      return Object.fromEntries(overrides);
+    async saveColorOverrides(modelId, fingerprint, writes) {
+      const key = JSON.stringify([modelId, fingerprint]);
+      const next = applyAppearanceWrites(appearances.get(key) ?? initialAppearance, writes);
+      appearances.set(key, next);
+      return next;
     },
     async listPlacements() {
       return [...placements.values()];
@@ -347,12 +379,16 @@ export function createRestDataApi(opts: RestDataApiOptions = {}): HouseDataApi {
   const base = opts.base ?? "/api";
   const doFetch = opts.fetchImpl ?? fetch;
 
-  async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  async function request<T>(path: string, init?: RequestInit, allowSessionOnDisconnect = false): Promise<T> {
     const res = await doFetch(`${base}${path}`, {
       credentials: "same-origin",
       cache: "no-store",
       ...init,
       headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+    }).catch((err: unknown) => {
+      if (allowSessionOnDisconnect && err instanceof TypeError)
+        throw new NotPersistedError("Connection unavailable");
+      throw err;
     });
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as { error?: string; hint?: string; details?: {hint?: string} } | null;
@@ -383,16 +419,17 @@ export function createRestDataApi(opts: RestDataApiOptions = {}): HouseDataApi {
     },
 
     async listColorOverrides(modelId) {
-      const body = await request<{ overrides: Record<SurfaceId, string> }>(`${model(modelId)}/colors`);
-      return body.overrides ?? {};
+      const body = await request<Partial<SurfaceAppearance>>(`${model(modelId)}/colors`, {}, true);
+      return { overrides: body.overrides ?? {}, finishes: body.finishes ?? {} };
     },
 
     async saveColorOverrides(modelId, fingerprint, writes) {
-      const body = await request<{ overrides: Record<SurfaceId, string> }>(
+      const body = await request<Partial<SurfaceAppearance>>(
         `${model(modelId)}/colors`,
         { method: "PATCH", body: JSON.stringify({ fingerprint, writes }) },
+        true,
       );
-      return body.overrides ?? {};
+      return { overrides: body.overrides ?? {}, finishes: body.finishes ?? {} };
     },
 
     async listPlacements(modelId) {
@@ -599,11 +636,11 @@ export function createResilientDataApi(
     ),
     listColorOverrides: wrap(
       remote.listColorOverrides.bind(remote),
-      local.listColorOverrides.bind(local),
+      async (...args) => ({ ...await local.listColorOverrides(...args), sessionOnly: true as const }),
     ),
     saveColorOverrides: wrap(
       remote.saveColorOverrides.bind(remote),
-      local.saveColorOverrides.bind(local),
+      async (...args) => ({ ...await local.saveColorOverrides(...args), sessionOnly: true as const }),
     ),
     listPlacements: wrap(remote.listPlacements.bind(remote), local.listPlacements.bind(local)),
     savePlacement: wrap(remote.savePlacement.bind(remote), local.savePlacement.bind(local)),

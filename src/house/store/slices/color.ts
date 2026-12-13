@@ -1,75 +1,92 @@
 import type { StateCreator } from "zustand";
 import { normalizeHex } from "@/house/model/colorPlan";
+import { sameFinish, type SurfaceFinish } from "@/house/model/surfaceFinish";
 import type { SurfaceId } from "@/house/model/types";
+import { applyAppearanceWrites, type ColorOverrideWrite, type SurfaceAppearance } from "../dataApi";
 import type { HouseStore, Mutators } from "../createHouseStore";
 
 export type SaveState = "clean" | "saving" | "error" | "local";
 
-export interface ColorSlice {
-  overrides: Record<SurfaceId, string>;
-  dirty: SurfaceId[];
+export interface ColorSlice extends SurfaceAppearance {
+  dirty: ColorOverrideWrite[];
   saveState: SaveState;
   saveError: string | null;
 
   setOverride(surfaceId: SurfaceId, hex: string): void;
   clearOverride(surfaceId: SurfaceId): void;
   clearOverrides(surfaceIds: readonly SurfaceId[]): void;
-  hydrateOverrides(overrides: Record<SurfaceId, string>): void;
+  setFinish(surfaceId: SurfaceId, finish: SurfaceFinish): void;
+  clearFinish(surfaceId: SurfaceId): void;
+  hydrateAppearance(appearance: SurfaceAppearance, acknowledged?: readonly ColorOverrideWrite[]): void;
   setSaveState(state: SaveState, error?: string | null): void;
-  clearDirty(surfaceIds: readonly SurfaceId[]): void;
+}
+
+export const initialSurfaceAppearance = {
+  overrides: {} as SurfaceAppearance["overrides"],
+  finishes: {} as SurfaceAppearance["finishes"],
+  dirty: [] as ColorOverrideWrite[],
+  saveState: "clean" as SaveState,
+  saveError: null,
+};
+
+function applyEdits(state: ColorSlice, edits: readonly ColorOverrideWrite[]): Partial<ColorSlice> {
+  if (edits.length === 0) return {};
+  const dirty = new Map(state.dirty.map((write) => [write.surfaceId, write]));
+  for (const edit of edits)
+    dirty.set(edit.surfaceId, { ...dirty.get(edit.surfaceId), ...edit });
+  return { ...applyAppearanceWrites(state, edits), dirty: [...dirty.values()] };
 }
 
 export const createColorSlice: StateCreator<HouseStore, Mutators, [], ColorSlice> = (set) => ({
-  overrides: {},
-  dirty: [],
-  saveState: "clean",
-  saveError: null,
+  ...initialSurfaceAppearance,
 
   setOverride: (surfaceId, hex) =>
-    set((s) => {
+    set((state) => {
       let normalized: string;
       try {
         normalized = normalizeHex(hex);
       } catch {
         return {};
       }
-      if (s.overrides[surfaceId] === normalized) return {};
-      return {
-        overrides: { ...s.overrides, [surfaceId]: normalized },
-        dirty: s.dirty.includes(surfaceId) ? s.dirty : [...s.dirty, surfaceId],
-      };
+      return state.overrides[surfaceId] === normalized
+        ? {}
+        : applyEdits(state, [{ surfaceId, colorHex: normalized }]);
     }),
 
   clearOverride: (surfaceId) =>
-    set((s) => {
-      if (!(surfaceId in s.overrides)) return {};
-      const next = { ...s.overrides };
-      delete next[surfaceId];
-      return {
-        overrides: next,
-        dirty: s.dirty.includes(surfaceId) ? s.dirty : [...s.dirty, surfaceId],
-      };
-    }),
+    set((state) => Object.hasOwn(state.overrides, surfaceId)
+      ? applyEdits(state, [{ surfaceId, colorHex: null }])
+      : {}),
 
   clearOverrides: (surfaceIds) =>
-    set((s) => {
-      const next = { ...s.overrides };
-      const dirty = new Set(s.dirty);
-      let changed = false;
-      for (const id of surfaceIds) {
-        if (id in next) {
-          delete next[id];
-          dirty.add(id);
-          changed = true;
-        }
-      }
-      return changed ? { overrides: next, dirty: [...dirty] } : {};
-    }),
+    set((state) => applyEdits(state, surfaceIds
+      .filter((surfaceId) => Object.hasOwn(state.overrides, surfaceId))
+      .map((surfaceId) => ({ surfaceId, colorHex: null })))),
 
-  hydrateOverrides: (overrides) => set({ overrides, dirty: [] }),
+  setFinish: (surfaceId, finish) =>
+    set((state) => sameFinish(state.finishes[surfaceId], finish)
+      ? {}
+      : applyEdits(state, [{ surfaceId, finish }])),
+
+  clearFinish: (surfaceId) =>
+    set((state) => Object.hasOwn(state.finishes, surfaceId)
+      ? applyEdits(state, [{ surfaceId, finish: null }])
+      : {}),
+
+  hydrateAppearance: (appearance, acknowledged = []) => set((state) => {
+    // A reply acknowledges each submitted field independently. A later edit to either field
+    // remains optimistic and will be included in the next request.
+    const sent = new Map(acknowledged.map((write) => [write.surfaceId, write]));
+    const dirty = state.dirty.flatMap((pending) => {
+      const match = sent.get(pending.surfaceId);
+      if (!match) return [pending];
+      const next: ColorOverrideWrite = { surfaceId: pending.surfaceId };
+      if (pending.colorHex !== match.colorHex) next.colorHex = pending.colorHex;
+      if (!sameFinish(pending.finish, match.finish)) next.finish = pending.finish;
+      return next.colorHex !== undefined || next.finish !== undefined ? [next] : [];
+    });
+    return { ...applyAppearanceWrites(appearance, dirty), dirty };
+  }),
 
   setSaveState: (saveState, saveError = null) => set({ saveState, saveError }),
-
-  clearDirty: (surfaceIds) =>
-    set((s) => ({ dirty: s.dirty.filter((id) => !surfaceIds.includes(id)) })),
 });

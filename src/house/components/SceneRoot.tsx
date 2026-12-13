@@ -30,6 +30,7 @@ import { MarkerLayer } from "@/house/scene/markers";
 import { auditMaterials } from "@/house/scene/materialAudit";
 import { CLICK_SLOP_MOUSE, CLICK_SLOP_TOUCH, Picker, type PickResult } from "@/house/scene/picker";
 import { RouteLayer } from "@/house/scene/routes";
+import { SurfaceFinishes } from "@/house/scene/surfaceFinishes";
 import { createSceneIndex, indexAsset, makeNonPickable, type SceneIndex } from "@/house/scene/SceneIndex";
 import type { Selection } from "@/house/model/types";
 import { baseSelect, type HouseRuntime } from "@/house/runtime";
@@ -122,6 +123,13 @@ export function SceneRoot() {
     const highlighter = new Highlighter(scene);
     const markers = new MarkerLayer(index, clip);
     const routes = new RouteLayer(index, clip);
+    const finishes = new SurfaceFinishes(runtime.store.getState, () => runtime.invalidate(), gl.capabilities.getMaxAnisotropy());
+    runtime.surfaceFinishes = finishes;
+    const offFinishes = runtime.store.subscribe((s, prev) => {
+      if (s.finishes !== prev.finishes || s.enhancedRendering !== prev.enhancedRendering ||
+          s.performanceMode !== prev.performanceMode || s.immersiveMode !== prev.immersiveMode ||
+          s.immersiveLowDetail !== prev.immersiveLowDetail) finishes.sync();
+    });
 
     scene.add(index.overlay.root);
     runtime.index = index;
@@ -133,6 +141,9 @@ export function SceneRoot() {
     runtime.materialAudits = [];
 
     return () => {
+      offFinishes();
+      finishes.dispose();
+      runtime.surfaceFinishes = undefined;
       highlighter.dispose();
       markers.dispose();
       routes.dispose();
@@ -144,7 +155,9 @@ export function SceneRoot() {
       runtime.markers = null;
       runtime.routes = null;
     };
-  }, [runtime, scene, fingerprint]);
+  }, [runtime, scene, fingerprint, gl]);
+
+  useEffect(() => { runtime.surfaceFinishes?.sync(phone); }, [runtime, phone, fingerprint, gl]);
 
   // ---- tiered loading --------------------------------------------------
   useEffect(() => {
@@ -364,6 +377,7 @@ function assetCallbacks(runtime: HouseRuntime, scene: Scene, index: SceneIndex, 
       }
       if (entry.edges) clip.attach(entry.edges, index.clipGroupOf.get(assetId) ?? "site");
       if (index.manifest.assets.get(assetId)?.kind === "scan-reference") makeNonPickable(entry);
+      runtime.surfaceFinishes?.add(index, entry);
       store.getState().assetLoaded(assetId);
       runtime.invalidate();
     },

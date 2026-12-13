@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { Vec3 } from "../model/types";
+import { LEGACY_POINT_INTENSITY, LEGACY_SPOT_INTENSITY, type FixtureLightOptics } from "../model/lightProfiles";
 import type { SceneIndex } from "./SceneIndex";
 import { LightEmitters } from "./lightEmitters";
 
@@ -11,8 +12,6 @@ export const PERFORMANCE_LIGHT_BUDGET = { point: 1, spot: 1 } as const;
 /** Short enough to feel live, long enough to avoid a hard flash on an HA event. */
 export const LIGHT_FADE_SECONDS = 0.16;
 
-const POINT_INTENSITY = 18;
-const SPOT_INTENSITY = 55;
 const SETTLE_EPSILON = 0.0005;
 
 export interface EquipmentLightSpec {
@@ -23,6 +22,8 @@ export interface EquipmentLightSpec {
   color: Vec3;
   brightness: number;
   roomId?: string;
+  optics?: FixtureLightOptics;
+  highResolutionShadow?: boolean;
 }
 
 export interface EquipmentLightBudget {
@@ -50,6 +51,9 @@ export interface EquipmentLightProjectionSpec {
   matrixWorld: THREE.Matrix4;
   hitPoint: Vec3;
   radius: number;
+  /** Extend the patch along the emitting bar's axis projected onto the receiving surface. */
+  axis?: Vec3;
+  halfLength?: number;
   color: Vec3;
   brightness: number;
   clippingPlanes: readonly THREE.Plane[];
@@ -167,6 +171,7 @@ export class EquipmentLightLayer {
     specs: readonly EquipmentLightSpec[],
     budget: EquipmentLightBudget = LIGHT_BUDGET,
     projections: readonly EquipmentLightProjectionSpec[] = [],
+    softShadows = true,
   ): boolean {
     const points = specs.filter((spec) => !spec.spot).slice(0, budget.point);
     const spots = specs.filter((spec) => spec.spot).slice(0, budget.spot);
@@ -178,6 +183,8 @@ export class EquipmentLightLayer {
       projection.matrixWorld.elements,
       projection.hitPoint,
       projection.radius,
+      projection.axis,
+      projection.halfLength,
       projection.color,
       projection.brightness,
       projection.clippingPlanes.map((plane) => [
@@ -188,7 +195,7 @@ export class EquipmentLightLayer {
       ]),
       projection.clipIntersection,
     ]);
-    const signature = JSON.stringify([specs, budget.point, budget.spot, projectionSignature]);
+    const signature = JSON.stringify([specs, budget.point, budget.spot, projectionSignature, softShadows]);
     if (signature === this.signature) return false;
     this.signature = signature;
     // Changing the user budget may compile a new shader; ordinary HA changes keep these pools.
@@ -198,6 +205,7 @@ export class EquipmentLightLayer {
     this.emitters.set(specs);
     this.reconcile(this.points, points, budget.point);
     this.reconcile(this.spots, spots, budget.spot);
+    for (const light of [...this.points, ...this.spots]) light.shadow.radius = softShadows ? 2 : 0;
     this.reconcileProjections(projections);
     return true;
   }
@@ -246,6 +254,8 @@ export class EquipmentLightLayer {
     if (clippingChanged) entry.material.needsUpdate = true;
     entry.material.uniforms.center!.value.fromArray(spec.hitPoint);
     entry.material.uniforms.radius!.value = spec.radius;
+    entry.material.uniforms.axis!.value.set(...(spec.axis ?? [0, 0, 0]));
+    entry.material.uniforms.halfLength!.value = spec.halfLength ?? 0;
     entry.radius = spec.radius;
     entry.sourceId = spec.sourceId;
     entry.surfaceId = spec.surfaceId;
@@ -365,6 +375,8 @@ export class EquipmentLightLayer {
   ): void {
     const opacity = entry.material.uniforms.opacity!.value as number;
     const color = projectionColor(entry.material);
+    const pending = this.projectionFades.get(id);
+    if (pending?.toOpacity === targetOpacity && pending.toColor.equals(targetColor)) return;
     if (
       Math.abs(opacity - targetOpacity) < SETTLE_EPSILON &&
       colorDistance(color, targetColor) < SETTLE_EPSILON
@@ -389,9 +401,10 @@ export class EquipmentLightLayer {
       ? new THREE.Color().setRGB(...spec.color, THREE.SRGBColorSpace)
       : light.color.clone();
     const targetIntensity = spec
-      ? spec.brightness * (spec.spot ? SPOT_INTENSITY : POINT_INTENSITY)
+      ? spec.brightness * (spec.optics?.intensity ?? (spec.spot ? LEGACY_SPOT_INTENSITY : LEGACY_POINT_INTENSITY))
       : 0;
     if (!spec) {
+      resizeShadow(light, light instanceof THREE.SpotLight ? 256 : 128);
       this.startFade(light, targetIntensity, targetColor);
       return;
     }
@@ -401,6 +414,7 @@ export class EquipmentLightLayer {
       // previous fixture's brightness across the room; the new occupant fades up from dark.
       light.intensity = 0;
       light.color.copy(targetColor);
+      this.fades.delete(light);
       this.assignments.set(light, spec.id);
     }
     const moved = light.position.x !== spec.position[0] || light.position.y !== spec.position[1] || light.position.z !== spec.position[2];
@@ -409,11 +423,23 @@ export class EquipmentLightLayer {
       light.target.position.y !== spec.position[1] + spec.direction[1] ||
       light.target.position.z !== spec.position[2] + spec.direction[2]
     );
-    if (moved || aimed || !light.shadow.map) light.shadow.needsUpdate = true;
+    const distance = spec.optics?.rangeM ?? (spec.spot ? 8 : 5);
+    const angle = spec.optics?.angle ?? Math.PI / 7;
+    const coneChanged = light instanceof THREE.SpotLight && light.angle !== angle;
+    if (moved || aimed || light.distance !== distance || coneChanged || !light.shadow.map) light.shadow.needsUpdate = true;
+    light.distance = distance;
+    const baseShadowSize = spec.spot ? 256 : 128;
+    resizeShadow(light, spec.highResolutionShadow ? baseShadowSize * 2 : baseShadowSize);
     light.userData.vhRoom = spec.roomId ?? "";
     light.position.fromArray(spec.position);
     if (light instanceof THREE.SpotLight) {
-      light.target.position.copy(light.position).add(new THREE.Vector3(...spec.direction));
+      light.angle = angle;
+      light.penumbra = spec.optics?.penumbra ?? 0.45;
+      light.target.position.set(
+        spec.position[0] + spec.direction[0],
+        spec.position[1] + spec.direction[1],
+        spec.position[2] + spec.direction[2],
+      );
       light.target.updateMatrixWorld();
     }
     light.updateMatrixWorld();
@@ -421,6 +447,8 @@ export class EquipmentLightLayer {
   }
 
   private startFade(light: THREE.Light, targetIntensity: number, targetColor: THREE.Color): void {
+    const pending = this.fades.get(light);
+    if (pending?.toIntensity === targetIntensity && pending.toColor.equals(targetColor)) return;
     if (
       Math.abs(light.intensity - targetIntensity) < SETTLE_EPSILON &&
       colorDistance(light.color, targetColor) < SETTLE_EPSILON
@@ -447,7 +475,8 @@ export class EquipmentLightLayer {
   get detailedLights(): readonly (THREE.PointLight | THREE.SpotLight)[] { return [...this.points, ...this.spots]; }
 
   get shadowsDirty(): boolean {
-    return [...this.points, ...this.spots].some((light) => light.castShadow && light.shadow.needsUpdate);
+    return [...this.points, ...this.spots].some((light) => light.castShadow && light.shadow.needsUpdate &&
+      (light.intensity > 0 || (this.fades.get(light)?.toIntensity ?? 0) > 0));
   }
 
   snapshot(): EquipmentLightSpec[] {
@@ -540,6 +569,8 @@ function projectionMaterial(spec: EquipmentLightProjectionSpec): THREE.ShaderMat
     uniforms: {
       center: { value: new THREE.Vector3(...spec.hitPoint) },
       radius: { value: spec.radius },
+      axis: { value: new THREE.Vector3(...(spec.axis ?? [0, 0, 0])) },
+      halfLength: { value: spec.halfLength ?? 0 },
       glowColor: { value: projectionTargetColor(spec) },
       opacity: { value: 0 },
     },
@@ -557,13 +588,19 @@ function projectionMaterial(spec: EquipmentLightProjectionSpec): THREE.ShaderMat
     fragmentShader: `
       uniform vec3 center;
       uniform float radius;
+      uniform vec3 axis;
+      uniform float halfLength;
       uniform vec3 glowColor;
       uniform float opacity;
       varying vec3 vWorldPosition;
       #include <clipping_planes_pars_fragment>
       void main() {
         #include <clipping_planes_fragment>
-        float radial = 1.0 - smoothstep(0.0, radius, distance(vWorldPosition, center));
+        vec3 displacement = vWorldPosition - center;
+        if (halfLength > 0.0) {
+          displacement -= axis * clamp(dot(displacement, axis), -halfLength, halfLength);
+        }
+        float radial = 1.0 - smoothstep(0.0, radius, length(displacement));
         float alpha = opacity * radial * radial;
         if (alpha < 0.002) discard;
         gl_FragColor = vec4(glowColor, alpha);
@@ -595,6 +632,16 @@ function configureShadow(light: THREE.PointLight | THREE.SpotLight, mapSize: num
   light.shadow.radius = 2;
   light.shadow.bias = -0.0008;
   light.shadow.normalBias = 0.025;
+}
+
+function resizeShadow(light: THREE.PointLight | THREE.SpotLight, size: number): void {
+  const shadow = light.shadow;
+  if (shadow.mapSize.x === size && shadow.mapSize.y === size) return;
+  shadow.dispose();
+  shadow.map = null;
+  shadow.mapPass = null;
+  shadow.mapSize.set(size, size);
+  shadow.needsUpdate = true;
 }
 
 function colorDistance(a: THREE.Color, b: THREE.Color): number {

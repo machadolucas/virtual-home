@@ -3,6 +3,7 @@ import type { Diagnostic } from "@/house/model/crossref";
 import type { ManifestIndex } from "@/house/model/manifestIndex";
 import type { AssetId, LoadPhase } from "@/house/model/types";
 import type { HouseStore, Mutators } from "../createHouseStore";
+import { initialSurfaceAppearance } from "./color";
 
 export interface PackageIssue {
   id: string;
@@ -74,7 +75,7 @@ export const createModelSlice: StateCreator<HouseStore, Mutators, [], ModelSlice
       tier0AssetIds: p.tier0AssetIds,
       fatal: null,
       ...(state.modelId !== p.modelId || state.fingerprint !== p.fingerprint
-        ? { loadedAssetIds: [], failedAssetIds: [], routes: [], endpoints: [], routeCatalogLoad: null, endpointCatalogLoad: null }
+        ? { ...initialSurfaceAppearance, loadedAssetIds: [], failedAssetIds: [], routes: [], endpoints: [], routeCatalogLoad: null, endpointCatalogLoad: null }
         : {}),
     })),
 
@@ -91,5 +92,5 @@ export const createModelSlice: StateCreator<HouseStore, Mutators, [], ModelSlice
 
   setFatal: (code, message, details) => set({ phase: "failed", fatal: { code, message, details } }),
 
-  resetModel: () => set({ ...initialModel, routes: [], endpoints: [], routeCatalogLoad: null, endpointCatalogLoad: null }),
+  resetModel: () => set({ ...initialModel, ...initialSurfaceAppearance, routes: [], endpoints: [], routeCatalogLoad: null, endpointCatalogLoad: null }),
 });

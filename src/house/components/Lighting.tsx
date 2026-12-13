@@ -5,6 +5,8 @@ import { useThree } from "@react-three/fiber";
 import { useStore } from "zustand";
 import * as THREE from "three";
 import { useHouseStore } from "../hooks/useHouseStore";
+import { buildGroupOrder } from "../model/explodeGroups";
+import { fitSunShadow } from "../scene/sunShadow";
 import {
   adaptDaylightToEnvironment,
   daylightAppearance,
@@ -17,7 +19,10 @@ import { classifyState, haStore, readEntityState, readingConnection } from "../s
 /** One bounded site shadow map, refreshed by the existing demand-driven occluder invalidations. */
 export function Lighting() {
   const settings = useHouseStore((s) => s.illumination);
-  const manifest = useHouseStore((s) => s.index?.manifest);
+  const index = useHouseStore((s) => s.index);
+  const manifest = index?.manifest;
+  const enhanced = useHouseStore((s) => s.enhancedRendering);
+  const gap = useHouseStore((s) => s.explode.enabled && s.immersiveMode !== "vr" ? s.explode.gap : 0);
   const performance = useHouseStore((s) => s.performanceMode);
   const gl = useThree((s) => s.gl);
   const invalidate = useThree((s) => s.invalidate);
@@ -67,20 +72,12 @@ export function Lighting() {
 
   useEffect(() => {
     const bounds = manifest?.bounds ?? { min: [-10, 0, -10], max: [10, 10, 10] };
-    const centre = new THREE.Vector3(...bounds.min).add(new THREE.Vector3(...bounds.max)).multiplyScalar(0.5);
-    // Fit the site, including tall/exploded buildings, without ever creating an unbounded map.
-    const radius = Math.max(10, new THREE.Vector3(...bounds.max).distanceTo(new THREE.Vector3(...bounds.min)) * 0.65);
+    const box = new THREE.Box3(new THREE.Vector3(...bounds.min), new THREE.Vector3(...bounds.max));
+    const rise = index && gap > 0 ? gap * Math.max(0, ...buildGroupOrder(index).values()) : 0;
     sun.name = "vh-daylight";
-    sun.target.position.copy(centre);
-    sun.position.copy(centre).addScaledVector(new THREE.Vector3(dx, dy, dz), radius * 2);
+    fitSunShadow(sun, box, new THREE.Vector3(dx, dy, dz), rise, enhanced);
     sun.castShadow = true;
     sun.shadow.autoUpdate = false;
-    const camera = sun.shadow.camera;
-    camera.left = camera.bottom = -radius;
-    camera.right = camera.top = radius;
-    camera.near = 0.1;
-    camera.far = radius * 4;
-    camera.updateProjectionMatrix();
     const size = performance ? 512 : 2048;
     if (sun.shadow.mapSize.x !== size) {
       sun.shadow.map?.dispose();
@@ -93,7 +90,7 @@ export function Lighting() {
     sun.shadow.needsUpdate = true;
     gl.shadowMap.needsUpdate = true;
     invalidate();
-  }, [sun, manifest, dx, dy, dz, performance, settings.softShadows, gl, invalidate]);
+  }, [sun, manifest, index, enhanced, gap, dx, dy, dz, performance, settings.softShadows, gl, invalidate]);
 
   // Photometric HA updates do not change the shadow camera or occluders, so reuse its map.
   useEffect(() => {

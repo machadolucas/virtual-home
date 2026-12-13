@@ -27,11 +27,13 @@ import { createRuntime, type HouseRuntime } from "@/house/runtime";
 import type { CanvasTool } from "@/house/store/slices/view";
 import { createHouseStore } from "@/house/store/createHouseStore";
 import {
+  applyAppearanceWrites,
   createMemoryDataApi,
   createResilientDataApi,
   createRestDataApi,
   NotPersistedError,
   type ColorOverrideWrite,
+  type SurfaceAppearance,
 } from "@/house/store/dataApi";
 import { connectHaSse } from "@/house/store/haSse";
 import { placementEntityReference, type HaEntityReference } from "@/house/store/haStore";
@@ -92,8 +94,9 @@ export interface HouseWorkspaceProps {
   ventilationFeedback?: VentilationFeedbackConfig;
 }
 
-/** Colour edits are batched: one PATCH after the picker settles, not one per pointer move. */
+/** Appearance edits are batched after the controls settle. */
 const COLOR_SAVE_DEBOUNCE_MS = 600;
+const COLOR_SAVE_BATCH_LIMIT = 500;
 
 export function HouseWorkspace({
   userId,
@@ -105,9 +108,7 @@ export function HouseWorkspace({
   const runtime = useMemo<HouseRuntime>(() => {
     const store = createHouseStore({ background });
     const local = createMemoryDataApi();
-    const dataApi = createResilientDataApi(createRestDataApi(), local, (reason) =>
-      store.getState().setSaveState("local", reason),
-    );
+    const dataApi = createResilientDataApi(createRestDataApi(), local);
     return createRuntime({
       userId,
       store,
@@ -378,13 +379,6 @@ function useDataHydration(runtime: HouseRuntime) {
         if (!cancelled && !(err instanceof NotPersistedError))
           store.getState().setDataError(messageOf(err));
       }
-      try {
-        const overrides = await runtime.dataApi.listColorOverrides(modelId);
-        if (!cancelled) store.getState().hydrateOverrides(overrides);
-      } catch (err) {
-        if (!cancelled && !(err instanceof NotPersistedError))
-          store.getState().setSaveState("error", messageOf(err));
-      }
       let equipmentListsComplete = true;
       try {
         const placements = await runtime.dataApi.listPlacements(modelId);
@@ -418,67 +412,91 @@ function useDataHydration(runtime: HouseRuntime) {
   return placementResult && placementResult.fingerprint === fingerprint ? placementResult.status : "loading";
 }
 
-/**
- * Colour persistence: optimistic local apply (the scene already followed the store), then one
- * debounced PATCH per settled edit. On a real failure the store is reverted to the last persisted
- * snapshot, because a colour that looks saved and is not is worse than a colour that snaps back.
- */
+/** Hydrate once per revision, then serialize each debounced batch of optimistic edits. */
 function useColorPersistence(runtime: HouseRuntime): void {
-  const persisted = useRef<Record<string, string>>({});
+  const [modelId, fingerprint] = useHouseStore(useShallow((s) => [s.modelId, s.fingerprint]));
 
   useEffect(() => {
+    if (!modelId || !fingerprint) return;
+    const model = { id: modelId, fingerprint };
     const store = runtime.store;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+    let hydrated = false;
+    let saving = false;
+    let persisted: SurfaceAppearance = { overrides: {}, finishes: {} };
+    const sessionWrites = new Map<string, ColorOverrideWrite>();
+    const isCurrent = () => !cancelled
+      && store.getState().modelId === modelId && store.getState().fingerprint === fingerprint;
 
-    const flush = async () => {
+    function schedule(): void {
+      if (!isCurrent() || !hydrated || saving || store.getState().dirty.length === 0) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void flush(), COLOR_SAVE_DEBOUNCE_MS);
+    }
+
+    async function flush(): Promise<void> {
       timer = null;
+      if (!isCurrent()) return;
       const s = store.getState();
-      if (s.dirty.length === 0 || !s.modelId || !s.fingerprint) return;
-      const dirty = [...s.dirty];
-      const writes: ColorOverrideWrite[] = dirty.map((surfaceId) => ({
+      if (s.dirty.length === 0) return;
+      const batch = new Map(s.dirty.slice(0, COLOR_SAVE_BATCH_LIMIT).map((edit) => [
+        edit.surfaceId, { ...sessionWrites.get(edit.surfaceId), ...edit },
+      ] as const));
+      for (const [id, edit] of sessionWrites) {
+        if (batch.size === COLOR_SAVE_BATCH_LIMIT) break;
+        if (!batch.has(id)) batch.set(id, edit);
+      }
+      const writes = [...batch.values()].map(({ surfaceId, ...edit }) => ({
+        ...edit,
         surfaceId,
         roomId: s.index?.surfaces.get(surfaceId)?.roomId ?? null,
-        colorHex: s.overrides[surfaceId] ?? null,
       }));
-      store.getState().setSaveState("saving");
+      saving = true;
+      s.setSaveState("saving");
       try {
-        const next = await runtime.dataApi.saveColorOverrides(s.modelId, s.fingerprint, writes);
-        persisted.current = next;
-        store.getState().clearDirty(dirty);
-        if (store.getState().saveState === "saving") store.getState().setSaveState("clean");
-      } catch (err) {
-        if (err instanceof NotPersistedError) {
-          store.getState().clearDirty(dirty);
-          store.getState().setSaveState("local", err.reason);
-          return;
+        const next = await runtime.dataApi.saveColorOverrides(model.id, model.fingerprint, writes);
+        if (!isCurrent()) return;
+        if (next.sessionOnly) {
+          for (const write of writes) sessionWrites.set(write.surfaceId, write);
+        } else {
+          persisted = next;
+          for (const write of writes) sessionWrites.delete(write.surfaceId);
         }
-        store.getState().hydrateOverrides(persisted.current);
-        store.getState().setSaveState("error", messageOf(err));
+        const base = applyAppearanceWrites(persisted, [...sessionWrites.values()]);
+        s.hydrateAppearance(base, writes);
+        s.setSaveState(sessionWrites.size > 0 ? "local" : "clean");
+      } catch (err) {
+        if (!isCurrent()) return;
+        const base = applyAppearanceWrites(persisted, [...sessionWrites.values()]);
+        s.hydrateAppearance(base, writes);
+        s.setSaveState("error", messageOf(err));
+      } finally {
+        saving = false;
+        schedule();
       }
-    };
+    }
 
-    const unsubscribeOverrides = store.subscribe(
-      (s) => s.overrides,
-      (next) => {
-        if (store.getState().dirty.length === 0) persisted.current = next;
-      },
-    );
+    const unsubscribe = store.subscribe((s) => s.dirty, schedule);
 
-    const unsubscribeDirty = store.subscribe(
-      (s) => s.dirty,
-      (dirty) => {
-        if (dirty.length === 0) return;
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => void flush(), COLOR_SAVE_DEBOUNCE_MS);
-      },
-    );
+    void runtime.dataApi.listColorOverrides(modelId, fingerprint).then((appearance) => {
+      if (!isCurrent()) return;
+      persisted = appearance;
+      store.getState().hydrateAppearance(appearance);
+      if (appearance.sessionOnly) store.getState().setSaveState("local");
+    }).catch((err: unknown) => {
+      if (isCurrent()) store.getState().setSaveState("error", messageOf(err));
+    }).finally(() => {
+      hydrated = true;
+      schedule();
+    });
 
     return () => {
+      cancelled = true;
       if (timer) clearTimeout(timer);
-      unsubscribeOverrides();
-      unsubscribeDirty();
+      unsubscribe();
     };
-  }, [runtime]);
+  }, [runtime, modelId, fingerprint]);
 }
 
 /**

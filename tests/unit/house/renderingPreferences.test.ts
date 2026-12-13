@@ -15,13 +15,18 @@ describe("remembered rendering preferences", () => {
     first.getState().setDetailedLightAll(true);
     first.getState().setDetailedLightLimit(180);
     first.getState().setPerformanceMode(true);
+    first.getState().setEnhancedRendering(false);
     first.getState().setIllumination({ mode: "manual", atMs: 1_800_000_000_000, intensity: 1.65, latitude: 45, longitude: 12, northDeg: 30, softShadows: false });
     stop();
     const second = createHouseStore();
     const stopSecond = rememberRenderingPreferences(second, storage);
-    expect(second.getState()).toMatchObject({ detailedLightAll: true, detailedLightLimit: 180, performanceMode: true,
+    expect(second.getState()).toMatchObject({ detailedLightAll: true, detailedLightLimit: 180, performanceMode: true, enhancedRendering: false,
       illumination: { mode: "manual", atMs: 1_800_000_000_000, intensity: 1.65, latitude: 45, longitude: 12, northDeg: 30, softShadows: false } });
     stopSecond();
+    const old = JSON.parse(storage.getItem(RENDERING_PREFERENCES_KEY)!);
+    delete old.enhancedRendering;
+    restoreRenderingPreferences(second, JSON.stringify(old));
+    expect(second.getState()).toMatchObject({ enhancedRendering: true, performanceMode: true, detailedLightLimit: 180 });
   });
 
   it("does not store or restore scene state, device capabilities or transient HA addresses", () => {

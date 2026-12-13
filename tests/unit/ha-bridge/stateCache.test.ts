@@ -203,8 +203,10 @@ describe("state cache", () => {
       doorBattery.attributes = {
         ...doorBattery.attributes,
         brightness: 153,
+        color_mode: "xy",
         rgb_color: [240, 210, 180],
         hs_color: [31, 25],
+        xy_color: [0.42, 0.39],
         color_temp_kelvin: 2700,
         color_temp: 370,
         effect_list: ["pulse"],
@@ -234,8 +236,10 @@ describe("state cache", () => {
       device_class: "battery",
       unit_of_measurement: "%",
       brightness: 153,
+      color_mode: "xy",
       rgb_color: [240, 210, 180],
       hs_color: [31, 25],
+      xy_color: [0.42, 0.39],
       color_temp_kelvin: 2700,
       color_temp: 370,
     });

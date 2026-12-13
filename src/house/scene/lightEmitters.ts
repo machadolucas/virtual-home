@@ -3,6 +3,8 @@ import type { EquipmentLightSpec } from "./equipmentLights";
 
 interface Emitter {
   position: THREE.Vector3;
+  rotation: THREE.Quaternion;
+  scale: THREE.Vector3;
   color: THREE.Color;
   target: THREE.Color;
 }
@@ -14,6 +16,8 @@ export class LightEmitters {
   private mesh: THREE.InstancedMesh;
   private readonly entries = new Map<string, Emitter>();
   private readonly matrix = new THREE.Matrix4();
+  private readonly axis = new THREE.Vector3();
+  private readonly localAxis = new THREE.Vector3(1, 0, 0);
   private capacity = 64;
   private dirty = false;
 
@@ -41,10 +45,24 @@ export class LightEmitters {
     for (const spec of specs) {
       let entry = this.entries.get(spec.id);
       if (!entry) {
-        entry = { position: new THREE.Vector3(), color: new THREE.Color(0), target: new THREE.Color() };
+        entry = {
+          position: new THREE.Vector3(),
+          rotation: new THREE.Quaternion(),
+          scale: new THREE.Vector3(1, 1, 1),
+          color: new THREE.Color(0),
+          target: new THREE.Color(),
+        };
         this.entries.set(spec.id, entry);
       }
       entry.position.fromArray(spec.position);
+      const bar = spec.optics?.bar;
+      if (bar) {
+        entry.rotation.setFromUnitVectors(this.localAxis, this.axis.fromArray(bar.axis));
+        entry.scale.set(Math.max(0.5, bar.lengthM / 0.11), 0.3, 0.3);
+      } else {
+        entry.rotation.identity();
+        entry.scale.setScalar(spec.optics && spec.optics.rangeM < 0.5 ? 0.25 : 1);
+      }
       // A lamp's bright emitter remains recognizable without multiplying its surface illumination.
       entry.target.setRGB(...spec.color, THREE.SRGBColorSpace).multiplyScalar(Math.min(3, spec.brightness * 3));
     }
@@ -70,7 +88,7 @@ export class LightEmitters {
     }
     let i = 0;
     for (const entry of this.entries.values()) {
-      this.matrix.makeTranslation(entry.position);
+      this.matrix.compose(entry.position, entry.rotation, entry.scale);
       this.mesh.setMatrixAt(i, this.matrix);
       this.mesh.setColorAt(i++, entry.color);
     }

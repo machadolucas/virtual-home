@@ -43,7 +43,6 @@ export interface EntityState extends HaEntityReference {
   batteryType?: string | null;
   unit?: string | null;
   deviceClass?: string | null;
-  /** Normalized light attributes retained by the server for live fixture rendering. */
   currentTemperature?: number | null;
   targetTemperature?: number | null;
   targetTempLow?: number | null;
@@ -51,9 +50,12 @@ export interface EntityState extends HaEntityReference {
   temperatureUnit?: string | null;
   hvacAction?: string | null;
   fanMode?: string | null;
+  /** Normalized light attributes retained by the server for live fixture rendering. */
   brightness?: number | null;
+  colorMode?: string | null;
   rgbColor?: [number, number, number] | null;
   hsColor?: [number, number] | null;
+  xyColor?: [number, number] | null;
   colorTempKelvin?: number | null;
   colorTempMireds?: number | null;
 }
@@ -149,8 +151,10 @@ function sameEntityState(a: EntityState, b: EntityState): boolean {
     a.hvacAction === b.hvacAction &&
     a.fanMode === b.fanMode &&
     a.brightness === b.brightness &&
+    a.colorMode === b.colorMode &&
     sameTuple(a.rgbColor, b.rgbColor) &&
     sameTuple(a.hsColor, b.hsColor) &&
+    sameTuple(a.xyColor, b.xyColor) &&
     a.colorTempKelvin === b.colorTempKelvin &&
     a.colorTempMireds === b.colorTempMireds
   );

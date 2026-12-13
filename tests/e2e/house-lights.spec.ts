@@ -102,7 +102,7 @@ test("HA lights fade, settle idle, and illuminate through bounded wall-occluded 
       });
     return window.__vh!.renderedLights()[0];
   });
-  expect(starting).toMatchObject({ id: "live-light", kind: "spot", castShadow: true, shadowMapSize: 256, fading: true });
+  expect(starting).toMatchObject({ id: "live-light", kind: "spot", castShadow: true, shadowMapSize: 512, fading: true });
   expect(starting?.intensity).toBeLessThan(55);
   await expect.poll(() => page.evaluate(() => window.__vh!.lights().length)).toBe(1);
   await waitForStableFrames(page);

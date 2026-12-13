@@ -10,6 +10,7 @@ import { DEFAULT_WOOD_STORAGE_SIZE, equipmentSizeFromJson } from "@/house/model/
 import type { Placement, PlacementMount } from "@/house/model/types";
 import { manifestIndexOf, type CurrentPackage } from "@/server/house-model/package";
 import { linkedEntitiesByAsset } from "./ha/placementReadings";
+import { placementLightProfiles } from "./ha/placementLightProfiles";
 
 const mm = (v: number): number => Math.round(v * 1000) / 1000;
 
@@ -112,6 +113,7 @@ function readPlacements(db: Db, pkg: CurrentPackage, accountId: string) {
     .all();
 
   const linkedEntities = linkedEntitiesByAsset(db, [...new Set(rows.map((row) => row.assetId))]);
+  const lightProfiles = placementLightProfiles(db, linkedEntities);
   const placements: PersistedPlacement[] = [];
   const stale: string[] = [];
 
@@ -163,6 +165,7 @@ function readPlacements(db: Db, pkg: CurrentPackage, accountId: string) {
           : null,
       entityId: linkedEntities.get(row.assetId)?.[0]?.entityId ?? null,
       linkedEntities: linkedEntities.get(row.assetId) ?? [],
+      lightProfile: lightProfiles.get(row.assetId),
       symbol: row.symbol,
       solarPanel:
         row.symbol === "solar_panel"

@@ -151,8 +151,10 @@ export function connectHaSse(opts: HaSseOptions = {}): HaSseHandle {
         hvacAction: stringOrNull(attributes.hvac_action),
         fanMode: stringOrNull(attributes.fan_mode),
         brightness: numberOrNull(attributes.brightness),
+        colorMode: stringOrNull(attributes.color_mode),
         rgbColor: numberTupleOrNull(attributes.rgb_color, 3),
         hsColor: numberTupleOrNull(attributes.hs_color, 2),
+        xyColor: numberTupleOrNull(attributes.xy_color, 2),
         colorTempKelvin: numberOrNull(attributes.color_temp_kelvin),
         colorTempMireds: numberOrNull(attributes.color_temp_mireds ?? attributes.color_temp),
       };

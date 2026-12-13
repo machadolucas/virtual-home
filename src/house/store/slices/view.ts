@@ -62,6 +62,7 @@ export interface ViewSlice {
   ceilingsVisible: boolean;
   edgesVisible: boolean;
   performanceMode: boolean;
+  enhancedRendering: boolean;
   showRouteFlow: boolean;
   /** Split detailed equipment lights across conservative shader-sized render passes. */
   detailedLightBatched: boolean;
@@ -94,6 +95,7 @@ export interface ViewSlice {
   setEdgesVisible(v: boolean): void;
   setShowRouteFlow(enabled: boolean): void;
   setPerformanceMode(v: boolean): void;
+  setEnhancedRendering(v: boolean): void;
   setDetailedLightBatched(enabled: boolean): void;
   setDetailedLightLimit(limit: number): void;
   setDetailedLightAll(enabled: boolean): void;
@@ -138,6 +140,7 @@ export const initialView = {
   ceilingsVisible: true,
   edgesVisible: true,
   performanceMode: false,
+  enhancedRendering: true,
   showRouteFlow: true,
   detailedLightBatched: true,
   detailedLightLimit: 64,
@@ -232,6 +235,7 @@ export const createViewSlice: StateCreator<HouseStore, Mutators, [], ViewSlice> 
   setEdgesVisible: (edgesVisible) => set({ edgesVisible }),
   setShowRouteFlow: (showRouteFlow) => set({ showRouteFlow }),
   setPerformanceMode: (performanceMode) => set({ performanceMode }),
+  setEnhancedRendering: (enhancedRendering) => set({ enhancedRendering }),
   setDetailedLightBatched: (detailedLightBatched) =>
     set((s) =>
       detailedLightBatched

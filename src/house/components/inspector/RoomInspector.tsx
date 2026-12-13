@@ -1,6 +1,6 @@
 "use client";
 /**
- * Room inspector: names, certainty, area, and the per-surface colour pickers.
+ * Room inspector: names, certainty, area, and per-surface appearance.
  *
  * The floor and each room-facing wall are exposed **independently**, by name, so the colour picker
  * is a full non-3D route to the same capability. Certainty is always shown, because "inferred" is
@@ -8,12 +8,14 @@
  */
 import { useMemo } from "react";
 import { planRoomColors } from "@/house/model/colorPlan";
+import { automaticFinish } from "@/house/model/surfaceFinish";
 import type { RoomId, SurfaceKind } from "@/house/model/types";
 import { useHouseRuntime, useHouseStore, useShallow } from "../../hooks/useHouseStore";
 import { IssueList } from "./IssueList";
 import { RoomEquipment } from "./RoomEquipment";
 import { LabelPreferenceControl } from "./LabelPreferenceControl";
 import { displayNameForNode } from "@/house/model/labelPreferences";
+import { FINISH_LABELS, FinishSwatch, SurfaceAppearanceStatus } from "./SurfaceFinishControl";
 
 const KIND_LABELS: Record<SurfaceKind, string> = {
   floor: "Floor",
@@ -24,12 +26,11 @@ const KIND_LABELS: Record<SurfaceKind, string> = {
 
 export function RoomInspector({ roomId }: { roomId: RoomId }) {
   const runtime = useHouseRuntime();
-  const { index, overrides, saveState, saveError, labelPreferences } = useHouseStore(
+  const { index, overrides, finishes, labelPreferences } = useHouseStore(
     useShallow((s) => ({
       index: s.index,
       overrides: s.overrides,
-      saveState: s.saveState,
-      saveError: s.saveError,
+      finishes: s.finishes,
       labelPreferences: s.labelPreferences,
     })),
   );
@@ -97,13 +98,6 @@ export function RoomInspector({ roomId }: { roomId: RoomId }) {
             Reset room
           </button>
         </div>
-        {saveState === "local" ? (
-          <p className="text-[11px] text-due">
-            Colours are kept for this session only — the model package has not been imported into
-            the database yet, so there is nowhere to save them.
-          </p>
-        ) : null}
-        {saveError ? <p className="text-[11px] text-overdue">{saveError}</p> : null}
         <ul className="flex flex-col gap-1">
           {plan.map((decision) => {
             const surface = index.surfaces.get(decision.surfaceId);
@@ -139,6 +133,36 @@ export function RoomInspector({ roomId }: { roomId: RoomId }) {
         </ul>
       </details>
 
+      <details>
+        <summary className="min-h-8 cursor-pointer py-2 text-xs font-medium">Edit surface finishes</summary>
+        <ul className="flex flex-col gap-1">
+          {plan.map((decision) => {
+            const surface = index.surfaces.get(decision.surfaceId);
+            if (!surface) return null;
+            const finish = finishes[surface.id] ?? automaticFinish(surface, index);
+            const label = [KIND_LABELS[surface.kind], surface.role].filter(Boolean).join(" · ");
+            return (
+              <li key={surface.id}>
+                <button
+                  type="button"
+                  aria-label={`Edit finish for ${label} ${surface.id}`}
+                  className="flex min-h-11 w-full items-center gap-2 rounded-md p-1 text-left hover:bg-surface-2"
+                  onClick={() => runtime.select({ kind: "surface", id: surface.id })}
+                >
+                  <FinishSwatch finish={finish} color={decision.hex} />
+                  <span className="min-w-0">
+                    <span className="block truncate text-xs text-ink">{label}</span>
+                    <span className="block text-xs text-ink-3">{FINISH_LABELS[finish.kind]}</span>
+                    <span className="block truncate font-mono text-[10px] text-ink-3">{surface.id}</span>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </details>
+
+      <SurfaceAppearanceStatus />
       <IssueList issues={issues} />
     </div>
   );
