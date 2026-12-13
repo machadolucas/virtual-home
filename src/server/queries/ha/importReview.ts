@@ -57,6 +57,21 @@ export function importReadings(tx: Db, deviceIds: string[]) {
   return grouped;
 }
 
+/** Use every active registry reading, even if hidden, to preserve devices shared by integrations.
+ * An identifier can establish the integration when the device has no active readings. */
+export function isUnifiOnlyDevice(device: Pick<Device, "identifiersJson">, readings: readonly { platform: string | null }[]) {
+  if (readings.length) return readings.every(reading => reading.platform === "unifi");
+  if (!device.identifiersJson) return false;
+  try {
+    const identifiers: unknown = JSON.parse(device.identifiersJson);
+    return Array.isArray(identifiers) && identifiers.length > 0 && identifiers.every(
+      identifier => Array.isArray(identifier) && identifier[0] === "unifi",
+    );
+  } catch {
+    return false;
+  }
+}
+
 export type PossibleEquipment = { id: string; name: string; room: string; roomId: string };
 
 function uniqueProducts<T extends { manufacturer: string | null; model: string | null; roomId: string }>(rows: T[]) {

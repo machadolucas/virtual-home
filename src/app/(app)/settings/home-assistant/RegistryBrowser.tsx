@@ -628,6 +628,7 @@ function ImportDialog(props: ImportDialogProps) {
       ha_import_changed: "The device, room or equipment links changed. Refresh the choices before saving.",
       ha_import_in_use: "This device’s equipment links changed. Refresh the choices before saving.",
       ha_import_empty: "Choose a new reading or device connection to add.",
+      ha_import_unifi: "UniFi devices are excluded from new equipment imports.",
       ha_link_account_changed: "Sign back into the account that started this import.",
       entity_device_mismatch: "A reading moved to another device. Review your selection before linking.",
       ha_target_inactive: "This equipment is no longer in use. Choose another unit.",

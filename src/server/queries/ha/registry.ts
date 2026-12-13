@@ -3,7 +3,7 @@ import { addressSearch, addressLabel } from "./addressSearch";
 import { and, asc, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { matchesSearchTerms, normaliseSearchText, searchTerms } from "@/features/search/terms";
-import { importOwners, importReadings, importReviewKey, possibleEquipment, type PossibleEquipment } from "./importReview";
+import { importOwners, importReadings, importReviewKey, isUnifiOnlyDevice, possibleEquipment, type PossibleEquipment } from "./importReview";
 import {
   asset,
   assetHaLink,
@@ -235,6 +235,7 @@ export function browseRegistry(
   const rows: RegistryDeviceRow[] = [];
   for (const device of devices) {
     if (!options.includeIgnored && ignoredDevices.has(device.deviceId)) continue;
+    if (isUnifiOnlyDevice(device, reviewReadings.get(device.deviceId) ?? [])) continue;
     const area = device.areaId === null ? null : (areaById.get(device.areaId) ?? null);
     const counts =
       entityCounts.get(device.deviceId) ??

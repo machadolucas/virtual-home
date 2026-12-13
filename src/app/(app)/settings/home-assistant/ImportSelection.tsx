@@ -24,7 +24,7 @@ const errors: Record<string, string> = {
 };
 const skipReason: Record<string, string> = {
   ignored: "Ignored", already_linked: "Already linked", removed_in_ha: "Removed from Home Assistant",
-  not_in_registry: "No longer listed",
+  not_in_registry: "No longer listed", ha_import_unifi: "UniFi device excluded from new imports",
 };
 
 function Category({ label, value, disabled, onChange }: {

@@ -24,7 +24,7 @@ import { insertDeviceLink, insertEntityLink } from "@/server/actions/assets/link
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import { userContext } from "@/server/queries/settings/household";
 import { readAreaMappings } from "@/server/queries/ha/registry";
-import { importOwners, importReadings, importReviewKey, importTargets, possibleEquipment } from "@/server/queries/ha/importReview";
+import { importOwners, importReadings, importReviewKey, importTargets, isUnifiOnlyDevice, possibleEquipment } from "@/server/queries/ha/importReview";
 import { importDeviceInput, importDevicesInput } from "./schemas";
 
 /**
@@ -77,9 +77,13 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
       // Check the whole set, even when adding a reading to existing equipment. A second owner
       // can arrive without changing the owner that happens to be listed first.
       const owners = importOwners(tx, [device.deviceId]).get(device.deviceId) ?? [];
+      const readings = importReadings(tx, [device.deviceId]);
+      if (isUnifiOnlyDevice(device, readings.get(device.deviceId) ?? [])) {
+        throw new ValidationError("ha_import_unifi", "UniFi devices are excluded from new equipment imports.");
+      }
       if (input.review?.deviceKey) {
         const possible = owners.length ? undefined : possibleEquipment(tx).get(device.deviceId);
-        if (input.review.deviceKey !== importReviewKey(device, owners, importReadings(tx, [device.deviceId]), possible)) {
+        if (input.review.deviceKey !== importReviewKey(device, owners, readings, possible)) {
           throw new ValidationError("ha_import_changed", "Check the current device and equipment links.");
         }
       } else if (owners.length > 1 || (owners[0]?.id ?? null) !== (input.review?.linkedAssetId ?? null)) {
@@ -251,6 +255,10 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
         if (isHaIgnored(tx, "device", deviceId) || selectedDevice.entities.some(entity =>
           options.some(row => row.registryId === entity.registryId && row.ignored))) {
           skipped.push({ deviceId, reason: "ignored" });
+          continue;
+        }
+        if (isUnifiOnlyDevice(device, options)) {
+          skipped.push({ deviceId, reason: "ha_import_unifi" });
           continue;
         }
 

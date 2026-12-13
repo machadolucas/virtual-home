@@ -81,15 +81,15 @@ import {
   refreshMappingSuggestions,
 } from "@/server/actions/ha/mappings";
 import { importHaDevice, importHaDevices } from "@/server/actions/ha/import";
-import { changeHaReview } from "@/server/services/haReview";
+import { changeHaReview, ignoredHaItems } from "@/server/services/haReview";
 import {
   deleteConditionRule,
   setConditionRuleEnabled,
   upsertConditionRule,
 } from "@/server/actions/ha/rules";
 import { listLocationMappings } from "@/server/queries/ha/mappings";
-import { importTargets } from "@/server/queries/ha/importReview";
-import { browseRegistry, readDeviceEntities } from "@/server/queries/ha/registry";
+import { importOwners, importTargets } from "@/server/queries/ha/importReview";
+import { browseRegistry, listLinkableEntities, readDeviceEntities } from "@/server/queries/ha/registry";
 import {
   expectRefusal,
   makeWorld,
@@ -748,6 +748,65 @@ describe("importHaDevice", () => {
     return { accountId: world.user.id, idempotencyKey: newId(), category: "other",
       devices: ids.map(id => bulkChoice(id)) };
   }
+
+  it("hides new UniFi-only devices by registry identity even with import filters open", () => {
+    const db = world.handle.db;
+    const tracker = seedDevice(), accessPoint = seedDevice(), protect = seedDevice();
+    const mixed = seedDevice(), other = seedDevice(), identifierOnly = seedDevice();
+    const target = { kind: "device", registryId: tracker.deviceId } as const;
+    writeTx(db, tx => {
+      tx.update(haEntity).set({ platform: "unifi", domain: "device_tracker", entityId: "device_tracker.network_client" })
+        .where(eq(haEntity.registryId, tracker.registryId)).run();
+      tx.update(haEntity).set({ platform: "unifi", domain: "switch", entityId: "switch.fixture_access_point" })
+        .where(eq(haEntity.registryId, accessPoint.registryId)).run();
+      tx.update(haEntity).set({ platform: "unifi_protect" }).where(eq(haEntity.registryId, protect.registryId)).run();
+      tx.update(haEntity).set({ platform: "unifi" }).where(eq(haEntity.registryId, mixed.registryId)).run();
+      tx.insert(haEntity).values({ deviceId: mixed.deviceId, registryId: newId(), entityId: "sensor.fixture_matter",
+        platform: "matter", domain: "sensor", hiddenBy: "user", firstSeenMs: 1, lastSeenMs: 1 }).run();
+      tx.update(haDevice).set({ identifiersJson: '[["unifi", "fixture-network-device"]]' })
+        .where(eq(haDevice.deviceId, identifierOnly.deviceId)).run();
+      tx.update(haEntity).set({ removedAtMs: 2 }).where(eq(haEntity.registryId, identifierOnly.registryId)).run();
+      tx.update(haEntity).set({ platform: "mobile_app", domain: "device_tracker", entityId: "device_tracker.fixture_phone" })
+        .where(eq(haEntity.registryId, other.registryId)).run();
+      tx.update(haDevice).set({ manufacturer: "UniFi" }).where(eq(haDevice.deviceId, other.deviceId)).run();
+      changeHaReview(tx, world.user.id, [target], true);
+    });
+    const filters = { includeHidden: true, hideDead: false, includeIgnored: true };
+    const search = (query: string) => browseRegistry(db, { ...filters, query });
+    expect(search("")).toMatchObject({ deviceCount: 3, hiddenDeviceCount: 0, deadDeviceCount: 0, cacheEmpty: false });
+    expect(search("").groups.flatMap(floor => floor.areas.flatMap(area => area.devices.map(row => row.deviceId))))
+      .toEqual(expect.arrayContaining([protect.deviceId, mixed.deviceId, other.deviceId]));
+    expect(browseRegistry(db, { query: "", includeHidden: false }).deviceCount).toBe(3);
+    expect(search("device_tracker.network_client").deviceCount).toBe(0);
+    expect(search("switch.fixture_access_point").deviceCount).toBe(0);
+    expect(ignoredHaItems(db)).toEqual([expect.objectContaining(target)]);
+    writeTx(db, tx => changeHaReview(tx, world.user.id, [target], false));
+    expect(ignoredHaItems(db)).toEqual([]);
+    expect(search("device_tracker.network_client").deviceCount).toBe(0);
+    expect(listLinkableEntities(db, { query: "device_tracker.network_client" }).entities)
+      .toEqual([expect.objectContaining({ registryId: tracker.registryId })]);
+  });
+
+  it("skips stale UniFi selections in single and bulk imports and keeps existing links available", async () => {
+    const db = world.handle.db;
+    const stale = seedDevice(), linked = seedDevice(), ordinary = seedDevice();
+    const input = batch(stale.deviceId, ordinary.deviceId);
+    const linkedAsset = unwrap(await importHaDevice({ deviceId: linked.deviceId, name: "Fixture equipment", category: "other",
+      linkDevice: false, entities: [{ registryId: linked.registryId, role: "status" }] }));
+    writeTx(db, tx => {
+      tx.update(haEntity).set({ platform: "unifi" }).where(eq(haEntity.registryId, stale.registryId)).run();
+      tx.update(haEntity).set({ platform: "unifi" }).where(eq(haEntity.registryId, linked.registryId)).run();
+    });
+    expect(expectRefusal(await importHaDevice({ deviceId: stale.deviceId, name: "Fixture network device", category: "other" })))
+      .toBe("ha_import_unifi");
+    const outcome = { createdCount: 1, skipped: [{ deviceId: stale.deviceId, reason: "ha_import_unifi" }] };
+    expect(unwrap(await importHaDevices(input))).toEqual(outcome);
+    expect(unwrap(await importHaDevices(input))).toEqual(outcome);
+    expect(browseRegistry(db, { query: "", includeHidden: true, hideDead: false }).deviceCount).toBe(1);
+    expect(importOwners(db, [linked.deviceId]).get(linked.deviceId))
+      .toEqual([expect.objectContaining({ id: linkedAsset.assetId, wholeDevice: false })]);
+    expect(db.select().from(asset).all()).toHaveLength(2);
+  });
 
   function possibleUnit() {
     const db = world.handle.db;
