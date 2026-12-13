@@ -96,10 +96,16 @@ invalidates the affected colour cache. Generated PNGs can remain in the private 
 for a day. The authenticated house model keeps its separate fingerprint-based cache policy.
 
 `node scripts/make-finish-textures.mjs` regenerates the original patterns and small greyscale
-swatches. Keep the per-image repeat counts aligned with `FINISH_REPEATS`. The eleven packed maps
-including mip levels fit within 16 MiB of RGBA8 storage when all are loaded. Each viewer shares
-one copy per used pattern and owns disposal. Failed downloads leave the model material in place.
-Automatic choices respect authored texture maps. Scan references bypass this path.
+swatches. Keep the per-image repeat counts aligned with `FINISH_REPEATS`. The twelve packed maps
+including mip levels use about 14.1 MiB of RGBA8 storage when all are loaded, within the 16 MiB
+budget. Each viewer shares one copy per used pattern and owns disposal. Failed downloads leave
+the model material in place.
+
+Matte ceramic tile with dark grout shares the standard tile's dimensions, matte faces,
+roughness and relief. A floor or wall can select it automatically with the material hint
+`ceramic tile, dark grey grout` or `tile-dark-grout`. An `other` surface can opt into pine boards
+with the material hint `pine`. Saved finishes take precedence. Automatic choices respect authored
+texture maps. Scan references bypass this path.
 
 Phones, Performance mode and browser VR keep the one-sample colour and roughness and omit the
 normal reconstruction. Low-detail immersive mode and MR omit the maps. Browser VR skips its

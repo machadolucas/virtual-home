@@ -20,7 +20,9 @@ const walkRoles = new Set([
 ]);
 const walkElements = new Set(["stair", "step", "paving", "terrain", "terrace", "balcony"]);
 export function walkable(surface: Surface | undefined, normalY: number, elementKind?: string): boolean {
-  if (!surface || normalY < 0.72) return false;
+  // A stair, balcony or terrace can own both its walking surface and its guard.
+  // Horizontal caps on the guard still block movement and cannot be landing sites.
+  if (!surface || surface.role === "railing" || elementKind === "railing" || normalY < 0.72) return false;
   return surface.kind === "floor" || walkRoles.has(surface.role ?? "") || walkElements.has(elementKind ?? "");
 }
 

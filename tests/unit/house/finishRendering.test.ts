@@ -35,6 +35,28 @@ describe("packed surface detail", () => {
     expect(bytes).toBeLessThan(16 * 1024 * 1024);
   });
 
+  it("keeps the standard tile's face, roughness and relief with dark grout at both sides of each seam", async () => {
+    const tile = await sharp("public/finishes/tile.png").raw().toBuffer({ resolveWithObject: true });
+    const dark = await sharp("public/finishes/tile-dark-grout.png").raw().toBuffer({ resolveWithObject: true });
+    expect(dark.info).toEqual(tile.info);
+    expect(dark.data.every((byte, i) => i % 4 === 0 || byte === tile.data[i])).toBe(true);
+
+    const brightnessOffset = (x: number, y: number) => (y * dark.info.width + x) * 4;
+    const face = brightnessOffset(64, 64);
+    expect(dark.data[face]).toBe(tile.data[face]);
+
+    const srgb = (x: number, y: number) => {
+      const linear = 2 * dark.data[brightnessOffset(x, y)]! / 255;
+      return new THREE.Color().setRGB(linear, linear, linear).getHex(THREE.SRGBColorSpace) & 0xff;
+    };
+    for (const edge of [0, 127, 128, 255, 256, 383, 384, 511]) {
+      for (const grey of [srgb(edge, 64), srgb(64, edge)]) {
+        expect(grey).toBeGreaterThanOrEqual(0x50);
+        expect(grey).toBeLessThanOrEqual(0x63);
+      }
+    }
+  });
+
   it("interprets dimensions as metres per board or tile before rotating the pattern", () => {
     const pine = defaultFinish("pine");
     const a = patternTransform(pine);
@@ -44,6 +66,7 @@ describe("packed surface detail", () => {
     expect(tile.x).toBeCloseTo(0);
     expect(tile.y * 0.3).toBeCloseTo(0.25);
     expect(tile.z * 0.6).toBeCloseTo(-0.25);
+    expect(patternTransform(defaultFinish("tile-dark-grout"))).toEqual(patternTransform(defaultFinish("tile")));
   });
 
   it("shares the map but isolates uniforms, tint and disposal across base, direct and classic passes", () => {
@@ -78,10 +101,10 @@ describe("packed surface detail", () => {
     const transform = first.uniforms.vhPhysical!.value.clone();
     a.position.y += 6;
     a.updateMatrixWorld();
-    state.finishes[id!] = { ...defaultFinish("tile"), rotationDeg: 90 };
+    state.finishes[id!] = { ...defaultFinish("tile-dark-grout"), rotationDeg: 90 };
     finishes.sync();
     expect(first.uniforms.vhPhysical!.value.equals(transform)).toBe(true);
-    expect(first.uniforms.vhFinishMap!.value).toBe(textures.get("tile"));
+    expect(first.uniforms.vhFinishMap!.value).toBe(textures.get("tile-dark-grout"));
     expect(shaderOf(second).uniforms.vhPattern!.value.equals(otherPattern)).toBe(true);
     expect(m.color.equals(tint)).toBe(true);
     expect(a.geometry).toBe(geometry);

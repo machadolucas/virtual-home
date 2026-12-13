@@ -14,6 +14,9 @@ const clamp = x => Math.max(0, Math.min(1, x));
 const mix = (a, b, t) => a + (b - a) * t;
 const fade = x => x * x * (3 - 2 * x);
 const tau = Math.PI * 2;
+const tileMapSize = 512;
+const tileBevelScale = 70;
+const linearToSrgb = value => value <= 0.0031308 ? 12.92 * value : 1.055 * value ** (1 / 2.4) - 0.055;
 
 function hash(x, y, seed = 0) {
   let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1376312589);
@@ -67,16 +70,23 @@ function pattern(kind, u, v, grit) {
     const lip = Math.exp(-fract(6 * v) * 24);
     return [1.01 + roll * 0.10 - lip * 0.32 + cloud * 0.09, 0.86 + fine * 0.1, roll * 0.72 - lip * 0.58];
   }
-  if (kind === "tile" || kind === "brick" || kind === "stone") {
-    const brick = kind === "brick", ceramic = kind === "tile";
+  if (kind === "tile" || kind === "tile-dark-grout" || kind === "brick" || kind === "stone") {
+    const darkGrout = kind === "tile-dark-grout";
+    const brick = kind === "brick", ceramic = kind === "tile" || darkGrout;
     const rows = brick ? 8 : 4, cols = brick ? 3 : 4;
     const y = v * rows, x = u * cols + (brick && Math.floor(y) % 2 ? 0.5 : 0);
     const face = hash(Math.floor(x) % cols, Math.floor(y)) - 0.5;
-    const bevel = fade(clamp(Math.min(edge(y) * (brick ? 14 : ceramic ? 70 : 43),
-      edge(x) * (brick ? 38 : ceramic ? 70 : 43)) + (ceramic ? 0 : fine * 0.35)));
+    const edgeDistance = Math.min(edge(y) * (brick ? 14 : ceramic ? tileBevelScale : 43),
+      edge(x) * (brick ? 38 : ceramic ? tileBevelScale : 43));
+    const bevel = fade(clamp(edgeDistance + (ceramic ? 0 : fine * 0.35)));
     const fleck = ceramic ? cloud * 0.08 + grit * 0.025 : cloud * 0.28 + grit * 0.16;
     const l = 1.02 + face * (ceramic ? 0.055 : 0.17) + fleck;
-    return [mix(brick ? 0.74 : 0.63, l, bevel), 0.96 - bevel * (ceramic ? 0.06 : 0.11) + fleck * 0.2,
+    // Grout centres straddle two texels. Give both the full grout colour and keep
+    // the outer edge of the bevel in place. A linear value of 0.1 is about #595959 on white.
+    const halfTexel = 0.5 * rows * tileBevelScale / tileMapSize;
+    const colorBlend = darkGrout ? fade(clamp((edgeDistance - halfTexel) / (1 - halfTexel))) : bevel;
+    const grout = darkGrout ? 0.1 : brick ? 0.74 : 0.63;
+    return [mix(grout, l, colorBlend), 0.96 - bevel * (ceramic ? 0.06 : 0.11) + fleck * 0.2,
       bevel * (ceramic ? 0.14 : 0.31) + fleck * (ceramic ? 0.18 : 0.52)];
   }
   const [fleck, roughness, height] = {
@@ -90,7 +100,8 @@ function pattern(kind, u, v, grit) {
 }
 
 for (const [kind, width, height = width] of [
-  ["pine", 1024], ["tile", 512], ["brick", 512], ["stone", 512], ["cladding", 256, 512],
+  ["pine", 1024], ["tile", tileMapSize], ["tile-dark-grout", tileMapSize],
+  ["brick", 512], ["stone", 512], ["cladding", 256, 512],
   ["roof", 256], ["grass", 512], ["asphalt", 256], ["paint", 128], ["plaster", 256], ["concrete", 256],
 ]) {
   const rgba = Buffer.alloc(width * height * 4);
@@ -112,7 +123,12 @@ for (const [kind, width, height = width] of [
   await sharp(rgba, { raw: { width, height, channels: 4 } }).png().toFile(new URL(kind + ".png", output).pathname);
   // The inspector can preview the real grain over its colour chip without decoding a full map.
   const swatch = Buffer.alloc(width * height);
-  for (let p = 0; p < swatch.length; p++) swatch[p] = byte(0.5 + (rgba[p * 4] / 255 - 0.5) * 2.4);
+  for (let p = 0; p < swatch.length; p++) {
+    const packedBrightness = rgba[p * 4] / 255;
+    swatch[p] = byte(kind === "tile-dark-grout"
+      ? linearToSrgb(2 * packedBrightness)
+      : 0.5 + (packedBrightness - 0.5) * 2.4);
+  }
   await sharp(swatch, { raw: { width, height, channels: 1 } })
     .resize({ width: 192, height: 192, fit: "inside", withoutEnlargement: true })
     .toColourspace("b-w").png().toFile(new URL(kind + "-swatch.png", output).pathname);

@@ -21,6 +21,7 @@ export const FINISH_LABELS: Record<FinishKind, string> = {
   pine: "Pine boards",
   cladding: "Timber cladding",
   tile: "Matte ceramic tile",
+  "tile-dark-grout": "Matte ceramic tile · dark grout",
   stone: "Stone",
   brick: "Brick",
   concrete: "Concrete",
@@ -40,7 +41,7 @@ export function FinishSwatch({ finish, color }: { finish: SurfaceFinish; color: 
     >
       {finish.kind !== "plain" ? (
         <span
-          className="absolute -inset-1/2 block bg-center mix-blend-overlay"
+          className={`absolute -inset-1/2 block bg-center ${finish.kind === "tile-dark-grout" ? "mix-blend-multiply" : "mix-blend-overlay"}`}
           style={{
             backgroundImage: `url(/finishes/${finish.kind}-swatch.png)`,
             backgroundSize: `${size(finish.widthM * columns)}px ${size(finish.heightM * rows)}px`,

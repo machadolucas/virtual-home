@@ -12,7 +12,7 @@ import { HouseSession } from "@/house/xr/session";
 import { HeadsetEquipment, HeadsetEquipmentCommands } from "@/house/xr/equipment";
 import { HeadsetNotice } from "@/house/xr/headsetNotice";
 import { haStore } from "@/house/store/haStore";
-import type { Placement, Room } from "@/house/model/types";
+import type { Placement, Room, Surface } from "@/house/model/types";
 import { walkthroughStart } from "@/house/xr/wayfinding";
 import { buildScene } from "./sceneFromGlb";
 import { FIXTURE_DIR } from "./glb";
@@ -20,6 +20,14 @@ import { FIXTURE_DIR } from "./glb";
 afterEach(() => { vi.unstubAllGlobals(); haStore.getState().reset(); });
 
 describe("immersive walkthrough", () => {
+  it("keeps railing caps out of the walking surfaces on multi-surface elements", () => {
+    const surface: Surface = { id: "guard", kind: "other", role: "railing", nodeRefs: [], defaultColor: "#ffffff" };
+    for (const element of ["stair", "terrace", "balcony"]) {
+      expect(walkable(surface, 1, element)).toBe(false);
+      expect(walkable({ ...surface, role: undefined }, 1, element)).toBe(true);
+    }
+  });
+
   it("checks each mode independently, with secure context and permission failures", async () => {
     const api = {isSessionSupported: vi.fn(async (mode: string) => {
       if (mode === "immersive-ar") throw new Error("unavailable");

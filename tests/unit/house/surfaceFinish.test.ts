@@ -26,6 +26,26 @@ describe("automatic surface finishes", () => {
     expect(automaticFinish(wall, withWetAlias).kind).toBe("tile");
   });
 
+  it("selects dark grout from a floor or wall's explicit material hint", () => {
+    const materialHint = "ceramic tile, dark grey grout";
+    expect(automaticFinish({ ...floor, materialHint }, index)).toEqual(defaultFinish("tile-dark-grout"));
+    expect(automaticFinish({ ...wall, materialHint: "tile-dark-grout" }, index).kind).toBe("tile-dark-grout");
+    expect(automaticFinish({ ...floor, materialHint, kind: "ceiling" }, index).kind).toBe("paint");
+    expect(automaticFinish({ ...floor, materialHint: "matte ceramic tile" }, index).kind).toBe("tile");
+  });
+
+  it("honours an explicit pine hint on stair and railing faces while preserving unhinted stairs and scans", () => {
+    const tread: Surface = { ...floor, kind: "other", roomId: undefined, role: undefined };
+    const rail: Surface = { ...tread, role: "railing" };
+    const scan = index.manifest.surfaces.find((surface) => surface.role === "scan")!;
+    expect(automaticFinish({ ...tread, materialHint: "pine" }, index)).toEqual(defaultFinish("pine"));
+    expect(automaticFinish({ ...rail, materialHint: "pine" }, index).kind).toBe("pine");
+    expect(automaticFinish(tread, index).kind).toBe("plain");
+    expect(automaticFinish({ ...tread, role: "outdoor-stair", material: "painted wood" }, index).kind).toBe("plain");
+    expect(automaticFinish({ ...scan, kind: "other", materialHint: "pine" }, index).kind).toBe("plain");
+    expect(automaticFinish({ ...scan, kind: "floor", materialHint: "tile-dark-grout" }, index).kind).toBe("plain");
+  });
+
   it("uses exterior hints for facade faces, preserving reveals, interior faces, and scans", () => {
     const exterior = index.manifest.surfaces.find((surface) =>
       surface.role === "exterior"
@@ -48,7 +68,7 @@ describe("editable surface appearance", () => {
     const surfaceId = floor.id;
     const painted = "#112233";
     const savedFinish = defaultFinish("pine");
-    const laterFinish = { ...defaultFinish("tile"), rotationDeg: 36 };
+    const laterFinish = { ...defaultFinish("tile-dark-grout"), rotationDeg: 36 };
     actions.setOverride(surfaceId, painted);
     actions.hydrateAppearance({ overrides: { [surfaceId]: "#222222" }, finishes: { [surfaceId]: savedFinish } });
     expect(store.getState().overrides[surfaceId]).toBe(painted);

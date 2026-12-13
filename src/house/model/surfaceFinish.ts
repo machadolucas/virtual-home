@@ -3,7 +3,7 @@ import type { ManifestIndex } from "./manifestIndex";
 import type { Room, Surface } from "./types";
 
 export const FINISH_KINDS = [
-  "plain", "paint", "plaster", "pine", "cladding", "tile", "stone", "brick",
+  "plain", "paint", "plaster", "pine", "cladding", "tile", "tile-dark-grout", "stone", "brick",
   "concrete", "asphalt", "grass", "roof",
 ] as const;
 export type FinishKind = (typeof FINISH_KINDS)[number];
@@ -13,6 +13,7 @@ export const FINISH_REPEATS: Partial<Record<FinishKind, [number, number]>> = {
   pine: [2, 18],
   cladding: [6, 1],
   tile: [4, 4],
+  "tile-dark-grout": [4, 4],
   stone: [4, 4],
   brick: [3, 8],
   roof: [6, 6],
@@ -35,6 +36,7 @@ const PATTERN_SIZE_M: Record<FinishKind, readonly [width: number, height: number
   pine: [1.8, 0.145],
   cladding: [0.16, 2.4],
   tile: [0.3, 0.3],
+  "tile-dark-grout": [0.3, 0.3],
   stone: [0.55, 0.55],
   brick: [0.25, 0.075],
   concrete: [1, 1],
@@ -75,6 +77,12 @@ export function automaticFinish(surface: Surface, index: ManifestIndex): Surface
   if (element?.kind === "scan-reference" || surface.nodeRefs.some(({ assetId }) =>
     index.assets.get(assetId)?.kind === "scan-reference"
   )) return defaultFinish("plain");
+
+  const faceHint = typeof surface.materialHint === "string" ? surface.materialHint.trim().toLowerCase() : "";
+  if (surface.kind === "other" && faceHint === "pine") return defaultFinish("pine");
+  if ((surface.kind === "floor" || surface.kind === "wall") &&
+      (faceHint === "ceramic tile, dark grey grout" || faceHint === "tile-dark-grout"))
+    return defaultFinish("tile-dark-grout");
 
   const role = surface.role?.toLowerCase() ?? "";
   const material = [
