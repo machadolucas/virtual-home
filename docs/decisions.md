@@ -264,3 +264,11 @@ coverage. A survey records its calibration residual so reviewers can interpret c
 Placement changes require explicit approval against the original object version. Undo checks
 the applied version before restoring the original position. Structure and new-object observations
 link to the pending-fix registry for correction in the private model source.
+
+## D-040 Device commands grow by kind, never by a general service call
+
+The headset can set room temperatures, fan speeds and lighting scenes and send the vacuum out. Each
+kind lists its own commands and limits in one file, and the API, the worker and a table CHECK all
+apply the same list. A general "call this service" command would be shorter, but one mistake in a
+client could then reach a lock or an alarm. Those kinds stay out on purpose. So do thermostats that
+go above 35 °C, because a sauna shouldn't be heated by someone who can't see it.

@@ -7,7 +7,8 @@ export function checkControlAccount(req: Request, userId: string) {
   if (account !== null && account !== userId) throw new HttpError(403, "ha_link_account_changed");
 }
 
-export function receiptResponse(assetId: string, userId: string, key: { commandId: string } | { requestId: string }) {
+/** `assetId` is null for a scene. */
+export function receiptResponse(assetId: string | null, userId: string, key: { commandId: string } | { requestId: string }) {
   const result = readHaControlStatus(getDb().db, assetId, userId, key);
   if (!result) throw notFound("control_command_not_found");
   const { error, ...receipt } = result;

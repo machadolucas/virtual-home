@@ -502,9 +502,22 @@ retires its active HA links so the device becomes available for reimport.
 Signed-in household members can control linked `light` and `switch` entities from an equipment
 card. The web process never receives the HA token. `GET /api/equipment/:assetId/controls` resolves
 the current entity id from its registry id, reports the cached state and derives light controls
-from modern `supported_color_modes`. `POST` accepts only explicit `turn_on` and `turn_off` commands;
-light options are limited to supported brightness, `color_temp_kelvin` and RGB values. There is no
-arbitrary domain, service or entity-id input.
+from modern `supported_color_modes`. For these two kinds `POST` accepts only explicit `turn_on` and
+`turn_off` commands; light options are limited to supported brightness, `color_temp_kelvin` and RGB
+values. There is no arbitrary domain, service or entity-id input.
+
+`?kinds=climate,fan,vacuum` adds room thermostats, fans and robot vacuums to the answer. A client has
+to ask, because an older one would draw them as on/off switches. Each kind has its own commands in
+`src/domain/haControl.ts`:
+
+| Kind | Commands | Limits |
+| --- | --- | --- |
+| `climate` | `set_temperature`, `set_hvac_mode` | The device's own range and modes. A device that reports no limits, or one above 35 °C, can't be controlled at all. That keeps saunas and boilers out. |
+| `fan` | `turn_on`, `turn_off`, `set_speed` | Only what `supported_features` lists |
+| `vacuum` | `start`, `pause`, `return_home` | Only what `supported_features` lists |
+
+Locks, alarms, covers and every other kind are not accepted anywhere, and a CHECK on the table
+refuses them too. AI clients (`ha.command`) stay with lights and switches.
 
 The route verifies the entity is still linked to that equipment, enabled, available and that HA's
 worker heartbeat is fresh. It then writes a short-lived `ha_control_command`. The worker rechecks
@@ -521,6 +534,16 @@ the signed-in requester and equipment. Receipts include the sending timestamp wh
 never claim an observed state. Desktop and browser XR also check the account that opened the controls.
 **Check status** only reads the original request. If HA cannot determine the result, inspect the
 device before restoring controls with **I checked the device**. Neither action resends the command.
+
+### Lighting scenes
+
+`GET /api/scenes` lists scenes with the model room their area is confirmed as. `POST /api/scenes`
+takes a `requestId` and a `registryId` and queues the scene through the same worker.
+`GET /api/scenes/requests/:requestId` returns the receipt to the person who sent it.
+
+Only scenes stored by a lighting bridge are offered (`isLightingScene`: Hue and Zigbee2MQTT groups).
+A scene made in Home Assistant can hold anything, a lock included, and the registry doesn't say what
+is in it. A scene's state is the time of its last use, so `unknown` means unused, not unavailable.
 
 ## Ventilation fan feedback in the house view
 

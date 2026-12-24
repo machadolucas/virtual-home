@@ -13,7 +13,9 @@ import {
 } from "@/db/schema";
 import {
   capabilitiesForEntity,
+  HA_BASIC_CONTROL_DOMAINS,
   type EquipmentHaControlsResponse,
+  type HaControlDomain,
   type HaControlEntity,
   type HaRgbColor,
 } from "@/domain/haControl";
@@ -35,6 +37,24 @@ function parseAttributes(json: string | null): Record<string, unknown> {
 function integerAttribute(attributes: Record<string, unknown>, key: string): number | null {
   const value = attributes[key];
   return typeof value === "number" && Number.isInteger(value) ? value : null;
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** Readings that only the newer kinds have. */
+function readingsFor(domain: string, attributes: Record<string, unknown>): Partial<HaControlEntity> {
+  if (domain === "climate") {
+    return {
+      climate: {
+        targetC: numberOrNull(attributes.temperature),
+        currentC: numberOrNull(attributes.current_temperature),
+        action: typeof attributes.hvac_action === "string" ? attributes.hvac_action : null,
+      },
+    };
+  }
+  return domain === "fan" ? { fan: { percentage: numberOrNull(attributes.percentage) } } : {};
 }
 
 function rgbAttribute(attributes: Record<string, unknown>): HaRgbColor | null {
@@ -64,8 +84,16 @@ export function isHaConnected(tx: Db, atMs = Date.now()): boolean {
   return status?.state === "subscribed" && heartbeat !== undefined && atMs - heartbeat < WORKER_HEARTBEAT_STALE_MS;
 }
 
-/** Controllable HA entities that are currently and explicitly in this equipment's link scope. */
-export function readEquipmentHaControls(tx: Db, assetId: string): EquipmentHaControlsResponse | null {
+/**
+ * Controllable HA entities that are currently and explicitly in this equipment's link scope.
+ * Clients that never asked for more get lights and switches, because they would draw anything else
+ * as an on/off button.
+ */
+export function readEquipmentHaControls(
+  tx: Db,
+  assetId: string,
+  domains: readonly HaControlDomain[] = HA_BASIC_CONTROL_DOMAINS,
+): EquipmentHaControlsResponse | null {
   if (!tx.select({ id: asset.id }).from(asset).where(eq(asset.id, assetId)).get()) return null;
 
   const rows = tx
@@ -98,7 +126,7 @@ export function readEquipmentHaControls(tx: Db, assetId: string): EquipmentHaCon
       and(
         eq(assetHaLink.assetId, assetId),
         inArray(assetHaLink.linkState, [...LIVE_LINK_STATES]),
-        inArray(haEntity.domain, ["light", "switch"]),
+        inArray(haEntity.domain, [...domains]),
         isNull(haEntity.removedAtMs),
         or(eq(assetHaLink.linkKind, "entity"), isNull(haEntity.disabledBy)),
         or(eq(assetHaLink.linkKind, "entity"), isNull(haEntity.hiddenBy)),
@@ -135,6 +163,7 @@ export function readEquipmentHaControls(tx: Db, assetId: string): EquipmentHaCon
       brightness: integerAttribute(attributes, "brightness"),
       colorTempKelvin: integerAttribute(attributes, "color_temp_kelvin"),
       rgbColor: rgbAttribute(attributes),
+      ...readingsFor(row.domain, attributes),
     });
   }
 
@@ -143,7 +172,7 @@ export function readEquipmentHaControls(tx: Db, assetId: string): EquipmentHaCon
 
 /** Both keys refer to the caller's original action, even after a link has been renamed.
  * Never return settings, HA service details, or another member's command history. */
-export function readHaControlStatus(tx: Db, assetId: string, userId: string, key: { commandId: string } | { requestId: string }) {
+export function readHaControlStatus(tx: Db, assetId: string | null, userId: string, key: { commandId: string } | { requestId: string }) {
   return tx.select({
     commandId: haControlCommand.id,
     requestId: haControlCommand.requestId,
@@ -152,7 +181,7 @@ export function readHaControlStatus(tx: Db, assetId: string, userId: string, key
     status: haControlCommand.state,
     error: haControlCommand.lastError,
   }).from(haControlCommand).where(and(
-    eq(haControlCommand.assetId, assetId),
+    assetId === null ? isNull(haControlCommand.assetId) : eq(haControlCommand.assetId, assetId),
     eq(haControlCommand.requestedBy, userId),
     "requestId" in key ? eq(haControlCommand.requestId, key.requestId) : eq(haControlCommand.id, key.commandId),
   )).get();

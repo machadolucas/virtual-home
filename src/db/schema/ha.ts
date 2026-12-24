@@ -317,9 +317,8 @@ export const haControlCommand = sqliteTable(
   {
     id: text("id").primaryKey(),
     requestId: text("request_id").notNull(),
-    assetId: text("asset_id")
-      .notNull()
-      .references(() => asset.id, { onDelete: "cascade" }),
+    /** Null only for a scene, which belongs to a room and not to equipment. */
+    assetId: text("asset_id").references(() => asset.id, { onDelete: "cascade" }),
     entityRegistryId: text("entity_registry_id")
       .notNull()
       .references(() => haEntity.registryId, { onDelete: "restrict" }),
@@ -338,7 +337,8 @@ export const haControlCommand = sqliteTable(
   },
   (t) => [
     check("ck_ha_control_command_state", oneOf("state", HA_CONTROL_COMMAND_STATES)),
-    check("ck_ha_control_command_domain", oneOf("domain", ["light", "switch"])),
+    check("ck_ha_control_command_domain", oneOf("domain", ["light", "switch", "climate", "fan", "vacuum", "scene"])),
+    check("ck_ha_control_command_target", sql`(domain = 'scene') = (asset_id IS NULL)`),
     check("ck_ha_control_command_expiry", sql`expires_at_ms > created_at_ms`),
     uniqueIndex("ux_ha_control_command_request").on(t.requestedBy, t.requestId),
     index("ix_ha_control_command_ready").on(t.state, t.expiresAtMs, t.createdAtMs),

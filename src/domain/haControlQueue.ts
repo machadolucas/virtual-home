@@ -5,13 +5,16 @@ import {
   assertSupportedCommand,
   capabilitiesForEntity,
   haControlCommandSchema,
+  isHaControlDomain,
+  isLightingScene,
   serviceCallForCommand,
   type HaControlCommand,
+  type HaControlDomain,
 } from "./haControl";
 
 export interface ClaimedHaControlCommand {
   id: string;
-  domain: "light" | "switch";
+  domain: HaControlDomain | "scene";
   entityId: string;
   command: HaControlCommand;
 }
@@ -62,6 +65,9 @@ export function claimHaControlCommand(
           deviceId: haEntity.deviceId,
           disabledBy: haEntity.disabledBy,
           hiddenBy: haEntity.hiddenBy,
+          platform: haEntity.platform,
+          liveState: haEntity.liveState,
+          manufacturer: haDevice.manufacturer,
           state: haEntityState.state,
           attributesJson: haEntityState.attributesJson,
           deviceDisabledBy: haDevice.disabledBy,
@@ -71,7 +77,8 @@ export function claimHaControlCommand(
         .leftJoin(haDevice, eq(haDevice.deviceId, haEntity.deviceId))
         .where(and(eq(haEntity.registryId, row.entityRegistryId), isNull(haEntity.removedAtMs)))
         .get();
-      if (!entity || (entity.domain !== "light" && entity.domain !== "switch")) {
+      const domain = entity?.domain;
+      if (!entity || domain === undefined || (domain !== "scene" && !isHaControlDomain(domain))) {
         fail(tx, row.id, atMs, "control_entity_missing");
         continue;
       }
@@ -84,27 +91,40 @@ export function claimHaControlCommand(
         continue;
       }
 
-      const linked = tx
-        .select({ id: assetHaLink.id })
-        .from(assetHaLink)
-        .where(
-          and(
-            eq(assetHaLink.assetId, row.assetId),
-            inArray(assetHaLink.linkState, [...LIVE_LINK_STATES]),
-            or(
-              eq(assetHaLink.haEntityRegistryId, entity.registryId),
-              entity.deviceId === null ? undefined : eq(assetHaLink.haDeviceId, entity.deviceId),
+      if (domain === "scene") {
+        // A scene belongs to a room, not to equipment. Its state is the time it was last used, so
+        // "unknown" only means that nobody has used it yet.
+        if (!isLightingScene(entity.platform, entity.manufacturer)) {
+          fail(tx, row.id, atMs, "control_entity_changed");
+          continue;
+        }
+        if (entity.liveState === "unavailable") {
+          fail(tx, row.id, atMs, "entity_unavailable");
+          continue;
+        }
+      } else {
+        const linked = row.assetId === null ? undefined : tx
+          .select({ id: assetHaLink.id })
+          .from(assetHaLink)
+          .where(
+            and(
+              eq(assetHaLink.assetId, row.assetId),
+              inArray(assetHaLink.linkState, [...LIVE_LINK_STATES]),
+              or(
+                eq(assetHaLink.haEntityRegistryId, entity.registryId),
+                entity.deviceId === null ? undefined : eq(assetHaLink.haDeviceId, entity.deviceId),
+              ),
             ),
-          ),
-        )
-        .get();
-      if (!linked) {
-        fail(tx, row.id, atMs, "control_entity_unlinked");
-        continue;
-      }
-      if (entity.state === null || entity.state === "unknown" || entity.state === "unavailable") {
-        fail(tx, row.id, atMs, "entity_unavailable");
-        continue;
+          )
+          .get();
+        if (!linked) {
+          fail(tx, row.id, atMs, "control_entity_unlinked");
+          continue;
+        }
+        if (entity.state === null || entity.state === "unknown" || entity.state === "unavailable") {
+          fail(tx, row.id, atMs, "entity_unavailable");
+          continue;
+        }
       }
 
       let rawCommand: unknown;
@@ -131,7 +151,7 @@ export function claimHaControlCommand(
           continue;
         }
       }
-      if (assertSupportedCommand(entity.domain, capabilitiesForEntity(entity.domain, attributes), parsed.data)) {
+      if (assertSupportedCommand(domain, capabilitiesForEntity(domain, attributes), parsed.data)) {
         fail(tx, row.id, atMs, "control_capability_changed");
         continue;
       }
@@ -141,7 +161,7 @@ export function claimHaControlCommand(
         .run();
       return {
         id: row.id,
-        domain: entity.domain,
+        domain,
         entityId: entity.entityId,
         command: parsed.data,
       };

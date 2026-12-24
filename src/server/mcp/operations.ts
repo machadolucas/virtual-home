@@ -19,6 +19,7 @@ import { projectFields } from "@/server/actions/infrastructure/schemas";
 import { formKindOf } from "@/features/maintenance/schedule";
 import { recurrenceRuleSchema } from "@/domain/recurrence";
 import { queueHaControl } from "@/server/operations/ha/control";
+import { haBasicControlCommandSchema } from "@/domain/haControl";
 import { providerInput,createProviderRecord,updateProviderRecord,archiveProviderRecord } from "@/server/services/providers";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
 import { documentMetadataInput,documentLinkInput,serviceDocumentInput,updateDocumentMetadata,linkDocument,saveServiceDocument,detachDocumentRecord,removeServiceDocumentRecord } from "@/server/documents/service";
@@ -100,7 +101,8 @@ export const operations: Record<string, McpOperation> = {
   "maintenance.complete":registered(complete.completeTask,"Record work that really happened, including actual performer and materials.",true),
   "maintenance.void":registered(complete.voidTaskCompletion,"Void an incorrect completion through existing domain policy.",true),
   "maintenance.correct":registered(complete.correctTaskCompletion,"Correct recorded history through existing domain policy.",true),
-  "ha.command":registered(queueHaControl,"Queue a supported linked equipment command after checking current connection, availability and capabilities. Queued is not observed physical success.",true),
+  // Heating, fans, the vacuum and scenes stay with signed-in people.
+  "ha.command":registered({...queueHaControl,input:queueHaControl.input.extend({command:haBasicControlCommandSchema})},"Queue a supported linked light or switch command after checking current connection, availability and capabilities. Queued is not observed physical success.",true),
   "providers.create":{input:providerInput,consequential:false,description:"Create a professional service provider.",run:(raw,actor)=>({data:createProviderRecord(getDb().db,maintenanceContext(actor.user.id).ctx,providerInput.parse(raw)),paths:["/providers","/plans"]})},
   "providers.update":{input:z.object({providerId:z.string().min(1),patch:providerInput.partial().strict()}).strict(),consequential:false,description:"Patch provider contact fields; omitted fields are preserved and null clears nullable values. Requires expectedRevision.",run:(raw,actor)=>{
     const input=z.object({providerId:z.string(),patch:z.record(z.string(),z.unknown())}).parse(raw);

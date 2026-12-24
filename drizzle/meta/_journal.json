@@ -267,6 +267,13 @@
       "when": 1797182754254,
       "tag": "0037_harsh_bushwacker",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1798070269760,
+      "tag": "0038_brown_flatman",
+      "breakpoints": true
     }
   ]
 }

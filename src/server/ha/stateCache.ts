@@ -56,6 +56,13 @@ export const KEPT_ATTRIBUTES: readonly string[] = [
   "max_color_temp_kelvin",
 ];
 
+/** What the controls of these kinds need besides. Kept per kind, so nothing else grows. */
+const CONTROL_ATTRIBUTES: Readonly<Record<string, readonly string[]>> = {
+  climate: ["hvac_modes", "min_temp", "max_temp", "target_temp_step", "supported_features"],
+  fan: ["percentage", "supported_features"],
+  vacuum: ["supported_features"],
+};
+
 /** Link states that still mean "this link points at something real". */
 const LIVE_LINK_STATES = ["active", "renamed"] as const;
 
@@ -283,9 +290,10 @@ export function renderableEntityIds(tx: Db): Set<string> {
 
 /* ------------------------------------------------------------------- writes */
 
-function pickAttributes(attributes: Record<string, unknown>): Record<string, unknown> {
+function pickAttributes(entityId: string, attributes: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const key of KEPT_ATTRIBUTES) {
+  const domain = entityId.slice(0, entityId.indexOf("."));
+  for (const key of [...KEPT_ATTRIBUTES, ...(CONTROL_ATTRIBUTES[domain] ?? [])]) {
     const value = attributes[key];
     if (value !== undefined && value !== null) out[key] = value;
   }
@@ -311,7 +319,7 @@ function toRecord(
     entityId: normalized.entityId,
     registryId,
     state: normalized.raw,
-    attributes: pickAttributes(normalized.attributes),
+    attributes: pickAttributes(normalized.entityId, normalized.attributes),
     // HA omits the timestamps on synthetic states; "when we saw it" is the honest fallback.
     lastChangedMs: normalized.lastChangedMs ?? nowMs,
     lastUpdatedMs: normalized.lastUpdatedMs ?? normalized.lastChangedMs ?? nowMs,
