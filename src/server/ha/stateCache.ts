@@ -59,7 +59,7 @@ export const KEPT_ATTRIBUTES: readonly string[] = [
 /** What the controls of these kinds need besides. Kept per kind, so nothing else grows. */
 const CONTROL_ATTRIBUTES: Readonly<Record<string, readonly string[]>> = {
   climate: ["hvac_modes", "min_temp", "max_temp", "target_temp_step", "supported_features"],
-  fan: ["percentage", "supported_features"],
+  fan: ["percentage", "percentage_step", "supported_features"],
   vacuum: ["supported_features"],
 };
 

@@ -259,7 +259,7 @@ describe("the command contract", () => {
     const everything = {
       ...capabilitiesForEntity("light", {}),
       climate: room.climate,
-      fan: { turnOn: true, turnOff: true, speed: true },
+      fan: { turnOn: true, turnOff: true, speed: true, stepPct: 1 },
       vacuum: { start: true, pause: true, returnHome: true },
     };
     const accepted = (domain: string) =>
@@ -280,6 +280,16 @@ describe("the command contract", () => {
     expect(assertSupportedCommand("climate", room, { type: "set_hvac_mode", mode: "cool" })).toBe("hvac_mode");
   });
 
+  it("takes a heat pump and a ventilation target as they report themselves", () => {
+    const pump = capabilitiesForEntity("climate", {
+      hvac_modes: ["off", "heat_cool", "cool", "heat", "fan_only", "dry", "auto"],
+      min_temp: 10, max_temp: 31, target_temp_step: 1, supported_features: 425,
+    });
+    expect(pump.climate).toEqual({ minC: 10, maxC: 31, stepC: 1, target: true, modes: ["off", "heat", "cool", "heat_cool", "auto", "dry", "fan_only"] });
+    const supply = capabilitiesForEntity("climate", { hvac_modes: ["auto"], min_temp: 15, max_temp: 25, target_temp_step: 0.5, supported_features: 1 });
+    expect(supply.climate).toEqual({ minC: 15, maxC: 25, stepC: 0.5, target: true, modes: ["auto"] });
+  });
+
   it("refuses anything that can heat beyond a room", () => {
     for (const attributes of [
       { ...THERMOSTAT, max_temp: 110 },
@@ -297,11 +307,13 @@ describe("the command contract", () => {
   });
 
   it("offers only what the device says it can do", () => {
-    expect(capabilitiesForEntity("fan", { supported_features: 49 }).fan).toEqual({ turnOn: true, turnOff: true, speed: true });
+    expect(capabilitiesForEntity("fan", { supported_features: 57, percentage_step: 20 }).fan).toEqual({ turnOn: true, turnOff: true, speed: true, stepPct: 20 });
+    expect(capabilitiesForEntity("fan", { supported_features: 49, percentage_step: 0 }).fan).toEqual({ turnOn: true, turnOff: true, speed: true, stepPct: 1 });
     const fixed = capabilitiesForEntity("fan", { supported_features: 1 });
     expect(assertSupportedCommand("fan", fixed, { type: "set_speed", percentage: 40 })).toBeNull();
     expect(assertSupportedCommand("fan", fixed, { type: "turn_off" })).toBe("turn_off");
     expect(assertSupportedCommand("fan", fixed, { type: "turn_on" })).toBe("turn_on");
+    expect(capabilitiesForEntity("vacuum", { supported_features: 13084 }).vacuum).toEqual({ start: true, pause: true, returnHome: true });
     expect(capabilitiesForEntity("vacuum", { supported_features: 8192 | 4 }).vacuum).toEqual({ start: true, pause: true, returnHome: false });
     expect(capabilitiesForEntity("vacuum", {}).vacuum).toEqual({ start: false, pause: false, returnHome: false });
   });

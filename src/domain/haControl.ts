@@ -74,7 +74,8 @@ export interface HaControlCapabilities {
   maxKelvin: number | null;
   /** Null for a device that isn't a room thermostat, such as a sauna or a boiler. */
   climate?: { minC: number; maxC: number; stepC: number; target: boolean; modes: HvacMode[] } | null;
-  fan?: { turnOn: boolean; turnOff: boolean; speed: boolean };
+  /** `stepPct` is the distance between two speeds: 20 for a fan with five. */
+  fan?: { turnOn: boolean; turnOff: boolean; speed: boolean; stepPct: number };
   vacuum?: { start: boolean; pause: boolean; returnHome: boolean };
 }
 
@@ -165,9 +166,11 @@ export function capabilitiesForEntity(
     const features = numberAttribute(attributes, "supported_features") ?? 0;
     if (domain === "climate") return { ...none, climate: roomThermostat(attributes, features) };
     if (domain === "fan") {
+      const step = numberAttribute(attributes, "percentage_step");
       return {
         ...none,
         fan: {
+          stepPct: step !== null && step >= 1 && step <= 100 ? step : 1,
           turnOn: (features & FAN_TURN_ON) !== 0,
           turnOff: (features & FAN_TURN_OFF) !== 0,
           speed: (features & FAN_SPEED) !== 0,
