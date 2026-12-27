@@ -66,7 +66,7 @@ const SNOOZE_PRESETS = ["tomorrow", "three_days", "pick"] as const;
 
 /**
  * Snooze **this user's** reminders. Deliberately harmless: no completion, no stock movement, no
- * due-date change (CLAUDE.md rule 6). The other member keeps their own reminder series.
+ * due-date change (AGENTS.md rule 6). The other member keeps their own reminder series.
  *
  * The snooze lands at the household delivery time on the chosen date, computed through
  * `instantOf` so a DST boundary cannot shift it an hour (rule 4).

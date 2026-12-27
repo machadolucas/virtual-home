@@ -45,7 +45,7 @@ export function revisionIdsFor(db: Db, modelId: string): string[] {
 }
 
 /**
- * The household's calendar date (CLAUDE.md rule 4: never `new Date()` arithmetic). Re-exported
+ * The household's calendar date (AGENTS.md rule 4: never `new Date()` arithmetic). Re-exported
  * from the settings queries rather than reimplemented, so there is one reading of "today".
  */
 export { householdToday } from "@/server/queries/settings/household";

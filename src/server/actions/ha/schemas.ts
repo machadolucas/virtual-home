@@ -47,7 +47,7 @@ const entitySelections = z
  * low-battery rule watches, and guessing that from a device class would quietly point a rule at
  * the wrong sensor. The location comes from the device's own confirmed area mapping, or nothing.
  *
- * Capped at 50 per call because CLAUDE.md rule 3 asks for short transactions and chunked bulk
+ * Capped at 50 per call because AGENTS.md rule 3 asks for short transactions and chunked bulk
  * work; the caller sends chunks and reports progress.
  */
 export const importDevicesInput = z.object({

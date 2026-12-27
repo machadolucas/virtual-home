@@ -1,7 +1,7 @@
 /**
  * Identifier and clock helpers for the persistence layer.
  *
- * Every domain primary key is a UUIDv7 in lowercase dashed hex (CLAUDE.md): sortable by creation
+ * Every domain primary key is a UUIDv7 in lowercase dashed hex (AGENTS.md): sortable by creation
  * time, type-compatible with Better Auth's TEXT ids, and generatable in-process so the web can
  * create rows without a round-trip.
  *

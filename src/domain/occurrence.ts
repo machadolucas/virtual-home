@@ -7,7 +7,7 @@
  * both recipients, generate the successor and move the plan anchor atomically, so these are
  * composable steps rather than self-contained commands.
  *
- * Two CLAUDE.md rules shape all of it:
+ * Two AGENTS.md rules shape all of it:
  *  - rule 6, **never fabricate maintenance history**: seeding writes `schedule_anchor_date`, skip
  *    writes `schedule_anchor_source='skipped_due_date'`, and neither ever creates a `completion`
  *    row or touches `plan.last_completion_id`;
@@ -934,7 +934,7 @@ export function postpone(
  * Snooze one recipient's reminders until `untilMs`.
  *
  * Deliberately harmless: it writes one recipient state, one reminder slot and one event. It
- * touches no completion, no stock transaction, no due date and no plan (CLAUDE.md rule 6). The
+ * touches no completion, no stock transaction, no due date and no plan (AGENTS.md rule 6). The
  * new slot keeps the **same** `slot_index`, so after it fires the anchored series resumes at
  * `t(index + 1)`.
  */

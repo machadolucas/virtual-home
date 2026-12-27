@@ -14,7 +14,7 @@ import { connectionStateOf, type IntegrationStateName } from "@/ui/status";
 describe("connectionStateOf", () => {
   it("says unknown when the worker is not running, whatever it last reported", () => {
     // Not `disconnected`: nobody has observed Home Assistant at all. Claiming it is unreachable
-    // would assert something no measurement supports (CLAUDE.md rule 8).
+    // would assert something no measurement supports (AGENTS.md rule 8).
     for (const state of INTEGRATION_STATES) {
       expect(connectionStateOf(state, false)).toBe("unknown");
     }

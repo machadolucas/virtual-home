@@ -5,7 +5,7 @@
  * Design: `docs/design-notes/domain-scheduling-inventory.md` §6.1, §7.1;
  * `docs/design-notes/auth-security-operations.md` §8.7.
  *
- * CLAUDE.md rule 8: identity is the registry id (device registry id / entity registry entry id),
+ * AGENTS.md rule 8: identity is the registry id (device registry id / entity registry entry id),
  * with `(platform, unique_id)` as the fallback and `entity_id` only as a logged last resort.
  * Registry rows are **soft-deleted** (`removed_at_ms`) — links point at them.
  * `unknown`/`unavailable` is never a value, which is what `condition_signal.is_valid` records.
@@ -160,7 +160,7 @@ export const haEntity = sqliteTable(
  * the first `state_changed` arrives.
  *
  * Keyed by `entity_id` because that is what a `state_changed` event carries; `registry_id` is the
- * durable identity and is filled in whenever the entity is in the registry cache (CLAUDE.md
+ * durable identity and is filled in whenever the entity is in the registry cache (AGENTS.md
  * rule 8). `attributes_json` holds only the handful of attributes the UI needs — copying HA's full
  * attribute blob would make this table the biggest thing in the database for no benefit.
  *

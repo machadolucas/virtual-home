@@ -7,7 +7,7 @@ import "server-only";
  * FTS5 would be the answer at a hundred thousand rows; at this size it would be a second copy of
  * the data to keep in sync for no measurable gain.
  *
- * Two rules from CLAUDE.md shape it:
+ * Two rules from AGENTS.md shape it:
  *  - **Rule 2**: `authed()` wraps the handler, so an unauthenticated caller gets 401 and never a
  *    hint about what exists in the house.
  *  - **Nothing is invented.** A group with no matches is absent, and a group that hit the cap says

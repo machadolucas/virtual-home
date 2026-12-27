@@ -9,7 +9,7 @@ Schema lives in `src/db/schema/*.ts` (Drizzle), migrations in `drizzle/`, applie
 
 ## Conventions
 
-These are hard rules (CLAUDE.md). They are not negotiable per-table.
+These are hard rules (AGENTS.md). They are not negotiable per-table.
 
 | Concept | Storage | Column suffix | Notes |
 |---|---|---|---|

@@ -4,7 +4,7 @@
  *
  * Design: `docs/design-notes/domain-scheduling-inventory.md` §1.4 and §8.
  *
- * Two rules from CLAUDE.md shape this module:
+ * Two rules from AGENTS.md shape this module:
  *  - the model package is immutable input; runtime rows reference `model_id` + semantic node ids
  *    (`node_id`, `room_id`, `surface_id`) + metre coordinates, never geometry;
  *  - exploded/cutaway view transforms are presentation state and have no table.
@@ -312,7 +312,7 @@ export const modelReconciliationItem = sqliteTable(
  * `surface_id` so choices survive a revision import; `model_revision_id` records which revision
  * the choice was made against, which is what makes a stale surface id detectable.
  *
- * Colouring mutates only the surface's own material (CLAUDE.md rule 7) — there is no geometry here.
+ * Colouring mutates only the surface's own material (AGENTS.md rule 7) — there is no geometry here.
  */
 export const surfaceColorOverride = sqliteTable(
   "surface_color_override",

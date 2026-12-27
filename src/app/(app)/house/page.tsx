@@ -15,7 +15,7 @@ import { EmptyState, buttonClasses } from "@/ui";
 export const metadata: Metadata = { title: "House" };
 
 /**
- * The 3D workspace's page. A server component: it establishes the session (CLAUDE.md rule 2) and
+ * The 3D workspace's page. A server component: it establishes the session (AGENTS.md rule 2) and
  * resolves which package is installed, then hands the client shell just the `modelId`. Every byte
  * of the package itself travels through the authenticated `/api/house-model/...` handlers — never
  * from `public/`, and never inlined into the HTML.

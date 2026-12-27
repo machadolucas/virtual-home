@@ -355,7 +355,7 @@ function buildTables(db: ReturnType<typeof getDb>["db"]): Tables {
         .map((row) => [row.systemId, row.systemName, row.assetId, row.assetName, row.role]),
     },
 
-    // The FK is the registry id (CLAUDE.md rule 8); `entity_id` is exported as a *snapshot* column
+    // The FK is the registry id (AGENTS.md rule 8); `entity_id` is exported as a *snapshot* column
     // so nobody mistakes it for an identity when they read the file back.
     haLinks: {
       columns: [

@@ -25,7 +25,7 @@ import {
  * before/after photos and documents, and the timeline of work actually recorded against it.
  *
  * The timeline is built from **linked completions** only. It is never inferred from dates or from
- * occurrences that happened to fall inside the project window (CLAUDE.md rule 6): a project's
+ * occurrences that happened to fall inside the project window (AGENTS.md rule 6): a project's
  * history is what someone linked to it, not what looks plausible.
  */
 

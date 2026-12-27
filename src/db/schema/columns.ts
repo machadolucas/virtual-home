@@ -2,7 +2,7 @@
  * Column and CHECK helpers shared by the domain schema modules.
  *
  * Deliberately tiny: these only remove copy-paste of the audit quad and of enum CHECK spelling.
- * Anything table-specific stays written out in the table itself (CLAUDE.md: boring and explicit).
+ * Anything table-specific stays written out in the table itself (AGENTS.md: boring and explicit).
  *
  * NOT exported from `./index.ts` — the barrel is the Drizzle schema object and should contain
  * tables and views only.

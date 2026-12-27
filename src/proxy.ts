@@ -4,7 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 /**
  * Optimistic gate only: checks that a session cookie EXISTS (not that it is valid) so we can
  * redirect navigations cheaply and mark HTML as non-cacheable. The real authorization boundary is
- * `requireSession()` in every handler/page (see CLAUDE.md rule 2).
+ * the session check in each private handler/page (see AGENTS.md rule 2).
  */
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;

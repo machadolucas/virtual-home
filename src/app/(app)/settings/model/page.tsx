@@ -14,7 +14,7 @@ export const metadata: Metadata = { title: "House model" };
 /**
  * `/settings/model` — the installed house-model package, and importing a new one.
  *
- * The package is immutable input (CLAUDE.md rule 7). Runtime data references its semantic ids and
+ * The package is immutable input (AGENTS.md rule 7). Runtime data references its semantic ids and
  * metre coordinates; nothing here edits geometry, and importing a new revision never silently
  * rewrites a row that points at the old one. What it can do is open a **reconciliation**, which a
  * person then works through item by item.

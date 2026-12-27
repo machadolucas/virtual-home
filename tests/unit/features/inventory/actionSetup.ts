@@ -7,7 +7,7 @@
  * one user, one room, one shelf, and direct inserts for the rows a given action does not create.
  *
  * Two mocks every action test needs:
- *  - `@/server/auth/session`, because `action()` calls `requireSession()` first thing (CLAUDE.md
+ *  - `@/server/auth/session`, because `action()` calls `requireSession()` first thing (AGENTS.md
  *    rule 2), and standing up Better Auth for each test would be a different test;
  *  - `next/cache`, because `revalidatePath` throws outside a request scope and cache invalidation
  *    is not what these tests are about.

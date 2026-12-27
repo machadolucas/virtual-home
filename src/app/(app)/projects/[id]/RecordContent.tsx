@@ -30,7 +30,7 @@ export async function generateMetadata({
  * actually completed as part of it.
  *
  * The timeline is the honest part. It lists **linked completions** and nothing else — no
- * occurrences that merely fall inside the date range, no "probably done" entries (CLAUDE.md rule
+ * occurrences that merely fall inside the date range, no "probably done" entries (AGENTS.md rule
  * 6). A voided completion stays on it, marked as voided, because hiding a correction hides the
  * correction.
  */

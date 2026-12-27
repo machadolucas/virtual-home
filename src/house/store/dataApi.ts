@@ -5,7 +5,7 @@
  * work against an in-memory implementation (tests, and the workspace's own fallback when the
  * server has nowhere to put the data yet) and against the REST client below.
  *
- * Persistence rules baked in here (CLAUDE.md rule 7):
+ * Persistence rules baked in here (AGENTS.md rule 7):
  *  - coordinates are **physical** site metres, never exploded/cutaway presentation values;
  *  - every write carries `{ modelId, fingerprint }` so a package swap is detectable;
  *  - appearance writes affect only the targeted surface material.
@@ -368,7 +368,7 @@ export interface RestDataApiOptions {
  *
  * Every write that carries a coordinate also carries `viewMode: "normal"`: the endpoint rejects
  * anything else with a 422, because a coordinate read in an exploded or cutaway view is a
- * presentation value and must never be stored (CLAUDE.md rule 7). The client cannot fake this —
+ * presentation value and must never be stored (AGENTS.md rule 7). The client cannot fake this —
  * edit mode collapses and locks the exploded view, and the save path reads the draft's physical
  * triple.
  *

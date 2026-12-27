@@ -1,7 +1,7 @@
 /**
  * GET /api/exports/maintenance — the maintenance datasets, with the §8.4 envelope.
  *
- * Behind `authed()` like every other handler (CLAUDE.md rule 2): this is the household's whole
+ * Behind `authed()` like every other handler (AGENTS.md rule 2): this is the household's whole
  * maintenance record and it never leaves the app unauthenticated.
  *
  * Two shapes:

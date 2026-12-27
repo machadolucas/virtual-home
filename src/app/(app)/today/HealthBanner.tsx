@@ -8,7 +8,7 @@ import type { MaintenanceHealth } from "@/server/queries/maintenance/status";
  * The banner that says whether the machinery behind this page is running.
  *
  * It is deliberately **not** green-unless-proven: `unknown` renders as unknown, because "we have no
- * status row" is not "everything is fine" (`docs/ux.md` §5, CLAUDE.md rule 8). When everything is
+ * status row" is not "everything is fine" (`docs/ux.md` §5, AGENTS.md rule 8). When everything is
  * healthy the banner collapses to a single quiet line, so a working system does not shout.
  */
 export function HealthBanner({ health, tz }: { health: MaintenanceHealth; tz: string }) {

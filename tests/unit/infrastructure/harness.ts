@@ -7,7 +7,7 @@
  *
  * Two things have to be true for that to work, and both are set up here:
  *  - a `VH_DATA_DIR` of its own per test file, with the **synthetic fixture** package installed
- *    (the real package never enters this repo — CLAUDE.md rule 1);
+ *    (the real package never enters this repo — AGENTS.md rule 1);
  *  - a fresh in-memory database built by the real migrations, installed as the process-wide handle
  *    with `setDbForTests`, so `getDb()` inside a handler finds it.
  *

@@ -59,7 +59,7 @@ export interface HousekeepingResult {
 }
 
 /**
- * One housekeeping pass. Each delete is its own short `writeTx` (CLAUDE.md rule 3) so the single
+ * One housekeeping pass. Each delete is its own short `writeTx` (AGENTS.md rule 3) so the single
  * WAL writer is never held for the whole pass.
  */
 export function runHousekeeping(input: HousekeepingInput): HousekeepingResult {

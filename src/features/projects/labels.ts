@@ -1,7 +1,7 @@
 /**
  * Words and money for the projects screens.
  *
- * Money is stored in **cents** (CLAUDE.md rule 5) and displayed in euros. The parser is the
+ * Money is stored in **cents** (AGENTS.md rule 5) and displayed in euros. The parser is the
  * interesting half: a Finnish keyboard produces "1 234,50" and a copy-paste from a PDF produces
  * "1.234,50 €", and both have to become the integer 123450 without ever passing through a float
  * that could land on 123449.99999.

@@ -11,7 +11,7 @@
  * has ~3300 entities and a handful of links, so this filter is the difference between a 40-row
  * table and a 3300-row one — and between one outbox row per real change and one per HA event.
  *
- * States are stored **verbatim**, `unknown`/`unavailable` included (CLAUDE.md rule 8): they are
+ * States are stored **verbatim**, `unknown`/`unavailable` included (AGENTS.md rule 8): they are
  * the absence of a reading, not a value. Interpretation belongs to `classifyBatteryReading`.
  */
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";

@@ -83,7 +83,7 @@ export const reason = z.string().trim().min(1).max(500);
 export const optionalReason = z.string().trim().max(500).optional();
 export const optionalNote = z.string().trim().max(4000).optional();
 
-/** Quantities are integers in thousandths (CLAUDE.md rule 5). */
+/** Quantities are integers in thousandths (AGENTS.md rule 5). */
 export const qtyMilli = z.number().int().min(0).max(1_000_000_000);
 export const positiveQtyMilli = z.number().int().min(1).max(1_000_000_000);
 export const minutes = z.number().int().min(0).max(100_000);

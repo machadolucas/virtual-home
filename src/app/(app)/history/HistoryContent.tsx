@@ -38,7 +38,7 @@ const TYPE_BADGE: Record<HistoryRow["type"], { label: string; tone: "ok" | "unkn
  * Skips, cancellations and voided completions are rows in the same table as completions, labelled
  * for what they are. That is the whole point: a schedule anchor from setup is not a completion, a
  * booking is not a completion, and a voided completion is a visible correction rather than a
- * deletion (CLAUDE.md rule 6, §5.4).
+ * deletion (AGENTS.md rule 6, §5.4).
  */
 export default async function HistoryPage(props: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;

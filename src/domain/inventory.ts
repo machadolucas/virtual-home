@@ -12,7 +12,7 @@
  * DELETEs a ledger row: a mistake is corrected by a mirror row that points at the original with
  * `reverses_transaction_id`, and the unique index on that column makes double reversal impossible.
  *
- * Every function takes a `tx` that is already inside `writeTx()` (CLAUDE.md rule 3); the top-level
+ * Every function takes a `tx` that is already inside `writeTx()` (AGENTS.md rule 3); the top-level
  * entry points that open their own transaction live in `completion.ts` and `condition.ts`.
  */
 import { and, desc, eq, isNull, lte, sql } from "drizzle-orm";

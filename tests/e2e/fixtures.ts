@@ -6,7 +6,7 @@
  * its types), which is what lets the server bootstrap reuse this module.
  *
  * These are throwaway passwords for a throwaway data directory on loopback. Real household
- * passwords never appear in this repository (CLAUDE.md rule 1).
+ * passwords never appear in this repository (AGENTS.md rule 1).
  */
 import { randomInt } from "node:crypto";
 import type { Browser, BrowserContext, Page } from "@playwright/test";

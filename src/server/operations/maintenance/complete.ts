@@ -81,7 +81,7 @@ export const completeTask = action(
     /**
      * "Now", or a household-local date (with an optional wall-clock time). The instant is computed
      * on the server through `instantOf`, because the browser's zone is not the household's and a
-     * date turned into an instant in the wrong zone is a day out (CLAUDE.md rule 4).
+     * date turned into an instant in the wrong zone is a day out (AGENTS.md rule 4).
      */
     completedAt: z.discriminatedUnion("mode", [
       z.object({ mode: z.literal("now") }),

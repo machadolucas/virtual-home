@@ -264,7 +264,7 @@ interface ConditionSourceRow {
  * Battery (and other condition) context for condition-sourced rows.
  *
  * `condition_signal.is_valid = 0` means `unknown`/`unavailable`, which is never a value and never
- * a zero (CLAUDE.md rule 8) — hence `latestValid` rather than a nullable number the UI could
+ * a zero (AGENTS.md rule 8) — hence `latestValid` rather than a nullable number the UI could
  * accidentally format as `0 %`.
  */
 export function loadConditionInfo(

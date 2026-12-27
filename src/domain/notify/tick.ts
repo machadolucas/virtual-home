@@ -1,7 +1,7 @@
 /**
  * The scheduling tick (§4.4). Runs every minute, guarded by the `notification_tick` lease.
  *
- * Eight phases, **each in its own short `writeTx`** (CLAUDE.md rule 3): one long transaction over
+ * Eight phases, **each in its own short `writeTx`** (AGENTS.md rule 3): one long transaction over
  * every open occurrence would hold the single WAL writer for the whole tick and starve the web
  * process. Every phase is idempotent, so a crash between phases costs nothing but a repeat.
  *

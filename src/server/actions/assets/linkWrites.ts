@@ -17,7 +17,7 @@ import { writeAudit, type DomainContext } from "@/domain/inventory";
 /**
  * Insert an entity link, carrying the snapshots across from the registry cache.
  *
- * The snapshots are informational only (CLAUDE.md rule 8 — the FK is the registry id) but they are
+ * The snapshots are informational only (AGENTS.md rule 8 — the FK is the registry id) but they are
  * what makes a relink suggestion possible after the registry entry disappears. So they are
  * captured at link time rather than looked up later from a row that no longer exists.
  */

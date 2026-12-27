@@ -1,5 +1,5 @@
 /**
- * The one place calendar maths happens (CLAUDE.md rule 4).
+ * The one place calendar maths happens (AGENTS.md rule 4).
  *
  * Three representations, never mixed:
  *  - **instant** — epoch milliseconds, a plain `number`;

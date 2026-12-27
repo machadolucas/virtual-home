@@ -11,7 +11,7 @@
  * one and simply stops claiming where it ends.
  *
  * A position, when given, follows the same rule as every other coordinate: physical site metres in
- * `viewMode: "normal"`, in bounds, stamped with the current revision (CLAUDE.md rule 7).
+ * `viewMode: "normal"`, in bounds, stamped with the current revision (AGENTS.md rule 7).
  *
  * `endpoint.newAsset` is the maintenance bridge. A maintenance plan targets an `asset_id`, and
  * `infra_endpoint.asset_id` is the only link between an endpoint and a piece of equipment — so

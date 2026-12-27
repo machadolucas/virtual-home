@@ -4,7 +4,7 @@
  * Everything the browser talks to here is real — a `next start` server, the real migrations, the
  * real provisioning path, the real file store. Only the *data* is synthetic: `VH_DATA_DIR` is a
  * fresh temp directory that is deleted again when this process exits, so an e2e run can never see
- * or damage the household's own database, photos or model package (CLAUDE.md rule 1).
+ * or damage the household's own database, photos or model package (AGENTS.md rule 1).
  *
  * Sequence: temp data dir → migrations → seed the two accounts through `provisioning` → install
  * the synthetic fixture model if it has been generated, register its revision and seed one

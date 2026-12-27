@@ -4,7 +4,7 @@
  *
  * Design: `docs/design-notes/domain-scheduling-inventory.md` §1.7, §3, §5.
  *
- * The two rules that shape this module (CLAUDE.md rule 6):
+ * The two rules that shape this module (AGENTS.md rule 6):
  *  - a plan's **schedule anchor** is scheduling input, never a claim that work happened; the
  *    factual history pointer is `last_completion_id`;
  *  - a booking is not a completion, and attendance is not a completion — a `completion` row is

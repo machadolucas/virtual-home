@@ -1,7 +1,7 @@
 # Design notes (September 2026 design passes)
 
 These three documents are the detailed design passes produced before implementation started.
-They are **reference material**, not the source of truth: where `docs/*.md`, `CLAUDE.md` or the code
+They are **reference material**, not the source of truth: where `docs/*.md`, `AGENTS.md` or the code
 differ, those win. Known superseded parts:
 
 - `auth-security-operations.md` §5 (nginx + mkcert): TLS is terminated by the owner's **Caddy** on the

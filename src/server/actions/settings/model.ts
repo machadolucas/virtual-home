@@ -30,7 +30,7 @@ import { decideReconciliationItemInput, reconciliationActionInput } from "./mode
 /**
  * Installing a house-model package from `model-incoming`.
  *
- * The package is immutable input (CLAUDE.md rule 7): `installPackage` validates it, copies it to
+ * The package is immutable input (AGENTS.md rule 7): `installPackage` validates it, copies it to
  * `<modelDir>/<fingerprint>/` and moves `current.json`. It never edits geometry and never rewrites
  * a row that points at the previous fingerprint — a changed fingerprint may open a reconciliation
  * instead, which a human then works through.

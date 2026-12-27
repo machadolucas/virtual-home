@@ -646,7 +646,7 @@ export function summariseCompletion(
  * voided ones, plus occurrences that were skipped or cancelled.
  *
  * Skipped occurrences appear because "we decided not to" is part of the record — and because a
- * skip is exactly what must *not* look like a completion (CLAUDE.md rule 6).
+ * skip is exactly what must *not* look like a completion (AGENTS.md rule 6).
  */
 export function loadTaskHistory(
   db: Db,

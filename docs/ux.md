@@ -404,7 +404,7 @@ and the pure helpers in `src/features/maintenance/*`. The helpers are React-free
 
 ### 10.1 The rule the whole slice is shaped by
 
-CLAUDE.md rule 6 — **never fabricate maintenance history** — is a UI problem as much as a schema
+AGENTS.md rule 6 — **never fabricate maintenance history** — is a UI problem as much as a schema
 one, because every convenient shortcut is a way to write a lie. So, concretely:
 
 - **Record work…** on a due or ready task opens its completion form. The task title opens the full record.
@@ -620,7 +620,7 @@ mean different things on each side of that line.
 ### 10.4 Battery, and the words for "we do not know"
 
 `src/features/assets/battery.ts` is the only place a battery reading becomes text, and it has no
-code path that produces `0 %` from a missing reading (CLAUDE.md rule 8):
+code path that produces `0 %` from a missing reading (AGENTS.md rule 8):
 
 | Reading | Shown as | Status kind |
 |---|---|---|
@@ -716,7 +716,7 @@ mean different things on each side of that line.
 ### 10.4 Battery, and the words for "we do not know"
 
 `src/features/assets/battery.ts` is the only place a battery reading becomes text, and it has no
-code path that produces `0 %` from a missing reading (CLAUDE.md rule 8):
+code path that produces `0 %` from a missing reading (AGENTS.md rule 8):
 
 | Reading | Shown as | Status kind |
 |---|---|---|

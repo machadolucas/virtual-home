@@ -1,7 +1,7 @@
 /**
  * SQLite access shared by the web and worker processes.
  *
- * HARD RULES (see CLAUDE.md):
+ * HARD RULES (see AGENTS.md):
  *  - Open with the pragma set below on EVERY connection (foreign_keys is per-connection).
  *  - Every transaction that writes uses `writeTx` (BEGIN IMMEDIATE). A deferred transaction that
  *    reads first and writes later can fail with SQLITE_BUSY_SNAPSHOT mid-transaction and

@@ -3,7 +3,7 @@
  *
  *   pnpm exec tsx scripts/make-fixture-model.ts [--out <dir>]
  *
- * The real package is private and must never enter this repo (CLAUDE.md hard rule 1). The fixture
+ * The real package is private and must never enter this repo (AGENTS.md hard rule 1). The fixture
  * below satisfies the *same* contract (v1.0) and reproduces every structural quirk the viewer has
  * to cope with, so the unit tests exercise the real code paths:
  *

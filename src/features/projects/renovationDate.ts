@@ -11,7 +11,7 @@
  *    has been reached.
  *
  * Dates are household calendar dates (`YYYY-MM-DD`), which compare correctly as strings — so this
- * module needs no clock and no time zone (CLAUDE.md rule 4 applies to instants, not to these).
+ * module needs no clock and no time zone (AGENTS.md rule 4 applies to instants, not to these).
  *
  * Missing dates are the interesting case, and the rule is deliberately asymmetric:
  *

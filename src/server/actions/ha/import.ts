@@ -141,7 +141,7 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
             status: "installed",
             // Deliberately no `installed_on`: HA's `first_seen` is when *we* noticed the device,
             // not when it was installed, and recording it as an install date would fabricate
-            // history (CLAUDE.md rule 6).
+            // history (AGENTS.md rule 6).
             installedOn: null,
             installedOnPrecision: "unknown",
             currency: "EUR",

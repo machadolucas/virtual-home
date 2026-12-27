@@ -365,7 +365,7 @@ export type HaLinkState = (typeof HA_LINK_STATES)[number];
 /**
  * Asset ↔ Home Assistant. The FK is always the registry id (device registry id / entity registry
  * entry id), never the renameable `entity_id`; the `*_snapshot` columns are informational only
- * (CLAUDE.md rule 8).
+ * (AGENTS.md rule 8).
  */
 export const assetHaLink = sqliteTable(
   "asset_ha_link",

@@ -8,7 +8,7 @@ import { AppShell } from "@/ui/shell";
 import { SessionBoundary } from "@/ui/shell/SessionBoundary";
 
 /**
- * The authorization boundary for every page in this group (CLAUDE.md rule 2):
+ * The authorization boundary for every page in this group (AGENTS.md rule 2):
  * `requireSessionPage` redirects to `/login?next=…` when there is no session.
  * `src/proxy.ts` only guesses from cookie presence and is not relied on here.
  *

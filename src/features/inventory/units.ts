@@ -1,7 +1,7 @@
 /**
  * Unit-aware quantity formatting for the supplies screens.
  *
- * Quantities are integer thousandths everywhere (CLAUDE.md rule 5): 2 pcs = 2000, 0.75 l = 750.
+ * Quantities are integer thousandths everywhere (AGENTS.md rule 5): 2 pcs = 2000, 0.75 l = 750.
  * This module is the one place that turns a `*_milli` integer into something a human reads, and it
  * is pure and React-free so the tests, the exports and the server actions can all use it.
  *

@@ -12,7 +12,7 @@
  *  - **invalid readings freeze rather than reset** the timers, so `unavailable` is never 0 % and a
  *    30-second connectivity blip mid-episode neither triggers nor cancels an episode.
  *
- * And the rule that outranks all of them (CLAUDE.md rule 6): a reading recovering is **not**
+ * And the rule that outranks all of them (AGENTS.md rule 6): a reading recovering is **not**
  * evidence that maintenance happened. Recovery closes the *episode*, snoozes the reminders, and
  * leaves the task open for a human to decide.
  */
@@ -54,7 +54,7 @@ export type ConditionSignalRow = typeof conditionSignal.$inferSelect;
 export type ConditionEpisodeRow = typeof conditionEpisode.$inferSelect;
 export type HaEntityRow = typeof haEntity.$inferSelect;
 
-/** States HA sends that are never a value — `unknown`/`unavailable` is not 0 % (CLAUDE.md rule 8). */
+/** States HA sends that are never a value — `unknown`/`unavailable` is not 0 % (AGENTS.md rule 8). */
 const NON_VALUES = new Set(["unknown", "unavailable", "none", ""]);
 
 /* -------------------------------------------------------------------------------------------------

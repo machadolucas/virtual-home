@@ -13,7 +13,7 @@
  *     So `user`/`session`/`account`/`verification`/`rateLimit` and the camelCase property names
  *     below are load-bearing; the SQL names are not, and are kept camelCase to match what the
  *     library's own generator produces (the only place in this database that is not snake_case).
- *  2. **These five tables are the one exception to the epoch-ms rule** in CLAUDE.md: the adapter
+ *  2. **Adapter-owned date columns are the exception to the epoch-ms rule** in AGENTS.md: the adapter
  *     hands the driver `Date` objects, so their instants use `integer(..., { mode: 'timestamp_ms' })`.
  *     Domain tables use plain `integer('*_ms')` numbers. Never copy this pattern outside this file.
  *

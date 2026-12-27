@@ -133,7 +133,7 @@ const DATE_PRECISION_LABEL: Record<DatePrecision, string> = {
  * Two things it is deliberate about:
  *  - **The install date carries its own precision.** "Some time in 2019" is real information and
  *    is different from "12 March 2019"; forcing a made-up day would be fabricating history
- *    (CLAUDE.md rule 6), so the precision is a field rather than a guess.
+ *    (AGENTS.md rule 6), so the precision is a field rather than a guess.
  *  - **There is no separate "where to find it" field**, because there is no column for one. The
  *    notes field asks for both and says so; close-up photos live on the unit's page.
  */

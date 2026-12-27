@@ -1,7 +1,7 @@
 /**
  * Battery display for the equipment screens.
  *
- * This module exists to enforce one hard rule (CLAUDE.md #8): **`unknown`/`unavailable` is never a
+ * This module exists to enforce one hard rule (AGENTS.md #8): **`unknown`/`unavailable` is never a
  * value, and never 0 %.** A smoke alarm whose battery entity has not reported is not a smoke alarm
  * with a flat battery — it is a smoke alarm we know nothing about, and the two need different
  * reactions from a human.

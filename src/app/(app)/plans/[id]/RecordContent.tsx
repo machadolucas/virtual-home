@@ -35,7 +35,7 @@ const STATUS_LABEL = {
  *
  * The occurrence list is the plan's real record. A skipped occurrence appears as skipped and a
  * cancelled one as cancelled; only a completed one carries a completion, which is the distinction
- * the whole schema exists to keep (CLAUDE.md rule 6).
+ * the whole schema exists to keep (AGENTS.md rule 6).
  */
 export default async function PlanPage(props: { params: Promise<{ id: string }> }) {
   const { id } = await props.params;

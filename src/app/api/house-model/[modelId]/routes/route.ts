@@ -5,7 +5,7 @@
  * honesty fields that decide how they are drawn. This closes the gap recorded in
  * `docs/model-contract.md` §3: routes used to raise `NotPersistedError` and live for one session.
  *
- * The rules are the same three that shape `placements`, for the same reasons (CLAUDE.md rule 7):
+ * The rules are the same three that shape `placements`, for the same reasons (AGENTS.md rule 7):
  *
  *  - **`viewMode: "normal"` or nothing.** A coordinate read in an exploded or cutaway view is a
  *    presentation value; anything else answers `422 presentation_view_mode`.

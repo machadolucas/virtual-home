@@ -1,7 +1,7 @@
 /**
  * The 3D workspace against the household's **real** model package.
  *
- * The real package is private and must never enter this repository (CLAUDE.md rule 1), so this file
+ * The real package is private and must never enter this repository (AGENTS.md rule 1), so this file
  * runs only when `VH_REAL_MODEL_DIR` points at a copy on the developer's machine — for example
  * `VH_REAL_MODEL_DIR=$HOME/virtual-home-data/model-incoming/house-model pnpm exec playwright test
  * tests/e2e/house-real.spec.ts --project=desktop`. Without it every test here skips, which is what

@@ -16,7 +16,7 @@ import { connectionStateOf, type ConnectionState } from "@/ui/status";
  * a different sentence from "Home Assistant is unreachable", and blaming the wrong box costs an
  * hour.
  *
- * `unknown` is never rendered as healthy (CLAUDE.md rule 8 and `docs/ux.md` §5): with no rows at
+ * `unknown` is never rendered as healthy (AGENTS.md rule 8 and `docs/ux.md` §5): with no rows at
  * all the banner says it does not know, not that everything is fine.
  *
  * The prose below is this banner's own — it names the box to blame, which a four-state pill cannot.

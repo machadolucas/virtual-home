@@ -11,7 +11,7 @@ win where they differ).
 
 ## 1. The package
 
-Immutable input (CLAUDE.md rule 7). Nothing in the app ever writes inside a package directory
+Immutable input (AGENTS.md rule 7). Nothing in the app ever writes inside a package directory
 after the install rename.
 
 ```
@@ -271,7 +271,7 @@ of what was being considered; a later import starts a fresh plan.
 #### 3.3.2 `archive` has no column, so it is spelled out per entity kind
 
 There is no `archived_at_ms` anywhere in the schema, and adding one is not worth a table rebuild
-(CLAUDE.md, schema hazards). `archive` therefore means the closest honest thing per kind, and the
+(AGENTS.md, schema hazards). `archive` therefore means the closest honest thing per kind, and the
 audit entry says which:
 
 | kind | outcome | why |

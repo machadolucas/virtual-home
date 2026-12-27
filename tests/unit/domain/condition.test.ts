@@ -1,7 +1,7 @@
 /**
  * Low battery — §9 items 69–80.
  *
- * The theme of every test here is CLAUDE.md rule 8 and rule 6: `unavailable` is never 0 %, and a
+ * The theme of every test here is AGENTS.md rule 8 and rule 6: `unavailable` is never 0 %, and a
  * reading recovering is never evidence that maintenance happened.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";

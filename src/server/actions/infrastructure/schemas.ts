@@ -7,7 +7,7 @@ import { PROJECT_ATTACHMENT_ROLES } from "@/features/projects/labels";
  * Input shapes for the project actions. A separate module because a `"use server"` file may only
  * export async functions.
  *
- * Money is in **cents** everywhere (CLAUDE.md rule 5); the form parses "1 234,50 €" into 123450
+ * Money is in **cents** everywhere (AGENTS.md rule 5); the form parses "1 234,50 €" into 123450
  * on the client and this schema never sees a float.
  */
 

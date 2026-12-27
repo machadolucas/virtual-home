@@ -4,7 +4,7 @@
  *
  * Design: `docs/design-notes/domain-scheduling-inventory.md` §4.1.
  *
- * CLAUDE.md rule 9: notifications are idempotent by design (stable tags, per-slot nonces,
+ * AGENTS.md rule 9: notifications are idempotent by design (stable tags, per-slot nonces,
  * `completion.request_id`) and we record `sent` — the instant HA *accepted* the service call —
  * never `delivered`.
  *

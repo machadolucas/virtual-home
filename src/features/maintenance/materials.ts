@@ -5,7 +5,7 @@
  * Pure and React-free on purpose — §5.3's contract (the server never guesses, the user picks per
  * line) is only trustworthy if the arithmetic that decides "this line is short" is tested.
  *
- * Quantities are integers in thousandths everywhere (CLAUDE.md rule 5): 2 pcs = 2000.
+ * Quantities are integers in thousandths everywhere (AGENTS.md rule 5): 2 pcs = 2000.
  */
 import type { PartUnit } from "@/db/schema/inventory";
 import type { ShortResolution } from "@/domain/completion";

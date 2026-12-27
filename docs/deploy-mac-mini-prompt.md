@@ -15,7 +15,7 @@ Inputs
 
 Authoritative instructions
 Read, in this order, and then follow them exactly rather than improvising:
-1. CLAUDE.md in the repository root (hard rules; the most important one is that no household data,
+1. AGENTS.md in the repository root (hard rules; the most important one is that no household data,
    photo, database or secret ever goes into this public repo).
 2. docs/deploy-mac-mini.md — the step-by-step install for this machine. It is the plan; do not
    invent a different one.

@@ -1,7 +1,7 @@
 /**
  * GET / PUT /api/house-model/[modelId]/placements
  *
- * Where a piece of equipment sits in the model. Two rules from CLAUDE.md shape this endpoint:
+ * Where a piece of equipment sits in the model. Two rules from AGENTS.md shape this endpoint:
  *
  *  - **Rule 7, presentation is never persisted.** Exploded and cutaway views are presentation
  *    transforms. A write is therefore accepted only when it carries `viewMode: "normal"`; anything

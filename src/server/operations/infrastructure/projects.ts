@@ -26,7 +26,7 @@ import {
  *
  * A project is a **container**, never a source of truth about work. It links to completions that
  * were recorded elsewhere; it does not create them, back-date them or infer them from its own
- * dates (CLAUDE.md rule 6). Setting a project to `done` therefore changes nothing about
+ * dates (AGENTS.md rule 6). Setting a project to `done` therefore changes nothing about
  * maintenance history — that is the whole reason the timeline is built from links.
  *
  * Every link is checked for existence before it is written, because `project_link` is polymorphic

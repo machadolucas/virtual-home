@@ -1,7 +1,7 @@
 /**
  * Battery display.
  *
- * The invariant these tests exist to defend is CLAUDE.md rule 8: **`unknown`/`unavailable` is
+ * The invariant these tests exist to defend is AGENTS.md rule 8: **`unknown`/`unavailable` is
  * never a value, and never 0 %.** A smoke alarm we have no reading for needs a different reaction
  * from one with a flat battery, and a UI that shows both as "0 %" makes the difference invisible.
  *

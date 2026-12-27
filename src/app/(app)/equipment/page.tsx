@@ -19,7 +19,7 @@ export const metadata: Metadata = { title: "Equipment" };
  *
  * The battery column is the reason this page is careful: it shows a percentage only when there is
  * a reading recent enough to believe. No reading is "Battery unknown", an old one is "Last read
- * 40 %", and **neither is ever 0 %** (CLAUDE.md rule 8). A smoke alarm we know nothing about needs
+ * 40 %", and **neither is ever 0 %** (AGENTS.md rule 8). A smoke alarm we know nothing about needs
  * a different reaction from one with a flat battery.
  */
 export default async function EquipmentPage({
