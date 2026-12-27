@@ -10,6 +10,9 @@ The server binds `127.0.0.1`, but the app's base URL (and every test's `baseURL`
 `http://localhost:3011`: the passkey RP ID is the base URL's hostname, and WebAuthn rejects an IP
 address as an RP ID. Only the `webServer` health probe uses `127.0.0.1` directly.
 
+On a shared production Mac, follow [the restricted procedure](#running-on-a-shared-16-gb-home-server)
+before installing or running any browser. The full matrix below is for a dedicated test host.
+
 Projects: `desktop` (Chromium 1600×1000), `phone` (iPhone 14 Chromium), `webkit` (desktop Safari engine) and `phone-webkit` (iPhone 14 Safari engine). Install engines with `pnpm exec playwright install chromium webkit`.
 Real household data is never used by default; the real model package is exercised only by
 `house-real.spec.ts`, and only when you point it at a copy yourself (below).
@@ -30,9 +33,9 @@ the typed `vh(page)` wrappers over `window.__vh`, `measureLoad`, `idleFrames`,
 
 ## Environment-gated specs
 
-`pnpm test:e2e` is expected to be green on the Mac mini with nothing set. A few checks depend on
-what the test browser can do rather than on the app; they probe for the capability and skip with a
-grep-able reason instead of failing, and each has an opt-in to assert anyway:
+The full `pnpm test:e2e` matrix assumes a capable test host. Some specs probe
+browser capabilities and skip with a searchable reason. The last column shows
+how to make a missing capability fail when it is required.
 
 | Gate | Where | Skips when | Reason text (grep for it) | Force it |
 |---|---|---|---|---|
@@ -81,9 +84,11 @@ Run Chromium only, one worker (the config default), serialized with any other he
 headless no-WebGL validation pass, use the installed Chrome channel and disable WebGL explicitly:
 
 ```bash
+# Set HEAVY_JOB to the absolute path of the host's heavy-job guard.
+test -x "$HEAVY_JOB" || exit 1
 HEAVY_MIN_DISK_GB=40 HEAVY_ABORT_DISK_GB=40 \
   VH_E2E_BROWSERS=chromium VH_E2E_CHANNEL=chrome VH_E2E_DISABLE_WEBGL=1 \
-  ~/claude/scripts/heavy-job.sh pnpm exec playwright test \
+  "$HEAVY_JOB" pnpm exec playwright test \
   tests/e2e/auth.spec.ts tests/e2e/documents.spec.ts tests/e2e/equipment-ha.spec.ts \
   tests/e2e/mcp.spec.ts tests/e2e/member-review.spec.ts tests/e2e/passkey.spec.ts \
   tests/e2e/procedures.spec.ts tests/e2e/provider-workflows.spec.ts tests/e2e/pwa.spec.ts \

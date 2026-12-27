@@ -17,7 +17,8 @@ change. The [original design passes](docs/design-notes/README.md) are historical
   committing code. For documentation-only changes, check links, commands, and references.
 - `pnpm exec vitest run <path>` runs focused tests. `pnpm test:e2e` starts the isolated Playwright
   harness with one worker. Follow the [browser suite guide](tests/e2e/README.md) and local resource
-  policy. Shared production hosts may restrict this to Chromium without WebGL.
+  policy. On the shared production Mac use only the [restricted test selection](tests/e2e/README.md#running-on-a-shared-16-gb-home-server)
+  with one Chromium worker, WebGL disabled and the resource guard.
 - `pnpm db:generate` generates migrations from `src/db/schema/`. `pnpm db:migrate` applies them.
   Back up production before applying a migration.
 - `pnpm vh-admin <cmd>` is the server-side CLI for users, passwords, sessions, passkeys, model
