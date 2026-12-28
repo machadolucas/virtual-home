@@ -306,6 +306,11 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
       if (input.expectedName !== undefined && before.name !== input.expectedName && name !== before.name) {
         throw new ConflictError("equipment_name_changed", "The equipment name changed.", { name: before.name });
       }
+      // Saving an unrelated field in a parked form must preserve a directory correction.
+      const category = input.category === input.expectedCategory ? before.category : input.category;
+      if (input.expectedCategory !== undefined && before.category !== input.expectedCategory && category !== before.category) {
+        throw new ConflictError("equipment_category_changed", "The equipment category changed.", { category: before.category });
+      }
       const guardedNotes = input.expectedNotes !== undefined;
       const notes = guardedNotes && input.notes === undefined ? before.notes : input.notes ?? null;
       if (guardedNotes && (before.notes || null) !== input.expectedNotes && notes !== before.notes) {
@@ -332,7 +337,7 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
       }
       const next = {
         name,
-        category: input.category,
+        category,
         manufacturer: input.expectedIdentifiers?.manufacturer !== undefined && input.manufacturer === undefined
           ? before.manufacturer : input.manufacturer ?? null,
         ...(input.expectedIdentifiers
@@ -374,10 +379,11 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
           changes,
         });
       }
-      return { statusChanged: status !== before.status, updatedAtMs: next.updatedAtMs };
+      return { statusChanged: status !== before.status, categoryChanged: category !== before.category, updatedAtMs: next.updatedAtMs };
     }),
   );
   revalidateEquipment(input.assetId);
+  if (saved.categoryChanged) revalidatePath("/house");
   if (saved.statusChanged) {
     revalidatePath("/today");
     revalidatePath("/tasks/new");

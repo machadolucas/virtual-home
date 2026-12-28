@@ -177,6 +177,8 @@ export function EquipmentForm({
   }));
   const [savedName, setSavedName] = useState(initial.name);
   const [newName, setNewName] = useState<string | null>(null);
+  const [savedCategory, setSavedCategory] = useState(initial.category);
+  const [categoryConflict, setCategoryConflict] = useState<AssetCategory | null>(null);
   const [openedStatus] = useState(initial.status);
   const [savedNotes, setSavedNotes] = useState<string | null>(initial.notes || null);
   const [notesConflict, setNotesConflict] = useState<{ current: string | null } | null>(null);
@@ -200,6 +202,11 @@ export function EquipmentForm({
     } else if (!result.ok && result.error === "equipment_identifiers_changed") {
       const current = readIdentifierConflict(result.details);
       if (current) setForm(draft => reviewIdentifiers(draft, current));
+    } else if (!result.ok && result.error === "equipment_category_changed") {
+      const current = result.details;
+      if (current && typeof current === "object" && "category" in current) {
+        setCategoryConflict(ASSET_CATEGORIES.find((category) => category === current.category) ?? null);
+      }
     } else if (!result.ok && result.error === "equipment_name_changed") {
       const current = result.details;
       if (current && typeof current === "object" && "name" in current && typeof current.name === "string") {
@@ -272,6 +279,7 @@ export function EquipmentForm({
       installation_date_changed: "The installation date changed while you were editing. Review the latest date and try again.",
       equipment_status_changed: "The service status changed while you were editing. Review it before saving your other details.",
       equipment_name_changed: "The name also changed elsewhere. Choose the name to keep.",
+      equipment_category_changed: "The category changed elsewhere. Choose which category to save.",
       equipment_notes_changed: "The note changed while you were editing. Choose which note to save.",
       equipment_identifiers_changed: "Equipment identification changed while you were editing. Review the saved values before saving your changes.",
     },
@@ -318,7 +326,7 @@ export function EquipmentForm({
   }, [notesConflict]);
 
   const submit = (): void => {
-    if (inFlight.current || conflictingSave || newName !== null) return;
+    if (inFlight.current || conflictingSave || newName !== null || categoryConflict !== null) return;
     if (!editing && confirming && submitted.current) {
       inFlight.current = true;
       create.run(submitted.current);
@@ -354,6 +362,7 @@ export function EquipmentForm({
         ...(modelName === undefined ? {} : { modelName }),
         ...(serialNumber === undefined ? {} : { serialNumber }),
         expectedName: savedName,
+        expectedCategory: savedCategory,
         expectedNotes: savedNotes,
         ...(form.notes === (savedNotes ?? "") ? {} : { notes: form.notes }),
         ...(openedStatus === "planned" && form.status === "installed" && !statusConflict ? { status: "installed" } : {}),
@@ -434,6 +443,23 @@ export function EquipmentForm({
         </div>
       </div>}
 
+      {categoryConflict !== null && (
+        <div role="alert" className="space-y-2 rounded border border-line p-3 text-sm sm:col-span-2">
+          <p>Someone changed the category to <strong>{CATEGORY_LABEL[categoryConflict]}</strong>.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => {
+              set("category", categoryConflict);
+              setSavedCategory(categoryConflict);
+              setCategoryConflict(null);
+            }}>Use saved category</Button>
+            <Button size="sm" onClick={() => {
+              setSavedCategory(categoryConflict);
+              setCategoryConflict(null);
+            }}>Keep my category</Button>
+          </div>
+        </div>
+      )}
+
       <Field label="Category" required error={fieldError("category")}>
         {({ id, describedBy, invalid }) => (
           <Select
@@ -478,7 +504,7 @@ export function EquipmentForm({
 
   const actions = (
     <>
-      <Button type="submit" variant="primary" loading={call.pending} disabled={invalidAdditionalInput || newName !== null || Boolean(conflictingSave)}>
+      <Button type="submit" variant="primary" loading={call.pending} disabled={invalidAdditionalInput || newName !== null || categoryConflict !== null || Boolean(conflictingSave)}>
         {editing ? "Save changes" : confirming ? "Confirm equipment save" : "Add the equipment"}
       </Button>
       <Button

@@ -17,7 +17,7 @@ import "server-only";
  */
 import { reportedProducts } from "./assets/haProduct";
 import { matchesSearchTerms } from "@/features/search/terms";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, like, not, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, like, min, not, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { findSectionDestination } from "@/ui/shell/sectionDestinations";
 import type { Db } from "@/db/client";
@@ -30,11 +30,11 @@ import { loadMembers } from "@/server/queries/maintenance/context";
 import { householdTimezone } from "@/server/queries/settings/household";
 import { recordedOutcome, recordedWhen, recordedWho } from "@/features/maintenance/recordedWork";
 import { formatDate } from "@/features/maintenance/dueDate";
-import { system } from "@/db/schema/assets";
+import { system, systemAsset } from "@/db/schema/assets";
 import { equipmentSearchNames } from "./assets/searchNames";
 import { equipmentMatchReason } from "@/features/assets/searchNames";
 import { searchTerms } from "@/features/search/terms";
-import { ASSET_STATUS_LABEL } from "@/features/assets/labels";
+import { ASSET_STATUS_LABEL, SYSTEM_KIND_LABEL, SYSTEM_STATUS_LABEL } from "@/features/assets/labels";
 import { HOUSE_DOCUMENT_LABELS, HOUSE_DOCUMENT_TERMS, HOUSE_DOCUMENT_TYPES, type HouseDocumentType } from "@/domain/houseDocuments";
 import { asset, location, maintenancePlan, maintenanceOccurrence, completion, part, partLot, procedure, project, serviceProvider, storagePlace } from "@/db/schema";
 
@@ -45,6 +45,7 @@ const MIN_QUERY = 2;
 export const SEARCH_GROUP_LABELS = {
   sections: "Go to section",
   equipment: "Equipment",
+  systems: "Systems",
   supplies: "Supplies",
   rooms: "Places",
   projects: "Projects",
@@ -180,6 +181,34 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
           [row.manufacturer || products.get(row.id)?.manufacturer, row.modelName || products.get(row.id)?.modelName].filter(Boolean).join(" "),
         ].filter(Boolean).join(" · "),
         href: `/equipment/${row.id}`,
+      }));
+  });
+
+  collect("systems", () => {
+    const direct = sql<number>`case when ${matchesFields(system.name, system.kind)} then 1 else 0 end`;
+    // Match all remaining words on one member. Group before paging so several matching
+    // units yield one system and a stable example of why it appeared.
+    return db.select({
+      id: system.id, name: system.name, kind: system.kind, status: system.status,
+      direct, member: min(asset.name),
+    }).from(system)
+      .leftJoin(systemAsset, eq(systemAsset.systemId, system.id))
+      .leftJoin(asset, eq(asset.id, systemAsset.assetId))
+      .where(matchesFields(system.name, system.kind, asset.name))
+      .groupBy(system.id)
+      .orderBy(
+        sql`case when ${system.name} = ${query} collate nocase then 0 else 1 end`,
+        desc(direct), asc(system.status), asc(system.name), asc(system.id),
+      )
+      .limit(limit + 1).offset(offset).all()
+      .map(row => ({
+        id: row.id,
+        label: row.name,
+        secondary: [
+          SYSTEM_KIND_LABEL[row.kind], SYSTEM_STATUS_LABEL[row.status],
+          !row.direct && row.member && `Includes ${row.member}`,
+        ].filter(Boolean).join(" · "),
+        href: `/equipment/systems?system=${encodeURIComponent(row.id)}`,
       }));
   });
 

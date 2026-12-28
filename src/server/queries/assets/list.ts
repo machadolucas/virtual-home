@@ -24,6 +24,7 @@ export interface EquipmentListRow {
   id: string;
   name: string;
   category: AssetCategory;
+  updatedAtMs: number;
   status: AssetStatus;
   manufacturer: string | null;
   modelName: string | null;
@@ -90,6 +91,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       id: asset.id,
       name: asset.name,
       category: asset.category,
+      updatedAtMs: asset.updatedAtMs,
       status: asset.status,
       manufacturer: asset.manufacturer,
       modelName: asset.modelName,
@@ -213,6 +215,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       searchNames: names.get(row.id),
       name: row.name,
       category: row.category,
+      updatedAtMs: row.updatedAtMs,
       status: row.status,
       manufacturer: row.manufacturer || reported?.manufacturer || null,
       modelName: row.modelName || reported?.modelName || null,

@@ -1,9 +1,7 @@
 import Hub from "@/app/(app)/equipment/systems/page";
 import { requireSessionPage } from "@/server/auth/session";
 
-export default async function Page({ searchParams }: {
-  searchParams: Promise<{ system?: string | string[] }>;
-}) {
+export default async function Page() {
   await requireSessionPage("/equipment/systems");
-  return <Hub searchParams={searchParams} />;
+  return <Hub />;
 }

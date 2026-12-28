@@ -78,7 +78,7 @@ import { readAssetDetail } from "@/server/queries/assets/detail";
 import { listTrashEquipment } from "@/server/queries/assets/trash";
 import { listPlanTargets } from "@/server/queries/maintenance/targets";
 import { replacementChain } from "@/domain/assets";
-import { bulkRemoveEquipment } from "@/server/actions/assets/bulk";
+import { bulkCategorizeEquipment, bulkRemoveEquipment } from "@/server/actions/assets/bulk";
 import { permanentlyDeleteEquipment } from "@/server/actions/assets/trash";
 import {
   createEquipment,
@@ -630,6 +630,107 @@ describe("retireEquipment", () => {
         await retireEquipment({ assetId: oldId, status: "retired", removedOn: "2026-09-02" }),
       ),
     ).toBe("already_replaced");
+  });
+});
+
+describe("bulkCategorizeEquipment", () => {
+  function review(...ids: string[]) {
+    const options = { nowMs: nowMs(), batteryThresholdPct: 20, batteryStaleHours: 24 };
+    return listEquipment(world.handle.db, options).groups.flatMap(group => group.rows)
+      .filter(row => ids.includes(row.id))
+      .map(({ id, category, updatedAtMs }) => ({ assetId: id, category, updatedAtMs }));
+  }
+
+  function readUnit(id: string) {
+    return world.handle.db.select().from(asset).where(eq(asset.id, id)).get()!;
+  }
+
+  it("updates only the category of reviewed units, skipping matches and replaying the original count", async () => {
+    const db = world.handle.db;
+    const { deviceId } = seedHaDevice();
+    const { assetId } = unwrap(await createEquipment({
+      name: "Controller", category: "appliance", notes: "Keep this note", haDeviceId: deviceId, locationId: world.locationId,
+    }));
+    const { assetId: software } = unwrap(await createEquipment({
+      name: "Controller", category: "appliance", status: "planned", isVirtual: true,
+    }));
+    const already = seedAsset(world, { category: "network" });
+    const other = seedAsset(world, { name: "Controller", category: "appliance" });
+    const links = db.select().from(assetHaLink).all();
+    const before = [assetId, software, already, other].map(readUnit);
+    const input = { selection: review(assetId, software, already), category: "network", idempotencyKey: newId() };
+    expect(unwrap(await bulkCategorizeEquipment(input))).toEqual({ changedCount: 2 });
+    expect(unwrap(await bulkCategorizeEquipment(input))).toEqual({ changedCount: 2 });
+    expect(unwrap(await bulkCategorizeEquipment({
+      ...input, selection: review(assetId, software, already), idempotencyKey: newId(),
+    }))).toEqual({ changedCount: 0 });
+    for (const row of before) {
+      const current = readUnit(row.id);
+      if (row.id === already || row.id === other) {
+        expect(current).toEqual(row);
+      } else {
+        expect(current.updatedAtMs).toBeGreaterThan(row.updatedAtMs);
+        expect(current).toEqual({ ...row, category: "network", updatedAtMs: current.updatedAtMs, updatedBy: world.user.id });
+      }
+    }
+    expect(db.select().from(assetHaLink).all()).toEqual(links);
+    const audits = db.select().from(auditLog).where(eq(auditLog.action, "updated")).all();
+    expect(audits.map(row => row.entityId).sort()).toEqual([assetId, software].sort());
+    for (const row of audits) {
+      expect(row).toMatchObject({ actorUserId: world.user.id, requestId: input.idempotencyKey });
+      expect(JSON.parse(row.changesJson!)).toEqual({ category: ["appliance", "network"] });
+    }
+  });
+
+  it("refuses the whole review when even a matching unit is stale or no longer active", async () => {
+    const db = world.handle.db;
+    const first = seedAsset(world);
+    const second = seedAsset(world, { category: "network" });
+    const initial = readUnit(first);
+    const [current] = review(first);
+    const matching = review(second)[0]!;
+    const submit = (row: typeof matching) => bulkCategorizeEquipment({
+      selection: [current, row], category: "network", idempotencyKey: newId(),
+    });
+    expect(expectRefusal(await submit({ ...matching, assetId: newId() }))).toBe("equipment_changed");
+    expect(expectRefusal(await submit({ ...matching, category: "other" }))).toBe("equipment_changed");
+    expect(expectRefusal(await submit({ ...matching, updatedAtMs: matching.updatedAtMs - 1 }))).toBe("equipment_changed");
+    writeTx(db, tx => tx.update(asset).set({ replacedByAssetId: first }).where(eq(asset.id, second)).run());
+    expect(expectRefusal(await submit(matching))).toBe("equipment_changed");
+    writeTx(db, tx => tx.update(asset).set({ replacedByAssetId: null, status: "removed", removedOn: "2026-09-01" })
+      .where(eq(asset.id, second)).run());
+    expect(expectRefusal(await submit(matching))).toBe("equipment_changed");
+    expect(readUnit(first)).toEqual(initial);
+    expect(db.select().from(auditLog).all()).toHaveLength(0);
+  });
+
+  it("requires a session, a valid category and a bounded, unique selection", async () => {
+    const id = seedAsset(world);
+    const row = review(id)[0]!;
+    const input = { selection: [row], category: "other", idempotencyKey: newId() };
+    for (const invalid of [
+      { selection: [] }, { selection: [row, row] }, { category: "unknown" },
+      { selection: Array.from({ length: 1001 }, (_, index) => ({ ...row, assetId: String(index) })) },
+    ]) {
+      expect(expectRefusal(await bulkCategorizeEquipment({ ...input, ...invalid }))).toBe("invalid_request");
+    }
+    mocks.userId.current = null;
+    expect(expectRefusal(await bulkCategorizeEquipment(input))).toBe("unauthorized");
+    expect(readUnit(id).category).toBe("hvac");
+  });
+
+  it("preserves corrections in parked forms and reports conflicting intentional edits", async () => {
+    const assetId = seedAsset(world, { name: "Sensor", category: "appliance" });
+    const draft = { assetId, name: "Sensor", expectedCategory: "appliance", category: "appliance", locationId: world.locationId };
+    unwrap(await bulkCategorizeEquipment({ selection: review(assetId), category: "safety", idempotencyKey: newId() }));
+    unwrap(await updateEquipment({ ...draft, notes: "Checked" }));
+    expect(await updateEquipment({ ...draft, category: "electrical" })).toMatchObject({
+      ok: false, error: "equipment_category_changed", details: { category: "safety" },
+    });
+    expect(readUnit(assetId)).toMatchObject({ category: "safety", notes: "Checked" });
+    unwrap(await updateEquipment({ ...draft, category: "safety" }));
+    unwrap(await updateEquipment({ ...draft, category: "electrical", expectedCategory: "safety" }));
+    expect(readUnit(assetId).category).toBe("electrical");
   });
 });
 

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ListChecks, Network, Search, Trash2 } from "lucide-react";
+import { ListChecks, Network, Search, Tags, Trash2 } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { EquipmentGroup, EquipmentListRow } from "@/server/queries/assets/list";
@@ -19,6 +19,8 @@ import {
   LINK_STATE_META,
 } from "@/features/assets/labels";
 import { Badge, Button, Checkbox, Dialog, Input, Panel, StatusDot, cn } from "@/ui";
+import { CategoryDialog, type CategoryReview } from "./CategoryDialog";
+import { ActiveEquipmentFilters, ALL_EQUIPMENT, EquipmentFilterMenu, UNGROUPED, type EquipmentFilters } from "./EquipmentFilters";
 import { AddToSystemDialog, type SystemReview, type SystemReceipt } from "./AddToSystemDialog";
 
 interface EquipmentListProps {
@@ -29,7 +31,7 @@ interface EquipmentListProps {
   blockers?: Record<string, string>;
 }
 
-const BULK_REMOVE_LIMIT = 1000;
+const SELECTION_LIMIT = 1000;
 
 export function EquipmentList({
   groups,
@@ -40,8 +42,18 @@ export function EquipmentList({
 }: EquipmentListProps) {
   const router = useRouter();
   const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState(ALL_EQUIPMENT);
+  const [categoryReview, setCategoryReview] = useState<CategoryReview[] | null>(null);
+  const filtered = Boolean(filters.category || filters.systemId);
+  const systemMembers = useMemo(() => {
+    if (!filters.systemId) return null;
+    if (filters.systemId === UNGROUPED) return new Set(systems.flatMap((item) => item.memberAssetIds));
+    // A group removed in another window must never expand a selection to the whole directory.
+    return new Set(systems.find((item) => item.id === filters.systemId)?.memberAssetIds ?? []);
+  }, [filters.systemId, systems]);
   const [selecting, setSelecting] = useState(false);
   const selectionControlsId = useId();
+  const directory = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const selectionToggle = useRef<HTMLButtonElement>(null);
   const confirmReturnFocus = useRef<HTMLElement | null>(null);
@@ -54,6 +66,11 @@ export function EquipmentList({
     () =>
       groups.flatMap((group) => {
         const rows = group.rows.flatMap((row) => {
+          if (filters.category && row.category !== filters.category) return [];
+          if (systemMembers) {
+            const member = systemMembers.has(row.id);
+            if (filters.systemId === UNGROUPED ? member : !member) return [];
+          }
           const direct = matchesSearchTerms(terms, [
             row.name, row.manufacturer, row.modelName, row.locationName, row.locationPath, CATEGORY_LABEL[row.category],
           ]);
@@ -65,7 +82,7 @@ export function EquipmentList({
         });
         return rows.length === 0 ? [] : [{ ...group, rows }];
       }),
-    [groups, terms],
+    [groups, terms, filters, systemMembers],
   );
   const shownRows = filteredGroups.flatMap((group) => group.rows);
   const visibleRows = shownRows.filter((row) => mode === "active" || blockers[row.id] === undefined);
@@ -84,6 +101,30 @@ export function EquipmentList({
     )
     .sort((a, b) => a.name.localeCompare(b.name));
   const hiddenSelected = selectedRows.length - visibleSelected;
+  const exceedsLimit = hiddenSelected + visibleRows.length > SELECTION_LIMIT;
+
+  function showFirstMatch() {
+    // When filtering far down the directory, keep the toolbar in place and bring
+    // the first result below it without making the member scroll past the header again.
+    const list = directory.current;
+    const scroller = list?.closest("[data-page-scroll]");
+    if (!list || !scroller) return;
+    const offset = list.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    if (offset < 0) scroller.scrollTop += offset;
+  }
+
+  function changeFilters(next: EquipmentFilters) {
+    setFilters(next);
+    setReceipt(null);
+    showFirstMatch();
+  }
+
+  function finishSelection() {
+    confirmReturnFocus.current = selectionToggle.current;
+    setSelected(new Set());
+    setSelecting(false);
+    router.refresh();
+  }
 
   const remove = useAction(bulkRemoveEquipment, {
     successTitle: "Equipment removed",
@@ -94,11 +135,8 @@ export function EquipmentList({
         "The equipment list changed while this dialog was open. Nothing was removed; refresh and choose again.",
     },
     onSuccess: () => {
-      confirmReturnFocus.current = selectionToggle.current;
       setConfirmOpen(false);
-      setSelected(new Set());
-      setSelecting(false);
-      router.refresh();
+      finishSelection();
     },
   });
   const permanentlyDelete = useAction(permanentlyDeleteEquipment, {
@@ -109,11 +147,8 @@ export function EquipmentList({
         "The trash changed or one of these records now has history. Nothing was deleted; refresh and choose again.",
     },
     onSuccess: () => {
-      confirmReturnFocus.current = selectionToggle.current;
       setConfirmOpen(false);
-      setSelected(new Set());
-      setSelecting(false);
-      router.refresh();
+      finishSelection();
     },
   });
   const pending = remove.pending || permanentlyDelete.pending;
@@ -123,31 +158,29 @@ export function EquipmentList({
     if (!selecting || pending || (mode === "trash" && blockers[id] !== undefined)) return;
     setSelected((current) => {
       const next = new Set(current);
-      if (checked === true && next.size < BULK_REMOVE_LIMIT) next.add(id);
-      else next.delete(id);
+      if (checked === true) {
+        if (next.size < SELECTION_LIMIT) next.add(id);
+      } else next.delete(id);
       return next;
     });
   }
 
   function setVisibleSelected(checked: boolean | "indeterminate"): void {
-    if (!selecting || pending) return;
+    if (!selecting || pending || (checked === true && exceedsLimit)) return;
     setSelected((current) => {
       const next = new Set(current);
       for (const row of visibleRows) {
-        if (checked === true) {
-          if (next.size < BULK_REMOVE_LIMIT || next.has(row.id)) next.add(row.id);
-        } else {
-          next.delete(row.id);
-        }
+        if (checked === true) next.add(row.id);
+        else next.delete(row.id);
       }
       return next;
     });
   }
 
   return (
-    <div className="flex flex-col gap-4" aria-busy={pending || undefined}>
+    <div ref={directory} className="flex flex-col gap-4" aria-busy={pending || undefined}>
       <div className="sticky top-0 z-10 rounded-lg border border-line bg-surface/95 p-3 shadow-panel backdrop-blur">
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+        <div className="flex items-center gap-2">
           <Input
             ref={searchInput}
             type="search"
@@ -155,19 +188,25 @@ export function EquipmentList({
             onChange={(event) => {
               setReceipt(null);
               setQuery(event.target.value);
+              showFirstMatch();
             }}
             disabled={pending}
             placeholder="Name, old name, room or entity ID"
             aria-label="Filter equipment"
             icon={<Search aria-hidden="true" />}
-            className="w-full sm:max-w-sm"
+            className="min-h-11 w-full md:min-h-9"
           />
+          {mode === "active" && (
+            <EquipmentFilterMenu filters={filters} systems={systems} shown={shownRows.length} onChange={changeFilters} />
+          )}
           <Button
             ref={selectionToggle}
             type="button"
             variant="secondary"
             size="sm"
-            icon={<ListChecks aria-hidden="true" />}
+            className="min-h-11 shrink-0 md:min-h-9"
+            aria-label={selecting ? "Done selecting" : "Select equipment"}
+            icon={<ListChecks aria-hidden="true" className="hidden size-4 sm:block" />}
             aria-expanded={selecting}
             aria-controls={selectionControlsId}
             disabled={pending}
@@ -177,22 +216,27 @@ export function EquipmentList({
               setSelecting(!selecting);
             }}
           >
-            {selecting ? "Done selecting" : "Select equipment"}
+            <span className="sm:hidden">{selecting ? "Done" : "Select"}</span>
+            <span className="hidden sm:inline">{selecting ? "Done selecting" : "Select equipment"}</span>
           </Button>
         </div>
+        {filtered && (
+          <ActiveEquipmentFilters filters={filters} systems={systems} shown={shownRows.length} onChange={changeFilters} />
+        )}
         <div id={selectionControlsId} hidden={!selecting}>
           {selecting ? (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
               <Checkbox
                 checked={everyVisibleSelected ? true : visibleSelected > 0 ? "indeterminate" : false}
                 onCheckedChange={setVisibleSelected}
-                disabled={pending || visibleRows.length === 0}
-                label={terms.length === 0 ? "Select all" : "Select all filtered"}
+                disabled={pending || visibleRows.length === 0 || exceedsLimit}
+                label={!filtered && terms.length === 0 ? "Select all" : "Select all filtered"}
               />
-              <p role="status" className="flex-1 text-xs leading-5 text-ink-3">
+              <p role="status" className="min-w-24 flex-1 text-xs leading-5 text-ink-3">
                 {shownRows.length} shown · {selectedRows.length} selected
                 {hiddenSelected > 0 ? ` · ${hiddenSelected} hidden by the filter` : ""}
-                {selected.size >= BULK_REMOVE_LIMIT ? ` · Limit of ${BULK_REMOVE_LIMIT.toLocaleString()} reached` : ""}
+                {exceedsLimit ? ` · Narrow the filter to select up to ${SELECTION_LIMIT.toLocaleString()} records` :
+                  selected.size >= SELECTION_LIMIT ? ` · Limit of ${SELECTION_LIMIT.toLocaleString()} reached` : ""}
               </p>
               <div className={mode === "trash" ? "contents" : "flex w-full flex-wrap gap-2 sm:w-auto"}>
                 {mode === "active" && (
@@ -216,18 +260,36 @@ export function EquipmentList({
                     Add to system
                   </Button>
                 )}
+                {mode === "active" && (
+                  <Button
+                    size="sm"
+                    className="min-h-11 flex-1 md:min-h-9"
+                    aria-label="Change category"
+                    icon={<Tags aria-hidden="true" className="hidden size-4 sm:block" />}
+                    disabled={selectedRows.length === 0 || pending}
+                    onClick={(event) => {
+                      confirmReturnFocus.current = event.currentTarget;
+                      setCategoryReview(selectedRows.map((row) => ({ ...row, hidden: !visibleIds.has(row.id) })));
+                    }}
+                  >
+                    <span className="sm:hidden">Category</span>
+                    <span className="hidden sm:inline">Change category</span>
+                  </Button>
+                )}
                 <Button
                   variant="danger"
+                  aria-label={mode === "trash" ? "Delete permanently" : "Remove selected"}
+                  title={mode === "trash" ? undefined : "Remove selected"}
                   size={mode === "trash" ? "md" : "sm"}
-                  className={mode === "trash" ? undefined : "min-h-11 flex-1 md:min-h-9"}
-                  icon={<Trash2 aria-hidden="true" className={mode === "trash" ? undefined : "hidden size-4 sm:block"} />}
+                  className={mode === "trash" ? undefined : "min-h-11 min-w-11 md:min-h-9"}
+                  icon={<Trash2 aria-hidden="true" className="size-4" />}
                   disabled={selectedRows.length === 0 || pending}
                   onClick={(event) => {
                     confirmReturnFocus.current = event.currentTarget;
                     setConfirmOpen(true);
                   }}
                 >
-                  {mode === "trash" ? "Delete permanently" : "Remove selected"}
+                  {mode === "trash" ? "Delete permanently" : <span className="hidden sm:inline">Remove selected</span>}
                 </Button>
               </div>
               {mode === "active" && selectedRows.length > SYSTEM_MEMBER_LIMIT && (
@@ -254,7 +316,7 @@ export function EquipmentList({
       {filteredGroups.length === 0 ? (
         <Panel>
           <div className="flex flex-wrap items-center gap-3">
-            <p role="status" className="text-sm text-ink-2">No equipment matches “{query.trim()}”.</p>
+            <p role="status" className="text-sm text-ink-2">{terms.length ? `No equipment matches “${query.trim()}”.` : "No equipment matches these filters."}</p>
             <Button
               type="button"
               variant="secondary"
@@ -262,6 +324,7 @@ export function EquipmentList({
               disabled={pending}
               onClick={() => {
                 setQuery("");
+                changeFilters(ALL_EQUIPMENT);
                 searchInput.current?.focus();
               }}
             >
@@ -288,11 +351,12 @@ export function EquipmentList({
                   className="flex min-h-16 items-stretch border-b border-line last:border-b-0"
                 >
                   {selecting && blockers[row.id] === undefined ? (
-                    <div className="flex w-11 shrink-0 items-center justify-center pl-2">
+                    <div className="relative flex w-11 shrink-0 items-center justify-center">
                       <Checkbox
                         checked={selected.has(row.id)}
                         onCheckedChange={(checked) => setRowSelected(row.id, checked)}
-                        disabled={pending}
+                        disabled={pending || (!selected.has(row.id) && selected.size >= SELECTION_LIMIT)}
+                        className="after:absolute after:inset-0 after:content-['']"
                         ariaLabel={`Select ${row.name}`}
                       />
                     </div>
@@ -311,7 +375,7 @@ export function EquipmentList({
                   >
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-ink">{row.name}</span>
+                        <span className="text-sm font-semibold text-ink [overflow-wrap:anywhere]">{row.name}</span>
                         <Badge tone="neutral" size="sm">
                           {CATEGORY_LABEL[row.category]}
                         </Badge>
@@ -374,18 +438,27 @@ export function EquipmentList({
           : `${total} ${total === 1 ? "unit" : "units"} in service or planned. “Battery unknown” means a reading is missing.`}
       </p>
 
+      {categoryReview && (
+        <CategoryDialog
+          rows={categoryReview}
+          returnFocusRef={confirmReturnFocus}
+          onCancel={() => setCategoryReview(null)}
+          onSaved={() => {
+            setCategoryReview(null);
+            finishSelection();
+          }}
+        />
+      )}
+
       {systemReview && (
         <AddToSystemDialog
           review={systemReview}
           returnFocusRef={confirmReturnFocus}
           onCancel={() => setSystemReview(null)}
           onSaved={(result) => {
-            confirmReturnFocus.current = selectionToggle.current;
             setSystemReview(null);
             setReceipt(result);
-            setSelected(new Set());
-            setSelecting(false);
-            router.refresh();
+            finishSelection();
           }}
         />
       )}

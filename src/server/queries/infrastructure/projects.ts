@@ -217,7 +217,7 @@ function resolveLink(
     }
     case "system": {
       const row = db.select({ name: system.name }).from(system).where(eq(system.id, id)).get();
-      return { label: row?.name ?? null, href: row ? `/equipment/systems` : null };
+      return { label: row?.name ?? null, href: row ? `/equipment/systems?system=${encodeURIComponent(id)}` : null };
     }
     case "occurrence": {
       const row = db

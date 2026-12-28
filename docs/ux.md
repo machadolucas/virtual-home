@@ -583,6 +583,17 @@ quantities, battery levels and health figures.
 
 `/equipment` and `/projects` have their own top-level navigation links. The phone bar uses five fixed, touch-sized destinations; More exposes the remaining sections. The equipment list supports filtered multi-selection and removal with confirmation; removal preserves history and retires HA links, allowing reimport. Its header links directly to HA import.
 
+The Equipment directory combines text search with **Filters** for an exact category or active
+system. **No active system** finds units outside all active groups. Filters keep earlier selections.
+Use **Select equipment → Change category** to review each old and new category, including hidden
+selections. The action skips units already in that category and refuses the whole change if a
+reviewed record has changed. It leaves locations, software flags, links and placements alone.
+Saving unrelated edits in an older equipment form preserves the newer category.
+
+Search the header for **Systems** to open the section, or find a system by its name, kind or a
+member’s name. The preview identifies the member when it explains the match. Project and search
+links open the matching group directly.
+
 **Select equipment → Add to system** groups the selection in a new or existing active system.
 Review includes units hidden by the current filter and marks existing members. Additions leave
 other memberships, roles and coverage intact. Open **View system** to see just that group, then

@@ -1,15 +1,61 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, inArray, isNull } from "drizzle-orm";
+import { and, inArray, isNull, sql } from "drizzle-orm";
 import { getDb, writeTx } from "@/db/client";
 import { asset, assetHaLink } from "@/db/schema";
 import { writeAudit } from "@/domain/inventory";
 import { localDateOf } from "@/domain/time";
-import { freshAction } from "@/server/api/action";
+import { action, freshAction } from "@/server/api/action";
 import { conflict } from "@/server/api/handler";
 import { userContext } from "@/server/queries/settings/household";
-import { bulkRemoveAssetsInput } from "./schemas";
+import { bulkCategorizeAssetsInput, bulkRemoveAssetsInput } from "./schemas";
+
+/** Recheck the entire review under the write lock, even the rows already in the target category. */
+export const bulkCategorizeEquipment = action(bulkCategorizeAssetsInput, (input, session) => {
+  const { db } = getDb();
+  const changedCount = writeTx(db, tx => {
+    const reviewed = new Map(input.selection.map(row => [row.assetId, row]));
+    const rows = tx.select({
+      id: asset.id, name: asset.name, category: asset.category, updatedAtMs: asset.updatedAtMs,
+    }).from(asset).where(and(
+      inArray(asset.id, [...reviewed.keys()]),
+      isNull(asset.replacedByAssetId),
+      inArray(asset.status, ["planned", "installed"]),
+    )).all();
+    if (rows.length !== reviewed.size || rows.some(row => {
+      const expected = reviewed.get(row.id);
+      return !expected || row.category !== expected.category || row.updatedAtMs !== expected.updatedAtMs;
+    })) throw conflict("equipment_changed");
+
+    const changes = rows.filter(row => row.category !== input.category);
+    if (!changes.length) return 0;
+    const ctx = userContext(session, tx);
+    tx.update(asset).set({
+      category: input.category,
+      updatedAtMs: sql`max(${ctx.clock.now()}, ${asset.updatedAtMs} + 1)`,
+      updatedBy: ctx.actorUserId,
+    }).where(inArray(asset.id, changes.map(row => row.id))).run();
+    for (const row of changes) {
+      writeAudit(tx, ctx, {
+        entityTable: "asset",
+        entityId: row.id,
+        action: "updated",
+        summary: `Equipment category updated for ${row.name}`,
+        changes: { category: [row.category, input.category] },
+        requestId: input.idempotencyKey,
+      });
+    }
+    return changes.length;
+  });
+  if (changedCount > 0) {
+    revalidatePath("/equipment");
+    revalidatePath("/equipment/systems");
+    revalidatePath("/(app)/equipment/[assetId]", "page");
+    revalidatePath("/house");
+  }
+  return { changedCount };
+});
 
 /**
  * Remove up to 1,000 current units in one short transaction.

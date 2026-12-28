@@ -119,6 +119,7 @@ export const updateAssetInput = assetFields.extend({
   status: z.enum(ASSET_STATUSES).optional(),
   expectedStatus: z.enum(ASSET_STATUSES).optional(),
   expectedName: z.string().optional(),
+  expectedCategory: assetFields.shape.category.optional(),
   expectedNotes: z.string().nullable().optional(),
   expectedIdentifiers: equipmentIdentifiers.extend({ manufacturer: z.string().nullable().optional() }).optional(),
   expectedInstallationDate: z.object({
@@ -148,6 +149,19 @@ const selectedEquipmentIds = z.array(z.string().min(1)).min(1).max(1000).refine(
 
 export const bulkRemoveAssetsInput = z.object({
   assetIds: selectedEquipmentIds,
+  idempotencyKey: z.string().min(8).max(200),
+});
+
+export const bulkCategorizeAssetsInput = z.strictObject({
+  selection: z.array(z.strictObject({
+    assetId: z.string().min(1).max(128),
+    category: assetFields.shape.category,
+    updatedAtMs: z.number().int().nonnegative(),
+  })).min(1).max(1000).refine(
+    rows => new Set(rows.map(row => row.assetId)).size === rows.length,
+    "equipment ids must be unique",
+  ),
+  category: assetFields.shape.category,
   idempotencyKey: z.string().min(8).max(200),
 });
 

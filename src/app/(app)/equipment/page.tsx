@@ -82,7 +82,7 @@ export default async function EquipmentPage({
         description={
           placeId !== undefined || emptyDirectory ? undefined : trash
             ? "Out-of-service records. Unused records can be permanently deleted; anything tied to history or another part of the house is kept."
-            : "Find equipment by room to see its readings, manuals and maintenance."
+            : <span className="max-sm:sr-only">Find equipment by room to see its readings, manuals and maintenance.</span>
         }
         actions={
           placeId !== undefined ? (

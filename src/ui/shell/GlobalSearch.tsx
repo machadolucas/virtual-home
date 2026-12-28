@@ -44,8 +44,8 @@ const MIN_QUERY = 2;
 const EMPTY_GROUPS: SearchGroup[] = [];
 
 /**
- * The global search: equipment, supplies, rooms and zones, projects, procedures and maintenance
- * plans, each hit carrying the href that opens it. `/api/search` does the matching.
+ * The global search shows grouped results with a destination for each hit.
+ * `/api/search` does the matching.
  *
  * Keyboard is the point of a header search, so the whole list is reachable with the arrow keys and
  * `Enter`, and `Escape` closes without navigating. Each option carries a real id and the input
@@ -346,7 +346,8 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
                       {group.hits.map((hit, position) => {
                         const index = group.start + position;
                         const isActive = index === activeIndex;
-                        const showContext = Boolean(hit.secondary) && ["supplies", "plans", "tasks", "history"].includes(group.kind);
+                        const showContext = Boolean(hit.secondary) &&
+                          ["equipment", "systems", "supplies", "plans", "tasks", "history"].includes(group.kind);
                         return (
                           <li key={`${group.kind}:${hit.id}`} role="presentation">
                             <button

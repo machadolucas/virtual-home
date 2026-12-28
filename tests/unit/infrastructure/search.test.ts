@@ -23,10 +23,11 @@ vi.mock("@/server/auth/session", () => ({
 
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
-import { asset, location, part, partLot, storagePlace } from "@/db/schema";
+import { asset, location, part, partLot, projectLink, storagePlace, system, systemAsset } from "@/db/schema";
+import { readProject } from "@/server/queries/infrastructure/projects";
 import { searchRecords } from "@/server/queries/search";
 import { GET } from "@/app/api/search/route";
-import { bodyOf, jsonRequest, seedAsset, setupHarness, teardownHarness, type Harness } from "./harness";
+import { bodyOf, jsonRequest, seedAsset, seedProject, setupHarness, teardownHarness, type Harness } from "./harness";
 
 interface SearchBody {
   query: string;
@@ -52,6 +53,7 @@ describe("global search", () => {
   it("can open an empty section by its heading or the terms used in Today", async () => {
     for (const [q, label, href] of [
       ["  MAINTENANCE  PLANS  ", "Maintenance plans", "/plans"],
+      ["  SYSTEMS  ", "Systems", "/equipment/systems"],
       ["instructions", "Procedures", "/procedures"],
       ["shopping list", "Shopping list", "/supplies/shopping"],
       ["manuals", "Manuals", "/documents?category=manuals"],
@@ -87,6 +89,58 @@ describe("global search", () => {
     const equipment = body.groups.find((group) => group.kind === "equipment");
     expect(equipment?.hits.map((hit) => hit.label)).toContain("Kitchen extractor fan");
     expect(equipment?.hits[0]?.href).toBe(`/equipment/${assetId}`);
+  });
+
+  it("finds empty and decommissioned systems by name or kind and opens the exact system", async () => {
+    const stamps = { createdAtMs: 1, updatedAtMs: 1 };
+    const projectId = seedProject(h.handle);
+    writeTx(h.handle.db, tx => {
+      tx.insert(system).values([
+        { id: "east", name: "East loop", kind: "heating", ...stamps },
+        { id: "west", name: "West loop", kind: "heating", status: "decommissioned", ...stamps },
+      ]).run();
+      tx.insert(projectLink).values({ id: "link", projectId, entityKind: "system", entityId: "west" }).run();
+    });
+    const result = await bodyOf<SearchBody>(await search("HEATING", { kind: "systems" }));
+    expect(result.groups).toMatchObject([{
+      kind: "systems", label: "Systems", hasMore: false,
+      hits: [
+        { label: "East loop", href: "/equipment/systems?system=east", secondary: "Heating · Active" },
+        { label: "West loop", href: "/equipment/systems?system=west", secondary: "Heating · Decommissioned" },
+      ],
+    }]);
+    expect(readProject(h.handle.db, projectId)?.links[0]?.href).toBe(result.groups[0]?.hits[1]?.href);
+    expect(searchRecords(h.handle.db, "west", { kind: "systems" })[0]?.hits.map(hit => hit.id)).toEqual(["west"]);
+  });
+
+  it("pages by system and shows the member that explains the match", () => {
+    const hall = seedAsset(h.handle, "Hall pump");
+    const porch = seedAsset(h.handle, "Porch pump");
+    const stamps = { createdAtMs: 1, updatedAtMs: 1 };
+    writeTx(h.handle.db, tx => {
+      tx.insert(system).values([
+        { id: "east", name: "East loop", kind: "heating", ...stamps },
+        { id: "west", name: "West loop", kind: "heating", ...stamps },
+      ]).run();
+      tx.insert(systemAsset).values([
+        { systemId: "east", assetId: porch },
+        { systemId: "east", assetId: hall },
+        { systemId: "west", assetId: porch },
+      ]).run();
+    });
+    const results = (q: string, offset = 0) => searchRecords(h.handle.db, q, { kind: "systems", limit: 1, offset });
+    expect(results("pump")).toMatchObject([{
+      hasMore: true, hits: [{ id: "east", secondary: "Heating · Active · Includes Hall pump" }],
+    }]);
+    expect(results("pump", 1)).toMatchObject([{
+      hasMore: false, hits: [{ id: "west", secondary: "Heating · Active · Includes Porch pump" }],
+    }]);
+    expect(results("porch heating east")).toMatchObject([{
+      hasMore: false, hits: [{ id: "east", secondary: "Heating · Active · Includes Porch pump" }],
+    }]);
+    expect(results("east loop")[0]?.hits[0]?.secondary).toBe("Heating · Active");
+    expect(results("hall porch")).toEqual([]);
+    expect(results("pu%")).toEqual([]);
   });
 
   it("finds equipment and supplies from words split across the name, room, shelf and model", async () => {
