@@ -6,7 +6,8 @@ import { buttonClasses, EmptyState } from "@/ui";
 import { RecordSurface } from "@/features/records/RecordSurface";
 import { pageContext } from "@/server/queries/settings/household";
 import { listLocationOptions } from "@/server/queries/assets/list";
-import { listSystems } from "@/server/queries/assets/systems";
+import { listSystemChoices } from "@/server/queries/assets/systemChoices";
+import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { listAssetOptions } from "@/server/queries/inventory/detail";
 import { listPartOptions } from "@/server/queries/inventory/list";
 import { SYSTEM_KIND_LABEL } from "@/features/assets/labels";
@@ -65,7 +66,7 @@ export default async function NewEquipmentRecord({ searchParams, intercepted = f
         label: part.name,
         hint: part.spec ?? part.unit,
       }))}
-      systems={listSystems(db).map((system) => ({
+      systems={listSystemChoices(db).filter((choice) => choice.memberAssetIds.length < SYSTEM_MEMBER_LIMIT).map((system) => ({
         value: system.id,
         label: system.name,
         hint: SYSTEM_KIND_LABEL[system.kind],

@@ -6,6 +6,7 @@ import { EmptyState, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { pageContext } from "@/server/queries/settings/household";
 import { listEquipment } from "@/server/queries/assets/list";
+import { listSystemChoices } from "@/server/queries/assets/systemChoices";
 import { listTrashEquipment } from "@/server/queries/assets/trash";
 import { equipmentLocationScope } from "@/server/queries/houseLocations";
 import { OpenCreatedEquipment } from "./OpenCreatedEquipment";
@@ -130,6 +131,7 @@ export default async function EquipmentPage({
         <EquipmentList
           key={`${trash ? "trash" : "active"}:${placeId ?? ""}`}
           groups={groups}
+          systems={trash ? [] : listSystemChoices(db)}
           total={total}
           mode={trash ? "trash" : "active"}
           blockers={trashResult?.blockers}

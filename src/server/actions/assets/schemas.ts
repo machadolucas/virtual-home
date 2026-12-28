@@ -1,6 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
+import { SYSTEM_LOCATION_LIMIT, SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import {
   ASSET_CATEGORIES,
   ASSET_STATUSES,
@@ -139,12 +140,14 @@ export const retireAssetInput = z.object({
   notes: optionalText,
 });
 
-/** One atomic list-page removal. Kept bounded so a browser cannot hold the write lock indefinitely. */
+/** The equipment list keeps a bounded selection across filter changes. */
+const selectedEquipmentIds = z.array(z.string().min(1)).min(1).max(1000).refine(
+  (ids) => new Set(ids).size === ids.length,
+  "equipment ids must be unique",
+);
+
 export const bulkRemoveAssetsInput = z.object({
-  assetIds: z.array(z.string().min(1)).min(1).max(1000).refine(
-    (ids) => new Set(ids).size === ids.length,
-    "equipment ids must be unique",
-  ),
+  assetIds: selectedEquipmentIds,
   idempotencyKey: z.string().min(8).max(200),
 });
 
@@ -236,6 +239,11 @@ export const setLinkStateInput = z.object({
 
 export const upsertSystemInput = z.object({
   systemId: z.string().min(1).nullable().optional(),
+  idempotencyKey: z.string().min(8).max(200).optional(),
+  expected: z.object({
+    updatedAtMs: z.number().int().nonnegative(),
+    memberAssetIds: z.array(z.string().min(1)).max(1000),
+  }).optional(),
   name: z.string().trim().min(1).max(200),
   kind: z.enum(SYSTEM_KINDS),
   status: z.enum(SYSTEM_STATUSES).default("active"),
@@ -248,9 +256,15 @@ export const upsertSystemInput = z.object({
     .optional(),
   members: z
     .array(z.object({ assetId: z.string().min(1), role: optionalText }))
-    .max(200)
+    .max(SYSTEM_MEMBER_LIMIT)
     .default([]),
-  locationIds: z.array(z.string().min(1)).max(100).default([]),
+  locationIds: z.array(z.string().min(1)).max(SYSTEM_LOCATION_LIMIT).default([]),
+});
+
+export const addSystemMembersInput = z.object({
+  systemId: z.string().min(1),
+  assetIds: selectedEquipmentIds,
+  idempotencyKey: z.string().min(8).max(200),
 });
 
 export const deleteSystemInput = z.object({ systemId: z.string().min(1) });

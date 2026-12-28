@@ -6,34 +6,51 @@ import { Badge, EmptyState, Panel, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { pageContext } from "@/server/queries/settings/household";
 import { listLocationOptions } from "@/server/queries/assets/list";
-import { listSystems } from "@/server/queries/assets/systems";
-import { listAssetOptions } from "@/server/queries/inventory/detail";
-import { SYSTEM_KIND_LABEL, SYSTEM_STATUS_LABEL } from "@/features/assets/labels";
+import { listSystems, systemEquipmentOptions, type SystemMember } from "@/server/queries/assets/systems";
+import { ASSET_STATUS_LABEL, CATEGORY_LABEL, SYSTEM_KIND_LABEL, SYSTEM_STATUS_LABEL } from "@/features/assets/labels";
 import { DeleteSystemButton, SystemDialog } from "./SystemsEditor";
 
 export const metadata: Metadata = { title: "Systems" };
 
-/**
- * `/equipment/systems` — the functional groupings that span rooms.
- *
- * Each system shows two location lists: the rooms it *declares* it reaches and the rooms its
- * members actually sit in. Those disagreeing is information, not a bug — a ventilation system
- * whose members are all in the technical room but which serves the whole house is correctly
- * described, and one that declares two rooms while its members sit in five is not.
- */
-export default async function SystemsPage() {
+function equipmentPlace(item: Pick<SystemMember, "locationName" | "mappedKind">) {
+  if (item.mappedKind === "floor") return `${item.locationName} (map level only)`;
+  if (item.mappedKind === "room") return `${item.locationName} (room from House)`;
+  return item.locationName ?? "No location";
+}
+
+function memberDetails(member: SystemMember) {
+  return [
+    member.replaced ? "Replaced" : member.status !== "installed" && ASSET_STATUS_LABEL[member.status],
+    equipmentPlace(member),
+    member.role,
+  ].filter(Boolean).join(" · ");
+}
+
+export default async function SystemsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ system?: string | string[] }>;
+}) {
   await requireSessionPage("/equipment/systems");
+  const { system: requested } = await searchParams;
   const { db } = pageContext();
   const systems = listSystems(db);
-  const assets = listAssetOptions(db).map((asset) => ({
-    value: asset.id,
-    label: asset.name,
-    hint: asset.locationName ?? undefined,
+  const focused = requested === undefined ? systems : systems.filter((row) => row.id === requested);
+  const assets = systemEquipmentOptions(db).map((unit) => ({
+    value: unit.id,
+    label: unit.name,
+    hint: [
+      unit.status === "planned" && ASSET_STATUS_LABEL.planned,
+      equipmentPlace(unit),
+      [unit.manufacturer, unit.model].filter(Boolean).join(" "),
+      CATEGORY_LABEL[unit.category],
+    ].filter(Boolean).join(" · "),
   }));
-  const locations = listLocationOptions(db).map((location) => ({
-    value: location.id,
-    label: location.name,
-    hint: location.parentName ?? location.kind,
+  const current = new Set(assets.map((item) => item.value));
+  const locations = listLocationOptions(db).map((place) => ({
+    value: place.id,
+    label: place.name,
+    hint: [place.parentName, place.kind].filter(Boolean).join(" · "),
   }));
 
   return (
@@ -41,141 +58,108 @@ export default async function SystemsPage() {
       <PageHeader
         eyebrow="Equipment"
         title="Systems"
-        description="The things that are not in one room: the ventilation, the water, the electrical, the network. A system is one of the three targets a maintenance plan can point at, alongside a unit and a room."
+        description="Group equipment across rooms and schedule maintenance for the whole system."
         actions={
           <>
             <Link href="/equipment" className={buttonClasses({ variant: "secondary" })}>
               <ArrowLeft aria-hidden="true" className="size-4" />
               All equipment
             </Link>
-            <SystemDialog
-              assets={assets}
-              locations={locations}
-              triggerLabel="New system"
-              triggerVariant="primary"
-            />
+            {requested === undefined ? (
+              <SystemDialog assets={assets} locations={locations} />
+            ) : (
+              <Link href="/equipment/systems" className={buttonClasses({ variant: "secondary" })}>
+                All systems
+              </Link>
+            )}
           </>
         }
       />
 
-      {systems.length === 0 ? (
+      {focused.length === 0 && (
         <EmptyState
           icon={<Network />}
-          title="No systems yet"
-          description="Group the equipment that works together across rooms, so “service the ventilation” is one plan rather than six."
-          bullets={[
-            "Members: the air handling unit, the ducts' filters, the extract fans, the roof cowl.",
-            "The rooms it reaches, which is usually more than the rooms its equipment sits in.",
-            "A target for a maintenance plan, so the schedule follows the system rather than one box.",
-          ]}
-          actions={
-            <SystemDialog
-              assets={assets}
-              locations={locations}
-              triggerLabel="Create the first system"
-              triggerVariant="primary"
-            />
-          }
-          note="Nothing groups itself. Two units in the same room are not a system until somebody says they are one."
+          title={requested === undefined ? "No systems yet" : "System unavailable"}
+          description={requested === undefined
+            ? "Start with a group like heating or ventilation. You can also select several records in Equipment and choose Add to system."
+            : "This system may have been deleted. Open All systems to see the current list."}
         />
-      ) : (
-        systems.map((system) => (
+      )}
+      {focused.map((system) => {
+        const memberAssetIds = system.members.map((member) => member.assetId);
+        const historical = system.members.filter((member) => !current.has(member.assetId)).map((member) => ({
+          value: member.assetId,
+          label: member.assetName,
+          hint: memberDetails(member),
+        }));
+        return (
           <Panel
             key={system.id}
             title={
-              <span className="flex flex-wrap items-center gap-2">
+              <span className="flex flex-wrap items-center gap-2 whitespace-normal [overflow-wrap:anywhere]">
                 <span id={system.id}>{system.name}</span>
-                <Badge tone="neutral" size="sm">
-                  {SYSTEM_KIND_LABEL[system.kind]}
-                </Badge>
-                {system.status === "active" ? null : (
-                  <Badge tone="neutral" size="sm">
-                    {SYSTEM_STATUS_LABEL[system.status]}
-                  </Badge>
+                <Badge tone="neutral" size="sm">{SYSTEM_KIND_LABEL[system.kind]}</Badge>
+                {system.status !== "active" && (
+                  <Badge tone="neutral" size="sm">{SYSTEM_STATUS_LABEL[system.status]}</Badge>
                 )}
               </span>
             }
-            subtitle={system.description ?? undefined}
+            subtitle={system.description && <span className="[overflow-wrap:anywhere]">{system.description}</span>}
             actions={
               <>
                 <SystemDialog
-                  triggerLabel="Edit"
-                  triggerAriaLabel={`Edit ${system.name}`}
-                  assets={assets}
+                  assets={historical.length ? [...historical, ...assets] : assets}
                   locations={locations}
                   initial={{
                     systemId: system.id,
+                    expected: { updatedAtMs: system.updatedAtMs, memberAssetIds },
                     name: system.name,
                     kind: system.kind,
                     status: system.status,
                     description: system.description ?? "",
-                    memberAssetIds: system.members.map((member) => member.assetId),
+                    memberAssetIds,
                     locationIds: system.declaredLocations.map((location) => location.id),
                   }}
                 />
-                <DeleteSystemButton
-                  systemId={system.id}
-                  systemName={system.name}
-                  memberCount={system.members.length}
-                />
+                <DeleteSystemButton systemId={system.id} systemName={system.name} memberCount={memberAssetIds.length} />
               </>
             }
           >
-            <div className="flex flex-col gap-4">
+            <dl className="grid gap-3 border-b border-line pb-3 text-sm [overflow-wrap:anywhere] sm:grid-cols-2">
               <div>
-                <h3 className="text-xs font-medium uppercase tracking-[0.06em] text-ink-3">
-                  Equipment ({system.members.length})
-                </h3>
-                {system.members.length === 0 ? (
-                  <p className="mt-1 text-sm text-ink-3">
-                    No members yet, so nothing scheduled against this system has anything to act on.
-                  </p>
-                ) : (
-                  <ul className="mt-2 flex list-none flex-wrap gap-x-4 gap-y-1.5">
-                    {system.members.map((member) => (
-                      <li key={member.assetId} className="flex items-baseline gap-2">
-                        <Link
-                          href={`/equipment/${member.assetId}`}
-                          className="text-sm text-accent-text underline decoration-line-strong underline-offset-2 hover:decoration-current"
-                        >
-                          {member.assetName}
-                        </Link>
-                        <span className="text-xs text-ink-3">
-                          {[member.locationName, member.role].filter(Boolean).join(" · ") ||
-                            "no location"}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                <dt className="text-xs font-medium text-ink-3">Serves</dt>
+                <dd className="mt-1 text-ink-2">
+                  {system.declaredLocations.map((location) => location.name).join(", ") || "Coverage not specified"}
+                </dd>
               </div>
-
-              <div className="grid gap-4 border-t border-line pt-4 sm:grid-cols-2">
-                <div>
-                  <h3 className="text-xs font-medium uppercase tracking-[0.06em] text-ink-3">
-                    Rooms it declares it reaches
-                  </h3>
-                  <p className="mt-1 text-sm text-ink-2">
-                    {system.declaredLocations.length === 0
-                      ? "None declared."
-                      : system.declaredLocations.map((location) => location.name).join(", ")}
-                  </p>
-                </div>
-                <div>
-                  <h3 className="text-xs font-medium uppercase tracking-[0.06em] text-ink-3">
-                    Rooms its equipment sits in
-                  </h3>
-                  <p className="mt-1 text-sm text-ink-2">
-                    {system.memberLocationNames.length === 0
-                      ? "None — its members have no location."
-                      : system.memberLocationNames.join(", ")}
-                  </p>
-                </div>
+              <div>
+                <dt className="text-xs font-medium text-ink-3">Equipment locations</dt>
+                <dd className="mt-1 text-ink-2">
+                  {system.memberLocationNames.join(", ") || "No confirmed location"}
+                </dd>
               </div>
-            </div>
+            </dl>
+            <h3 className="mt-3 text-xs font-medium text-ink-3">Equipment ({memberAssetIds.length})</h3>
+            {memberAssetIds.length === 0 ? (
+              <p className="mt-1 text-sm text-ink-2">Edit this system to add equipment.</p>
+            ) : (
+              <ul className="mt-1 grid list-none gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
+                {system.members.map((member) => (
+                  <li key={member.assetId} className="min-w-0">
+                    <Link
+                      href={`/equipment/${member.assetId}`}
+                      className="block rounded-md py-2 text-sm text-accent-text [overflow-wrap:anywhere] hover:bg-surface-2"
+                    >
+                      <span className="underline decoration-line-strong underline-offset-2">{member.assetName}</span>
+                      <span className="block text-xs leading-5 text-ink-3">{memberDetails(member)}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
           </Panel>
-        ))
-      )}
+        );
+      })}
     </PageScroll>
   );
 }

@@ -1,0 +1,178 @@
+import { useId, useState, type RefObject } from "react";
+import { SYSTEM_KIND_LABEL } from "@/features/assets/labels";
+import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
+import { useAction } from "@/features/settings/actionClient";
+import { addSystemMembers, upsertSystem } from "@/server/actions/assets/systems";
+import type { SystemChoice } from "@/server/queries/assets/systemChoices";
+import { Button, Dialog, Field, Input, SegmentedControl, Select } from "@/ui";
+
+export interface SystemReview {
+  systems: SystemChoice[];
+  rows: { id: string; name: string; locationPath: string | null; hidden: boolean }[];
+}
+
+export interface SystemReceipt {
+  systemId: string;
+  name: string;
+  addedCount: number;
+}
+
+const messages = {
+  equipment_changed: "Some selected equipment is no longer available. Refresh the list and choose again.",
+  system_changed: "That system is no longer active. Choose another system or create one.",
+  system_full: `A system can have up to ${SYSTEM_MEMBER_LIMIT} units. Choose another system or select fewer units.`,
+};
+
+function units(count: number) {
+  return `${count} ${count === 1 ? "unit" : "units"}`;
+}
+
+export function AddToSystemDialog({
+  review: { systems, rows },
+  returnFocusRef,
+  onCancel,
+  onSaved,
+}: {
+  review: SystemReview;
+  returnFocusRef: RefObject<HTMLElement | null>;
+  onCancel: () => void;
+  onSaved: (receipt: SystemReceipt) => void;
+}) {
+  const formId = useId();
+  const [mode, setMode] = useState<"existing" | "new">(systems.length ? "existing" : "new");
+  const [systemId, setSystemId] = useState("");
+  const [name, setName] = useState("");
+  const [kind, setKind] = useState("");
+  const creating = mode === "new";
+  const system = creating ? undefined : systems.find(choice => choice.id === systemId);
+  const members = new Set(system?.memberAssetIds);
+  const additions = rows.filter(row => !members.has(row.id));
+  const skipped = rows.length - additions.length;
+  const hidden = rows.filter(row => row.hidden).length;
+  const tooMany = members.size + additions.length > SYSTEM_MEMBER_LIMIT;
+
+  const create = useAction(upsertSystem, {
+    messages,
+    showErrorToast: false,
+    onSuccess: result => onSaved({ ...result, name: name.trim(), addedCount: rows.length }),
+  });
+  const add = useAction(addSystemMembers, {
+    messages,
+    showErrorToast: false,
+    onSuccess: result => onSaved({ ...result, name: system!.name }),
+  });
+  const call = creating ? create : add;
+  const locked = call.pending || call.unconfirmed;
+  const ready = !tooMany && (creating ? Boolean(name.trim() && kind) : Boolean(system && additions.length));
+
+  function submit() {
+    if (call.pending || !ready) return;
+    if (creating) {
+      create.run({
+        name: name.trim(), kind,
+        members: rows.map(row => ({ assetId: row.id })),
+        idempotencyKey: create.idempotencyKey,
+      });
+    } else {
+      add.run({ systemId, assetIds: additions.map(row => row.id), idempotencyKey: add.idempotencyKey });
+    }
+  }
+
+  function cancel() {
+    if (call.pending) return;
+    if (call.unconfirmed && !window.confirm("The save may have succeeded. Close without confirming it?")) return;
+    onCancel();
+  }
+
+  return (
+    <Dialog
+      open
+      hideClose
+      onOpenChange={open => { if (!open) cancel(); }}
+      returnFocusRef={returnFocusRef}
+      title="Add to system"
+      description={`${units(rows.length)} selected${hidden ? ` · ${hidden} hidden by the filter` : ""}`}
+      footer={
+        <>
+          <Button variant="ghost" className="min-h-11 md:min-h-9" disabled={call.pending} onClick={cancel}>
+            Cancel
+          </Button>
+          <Button type="submit" form={formId} variant="primary" className="min-h-11 md:min-h-9"
+            disabled={!ready} loading={call.pending}>
+            {call.unconfirmed ? "Confirm save" : creating ? "Create system" : system ? `Add ${units(additions.length)}` : "Add to system"}
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} className="space-y-4" onSubmit={event => { event.preventDefault(); submit(); }}>
+        {systems.length > 0 && (
+          <SegmentedControl<"existing" | "new">
+            ariaLabel="Destination"
+            fullWidth
+            className="[&_button]:min-h-11 md:[&_button]:min-h-8"
+            value={mode}
+            onValueChange={next => {
+              call.reset();
+              setMode(next);
+            }}
+            items={[
+              { value: "existing", label: "Existing system", disabled: locked },
+              { value: "new", label: "New system", disabled: locked },
+            ]}
+          />
+        )}
+        {creating ? (
+          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
+            <Field label="Name" required error={create.fieldErrors.name?.[0]}>
+              {({ id, invalid, describedBy }) => (
+                <Input id={id} autoFocus required maxLength={200} disabled={locked}
+                  aria-invalid={invalid} aria-describedby={describedBy}
+                  value={name} onChange={event => setName(event.target.value)} />
+              )}
+            </Field>
+            <Field label="Kind" required>
+              {({ id }) => (
+                <Select id={id} required disabled={locked} value={kind} onValueChange={setKind}
+                  options={Object.entries(SYSTEM_KIND_LABEL).map(([value, label]) => ({ value, label }))} />
+              )}
+            </Field>
+          </div>
+        ) : (
+          <Field label="System" required>
+            {({ id }) => (
+              <Select id={id} required disabled={locked} value={systemId}
+                placeholder="Choose a system"
+                onValueChange={id => {
+                  add.reset();
+                  setSystemId(id);
+                }}
+                options={systems.map(choice => ({
+                  value: choice.id, label: choice.name,
+                  hint: `${SYSTEM_KIND_LABEL[choice.kind]} · ${units(choice.memberAssetIds.length)}`,
+                }))}
+              />
+            )}
+          </Field>
+        )}
+        {system && skipped > 0 && (
+          <p role="status">{skipped} already in this system. {additions.length ? "Only new members will be added." : "Nothing to add."}</p>
+        )}
+        {(tooMany || call.error) && (
+          <p role="alert" className="font-medium text-overdue">{call.error ?? messages.system_full}</p>
+        )}
+        <ul aria-label="Selected equipment" tabIndex={0}
+          className="max-h-52 divide-y divide-line overflow-y-auto rounded-md border border-line focus-visible:outline-ring">
+          {rows.map(row => (
+            <li key={row.id} className="px-3 py-2 [overflow-wrap:anywhere]">
+              <span className="font-medium text-ink">{row.name}</span>
+              <span className="block text-xs leading-5 text-ink-2">
+                {[row.locationPath, row.hidden && "Hidden by the filter", members.has(row.id) && "Already in system"]
+                  .filter(Boolean).join(" · ")}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </form>
+    </Dialog>
+  );
+}

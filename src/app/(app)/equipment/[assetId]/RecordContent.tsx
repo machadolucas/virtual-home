@@ -18,7 +18,6 @@ import { pageContext } from "@/server/queries/settings/household";
 import { listLocationOptions } from "@/server/queries/assets/list";
 import { equipmentHouseDestinations } from "@/server/queries/equipmentHouse";
 import { listSpareOptions, readAssetDetail, type TaskEntry } from "@/server/queries/assets/detail";
-import { listSystems } from "@/server/queries/assets/systems";
 import { listAssetOptions } from "@/server/queries/inventory/detail";
 import { listPartOptions } from "@/server/queries/inventory/list";
 import {
@@ -155,11 +154,7 @@ export default async function EquipmentDetailPage({
       label: part.name,
       hint: part.spec ?? part.unit,
     })),
-    systems: listSystems(db).map((system) => ({
-      value: system.id,
-      label: system.name,
-      hint: SYSTEM_KIND_LABEL[system.kind],
-    })),
+    systems: [], // The edit form manages the record. Systems owns its membership.
   };
 
   return (
@@ -606,7 +601,7 @@ export default async function EquipmentDetailPage({
                 {detail.systems.map((system) => (
                   <li key={system.id}>
                     <Link
-                      href="/equipment/systems"
+                      href={`/equipment/systems?system=${encodeURIComponent(system.id)}`}
                       className="inline-flex items-center gap-2 rounded-md border border-line bg-surface-2 px-2.5 py-1.5 text-sm text-ink-2 hover:bg-surface-3"
                     >
                       <span className="font-medium text-ink">{system.name}</span>

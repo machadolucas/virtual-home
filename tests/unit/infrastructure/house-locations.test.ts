@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
-import { asset, assetPlacement, householdSetting, location, modelNode } from "@/db/schema";
+import { asset, assetPlacement, householdSetting, location, modelNode, system, systemAsset } from "@/db/schema";
 import { equipmentLocationScope, installedMapMatches, locationRecordLinks, mappedHouseLocations } from "@/server/queries/houseLocations";
 import { listPlanTargets, resolveTargets } from "@/server/queries/maintenance/targets";
+import { listSystems, systemEquipmentOptions } from "@/server/queries/assets/systems";
 import { searchRecords } from "@/server/queries/search";
 import { seedAsset, seedRevision, setupHarness, teardownHarness, type Harness } from "./harness";
 
@@ -89,4 +90,30 @@ it("opens a scoped equipment directory for places without a trustworthy position
   expect(equipmentLocationScope(db, "gone")).toBeNull();
   writeTx(db, tx => tx.update(householdSetting).set({ currentModelId: "different-model" }).where(eq(householdSetting.id,"household")).run());
   expect(mappedHouseLocations(db).size).toBe(0);
+});
+
+it("distinguishes a mapped room from a reference level in system members and choices", () => {
+  const { db } = h.handle;
+  const room = seedAsset(h.handle, "Room sensor");
+  const level = seedAsset(h.handle, "Outdoor sensor");
+  writeTx(db, tx => {
+    tx.insert(system).values({ id: "sensors", name: "Sensors", kind: "other", createdAtMs: 1, updatedAtMs: 1 }).run();
+    for (const [assetId, modelNodeId] of [[room, "r-test"], [level, "f-test"]] as const) {
+      tx.insert(systemAsset).values({ systemId: "sensors", assetId }).run();
+      tx.insert(assetPlacement).values({
+        id: assetId, assetId, modelRevisionId: h.revisionId, modelNodeId,
+        posX: 1, posY: 1, posZ: 1, createdAtMs: 1, updatedAtMs: 1,
+      }).run();
+    }
+  });
+  const result = listSystems(db)[0]!;
+  expect(result.memberLocationNames).toEqual(["Studio"]);
+  expect(result.declaredLocations).toEqual([]);
+  expect(result.members).toMatchObject([
+    { assetId: level, mappedKind: "floor", locationName: "Lower level" },
+    { assetId: room, mappedKind: "room", locationName: "Studio" },
+  ]);
+  expect(systemEquipmentOptions(db)).toMatchObject([
+    { id: level, mappedKind: "floor" }, { id: room, mappedKind: "room" },
+  ]);
 });

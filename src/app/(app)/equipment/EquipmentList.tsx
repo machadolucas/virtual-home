@@ -1,13 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { ListChecks, Search, Trash2 } from "lucide-react";
+import { ListChecks, Network, Search, Trash2 } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { EquipmentGroup, EquipmentListRow } from "@/server/queries/assets/list";
+import type { SystemChoice } from "@/server/queries/assets/systemChoices";
 import { bulkRemoveEquipment } from "@/server/actions/assets/bulk";
 import { permanentlyDeleteEquipment } from "@/server/actions/assets/trash";
 import { equipmentMatchReason } from "@/features/assets/searchNames";
+import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 import { useAction } from "@/features/settings/actionClient";
 import {
@@ -17,9 +19,11 @@ import {
   LINK_STATE_META,
 } from "@/features/assets/labels";
 import { Badge, Button, Checkbox, Dialog, Input, Panel, StatusDot, cn } from "@/ui";
+import { AddToSystemDialog, type SystemReview, type SystemReceipt } from "./AddToSystemDialog";
 
 interface EquipmentListProps {
   groups: EquipmentGroup[];
+  systems: SystemChoice[];
   total: number;
   mode?: "active" | "trash";
   blockers?: Record<string, string>;
@@ -29,6 +33,7 @@ const BULK_REMOVE_LIMIT = 1000;
 
 export function EquipmentList({
   groups,
+  systems,
   total,
   mode = "active",
   blockers = {},
@@ -42,6 +47,8 @@ export function EquipmentList({
   const confirmReturnFocus = useRef<HTMLElement | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [systemReview, setSystemReview] = useState<SystemReview | null>(null);
+  const [receipt, setReceipt] = useState<SystemReceipt | null>(null);
   const terms = useMemo(() => searchTerms(query), [query]);
   const filteredGroups = useMemo(
     () =>
@@ -145,7 +152,10 @@ export function EquipmentList({
             ref={searchInput}
             type="search"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setReceipt(null);
+              setQuery(event.target.value);
+            }}
             disabled={pending}
             placeholder="Name, old name, room or entity ID"
             aria-label="Filter equipment"
@@ -162,6 +172,7 @@ export function EquipmentList({
             aria-controls={selectionControlsId}
             disabled={pending}
             onClick={() => {
+              setReceipt(null);
               if (selecting) setSelected(new Set());
               setSelecting(!selecting);
             }}
@@ -183,20 +194,61 @@ export function EquipmentList({
                 {hiddenSelected > 0 ? ` · ${hiddenSelected} hidden by the filter` : ""}
                 {selected.size >= BULK_REMOVE_LIMIT ? ` · Limit of ${BULK_REMOVE_LIMIT.toLocaleString()} reached` : ""}
               </p>
-              <Button
-                variant="danger"
-                icon={<Trash2 aria-hidden="true" />}
-                disabled={selectedRows.length === 0 || pending}
-                onClick={(event) => {
-                  confirmReturnFocus.current = event.currentTarget;
-                  setConfirmOpen(true);
-                }}
-              >
-                {mode === "trash" ? "Delete permanently" : "Remove selected"}
-              </Button>
+              <div className={mode === "trash" ? "contents" : "flex w-full flex-wrap gap-2 sm:w-auto"}>
+                {mode === "active" && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="min-h-11 flex-1 md:min-h-9"
+                    icon={<Network aria-hidden="true" className="hidden size-4 sm:block" />}
+                    disabled={selectedRows.length === 0 || selectedRows.length > SYSTEM_MEMBER_LIMIT || pending}
+                    onClick={(event) => {
+                      confirmReturnFocus.current = event.currentTarget;
+                      // Keep the reviewed units stable through a background directory refresh.
+                      setSystemReview({
+                        systems,
+                        rows: selectedRows.map(({ id, name, locationPath }) => ({
+                          id, name, locationPath, hidden: !visibleIds.has(id),
+                        })),
+                      });
+                    }}
+                  >
+                    Add to system
+                  </Button>
+                )}
+                <Button
+                  variant="danger"
+                  size={mode === "trash" ? "md" : "sm"}
+                  className={mode === "trash" ? undefined : "min-h-11 flex-1 md:min-h-9"}
+                  icon={<Trash2 aria-hidden="true" className={mode === "trash" ? undefined : "hidden size-4 sm:block"} />}
+                  disabled={selectedRows.length === 0 || pending}
+                  onClick={(event) => {
+                    confirmReturnFocus.current = event.currentTarget;
+                    setConfirmOpen(true);
+                  }}
+                >
+                  {mode === "trash" ? "Delete permanently" : "Remove selected"}
+                </Button>
+              </div>
+              {mode === "active" && selectedRows.length > SYSTEM_MEMBER_LIMIT && (
+                <p role="status" className="w-full text-xs text-ink-2">
+                  Select up to {SYSTEM_MEMBER_LIMIT} units to add to a system.
+                </p>
+              )}
             </div>
           ) : null}
         </div>
+        {receipt && (
+          <div role="status" className="mt-2 flex flex-wrap items-center gap-x-3 text-sm text-ink-2">
+            <span className="[overflow-wrap:anywhere]">
+              {receipt.addedCount === 0 ? "Already in" : `Added ${receipt.addedCount} ${receipt.addedCount === 1 ? "unit" : "units"} to`} {receipt.name}.
+            </span>
+            <Link href={`/equipment/systems?system=${encodeURIComponent(receipt.systemId)}`}
+              className="inline-flex min-h-11 items-center text-accent-text underline underline-offset-4 md:min-h-8">
+              View system
+            </Link>
+          </div>
+        )}
       </div>
 
       {filteredGroups.length === 0 ? (
@@ -321,6 +373,22 @@ export function EquipmentList({
           ? `${total} out-of-service ${total === 1 ? "record" : "records"}. Each protected record shows why it is kept.`
           : `${total} ${total === 1 ? "unit" : "units"} in service or planned. “Battery unknown” means a reading is missing.`}
       </p>
+
+      {systemReview && (
+        <AddToSystemDialog
+          review={systemReview}
+          returnFocusRef={confirmReturnFocus}
+          onCancel={() => setSystemReview(null)}
+          onSaved={(result) => {
+            confirmReturnFocus.current = selectionToggle.current;
+            setSystemReview(null);
+            setReceipt(result);
+            setSelected(new Set());
+            setSelecting(false);
+            router.refresh();
+          }}
+        />
+      )}
 
       <Dialog
         open={confirmOpen}

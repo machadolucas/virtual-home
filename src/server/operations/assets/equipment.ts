@@ -2,11 +2,12 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 import { revalidatePath, type OperationActor } from "@/server/operations/core";
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, count, eq, inArray, isNotNull } from "drizzle-orm";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
-import { asset, assetConsumable, assetHaLink, attachment, EQUIPMENT_CREATE_RECEIPT_PREFIX, EQUIPMENT_FROM_FILE_RECEIPT_PREFIX, idempotencyKey, location, maintenancePlan, systemAsset } from "@/db/schema";
+import { asset, assetConsumable, assetHaLink, attachment, EQUIPMENT_CREATE_RECEIPT_PREFIX, EQUIPMENT_FROM_FILE_RECEIPT_PREFIX, idempotencyKey, location, maintenancePlan, system, systemAsset } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
+import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { isActiveMember } from "@/domain/memberAccess";
 import { replaceAsset as replaceAssetDomain } from "@/domain/assets";
 import { writeAudit } from "@/domain/inventory";
@@ -117,8 +118,16 @@ function insertEquipment(tx: Db, session: OperationActor, input: CreateAssetInpu
       .run();
   }
 
-  for (const systemId of input.systemIds) {
-    tx.insert(systemAsset).values({ systemId, assetId: id, role: null }).onConflictDoNothing().run();
+  const systemIds = [...new Set(input.systemIds)];
+  if (systemIds.length) {
+    const choices = tx.select({ id: system.id, members: count(systemAsset.assetId) })
+      .from(system).leftJoin(systemAsset, eq(systemAsset.systemId, system.id))
+      .where(and(inArray(system.id, systemIds), eq(system.status, "active")))
+      .groupBy(system.id).all();
+    if (choices.length !== systemIds.length || choices.some((choice) => choice.members >= SYSTEM_MEMBER_LIMIT)) {
+      throw new ConflictError("equipment_details_unavailable", "A selected system is full or no longer active.");
+    }
+    tx.insert(systemAsset).values(systemIds.map((systemId) => ({ systemId, assetId: id }))).run();
   }
 
   if (input.haDeviceId != null) {

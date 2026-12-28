@@ -59,10 +59,14 @@ import {
   haEntityState,
   haReview,
   locationMapping,
+  maintenanceOccurrence,
   maintenancePlan,
+  system,
   systemAsset,
+  systemLocation,
 } from "@/db/schema";
 import { defaultEquipmentEntityRole } from "@/features/assets/equipmentEntityRole";
+import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { GET as controls } from "@/app/api/equipment/[assetId]/controls/route";
 import { GET as devices } from "@/app/api/equipment/[assetId]/ha-devices/route";
 import { equipmentDeviceChoices, linkTarget } from "@/server/queries/ha/equipmentDevices";
@@ -92,7 +96,7 @@ import {
   setHaLinkState,
   unlinkHa,
 } from "@/server/actions/assets/haLinks";
-import { deleteSystem, upsertSystem } from "@/server/actions/assets/systems";
+import { addSystemMembers, deleteSystem, upsertSystem } from "@/server/actions/assets/systems";
 import {
   expectRefusal,
   makeWorld,
@@ -927,6 +931,125 @@ describe("Home Assistant links", () => {
 });
 
 describe("systems", () => {
+  function readSystem(id: string) {
+    return world.handle.db.select().from(system).where(eq(system.id, id)).get()!;
+  }
+
+  function readMembers(id: string) {
+    return world.handle.db.select().from(systemAsset).where(eq(systemAsset.systemId, id)).all();
+  }
+
+  it("replays creation without creating a second system", async () => {
+    const input = { name: "Water", kind: "water", idempotencyKey: "create-water" };
+    const result = unwrap(await upsertSystem(input));
+    expect(unwrap(await upsertSystem(input))).toEqual(result);
+    expect(world.handle.db.select().from(system).all()).toHaveLength(1);
+  });
+
+  it("retains roles and historical members on edit and clears a role only when requested", async () => {
+    const assetId = seedAsset(world);
+    const details = { name: "Heating", kind: "heating" };
+    const { systemId } = unwrap(await upsertSystem({
+      ...details, members: [{ assetId, role: "primary" }],
+    }));
+    writeTx(world.handle.db, (tx) => {
+      tx.update(asset).set({ status: "retired" }).where(eq(asset.id, assetId)).run();
+    });
+    const expected = { updatedAtMs: readSystem(systemId).updatedAtMs, memberAssetIds: [assetId] };
+    unwrap(await upsertSystem({ ...details, systemId, expected, name: "Heat", members: [{ assetId }] }));
+    expect(readMembers(systemId)).toEqual([{ systemId, assetId, role: "primary" }]);
+    unwrap(await upsertSystem({ ...details, systemId, members: [{ assetId, role: null }] }));
+    expect(readMembers(systemId)).toEqual([{ systemId, assetId, role: null }]);
+  });
+
+  it("refuses a stale edit on either membership or details without undoing newer changes", async () => {
+    const a = seedAsset(world);
+    const b = seedAsset(world);
+    const details = { name: "Heating", kind: "heating" };
+    const { systemId } = unwrap(await upsertSystem({ ...details, members: [{ assetId: a }] }));
+    const updatedAtMs = readSystem(systemId).updatedAtMs;
+    const edit = { ...details, systemId, name: "New name", members: [{ assetId: a }] };
+    // Another writer changed the membership but left the system timestamp untouched.
+    writeTx(world.handle.db, (tx) => {
+      tx.update(systemAsset).set({ assetId: b }).where(eq(systemAsset.systemId, systemId)).run();
+    });
+    expect(expectRefusal(await upsertSystem({
+      ...edit, expected: { updatedAtMs, memberAssetIds: [a] },
+    }))).toBe("system_changed");
+    const expected = { updatedAtMs, memberAssetIds: [b] };
+    unwrap(await upsertSystem({ ...details, systemId, name: "Changed", members: [{ assetId: b }] }));
+    expect(expectRefusal(await upsertSystem({ ...edit, expected }))).toBe("system_changed");
+    expect(readSystem(systemId).name).toBe("Changed");
+    expect(readMembers(systemId)).toEqual([{ systemId, assetId: b, role: null }]);
+  });
+
+  it("adds only new links, preserves role and coverage, and audits once even on retry", async () => {
+    const a = seedAsset(world);
+    const b = seedAsset(world, { status: "planned" });
+    const { systemId } = unwrap(await upsertSystem({
+      name: "Ventilation", kind: "ventilation", description: "Roof fans",
+      members: [{ assetId: a, role: "extract" }], locationIds: [world.locationId],
+    }));
+    const before = readSystem(systemId);
+    const input = { systemId, assetIds: [a, b], idempotencyKey: "add-extract" };
+    const result = unwrap(await addSystemMembers(input));
+    expect(result).toEqual({ systemId, addedCount: 1 });
+    expect(unwrap(await addSystemMembers(input))).toEqual(result);
+    expect(unwrap(await addSystemMembers({ ...input, idempotencyKey: "already-linked" })).addedCount).toBe(0);
+    expect(readMembers(systemId)).toEqual(expect.arrayContaining([
+      { systemId, assetId: a, role: "extract" },
+      { systemId, assetId: b, role: null },
+    ]));
+    expect(readSystem(systemId)).toMatchObject({ name: "Ventilation", description: "Roof fans" });
+    expect(readSystem(systemId).updatedAtMs).toBeGreaterThan(before.updatedAtMs);
+    expect(world.handle.db.select().from(systemLocation).where(eq(systemLocation.systemId, systemId)).all())
+      .toEqual([{ systemId, locationId: world.locationId }]);
+    const audits = world.handle.db.select().from(auditLog)
+      .where(and(eq(auditLog.entityId, systemId), eq(auditLog.action, "updated"))).all();
+    expect(audits).toMatchObject([{ requestId: input.idempotencyKey }]);
+  });
+
+  it("rejects unavailable equipment atomically in the editor and list", async () => {
+    const a = seedAsset(world);
+    const old = seedAsset(world);
+    writeTx(world.handle.db, (tx) => {
+      tx.update(asset).set({ replacedByAssetId: a }).where(eq(asset.id, old)).run();
+    });
+    const details = { name: "Heating", kind: "heating" };
+    const { systemId } = unwrap(await upsertSystem(details));
+    for (const assetId of [old, seedAsset(world, { status: "removed" }), newId()]) {
+      expect(expectRefusal(await addSystemMembers({
+        systemId, assetIds: [a, assetId], idempotencyKey: newId(),
+      }))).toBe("equipment_changed");
+      expect(expectRefusal(await upsertSystem({
+        ...details, systemId, members: [{ assetId: a }, { assetId }],
+      }))).toBe("equipment_changed");
+    }
+    expect(readMembers(systemId)).toEqual([]);
+  });
+
+  it("rejects inactive systems, missing systems, duplicates and over-capacity additions", async () => {
+    const { systemId } = unwrap(await upsertSystem({
+      name: "Water", kind: "water", status: "decommissioned",
+    }));
+    const a = seedAsset(world);
+    const input = { systemId, assetIds: [a], idempotencyKey: "add-to-water" };
+    expect(expectRefusal(await addSystemMembers(input))).toBe("system_changed");
+    expect(expectRefusal(await addSystemMembers({ ...input, systemId: newId() }))).toBe("system_changed");
+    expect(expectRefusal(await addSystemMembers({ ...input, assetIds: [a, a] }))).toBe("invalid_request");
+    const assetIds = Array.from({ length: SYSTEM_MEMBER_LIMIT }, () => seedAsset(world));
+    unwrap(await upsertSystem({ systemId, name: "Water", kind: "water", members: [{ assetId: a }] }));
+    expect(expectRefusal(await addSystemMembers({ ...input, assetIds }))).toBe("system_full");
+    expect(readMembers(systemId)).toEqual([{ systemId, assetId: a, role: null }]);
+    const atLimit = unwrap(await addSystemMembers({ ...input, assetIds: [a, ...assetIds.slice(1)] }));
+    expect(atLimit.addedCount).toBe(SYSTEM_MEMBER_LIMIT - 1);
+    expect(readMembers(systemId)).toHaveLength(SYSTEM_MEMBER_LIMIT);
+    expect(expectRefusal(await createEquipment({
+      name: "One more", category: "plumbing", systemIds: [systemId],
+    }))).toBe("equipment_details_unavailable");
+    expect(world.handle.db.select().from(asset).where(eq(asset.name, "One more")).all()).toEqual([]);
+  });
+
   it("creates a system with members and the rooms it reaches", async () => {
     const a = seedAsset(world, { name: "Air handling unit" });
     const b = seedAsset(world, { name: "Extract fan" });
@@ -993,12 +1116,27 @@ describe("systems", () => {
     expect(expectRefusal(await deleteSystem({ systemId }))).toBe("system_has_plans");
   });
 
-  it("deletes a system without touching its members", async () => {
+  it("keeps a system that has one-off work even after the task is closed", async () => {
+    const { systemId } = unwrap(await upsertSystem({ name: "Heating", kind: "heating" }));
+    const at = nowMs();
+    writeTx(world.handle.db, (tx) => {
+      tx.insert(maintenanceOccurrence).values({
+        id: newId(), source: "manual", systemId, title: "Check valves", status: "skipped",
+        dueDate: "2026-09-01", originalDueDate: "2026-09-01", assignmentMode: "shared",
+        createdAtMs: at, updatedAtMs: at, closedAtMs: at,
+      }).run();
+    });
+    expect(expectRefusal(await deleteSystem({ systemId }))).toBe("system_has_work");
+    expect(readSystem(systemId).name).toBe("Heating");
+  });
+
+  it("deletes a system with a fresh session without touching its members", async () => {
     const a = seedAsset(world);
     const { systemId } = unwrap(
       await upsertSystem({ name: "Networking", kind: "networking", members: [{ assetId: a }] }),
     );
     unwrap(await deleteSystem({ systemId }));
+    expect(mocks.freshSessionCalls.current).toBe(1);
     expect(world.handle.db.select().from(asset).where(eq(asset.id, a)).all()).toHaveLength(1);
   });
 });

@@ -1,5 +1,6 @@
 import "server-only";
-import { asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { equipmentDirectoryLocationId } from "../equipmentHouse";
 import type { Db } from "@/db/client";
 import {
   asset,
@@ -7,6 +8,7 @@ import {
   system,
   systemAsset,
   systemLocation,
+  type AssetStatus,
   type SystemKind,
   type SystemStatus,
 } from "@/db/schema";
@@ -16,6 +18,9 @@ export interface SystemMember {
   assetName: string;
   locationName: string | null;
   role: string | null;
+  status: AssetStatus;
+  replaced: boolean;
+  mappedKind: "room" | "floor" | null;
 }
 
 export interface SystemRow {
@@ -24,6 +29,7 @@ export interface SystemRow {
   kind: SystemKind;
   status: SystemStatus;
   description: string | null;
+  updatedAtMs: number;
   members: SystemMember[];
   /** Locations the system declares it spans, plus the locations its members sit in. */
   declaredLocations: { id: string; name: string }[];
@@ -31,10 +37,10 @@ export interface SystemRow {
 }
 
 /**
- * Every system with its members, in two set-based queries.
+ * Every system with its members and coverage in three set-based queries.
  *
  * `system_location` is the declared span and `member locations` is the observed one; the page shows
- * both because they disagreeing is information (a ventilation system whose members are all upstairs
+ * both because disagreement is information (a ventilation system whose members are all upstairs
  * but which declares the whole house is either mis-declared or missing equipment).
  */
 export function listSystems(tx: Db): SystemRow[] {
@@ -49,24 +55,28 @@ export function listSystems(tx: Db): SystemRow[] {
       systemId: systemAsset.systemId,
       assetId: asset.id,
       assetName: asset.name,
-      locationName: location.name,
+      ...placeColumns,
+      status: asset.status,
+      replacedBy: asset.replacedByAssetId,
       role: systemAsset.role,
     })
     .from(systemAsset)
     .innerJoin(asset, eq(asset.id, systemAsset.assetId))
-    .leftJoin(location, eq(location.id, asset.locationId))
+    .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
     .where(inArray(systemAsset.systemId, ids))
     .orderBy(asc(asset.name))
     .all()) {
-    membersBySystem.set(row.systemId, [
-      ...(membersBySystem.get(row.systemId) ?? []),
-      {
-        assetId: row.assetId,
-        assetName: row.assetName,
-        locationName: row.locationName,
-        role: row.role,
-      },
-    ]);
+    const members = membersBySystem.get(row.systemId) ?? [];
+    members.push({
+      assetId: row.assetId,
+      assetName: row.assetName,
+      locationName: row.locationName,
+      mappedKind: mappedKind(row),
+      role: row.role,
+      status: row.status,
+      replaced: row.replacedBy !== null,
+    });
+    membersBySystem.set(row.systemId, members);
   }
 
   const locationsBySystem = new Map<string, { id: string; name: string }[]>();
@@ -81,10 +91,9 @@ export function listSystems(tx: Db): SystemRow[] {
     .where(inArray(systemLocation.systemId, ids))
     .orderBy(asc(location.name))
     .all()) {
-    locationsBySystem.set(row.systemId, [
-      ...(locationsBySystem.get(row.systemId) ?? []),
-      { id: row.id, name: row.name },
-    ]);
+    const places = locationsBySystem.get(row.systemId) ?? [];
+    places.push({ id: row.id, name: row.name });
+    locationsBySystem.set(row.systemId, places);
   }
 
   return systems.map((row) => {
@@ -95,11 +104,13 @@ export function listSystems(tx: Db): SystemRow[] {
       kind: row.kind,
       status: row.status,
       description: row.description,
+      updatedAtMs: row.updatedAtMs,
       members,
       declaredLocations: locationsBySystem.get(row.id) ?? [],
       memberLocationNames: [
         ...new Set(
           members
+            .filter((member) => member.mappedKind !== "floor")
             .map((member) => member.locationName)
             .filter((value): value is string => value !== null),
         ),
@@ -110,4 +121,33 @@ export function listSystems(tx: Db): SystemRow[] {
 
 export function readSystem(tx: Db, systemId: string): SystemRow | null {
   return listSystems(tx).find((row) => row.id === systemId) ?? null;
+}
+
+const placeColumns = {
+  assignedLocationId: asset.locationId,
+  locationName: location.name,
+  locationKind: location.kind,
+};
+
+function mappedKind(row: { assignedLocationId: string | null; locationKind: string | null }): SystemMember["mappedKind"] {
+  if (row.assignedLocationId !== null) return null;
+  return row.locationKind === "room" || row.locationKind === "floor" ? row.locationKind : null;
+}
+
+/** Only current units can join. Existing historical members come from the system itself. */
+export function systemEquipmentOptions(tx: Db) {
+  return tx.select({
+    id: asset.id,
+    name: asset.name,
+    manufacturer: asset.manufacturer,
+    model: asset.modelName,
+    category: asset.category,
+    status: asset.status,
+    ...placeColumns,
+  }).from(asset)
+    .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
+    .where(and(isNull(asset.replacedByAssetId), inArray(asset.status, ["installed", "planned"])))
+    .orderBy(asc(asset.name))
+    .all()
+    .map((row) => ({ ...row, mappedKind: mappedKind(row) }));
 }

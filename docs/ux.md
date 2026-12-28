@@ -21,7 +21,7 @@ Desktop sections are grouped as Work (Today, Projects, Maintenance plans), House
 |---|---|---|
 | Today | `/today` | What needs doing now, and what was just finished. |
 | House | `/house` | The 3D house: rooms, surfaces, equipment, their history. |
-| Equipment | `/equipment` | Equipment records, links and bulk removal. |
+| Equipment | `/equipment` | Equipment records, systems, links and bulk actions. |
 | Projects | `/projects` | Household projects. |
 | Maintenance plans | `/plans` | Maintenance schedules and due dates. |
 | Procedures | `/procedures` | Instructions. |
@@ -582,6 +582,17 @@ quantities, battery levels and health figures.
 | `/api/exports/{inventory,equipment}` | JSON, or `?format=csv&dataset=<name>`. Both carry the §8.4 envelope. |
 
 `/equipment` and `/projects` have their own top-level navigation links. The phone bar uses five fixed, touch-sized destinations; More exposes the remaining sections. The equipment list supports filtered multi-selection and removal with confirmation; removal preserves history and retires HA links, allowing reimport. Its header links directly to HA import.
+
+**Select equipment → Add to system** groups the selection in a new or existing active system.
+Review includes units hidden by the current filter and marks existing members. Additions leave
+other memberships, roles and coverage intact. Open **View system** to see just that group, then
+**All systems** to return to the list. An equipment record’s Connections tab links to the same group.
+
+In **Systems → Edit**, change the name or status under Details. Search Equipment by name, room, manufacturer, model or category.
+Use Coverage for places served even if the equipment is elsewhere. Each tab counts its selection.
+Bulk changes affect only the visible matches. **Selected only** helps review the result before Save.
+Cancel discards edits. A system can hold 200 units and 100 places. A saved role stays with its
+member. Equipment that has gone out of service stays listed until explicitly removed.
 
 ### 10.2 Quantities
 

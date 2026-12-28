@@ -1,35 +1,72 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { eq } from "drizzle-orm";
-import { getDb, writeTx } from "@/db/client";
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
-import { maintenancePlan, system, systemAsset, systemLocation } from "@/db/schema";
-import { NotFoundError, ValidationError } from "@/domain/errors";
+import { asset, location, maintenanceOccurrence, maintenancePlan, system, systemAsset, systemLocation } from "@/db/schema";
+import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { writeAudit } from "@/domain/inventory";
-import { action } from "@/server/api/action";
+import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
+import { action, freshAction } from "@/server/api/action";
 import { userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
-import { deleteSystemInput, upsertSystemInput } from "./schemas";
+import { addSystemMembersInput, deleteSystemInput, upsertSystemInput } from "./schemas";
 
-/**
- * Systems: the functional groupings that span rooms (ventilation, water, electrical).
- *
- * A system is the *other* thing a maintenance plan can target, alongside an asset and a location
- * (`ck_plan_one_target`), which is why deleting one is refused while a plan points at it — a
- * cascade there would silently orphan scheduled work.
- */
+function memberRoles(tx: Db, systemId: string): Map<string, string | null> {
+  const rows = tx.select().from(systemAsset).where(eq(systemAsset.systemId, systemId)).all();
+  return new Map(rows.map((row) => [row.assetId, row.role]));
+}
+
+function requireCurrentEquipment(tx: Db, ids: string[]): void {
+  if (ids.length === 0) return;
+  const current = tx.select({ id: asset.id }).from(asset).where(and(
+    inArray(asset.id, ids),
+    isNull(asset.replacedByAssetId),
+    inArray(asset.status, ["planned", "installed"]),
+  )).all();
+  if (current.length !== ids.length) throw new ConflictError("equipment_changed");
+}
+
+function revalidateSystems(): void {
+  revalidatePath("/equipment/systems");
+  revalidatePath("/equipment");
+  revalidatePath("/(app)/equipment/[assetId]", "page");
+}
 
 export const upsertSystem = action(upsertSystemInput, async (input, session) => {
   const { db } = getDb();
   const systemId = mapDomainErrors(() =>
     writeTx(db, (tx) => {
       const ctx = userContext(session, tx);
-      const at = nowMs();
-      let id = input.systemId ?? null;
+      const id = input.systemId ?? newId();
+      const before = input.systemId ? tx.select().from(system).where(eq(system.id, id)).get() : null;
+      if (input.systemId && !before) throw new ConflictError("system_changed");
+      const roles = before ? memberRoles(tx, id) : new Map<string, string | null>();
 
-      if (id === null) {
-        id = newId();
+      // Creating equipment can add a system link without updating the system timestamp.
+      if (input.expected) {
+        const expected = new Set(input.expected.memberAssetIds);
+        if (input.expected.updatedAtMs !== before?.updatedAtMs || expected.size !== roles.size ||
+          [...roles.keys()].some((assetId) => !expected.has(assetId))) {
+          throw new ConflictError("system_changed");
+        }
+      }
+
+      const ids = input.members.map((member) => member.assetId);
+      if (new Set(ids).size !== ids.length) {
+        throw new ValidationError("duplicate_member", "a unit can only be listed once in a system");
+      }
+      // Existing out-of-service units remain editable until explicitly removed.
+      requireCurrentEquipment(tx, ids.filter((assetId) => !roles.has(assetId)));
+      const locations = [...new Set(input.locationIds)];
+      if (locations.length > 0 && tx.select({ id: location.id }).from(location)
+        .where(inArray(location.id, locations)).all().length !== locations.length) {
+        throw new ConflictError("equipment_location_unavailable");
+      }
+
+      const at = nowMs();
+      if (!before) {
         tx.insert(system)
           .values({
             id,
@@ -44,59 +81,83 @@ export const upsertSystem = action(upsertSystemInput, async (input, session) => 
           })
           .run();
       } else {
-        const before = tx.select().from(system).where(eq(system.id, id)).get();
-        if (!before) throw new NotFoundError("system", id);
         tx.update(system)
           .set({
             name: input.name,
             kind: input.kind,
             status: input.status,
             description: input.description ?? null,
-            updatedAtMs: at,
+            updatedAtMs: Math.max(at, before.updatedAtMs + 1),
             updatedBy: ctx.actorUserId,
           })
           .where(eq(system.id, id))
           .run();
       }
 
-      // Membership is replaced wholesale: the editor posts the full set, so a diff here would only
-      // add a way for the two to disagree.
       tx.delete(systemAsset).where(eq(systemAsset.systemId, id)).run();
-      const seen = new Set<string>();
-      for (const member of input.members) {
-        if (seen.has(member.assetId)) {
-          throw new ValidationError(
-            "duplicate_member",
-            "a unit can only be listed once in a system",
-            { assetId: member.assetId },
-          );
-        }
-        seen.add(member.assetId);
-        tx.insert(systemAsset)
-          .values({ systemId: id, assetId: member.assetId, role: member.role ?? null })
-          .run();
+      if (input.members.length > 0) {
+        tx.insert(systemAsset).values(input.members.map(({ assetId, role }) => ({
+          systemId: id,
+          assetId,
+          role: role === undefined ? roles.get(assetId) ?? null : role,
+        }))).run();
       }
 
       tx.delete(systemLocation).where(eq(systemLocation.systemId, id)).run();
-      for (const locationId of new Set(input.locationIds)) {
-        tx.insert(systemLocation).values({ systemId: id, locationId }).run();
+      if (locations.length > 0) {
+        tx.insert(systemLocation).values(locations.map((locationId) => ({ systemId: id, locationId }))).run();
       }
 
       writeAudit(tx, ctx, {
         entityTable: "system",
         entityId: id,
-        action: input.systemId === null ? "created" : "updated",
-        summary: `system ${input.name} with ${input.members.length} unit(s) across ${new Set(input.locationIds).size} location(s)`,
+        action: before ? "updated" : "created",
+        summary: `system ${input.name} with ${input.members.length} unit(s) across ${locations.length} location(s)`,
+        requestId: input.idempotencyKey,
       });
       return id;
     }),
   );
-  revalidatePath("/equipment/systems");
-  revalidatePath("/equipment");
+  revalidateSystems();
   return { systemId };
 });
 
-export const deleteSystem = action(deleteSystemInput, async (input, session) => {
+/** A list selection adds links only. It never replaces membership or the rooms served. */
+export const addSystemMembers = action(addSystemMembersInput, async (input, session) => {
+  const { db } = getDb();
+  const { systemId, assetIds } = input;
+  const addedCount = mapDomainErrors(() =>
+    writeTx(db, (tx) => {
+      const ctx = userContext(session, tx);
+      const row = tx.select().from(system).where(eq(system.id, systemId)).get();
+      if (row?.status !== "active") throw new ConflictError("system_changed");
+      requireCurrentEquipment(tx, assetIds);
+      const roles = memberRoles(tx, systemId);
+      const additions = assetIds.filter((assetId) => !roles.has(assetId));
+      if (additions.length === 0) return 0;
+      if (roles.size + additions.length > SYSTEM_MEMBER_LIMIT) throw new ConflictError("system_full");
+
+      tx.insert(systemAsset).values(additions.map((assetId) => ({ systemId, assetId }))).run();
+      tx.update(system).set({
+        updatedAtMs: Math.max(nowMs(), row.updatedAtMs + 1),
+        updatedBy: ctx.actorUserId,
+      }).where(eq(system.id, systemId)).run();
+      writeAudit(tx, ctx, {
+        entityTable: "system",
+        entityId: systemId,
+        action: "updated",
+        summary: `added ${additions.length} unit(s) to ${row.name}`,
+        changes: { memberAssetIds: [[...roles.keys()], [...roles.keys(), ...additions]] },
+        requestId: input.idempotencyKey,
+      });
+      return additions.length;
+    }),
+  );
+  revalidateSystems();
+  return { systemId, addedCount };
+});
+
+export const deleteSystem = freshAction(deleteSystemInput, async (input, session) => {
   const { db } = getDb();
   mapDomainErrors(() =>
     writeTx(db, (tx) => {
@@ -111,9 +172,15 @@ export const deleteSystem = action(deleteSystemInput, async (input, session) => 
       if (plan) {
         throw new ValidationError(
           "system_has_plans",
-          `“${plan.title}” is scheduled against this system — retarget or cancel it first`,
+          `“${plan.title}” references this system`,
           { planId: plan.id },
         );
+      }
+      // Occurrences retain their original target after a plan changes and can be one-off work.
+      const work = tx.select({ id: maintenanceOccurrence.id }).from(maintenanceOccurrence)
+        .where(eq(maintenanceOccurrence.systemId, input.systemId)).get();
+      if (work) {
+        throw new ValidationError("system_has_work", "a task references this system", { taskId: work.id });
       }
       // `system_asset` / `system_location` cascade; the system row itself is the only delete.
       tx.delete(system).where(eq(system.id, input.systemId)).run();
@@ -125,7 +192,6 @@ export const deleteSystem = action(deleteSystemInput, async (input, session) => 
       });
     }),
   );
-  revalidatePath("/equipment/systems");
-  revalidatePath("/equipment");
+  revalidateSystems();
   return { ok: true as const };
 });
