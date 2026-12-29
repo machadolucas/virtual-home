@@ -12,15 +12,23 @@ export function EditorGuard() {
     let sentinel = false; let consuming = false;
     // A successful step save can clear the final draft and move focus in the same
     // turn. Let the person following the steps finish navigating before a record refresh.
-    const holdingFocus = () => Boolean(document.activeElement?.closest("[data-hold-refresh-on-focus]"));
+    const shouldWait = () => document.visibilityState === "hidden" || hasUnsavedEdits() ||
+      Boolean(document.activeElement?.closest("[data-hold-refresh-on-focus]"));
     const flush = () => {
-      if (hasUnsavedEdits() || holdingFocus()) {deferredRefresh=true;return;}
-      deferredRefresh=false;
       clearTimeout(refreshTimer);
-      refreshTimer=setTimeout(() => {
-        if (hasUnsavedEdits() || holdingFocus()) deferredRefresh=true;
-        else router.refresh();
-      },250);
+      deferredRefresh = true;
+      if (shouldWait()) return;
+      refreshTimer = setTimeout(() => {
+        if (shouldWait()) return;
+        deferredRefresh = false;
+        router.refresh();
+      }, 250);
+    };
+    const resumeWhenVisible = () => {
+      if (deferredRefresh && document.visibilityState === "visible") flush();
+    };
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) resumeWhenVisible();
     };
     const dirtyChanged = () => {
       if (hasUnsavedEdits(true) && !sentinel) {
@@ -66,6 +74,8 @@ export function EditorGuard() {
       }
     };
     document.addEventListener("focusout", resumeAfterFocus);
+    document.addEventListener("visibilitychange", resumeWhenVisible);
+    window.addEventListener("pageshow", restore);
     const unsubscribeActivity = subscribeHouseholdActivity(flush);
     window.addEventListener("beforeunload",beforeUnload);
     window.addEventListener("popstate",pop,true);
@@ -78,6 +88,8 @@ export function EditorGuard() {
       unsub();
       unsubscribeActivity();
       document.removeEventListener("focusout", resumeAfterFocus);
+      document.removeEventListener("visibilitychange", resumeWhenVisible);
+      window.removeEventListener("pageshow", restore);
       clearTimeout(refreshTimer);
       window.removeEventListener("beforeunload", beforeUnload);
       window.removeEventListener("popstate", pop, true);

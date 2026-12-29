@@ -389,8 +389,7 @@ test("a stale checklist tick keeps the household reading and a correction keeps 
   }
 });
 
-test("task action failures preserve the procedure reading, completion draft and keyboard focus", async ({ page }) => {
-  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+async function observeActivityStreams(page: Page) {
   await page.addInitScript(() => {
     const activityStreams = new Set<EventSource>();
     window.EventSource = class extends EventSource {
@@ -410,6 +409,50 @@ test("task action failures preserve the procedure reading, completion draft and 
       }
     });
   });
+}
+
+test("queue one refresh after returning to a hidden equipment list", async ({ page }) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await observeActivityStreams(page);
+  await login(page, "lucas", { next: "/equipment" });
+  const search = page.getByRole("searchbox", { name: "Filter equipment" });
+  await search.fill("Garden");
+  await page.waitForLoadState("load");
+  const refreshes: Request[] = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/equipment" && request.headers().rsc &&
+        !request.headers()["next-router-prefetch"] && request.method() === "GET") refreshes.push(request);
+  });
+  const hide = () => page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const show = () => page.evaluate(() => {
+    Reflect.deleteProperty(document, "visibilityState");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const activity = () => page.evaluate(() => document.dispatchEvent(new Event("vh-test-occurrence-changed")));
+  const settle = () => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 400)));
+  await activity();
+  await hide(); // Hidden between the activity and the debounce callback.
+  await settle();
+  await activity();
+  await activity();
+  await settle();
+  expect(refreshes).toHaveLength(0);
+  await show();
+  await expect.poll(() => refreshes.length).toBe(1);
+  await expect(search).toHaveValue("Garden");
+  await hide();
+  await show();
+  await settle();
+  expect(refreshes).toHaveLength(1);
+});
+
+test("task action failures preserve the procedure reading, completion draft and keyboard focus", async ({ page }) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await observeActivityStreams(page);
   await openGaugeTask(page, `E2E procedure retry ${Date.now()}`);
   const task = page.getByRole("dialog", { name: "Task", exact: true });
   const firstStep = task.getByRole("button", { name: /^Check the gauge/ });

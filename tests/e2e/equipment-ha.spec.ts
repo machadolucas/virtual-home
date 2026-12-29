@@ -2854,6 +2854,10 @@ test("measure import form initialization before opening a device", async ({ page
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
   await info.attach("import-form-counts", { body: JSON.stringify({ initial, triggers, opened }), contentType: "application/json" });
+  // The fixture lists dozens of importable devices. The app also creates a
+  // handful of unrelated keys, but no longer one form key per unopened device.
+  expect(initial).toBeLessThan(triggers);
+  expect(opened).toBeGreaterThan(initial);
 });
 
 test("select available Home Assistant search matches across areas without losing earlier edits", async ({ page }, info) => {

@@ -1606,7 +1606,10 @@ Long editors mark their DOM root with `data-unsaved`; search/filter forms do not
 input/change events in these scopes, protects links, explicit Cancel and browser Back, and adds the
 browser's unload warning. Save hooks clear only the editor revision they actually saved, retaining
 new input typed while a request is in flight. Network failures retain edits and retry identity.
-Non-HA domain SSE changes and reconnection refresh the view, deferred while an editor is dirty.
+Household changes and reconnections queue one refresh for when the tab is visible.
+Unsaved edits and keyboard focus in a procedure step keep that refresh on hold.
+The Home Assistant registry prepares a device's import form only when it opens.
+Changing a reading in a bulk selection leaves other device rows in place.
 Add/remove/reorder controls that change values without an input event call `markActiveEditorDirty`.
 New editor surfaces must opt in, including fields rendered outside a native form.
 
