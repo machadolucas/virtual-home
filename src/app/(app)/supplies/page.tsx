@@ -129,14 +129,15 @@ function firstValue(value: string | string[] | undefined): string | undefined {
  * a status glyph plus a reason sentence that no single-value cell renderer would fit.
  */
 function SuppliesList({ rows, today }: {
-  rows: readonly (SupplyListRow & { matchedLot: SupplyLotClue | null })[]; today: string;
+  rows: readonly (SupplyListRow & { matchedLot: SupplyLotClue | null; matchReason: string | null })[]; today: string;
 }) {
   return (
     <ul className="flex list-none flex-col">
       {rows.map((row) => {
         const stock = stockDisplay(row.onHandMilli, row.unit, row.isKit, row.reorderThresholdMilli);
         const lot = row.matchedLot;
-        const details = lot ? `Lot ${lot.label}` : describe(row);
+        const details = lot ? [`Lot ${lot.label}`, row.matchReason].filter(Boolean).join(" · ")
+          : row.matchReason ?? describe(row);
         const dot =
           stock.tone === "negative"
             ? { kind: "overdue" as const, label: "Ledger and shelf disagree" }
@@ -149,6 +150,7 @@ function SuppliesList({ rows, today }: {
           <li key={row.partId} className="border-b border-line last:border-b-0">
             <Link
               href={supplyLotHref(row.partId, lot?.id ?? null)}
+              prefetch={false}
               className={cn(
                 "flex min-h-16 flex-col gap-1.5 px-4 py-3 transition-colors duration-100",
                 "hover:bg-surface-2 sm:flex-row sm:items-center sm:gap-4",
@@ -179,7 +181,7 @@ function SuppliesList({ rows, today }: {
                     </Badge>
                   )}
                 </span>
-                {details && <span className="text-xs leading-5 text-ink-3">{details}</span>}
+                {details && <span className="text-xs leading-5 text-ink-3 [overflow-wrap:anywhere]">{details}</span>}
                 {row.suggest && row.reason !== null ? (
                   <span className="text-xs leading-5 font-medium text-due">{row.reason}</span>
                 ) : null}
@@ -220,6 +222,7 @@ function describe(row: SupplyListRow): string | null {
     [row.manufacturer, row.productCode].filter(Boolean).join(" ") || null,
     row.storagePlaceName,
     summary("Used by", row.usedByAssetNames),
+    summary("Planned for", row.plannedAssetNames),
     summary("Fit records for", row.compatibleAssetNames),
   ].filter((value): value is string => value !== null && value !== "");
   return parts.length === 0 ? null : parts.join(" · ");

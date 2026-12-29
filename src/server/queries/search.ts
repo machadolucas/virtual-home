@@ -20,11 +20,12 @@ import { kindOfMedium, MEDIUM_LABELS, systemOfMedium } from "@/features/projects
 import { ROUTE_KIND_LABEL, ROUTE_SYSTEM_LABEL } from "@/house/model/propertyTree";
 import { decodeSelection } from "@/house/store/urlSync";
 import { listSystemRoutes } from "./assets/systemRoutes";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, like, not, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, like, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { findSectionDestination } from "@/ui/shell/sectionDestinations";
 import type { Db } from "@/db/client";
-import { supplyLotHref } from "@/features/inventory/filter";
+import { supplyLotHref, supplyMatcher } from "@/features/inventory/filter";
+import { supplyEquipment } from "./inventory/usage";
 import { documentHitHref } from "@/features/documents/libraryCategory";
 import { documentFormat, matchingDocumentEquipment, matchingPdfPages, serviceRecordIndex } from "./documents";
 import { locationRecordHref, mappedHouseLocations } from "./houseLocations";
@@ -285,48 +286,48 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
   });
 
   collect("supplies", () => {
-    const fields = [part.name, part.manufacturer, part.productCode, part.ean, part.spec, storagePlace.name, location.name];
-    // Optional fields contain SQL NULL. Coalesce before negating the ordinary match.
-    const ordinary = sql`coalesce(${matchesFields(...fields)}, 0)`;
-    const exact = sql`${partLot.label} = ${query} COLLATE NOCASE`;
-    // A single lot must account for every term the supply itself does not match.
-    // Select its ID before pagination so several matching lots still occupy one result.
-    const selectedLot = db.select({ id: partLot.id }).from(partLot)
-      .where(and(eq(partLot.partId, part.id), or(exact, and(not(ordinary), matchesFields(...fields, partLot.label)))))
-      .orderBy(sql`case when ${exact} then 0 else 1 end`, sql`length(${partLot.label})`, asc(partLot.label), asc(partLot.id))
-      .limit(1);
-    const lot = alias(partLot, "matched_lot");
-    return db
-      .select({
-        id: part.id,
-        name: part.name,
-        manufacturer: part.manufacturer,
-        productCode: part.productCode,
-        spec: part.spec,
-        lotId: lot.id,
-        lotLabel: lot.label,
-        shelf: storagePlace.name,
-        room: location.name,
-      })
-      .from(part)
+    if (!words.length) return [];
+    // Include archived records and old lots. Do not compute stock or demand for search.
+    const parts = db.select({
+      id: part.id, name: part.name, manufacturer: part.manufacturer, productCode: part.productCode,
+      spec: part.spec, ean: part.ean, archived: part.archivedAtMs,
+      shelf: storagePlace.name, room: location.name,
+    }).from(part)
       .leftJoin(storagePlace, eq(storagePlace.id, part.defaultStoragePlaceId))
       .leftJoin(location, eq(location.id, storagePlace.locationId))
-      .leftJoin(lot, eq(lot.id, selectedLot))
-      .where(or(ordinary, isNotNull(lot.id)))
-      .orderBy(asc(part.name), asc(part.id))
-      .limit(limit + 1)
-      .offset(offset)
-      .all()
-      .map((row) => ({
+      .orderBy(asc(part.name), asc(part.id)).all();
+    if (!parts.length) return [];
+    const lots = db.select({ id: partLot.id, label: partLot.label, partId: partLot.partId })
+      .from(partLot).orderBy(asc(partLot.partId), asc(partLot.label)).all();
+    const byPart = Map.groupBy(lots, lot => lot.partId);
+    const equipment = supplyEquipment(db);
+    const match = supplyMatcher(query);
+    const direct: SearchHit[] = [];
+    const related: SearchHit[] = [];
+    for (const row of parts) {
+      if (direct.length > offset + limit) break;
+      const result = match(
+        [row.name, row.manufacturer, row.productCode, row.ean, row.spec, row.shelf, row.room],
+        byPart.get(row.id) ?? [], equipment.get(row.id)?.clues ?? [],
+      );
+      if (!result) continue;
+      const { lot, reason } = result;
+      const hits = reason ? related : direct;
+      if (hits.length > offset + limit) continue;
+      hits.push({
         id: row.id,
         label: row.name,
         secondary: [
-          row.lotLabel && `Lot ${row.lotLabel}`,
+          row.archived !== null && "Archived",
+          lot && `Lot ${lot.label}`,
+          reason,
           [row.manufacturer, row.productCode, row.spec].filter(Boolean).join(" "),
-          ...(row.lotId ? [] : [row.shelf, row.room]),
+          ...(lot ? [] : [row.shelf, row.room]),
         ].filter(Boolean).join(" · ") || null,
-        href: supplyLotHref(row.id, row.lotId),
-      }));
+        href: supplyLotHref(row.id, lot?.id ?? null),
+      });
+    }
+    return [...direct, ...related].slice(offset, offset + limit + 1);
   });
 
   collect("rooms", () => {

@@ -2,11 +2,9 @@ import "server-only";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import {
-  asset,
   kitComponent,
   location,
   part,
-  partCompatibility,
   partLot,
   partStock,
   storagePlace,
@@ -16,7 +14,7 @@ import {
 import { reorderSuggestions, type ReorderSuggestion } from "@/domain/reorder";
 import { addDaysLocal, type LocalDate } from "@/domain/time";
 import { EXPIRY_HORIZON_DAYS, type FilterableSupply, type SupplyLotClue } from "@/features/inventory/filter";
-import { supplyUsage } from "./usage";
+import { supplyEquipment } from "./usage";
 
 /**
  * One row of `/supplies`.
@@ -26,6 +24,7 @@ import { supplyUsage } from "./usage";
  * with the shopping list and with what a completion will refuse to do.
  */
 export interface SupplyListRow extends FilterableSupply {
+  plannedAssetNames: string[];
   unit: PartUnit;
   trackingMode: PartTrackingMode;
   stocked: boolean;
@@ -111,31 +110,7 @@ export function listSupplies(
     places.set(row.id, row.locationName ? `${row.name} · ${row.locationName}` : row.name);
   }
 
-  // A single unit can use an item for two roles. Two units can also share the same name.
-  const usage = supplyUsage(tx, partIds);
-  const usedBy = new Map<string, Map<string, string>>();
-  for (const [partId, lines] of usage) {
-    usedBy.set(partId, new Map(lines.map(line => [line.assetId, line.name])));
-  }
-
-  const compatible = new Map<string, string[]>();
-  for (const row of tx
-    .select({
-      partId: partCompatibility.partId,
-      assetId: partCompatibility.assetId,
-      assetName: asset.name,
-      modelName: partCompatibility.assetModelName,
-    })
-    .from(partCompatibility)
-    .leftJoin(asset, eq(asset.id, partCompatibility.assetId))
-    .where(inArray(partCompatibility.partId, partIds))
-    .orderBy(asc(asset.name), asc(partCompatibility.assetModelName), asc(partCompatibility.id))
-    .all()) {
-    if (row.assetId !== null && usedBy.get(row.partId)?.has(row.assetId)) continue;
-    const label = row.assetName ?? row.modelName;
-    if (!label) continue;
-    compatible.set(row.partId, [...(compatible.get(row.partId) ?? []), label]);
-  }
+  const equipment = supplyEquipment(tx, partIds);
 
   const componentCounts = new Map<string, number>();
   for (const row of tx
@@ -183,20 +158,23 @@ export function listSupplies(
     const suggestion = suggestions.get(row.id);
     const level = stock.get(row.id);
     const lots = lotSummary.get(row.id);
+    const units = equipment.get(row.id);
     return {
       partId: row.id,
       name: row.name,
       spec: row.spec,
       manufacturer: row.manufacturer,
       productCode: row.productCode,
+      ean: row.ean,
       storagePlaceName:
         row.defaultStoragePlaceId === null
           ? null
           : (places.get(row.defaultStoragePlaceId) ?? null),
-      compatibleAssetNames: compatible.get(row.id) ?? [],
-      usedByAssetNames: Array.from(usedBy.get(row.id)?.values() ?? []),
-      usageTerms: [...new Set((usage.get(row.id) ?? []).flatMap(line =>
-        line.locationName ? [line.role, line.locationName] : [line.role]))],
+      compatibleAssetNames: units?.compatible ?? [],
+      usedByAssetNames: Array.from(units?.usedBy.values() ?? []),
+      plannedAssetNames: Array.from(units?.planned.values() ?? []),
+      usageTerms: Array.from(units?.usageTerms ?? []),
+      equipmentClues: units?.clues ?? [],
       lots: lots?.labels ?? [],
       isKit: row.isKit,
       unit: row.unit,

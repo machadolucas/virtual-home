@@ -24,10 +24,12 @@ vi.mock("@/server/auth/session", () => ({
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
 import {
-  asset, assetHaLink, assetPlacement, haDevice, householdSetting, location, modelNode,
-  part, partLot, projectLink, storagePlace, system, systemAsset,
+  asset, assetConsumable, assetHaLink, assetPlacement, haDevice, householdSetting, location, modelNode,
+  part, partCompatibility, partLot, projectLink, storagePlace, system, systemAsset,
 } from "@/db/schema";
+import { supplyQueryMatch } from "@/features/inventory/filter";
 import { readProject } from "@/server/queries/infrastructure/projects";
+import { listSupplies } from "@/server/queries/inventory/list";
 import { searchRecords } from "@/server/queries/search";
 import { GET } from "@/app/api/search/route";
 import { bodyOf, jsonRequest, seedAsset, seedProject, setupHarness, teardownHarness, type Harness } from "./harness";
@@ -269,6 +271,125 @@ describe("global search", () => {
       expect(statements()).not.toMatch(/attachment|ha_entity_rename/i);
       searchRecords(h.handle.db, "fan", { kind: "documents" });
       expect(statements()).toMatch(/attachment/i);
+    } finally {
+      queries.mockRestore();
+    }
+  });
+
+  it("explains supply matches using one unit or one fit, including historical records", () => {
+    const fan = seedAsset(h.handle, "Tähtipuhallin");
+    const pump = seedAsset(h.handle, "Pump");
+    const old = seedAsset(h.handle, "Former unit");
+    const spare = seedAsset(h.handle, "Spare unit");
+    const stamps = { createdAtMs: 1, updatedAtMs: 1 };
+    writeTx(h.handle.db, tx => {
+      tx.insert(location).values({ id: "site", kind: "property", slug: "site", name: "Site", ...stamps }).run();
+      tx.insert(location).values({
+        id: "kitchen", parentId: "site", kind: "room", slug: "kitchen", name: "Keittiö", ...stamps,
+      }).run();
+      tx.update(asset).set({
+        locationId: "kitchen", modelName: "RÄ-42", serialNumber: "Private-1234", replacesAssetId: old,
+      }).where(eq(asset.id, fan)).run();
+      tx.update(asset).set({ status: "planned" }).where(eq(asset.id, pump)).run();
+      tx.update(asset).set({
+        replacedByAssetId: fan, status: "retired", removedOn: "2026-01-02",
+      }).where(eq(asset.id, old)).run();
+      tx.insert(part).values({ id: "kit", name: "Pakkaus", trackingMode: "discrete", unit: "pcs", ...stamps }).run();
+      tx.insert(assetConsumable).values([
+        { id: "a", assetId: fan, partId: "kit", role: "filter", qtyMilli: 1000 },
+        { id: "b", assetId: fan, partId: "kit", role: "seal", qtyMilli: 1000 },
+        { id: "c", assetId: pump, partId: "kit", role: "battery", qtyMilli: 1000 },
+        { id: "d", assetId: old, partId: "kit", role: "belt", qtyMilli: 1000 },
+      ]).run();
+      tx.insert(partCompatibility).values([
+        { id: "overlap", partId: "kit", assetId: fan, confidence: "unverified" },
+        { id: "previous", partId: "kit", assetId: old, confidence: "confirmed" },
+        { id: "spare", partId: "kit", assetId: spare, confidence: "likely" },
+        { id: "model", partId: "kit", assetModelName: "Mäki 8", manufacturer: "Example", confidence: "unverified" },
+      ]).run();
+      tx.insert(partLot).values([
+        { id: "fold", partId: "kit", label: "RA-42", ...stamps },
+        { id: "accent", partId: "kit", label: "RÄ-42", ...stamps },
+        { id: "blue", partId: "kit", label: "Blue", ...stamps },
+      ]).run();
+    });
+    const find = (q: string) => searchRecords(h.handle.db, q, { kind: "supplies" })[0]?.hits ?? [];
+    expect(find("tahtipuhallin")).toMatchObject([
+      { href: "/supplies/kit", secondary: "Used by Tähtipuhallin · Filter · Site · Keittiö · RÄ-42" },
+    ]);
+    expect(find("pakkaus keittio seal ra-42")[0]?.href).toBe("/supplies/kit");
+    const both = "pakkaus keittio filter seal";
+    expect(find(both)).toMatchObject([{
+      href: "/supplies/kit", secondary: "Used by Tähtipuhallin · Filter + Seal · Site · Keittiö · RÄ-42",
+    }]);
+    const kit = listSupplies(h.handle.db, { today: "2026-02-01", horizonDays: 30 }).rows[0]!;
+    expect(supplyQueryMatch(kit, both)).toMatchObject({ lot: null, reason: find(both)[0]?.secondary });
+    expect(supplyQueryMatch(kit, "pump battery")?.reason).toBe("Planned for Pump · Battery");
+    expect(supplyQueryMatch(kit, "pakkaus keittio filter battery")).toBeNull();
+    expect(find("pump battery")[0]?.secondary).toBe("Planned for Pump · Battery");
+    expect(find("keittio battery")).toEqual([]);
+    expect(find("spare seal")).toEqual([]);
+    expect(find("Private-1234")).toEqual([]);
+    expect(find("belt")).toEqual([]);
+    expect(find("former")[0]?.secondary).toBe("Fit record · Confirmed · Former unit · Replaced");
+    expect(find("spare")[0]?.secondary).toBe("Fit record · Likely · Spare unit");
+    expect(find("example maki")[0]?.secondary).toBe("Fit record · Unverified · Mäki 8 · Example");
+    expect(find("rä-42")[0]?.href).toBe("/supplies/kit?lot=accent");
+    expect(find("ra-42")[0]?.href).toBe("/supplies/kit?lot=fold");
+    expect(find("Pakkaus RÄ-42")).toMatchObject([{ href: "/supplies/kit?lot=accent", secondary: "Lot RÄ-42" }]);
+    expect(supplyQueryMatch(kit, "Pakkaus RÄ-42")?.lot?.id).toBe("accent");
+    expect(find("pump rä-42")[0]?.href).toBe("/supplies/kit?lot=accent");
+    expect(find("keittio blue")).toMatchObject([{
+      href: "/supplies/kit?lot=blue", secondary: expect.stringContaining("Lot Blue · Used by Tähtipuhallin"),
+    }]);
+  });
+
+  it("prefers a complete lot label over a shorter lot combined with a unit name", () => {
+    const pump = seedAsset(h.handle, "Blue Pump");
+    const stamps = { createdAtMs: 1, updatedAtMs: 1 };
+    writeTx(h.handle.db, tx => {
+      tx.insert(part).values({ id: "refill", name: "Refill", trackingMode: "discrete", unit: "pcs", ...stamps }).run();
+      tx.insert(assetConsumable).values({
+        id: "liner", assetId: pump, partId: "refill", role: "filter", qtyMilli: 1000,
+      }).run();
+      tx.insert(partLot).values([
+        { id: "short", partId: "refill", label: "BX", ...stamps },
+        { id: "full", partId: "refill", label: "BX Blue", ...stamps },
+      ]).run();
+    });
+    const query = "Refill BX Blue";
+    expect(searchRecords(h.handle.db, query, { kind: "supplies" })[0]?.hits).toMatchObject([
+      { href: "/supplies/refill?lot=full", secondary: "Lot BX Blue" },
+    ]);
+    const refill = listSupplies(h.handle.db, { today: "2026-02-01", horizonDays: 30 }).rows[0]!;
+    expect(supplyQueryMatch(refill, query)?.lot?.id).toBe("full");
+  });
+
+  it("pages unique supplies after direct matches with four reads and no stock calculations", () => {
+    const unit = seedAsset(h.handle, "Väylä");
+    const stamps = { createdAtMs: 1, updatedAtMs: 1 };
+    writeTx(h.handle.db, tx => {
+      tx.insert(part).values({
+        id: "archived", name: "Z Väylä", ean: "1234567890123", productCode: "A_B%02",
+        archivedAtMs: 2, trackingMode: "discrete", unit: "pcs", ...stamps,
+      }).run();
+      for (let i = 0; i < 12; i++) {
+        const id = String(i).padStart(2, "0");
+        tx.insert(part).values({ id, name: "Insert", trackingMode: "discrete", unit: "pcs", ...stamps }).run();
+        tx.insert(assetConsumable).values({ id, partId: id, assetId: unit, role: "filter", qtyMilli: 1000 }).run();
+      }
+    });
+    const find = (q: string, offset = 0) => searchRecords(h.handle.db, q, { kind: "supplies", limit: 1, offset })[0];
+    expect(find("vayla")).toMatchObject({ hasMore: true, hits: [{ id: "archived", secondary: "Archived · A_B%02" }] });
+    expect(find("1234567890123")?.hits[0]?.id).toBe("archived");
+    expect(find("a_b%02")?.hits[0]?.id).toBe("archived");
+    expect(find("a__%02")).toBeUndefined();
+    expect(find("vayla", 1)?.hits[0]?.id).toBe("00");
+    const queries = vi.spyOn(h.handle.sqlite, "prepare");
+    try {
+      expect(find("vayla", 12)).toMatchObject({ hasMore: false, hits: [{ id: "11" }] });
+      expect(queries).toHaveBeenCalledTimes(4);
+      expect(queries.mock.calls.map(([statement]) => statement).join("\n")).not.toMatch(/stock_transaction|part_stock|maintenance_occurrence/i);
     } finally {
       queries.mockRestore();
     }

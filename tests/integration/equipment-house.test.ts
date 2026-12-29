@@ -454,7 +454,8 @@ describe("equipment and compatible supply map destinations", () => {
 
     const list = listSupplies(db, options).rows;
     const pad = list.find(row => row.partId === "pad")!;
-    expect(pad.usedByAssetNames).toEqual(["Intake", "Intake"]);
+    expect(pad.usedByAssetNames).toEqual(["Intake"]);
+    expect(pad.plannedAssetNames).toEqual(["Intake"]);
     expect(pad.compatibleAssetNames).toEqual(["H7", "retired", "unlocated"]);
     expect(matchesQuery(pad, "intake filter workshop")).toBe(true);
     expect(matchesQuery(pad, "bag")).toBe(false);

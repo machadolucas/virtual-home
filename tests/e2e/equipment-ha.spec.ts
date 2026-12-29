@@ -1302,6 +1302,16 @@ test("turn a possible fit into a maintenance amount from the supply record", asy
   await page.getByRole("button", { name: "Remove this equipment" }).last().click();
   await create.press("Enter");
   await expect(page.getByRole("heading", { name: partName, exact: true })).toBeVisible();
+  const supply = new URL(page.url()).pathname;
+  await page.goto("/supplies");
+  const header = page.getByRole("combobox", { name: "Search the house" });
+  const hit = page.getByRole("group", { name: "Supplies", exact: true })
+    .getByRole("option").filter({ hasText: partName });
+  await header.fill(unitName);
+  await expect(hit).toContainText(`Fit record · Likely · ${unitName}`);
+  await expect(hit).not.toContainText("Used by");
+  await hit.click();
+  await expect(page).toHaveURL(url => url.pathname === supply);
   const fit = page.getByRole("button", { name: `Set amount for ${unitName}` });
   await expect(page.getByText("Used by equipment", { exact: true })).toHaveCount(0);
   await fit.click();
@@ -1319,8 +1329,13 @@ test("turn a possible fit into a maintenance amount from the supply record", asy
   await expect(page.getByRole("button", { name: `Edit amounts for ${unitName}` })).toBeVisible();
   await info.attach("supply-fit", { body: await page.screenshot(), contentType: "image/png" });
   await page.goto(`/supplies?q=${encodeURIComponent(unitName)}`);
+  await header.fill(`ventilator ${suffix} filter`);
+  await expect(hit).toContainText(`Used by ${unitName} · Filter`);
+  await expect(hit).not.toContainText("Fit record");
+  await info.attach("supply-usage", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await header.press("Escape");
   const entry = page.getByRole("link").filter({ hasText: partName });
-  await expect(entry).toContainText(`Used by ${unitName}`);
+  await expect(entry).toContainText(`Used by ${unitName} · Filter`);
   await expect(entry).not.toContainText("Fit records for");
   await entry.click();
   await page.getByRole("link", { name: unitName, exact: true }).and(page.locator('[href*="tab=maintenance"]')).click();
