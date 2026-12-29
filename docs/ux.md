@@ -916,6 +916,12 @@ and a leading `'` on anything Excel would treat as a formula.
 
 ## 11. The 3D workspace (`/house`)
 
+An installed or planned route can open its system from the inspector. The link carries the
+route ID so two paths with the same name stay distinct. Systems checks the latest assignment.
+An unassigned route opens a review with just that path selected and its correct status.
+A linked route shows its system and offers a separate unlink review. An unavailable route
+does not fall back to another path. Edits to geometry leave system membership alone.
+
 The workspace is three landmark regions — tree · canvas · inspector — around one store and one
 imperative scene. It is the only part of the app that draws pixels we do not own, and it once had
 its own colour vocabulary. It does not any more.

@@ -1,10 +1,11 @@
-import { useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import type { Route } from "next";
 import { ChevronRight, MapPin } from "lucide-react";
 import { houseRouteHref } from "@/house/store/urlSync";
 import { SYSTEM_KIND_LABEL } from "@/features/assets/labels";
+import { systemsScope, type RouteFocus } from "@/features/assets/routeFocus";
 import { useAction } from "@/features/settings/actionClient";
 import { MEDIUM_LABELS, systemOfMedium } from "@/features/projects/infraMedium";
 import { ROUTE_SYSTEM_LABEL } from "@/house/model/propertyTree";
@@ -12,13 +13,14 @@ import type { RouteSystem } from "@/house/model/types";
 import { changeSystemRoutes } from "@/server/actions/assets/systemRoutes";
 import type { SystemRoute } from "@/server/queries/assets/systemRoutes";
 import type { SystemRow } from "@/server/queries/assets/systems";
-import { Button, Dialog, Field, Input, SegmentedControl, Select } from "@/ui";
+import { Button, Dialog, EmptyState, Field, Input, SegmentedControl, Select } from "@/ui";
 import { SystemPicker } from "./SystemPicker";
 
 type Target = Pick<SystemRow, "id" | "name" | "kind" | "status" | "updatedAtMs">;
-type Draft =
+type Draft = { initialRoute?: SystemRoute } & (
   | { system: Target; choices: SystemRoute[]; operation: "link" | "unlink" }
-  | { group: RouteSystem; systems: Target[]; choices: SystemRoute[]; operation: "organize" };
+  | { group: RouteSystem; systems: Target[]; choices: SystemRoute[]; operation: "organize" }
+);
 type Destination = { mode: "existing" | "new"; id: string; name: string; kind: string };
 type Stage = "installed" | "planned" | "all";
 
@@ -56,13 +58,14 @@ function destinationFor(reviewed: SystemRoute[], systems: Target[]): Destination
   return { mode: existing ? "existing" : "new", id: "", name: taken ? "" : label, kind };
 }
 
-function RouteDialog({ draft, onClose, opener }: {
+function RouteDialog({ draft, onClose, opener, active = true }: {
   draft: Draft;
+  active?: boolean;
   onClose: () => void;
   opener: React.RefObject<HTMLElement | null>;
 }) {
   const router = useRouter();
-  const { choices, operation } = draft;
+  const { choices, operation, initialRoute } = draft;
   const link = operation !== "unlink";
   const verb = link ? "Link" : "Unlink";
   const types = [...new Set(choices.map(route => systemOfMedium(route.medium)))];
@@ -70,15 +73,16 @@ function RouteDialog({ draft, onClose, opener }: {
     : link ? initialType(draft.system.kind, types) : "all");
   const typed = choices.filter(route => type === "all" || systemOfMedium(route.medium) === type);
   const installed = typed.filter(route => route.lifecycle === "installed").length;
-  const [stage, setStage] = useState<Stage>(() => link ? installed ? "installed" : "planned" : "all");
-  const [selected, setSelected] = useState<string[]>([]);
+  const [stage, setStage] = useState<Stage>(() => !link ? "all" : initialRoute?.lifecycle === "planned" || !installed
+    ? "planned" : "installed");
+  const [selected, setSelected] = useState<string[]>(() => initialRoute ? [initialRoute.id] : []);
   const ids = new Set(selected);
   const reviewed = choices.filter(route => ids.has(route.id));
   const planned = reviewed.filter(route => route.lifecycle === "planned").length;
   const options = useMemo(() => choices.map(route => ({
     value: route.id, label: route.name, hint: routeDetails(route),
   })), [choices]);
-  const [review, setReview] = useState(false);
+  const [review, setReview] = useState(operation === "organize" && !!initialRoute);
   const [edited, setEdited] = useState<Destination | null>(null);
   const systems = draft.operation === "organize" ? draft.systems : [];
   const destination = edited ?? destinationFor(reviewed, systems);
@@ -98,7 +102,13 @@ function RouteDialog({ draft, onClose, opener }: {
     onSuccess: result => {
       const id = result.createdSystemId ?? target?.id;
       onClose();
-      if (operation === "organize" && id) router.push(`/equipment/systems?system=${encodeURIComponent(id)}`);
+      // A late save must not take over a newly opened record or another route review.
+      if (initialRoute && id) {
+        const url = new URL(window.location.href);
+        if (url.pathname === "/equipment/systems" && systemsScope(url.searchParams).routeId === initialRoute.id) {
+          router.replace(`/equipment/systems?system=${encodeURIComponent(id)}`);
+        }
+      } else if (operation === "organize" && id) router.push(`/equipment/systems?system=${encodeURIComponent(id)}`);
       else router.refresh();
     },
   });
@@ -133,7 +143,7 @@ function RouteDialog({ draft, onClose, opener }: {
   }
 
   return (
-    <Dialog open size="lg" returnFocusRef={opener} onOpenChange={open => { if (!open) cancel(); }}
+    <Dialog open={active} size="lg" returnFocusRef={opener} onOpenChange={open => { if (!open) cancel(); }}
       title={<span className="line-clamp-2 [overflow-wrap:anywhere]">{draft.operation === "organize"
         ? review ? `Add ${quantity(reviewed.length)} to a system` : "Organize routes"
         : `${verb} routes ${link ? "to" : "from"} ${draft.system.name}`}</span>}
@@ -143,7 +153,7 @@ function RouteDialog({ draft, onClose, opener }: {
       footer={<>
         {call.error && <p role="alert" className="w-full text-sm text-overdue">{call.error}</p>}
         {!review && planned > 0 && <span className="mr-auto text-xs text-ink-2">{planned} planned</span>}
-        {review && !call.unconfirmed
+        {review && !initialRoute && !call.unconfirmed
           ? <Button className="min-h-11 sm:min-h-9" variant="ghost" disabled={call.pending}
             onClick={() => { call.reset(); setReview(false); }}>Back</Button>
           : <Button className="min-h-11 sm:min-h-9" variant="ghost" disabled={call.pending} onClick={cancel}>Cancel</Button>}
@@ -180,7 +190,11 @@ function RouteDialog({ draft, onClose, opener }: {
                 options={systems.map(row => ({ value: row.id, label: row.name, hint: SYSTEM_KIND_LABEL[row.kind] }))} />}
             </Field>
           )}
-          <p className="text-xs font-medium">{reviewed.length - planned} installed · {planned} planned</p>
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <p className="text-xs font-medium">{reviewed.length - planned} installed · {planned} planned</p>
+            {initialRoute && <Button size="sm" className="min-h-11 text-accent-text sm:min-h-8" variant="ghost"
+              onClick={() => { call.reset(); setReview(false); }}>Change selection</Button>}
+          </div>
           <ul aria-label="Selected routes" className="max-h-56 divide-y divide-line overflow-y-auto rounded-md border border-line">
             {reviewed.map(route => <li key={route.id} className="px-3 py-2 [overflow-wrap:anywhere]">
               <span className="font-medium text-ink">{route.name}</span>
@@ -218,6 +232,66 @@ function RouteDialog({ draft, onClose, opener }: {
       </div>
     </Dialog>
   );
+}
+
+/** Keep the exact route visible above even a long system. The dialog owns its original
+ * evidence across a refresh. Only a new route URL or an explicit reopen starts a new review. */
+export function FocusedRoute({ active, focus, choices, systems }: {
+  active: boolean;
+  focus: RouteFocus | null;
+  choices: SystemRoute[];
+  systems: Target[];
+}) {
+  const opener = useRef<HTMLButtonElement>(null);
+  const revealed = useRef(false);
+  useLayoutEffect(() => {
+    // A query-only navigation can reuse the scroller from another long system.
+    // Reveal the route once without moving the reader on a refresh or a return from equipment.
+    if (!active || revealed.current) return;
+    const page = opener.current?.closest("[data-page-scroll]");
+    if (page) {
+      page.scrollTop = 0;
+      revealed.current = true;
+    }
+  }, [active, focus?.route.id]);
+  function snapshot({ route, system }: RouteFocus): Draft {
+    if (system) return { initialRoute: route, operation: "unlink", system, choices: [route] };
+    return {
+      initialRoute: route, operation: "organize", group: systemOfMedium(route.medium),
+      systems: systems.filter(row => row.status === "active"),
+      choices: [route, ...choices.filter(row => row.id !== route.id)],
+    };
+  }
+  const [draft, setDraft] = useState<Draft | null>(() =>
+    active && focus && !focus.system ? snapshot(focus) : null);
+  return <>
+    {focus ? (
+      <section aria-label="Route from House"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface px-4 py-3">
+        <div className="min-w-0 flex-1 basis-64 space-y-1 [overflow-wrap:anywhere]">
+          <p className="text-xs font-medium text-accent-text">
+            {focus.system ? `Linked to ${focus.system.name}` : "Unassigned route"}
+          </p>
+          <h2 className="text-sm font-semibold">{focus.route.name}</h2>
+          <p className="text-xs leading-5 text-ink-2">{routeDetails(focus.route)}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link href={focus.href as Route} prefetch={false}
+            className="inline-flex min-h-11 items-center gap-1 px-2 text-sm text-accent-text hover:underline">
+            <MapPin aria-hidden="true" className="size-4" /> Locate in House
+          </Link>
+          <Button ref={opener} size="sm" className="min-h-11 sm:min-h-9"
+            onClick={() => setDraft(snapshot(focus))}>
+            {focus.system ? "Unlink this route" : "Organize this route"}
+          </Button>
+        </div>
+      </section>
+    ) : (
+      <EmptyState title="Route unavailable"
+        description="This link doesn’t identify a single current route. Open All systems to review the available routes." />
+    )}
+    {draft && <RouteDialog draft={draft} active={active} opener={opener} onClose={() => setDraft(null)} />}
+  </>;
 }
 
 /** Begin with the paths that exist in House, even if the household has no systems yet. */

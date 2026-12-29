@@ -12,11 +12,12 @@ import { Badge, EmptyState, Panel, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import type { SystemMember, SystemRow } from "@/server/queries/assets/systems";
 import { ASSET_STATUS_LABEL, SYSTEM_KIND_LABEL, SYSTEM_STATUS_LABEL } from "@/features/assets/labels";
+import { resolveRouteFocus, systemsScope } from "@/features/assets/routeFocus";
 import type { PickerOption } from "./SystemPicker";
 import { DeleteSystemButton, SystemDialog } from "./SystemsEditor";
 import { equipmentPlace } from "./place";
 import { SystemMaintenance } from "./SystemMaintenance";
-import { SystemRoutes, UnassignedRoutes } from "./SystemRoutes";
+import { FocusedRoute, SystemRoutes, UnassignedRoutes } from "./SystemRoutes";
 
 function memberDetails(member: SystemMember) {
   return [
@@ -39,11 +40,13 @@ export function SystemsView({ systems, assets, locations, units, places, work, r
   // Read its live filter, keeping the previous scope behind an open member record.
   const path = usePathname();
   const search = useSearchParams();
-  const values = search.getAll("system");
-  const requested = values.length > 1 ? "" : values[0];
-  const [last, setLast] = useState(requested);
-  if (path === "/equipment/systems" && requested !== last) setLast(requested);
-  const focused = last === undefined ? systems : systems.filter((row) => row.id === last);
+  const requested = systemsScope(search);
+  const active = path === "/equipment/systems";
+  const [last, setLast] = useState<typeof requested>(active ? requested : {});
+  if (active && (requested.routeId !== last.routeId || requested.systemId !== last.systemId)) setLast(requested);
+  const overview = last.routeId === undefined && last.systemId === undefined;
+  const focus = last.routeId === undefined ? null : resolveRouteFocus(last.routeId, routes, systems);
+  const focused = overview ? systems : systems.filter(row => row.id === (focus?.system?.id ?? last.systemId));
   const current = new Set(assets.map((item) => item.value));
 
   return (
@@ -51,14 +54,14 @@ export function SystemsView({ systems, assets, locations, units, places, work, r
       <PageHeader
         eyebrow="Equipment"
         title="Systems"
-        description={last === undefined ? "Group equipment across rooms and schedule maintenance for the whole system." : undefined}
+        description={overview ? "Group equipment across rooms and schedule maintenance for the whole system." : undefined}
         actions={
           <>
             <Link href="/equipment" className={`${buttonClasses({ variant: "secondary" })} min-h-11 sm:min-h-9`}>
               <ArrowLeft aria-hidden="true" className="size-4" />
               All equipment
             </Link>
-            {last === undefined ? (
+            {overview ? (
               <SystemDialog assets={assets} locations={locations} />
             ) : (
               <Link href="/equipment/systems" className={`${buttonClasses({ variant: "secondary" })} min-h-11 sm:min-h-9`}>
@@ -69,12 +72,15 @@ export function SystemsView({ systems, assets, locations, units, places, work, r
         }
       />
 
-      {last === undefined && <UnassignedRoutes choices={routes.get(null) ?? []} systems={systems} />}
-      {focused.length === 0 && (last !== undefined || !routes.get(null)?.length) && (
+      {last.routeId !== undefined && (
+        <FocusedRoute key={last.routeId} active={active} focus={focus} choices={routes.get(null) ?? []} systems={systems} />
+      )}
+      {overview && <UnassignedRoutes choices={routes.get(null) ?? []} systems={systems} />}
+      {last.routeId === undefined && focused.length === 0 && (!overview || !routes.get(null)?.length) && (
         <EmptyState
           icon={<Network />}
-          title={last === undefined ? "No systems yet" : "System unavailable"}
-          description={last === undefined
+          title={overview ? "No systems yet" : "System unavailable"}
+          description={overview
             ? "Start with a group like heating or ventilation. You can also select several records in Equipment and choose Add to system."
             : "This system may have been deleted. Open All systems to see the current list."}
         />
@@ -83,7 +89,6 @@ export function SystemsView({ systems, assets, locations, units, places, work, r
         const memberAssetIds = system.members.map((member) => member.assetId);
         const activity = work.get(system.id) ?? { tasks: [], schedules: [] };
         const linked = routes.get(system.id) ?? [];
-        const overview = last === undefined;
         const historical = system.members.filter((member) => !current.has(member.assetId)).map((member) => ({
           value: member.assetId,
           label: member.assetName,

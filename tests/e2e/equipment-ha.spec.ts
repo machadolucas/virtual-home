@@ -1193,6 +1193,64 @@ test("link installed and planned routes to a system without changing their drawi
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("open a specific House route in Systems and follow its current assignment", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/systems" });
+  const base = "/api/house-model/fixture-house";
+  const { fingerprint } = await (await page.request.get(`${base}/status`)).json();
+  const title = `Loop connection ${info.project.name} ${Date.now()}`;
+  const group = `Water group ${info.project.name} ${Date.now()}`;
+  const ids: string[] = [];
+  for (const lifecycle of ["installed", "planned"]) {
+    const saved = await page.request.put(`${base}/routes`, { data: {
+      fingerprint, viewMode: "normal", route: {
+        name: title, medium: "cold_water", lifecycle, certainty: "inferred",
+        points: [1, 2].map(x => ({ position: [x, 1, 1], floorId: "f-lower", roomId: "r-l-a" })),
+      },
+    } });
+    expect(saved.ok(), await saved.text()).toBe(true);
+    ids.push((await saved.json()).route.id);
+  }
+  const target = `/equipment/systems?route=${encodeURIComponent(ids[1]!)}`;
+  await page.goto(target);
+  const review = page.getByRole("dialog", { name: "Add 1 route to a system" });
+  await expect(review.getByRole("list", { name: "Selected routes" })).toContainText(title);
+  await expect(review).toContainText("0 installed · 1 planned");
+  await review.getByRole("button", { name: "Change selection" }).click();
+  const picker = page.getByRole("dialog", { name: "Organize routes" });
+  await expect(picker.getByRole("checkbox", { checked: true })).toHaveCount(1);
+  await expect(picker.getByRole("checkbox", { name: new RegExp(title), checked: true })).toBeVisible();
+  await picker.getByRole("button", { name: "Cancel" }).click();
+  const focus = page.getByRole("region", { name: "Route from House" });
+  await focus.getByRole("button", { name: "Organize this route" }).click();
+  const create = review.getByText("New system", { exact: true });
+  if (await create.isVisible()) await create.click();
+  await review.getByRole("textbox", { name: /^Name/ }).fill(group);
+  await info.attach("focused-route-review", { body: await page.screenshot(), contentType: "image/png" });
+  await review.getByRole("button", { name: "Create and link" }).click();
+  await expect(page).toHaveURL(/\/equipment\/systems\?system=.+/);
+  const url = page.url();
+  const rows = async () => (await (await page.request.get(`${base}/routes`)).json()).routes
+    .filter((row: { name: string }) => row.name === title);
+  expect(await rows()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: ids[0], systemId: null }),
+    expect.objectContaining({ id: ids[1], systemId: new URL(url).searchParams.get("system") }),
+  ]));
+  await page.goto(target);
+  await expect(focus).toContainText(`Linked to ${group}`);
+  await focus.getByRole("button", { name: "Unlink this route" }).click();
+  const unlink = page.getByRole("dialog", { name: `Unlink routes from ${group}` });
+  await expect(unlink.getByRole("checkbox", { checked: true })).toHaveCount(1);
+  await unlink.getByRole("button", { name: "Unlink 1 route" }).click();
+  await expect(page).toHaveURL(url);
+  expect(await rows()).toEqual([expect.objectContaining({ systemId: null }), expect.objectContaining({ systemId: null })]);
+  for (const bad of [target + "&route=other", target + "&system=other", "/equipment/systems?route=missing"]) {
+    await page.goto(bad);
+    await expect(page.getByText("Route unavailable", { exact: true })).toBeVisible();
+    await expect(review).toHaveCount(0);
+  }
+});
+
 test("start with unassigned routes and create or choose a system in one save", async ({ page }, info) => {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/equipment/systems" });

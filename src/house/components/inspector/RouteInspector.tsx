@@ -1,7 +1,8 @@
 "use client";
 import { requestEditSwitch } from "../edit/confirmSwitch";
 import { useRef, useState } from "react";
-import { Archive, PencilLine, SquarePen, Trash2, X } from "lucide-react";
+import Link from "next/link";
+import { Archive, Network, PencilLine, SquarePen, Trash2, X } from "lucide-react";
 import { polylineLength } from "@/house/model/geometry2d";
 import { DUCT_FITTING_LABELS } from "@/domain/ductFitting";
 import { AIR_STREAM_STYLE, classifyAirStream } from "@/domain/airStream";
@@ -103,9 +104,17 @@ export function RouteInspector({ routeId }: { routeId: RouteId }) {
       <header>
         <h2 className="text-base font-semibold text-ink">{route.name}</h2>
         <p className="text-xs text-ink-3">
-          {route.system} · {route.kind}
+          {ROUTE_SYSTEM_LABEL[route.system]} · {ROUTE_KIND_LABEL[route.kind]}
           {route.medium ? ` · ${MEDIUM_LABELS[route.medium]}` : ""}
         </p>
+        {route.modelRevisionId && !route.needsReconciliation && route.lifecycle !== "removed" &&
+          !view.routeDraft && !editing && !busy && !armed && (
+            <Link href={`/equipment/systems?route=${encodeURIComponent(route.id)}`} prefetch={false}
+              className="mt-1 inline-flex min-h-11 items-center gap-1.5 rounded text-sm font-medium text-accent-text hover:underline md:min-h-9">
+              <Network className="size-4" aria-hidden="true" />
+              {route.systemId ? "Open linked system" : "Organize this route"}
+            </Link>
+          )}
       </header>
 
       <RoutePathSummary route={route} index={index} labels={view.labels} />
