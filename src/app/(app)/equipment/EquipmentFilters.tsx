@@ -73,7 +73,7 @@ export function EquipmentFilterMenu({ filters, systems, models, symbols, issues,
       }
     >
       {issues.length > 0 && (
-        <Field label="Needs attention">
+        <Field label="Status or battery">
           {({ id }) => (
             <Select id={id} value={filters.issue || "__all"}
               options={[

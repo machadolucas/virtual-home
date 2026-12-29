@@ -705,8 +705,8 @@ model** to select a set of members together. **Selected only** still shows the e
 
 **Missing links**, **Low battery** and **Due now** show the number of affected units.
 Missing links opens each record at Connections with missing links above live controls.
-An alert still goes to its exact connection. Due now opens Maintenance. **Filters → Needs
-attention** also finds linked batteries whose readings are old, invalid or unavailable.
+An alert still goes to its exact connection. Due now opens Maintenance. **Filters → Status
+or battery** also finds linked batteries whose readings are old, invalid or unavailable.
 Low battery uses a current percentage at or below the household threshold. A reading
 alone does not mean a sustained condition has triggered work. To organize results from
 a plain text search, choose **Select N shown**.
@@ -870,6 +870,12 @@ to each monitored battery. The **Set battery reminder** shortcut previews the ho
 defaults for an unambiguous reading. Confirm once to watch that reading. The rule follows
 the registry entry through renames and remains on that entry when a connection is repaired.
 An existing rule opens in Settings for review.
+
+In Equipment, choose **Filters → Status or battery → Has battery link**, then **Select N
+shown → Battery reminders**. Review up to 200 direct battery links together. Visible eligible
+units start checked and hidden ones start unchecked. Existing and paused rules, shared or
+unmonitored readings and open battery work stay unchanged. The save checks each selected
+link and the household settings again. No reading is needed to set a reminder.
 
 A Home Assistant rename updates the active connection by registry ID. Names originally imported
 from the device follow it automatically until edited locally. History stays in Settings. The bell

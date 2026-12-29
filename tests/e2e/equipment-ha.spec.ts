@@ -84,7 +84,7 @@ test("review missing connections directly and select plain search results withou
   await search.fill("");
   await page.getByRole("button", { name: "Equipment filters", exact: true }).click();
   const filters = page.getByRole("dialog", { name: "Equipment filters" });
-  await filters.getByRole("combobox", { name: "Needs attention" }).click();
+  await filters.getByRole("combobox", { name: "Status or battery" }).click();
   await page.getByRole("option", { name: /^Missing links/ }).click();
   await filters.getByRole("button", { name: /^Show \d+ records?/ }).click();
   await expect(page.getByRole("checkbox", { name: `Select ${name}` })).toBeChecked();
@@ -2033,6 +2033,48 @@ test("choose a monitored battery reading, keep its identity and reopen the saved
   await page.getByRole("button", { name: `Delete ${title}` }).click();
   await page.getByRole("button", { name: "Delete it", exact: true }).click();
   await expect(edit).toHaveCount(0);
+});
+
+test("review selected battery links once and leave existing reminders in place", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment" });
+  const key = haFixtureKey(info.project.name);
+  const name = `Paired cell set${key}pair`;
+  const search = page.getByRole("searchbox", { name: "Filter equipment" });
+  await search.fill(name);
+  await page.getByRole("button", { name: "Equipment filters" }).click();
+  const filters = page.getByRole("dialog", { name: "Equipment filters" });
+  await filters.getByRole("combobox", { name: "Status or battery" }).click();
+  await page.getByRole("option", { name: "Has battery link (2)", exact: true }).click();
+  await filters.getByRole("button", { name: "Show 2 records" }).click();
+  const select = page.getByRole("button", { name: "Select 2 shown", exact: true });
+  await select.click();
+  await search.fill(name + " 1");
+  const open = page.getByRole("button", { name: "Battery reminders (2)", exact: true });
+  await expect(page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).resolves.toBe(true);
+  await open.click();
+  const review = page.getByRole("dialog", { name: "Battery reminders", exact: true });
+  const hidden = review.getByRole("checkbox", { name: name + " 2", exact: true });
+  await expect(review.getByRole("checkbox", { name: name + " 1", exact: true })).toBeChecked();
+  await expect(hidden).not.toBeChecked();
+  await expect(review).toContainText("Hidden by filter");
+  await expect(review).toContainText(`sensor.paired_cell_${key}_1`);
+  await expect(review.getByRole("button", { name: "Turn on 1 reminder", exact: true })).toBeEnabled();
+  await hidden.click();
+  await info.attach("battery-batch", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await review.getByRole("button", { name: "Turn on 2 reminders" }).click();
+  await expect(review).toBeHidden();
+  await search.fill(name);
+  await select.click();
+  await open.click();
+  await expect(review).toContainText("No new reminders available");
+  await expect(review.getByText("Reminder already on", { exact: true })).toHaveCount(2);
+  await expect(review.getByRole("button", { name: /Turn on/ })).toHaveCount(0);
+  await review.getByRole("link", { name: name + " 1", exact: true }).click();
+  const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await expect(unit.getByRole("link", { name: /Manage Low battery/ })).toBeVisible();
 });
 
 test("start a reminder directly from a connected battery and manage its saved rule", async ({ page }, info) => {

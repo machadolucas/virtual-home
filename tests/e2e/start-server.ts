@@ -397,7 +397,7 @@ async function seedMissingEquipmentLinks(handle: DbHandle): Promise<void> {
 }
 
 async function seedHaImportDevices(handle: DbHandle): Promise<void> {
-  const { haArea, haDevice, haEntity, haEntityRename, haEntityState, location, locationMapping } = await import("@/db/schema");
+  const { asset, assetHaLink, haArea, haDevice, haEntity, haEntityRename, haEntityState, location, locationMapping } = await import("@/db/schema");
   const { eq } = await import("drizzle-orm");
   const { writeTx } = await import("@/db/client");
   const at = Date.now();
@@ -464,6 +464,18 @@ async function seedHaImportDevices(handle: DbHandle): Promise<void> {
       }
       tx.update(haDevice).set({ canonicalBatteryEntityId: `${monitor}-battery` }).where(eq(haDevice.deviceId, monitor)).run();
 
+      for (const index of [1, 2]) {
+        const id = `paired-cell-${viewport}-${index}`;
+        const entityId = `sensor.paired_cell_${viewport}_${index}`;
+        const name = `Paired cell set${viewport}pair ${index}`;
+        tx.insert(asset).values({ id, name, status: "installed", category: "other", createdAtMs: at, updatedAtMs: at }).run();
+        tx.insert(haDevice).values({ deviceId: id, name, firstSeenMs: at, lastSeenMs: at }).run();
+        tx.insert(haEntity).values({ registryId: id, deviceId: id, entityId, domain: "sensor", deviceClass: "battery",
+          unitOfMeasurement: "%", firstSeenMs: at, lastSeenMs: at }).run();
+        tx.update(haDevice).set({ canonicalBatteryEntityId: id }).where(eq(haDevice.deviceId, id)).run();
+        tx.insert(assetHaLink).values({ id, assetId: id, linkKind: "entity", haEntityRegistryId: id,
+          role: "battery_level", entityIdSnapshot: entityId, linkState: "active", createdAtMs: at, updatedAtMs: at }).run();
+      }
       const gauge = `cell-gauge-${viewport}`;
       const reading = `sensor.cell_gauge_${viewport}`;
       tx.insert(haDevice).values({ deviceId: gauge, name: `Cell gauge ${viewport}`, firstSeenMs: at, lastSeenMs: at }).run();

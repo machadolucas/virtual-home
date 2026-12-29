@@ -26,6 +26,7 @@ import {
 import { Badge, Button, Checkbox, Dialog, Input, Panel, StatusDot, cn } from "@/ui";
 import { CategoryDialog, type CategoryReview } from "./CategoryDialog";
 import { RoomReview } from "./RoomReview";
+import { BatteryBatch, type BatterySelection } from "./BatteryBatch";
 import type { RoomDifference } from "@/server/queries/assets/roomDifferences";
 import { ActiveEquipmentFilters, ALL_EQUIPMENT, EquipmentFilterMenu, UNGROUPED, type EquipmentFilters } from "./EquipmentFilters";
 import { AddToSystemDialog, type SystemReview, type SystemReceipt } from "./AddToSystemDialog";
@@ -99,6 +100,7 @@ export function EquipmentList({
   }
   const [categoryReview, setCategoryReview] = useState<CategoryReview[] | null>(null);
   const [rooms, setRooms] = useState<RoomDifference[] | null>(null);
+  const [batteryReview, setBatteryReview] = useState<BatterySelection | null>(null);
   const filtered = Object.values(filters).some(Boolean);
   const modelMembers = useMemo(() => filters.model
     ? new Set(models.find(item => item.value === filters.model)?.assetIds ?? []) : null,
@@ -160,9 +162,9 @@ export function EquipmentList({
     filters.symbol,
   ), [groups, matchingGroups, filters.symbol, filters.issue]);
   const shortcuts = !filtered && !terms.length && !selecting && !receipt
-    ? issues.filter(({ value }) => value !== "unread") : [];
+    ? issues.filter(({ value }) => value !== "unread" && value !== "battery") : [];
   const targetTab = filters.issue === "due" ? "maintenance"
-    : filters.issue === "missing" || filters.issue === "unread" ? "connections" : null;
+    : filters.issue === "missing" || filters.issue === "unread" || filters.issue === "battery" ? "connections" : null;
   const shownRows = filteredGroups.flatMap((group) => group.rows);
   const differences = mode === "active" && !selecting && !receipt
     ? shownRows.flatMap(row => row.roomDifference ? [row.roomDifference] : []) : [];
@@ -182,6 +184,7 @@ export function EquipmentList({
     )
     .sort((a, b) => a.name.localeCompare(b.name));
   const hiddenSelected = selectedRows.length - visibleSelected;
+  const withBattery = selectedRows.filter(row => row.battery !== null);
   const exceedsLimit = hiddenSelected + visibleRows.length > SELECTION_LIMIT;
   // Keep the IDs for a follow-up, separate from the active selection. A filter may now
   // hide those rows, so re-read the details and visibility before opening either review.
@@ -396,6 +399,16 @@ export function EquipmentList({
                     <span className="hidden sm:inline">Change category</span>
                   </Button>
                 )}
+                {mode === "active" && withBattery.length > 0 && (
+                  <Button size="sm" className="min-h-11 flex-1 md:min-h-9" disabled={pending || withBattery.length > 200}
+                    onClick={event => {
+                      confirmReturnFocus.current = event.currentTarget;
+                      setBatteryReview({ accountId, omitted: selectedRows.length - withBattery.length,
+                        rows: withBattery.map(({ id, name, locationPath }) => ({ id, name, locationPath, hidden: !visibleIds.has(id) })) });
+                    }}>
+                    Battery reminders ({withBattery.length})
+                  </Button>
+                )}
                 <Button
                   variant="danger"
                   aria-label={mode === "trash" ? "Delete permanently" : "Remove selected"}
@@ -415,6 +428,7 @@ export function EquipmentList({
               {mode === "active" && selectedRows.length > SYSTEM_MEMBER_LIMIT && (
                 <p role="status" className="w-full text-xs text-ink-2">
                   Select up to {SYSTEM_MEMBER_LIMIT} units to add to a system.
+                  {withBattery.length > 200 && " Review up to 200 battery links at once."}
                 </p>
               )}
             </div>
@@ -613,6 +627,13 @@ export function EquipmentList({
             router.refresh();
           }} />
       )}
+
+      {batteryReview && <BatteryBatch selection={batteryReview} returnFocusRef={confirmReturnFocus}
+        onCancel={() => setBatteryReview(null)}
+        onSaved={() => {
+          setBatteryReview(null);
+          finishSelection();
+        }} />}
 
       {categoryReview && (
         <CategoryDialog

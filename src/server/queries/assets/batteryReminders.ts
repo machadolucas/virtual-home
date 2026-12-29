@@ -39,7 +39,16 @@ export function readBatteryReminders(tx: Db, assetId: string, links: readonly Ha
     if (link.haEntityRegistryId !== null) registryIds.push(link.haEntityRegistryId);
     else if (link.haDeviceId !== null) deviceIds.push(link.haDeviceId);
   }
-  if (!registryIds.length && !deviceIds.length) return [];
+  return readBatteryRemindersByUnit(tx, [assetId], registryIds, deviceIds).get(assetId) ?? [];
+}
+
+/** All owners participate in resolving a reading, even if only one is under review. */
+export function readBatteryRemindersByUnit(
+  tx: Db, assetIds: string[], registryIds: string[], deviceIds: string[],
+): Map<string, BatteryReminder[]> {
+  const result = new Map<string, BatteryReminder[]>();
+  const requested = new Set(assetIds);
+  if (!registryIds.length && !deviceIds.length) return result;
 
   const deviceReview = alias(haReview, "device_review");
   const readings = tx.select({
@@ -56,7 +65,7 @@ export function readBatteryReminders(tx: Db, assetId: string, links: readonly Ha
     .where(and(isNull(haDevice.removedAtMs), isNull(haEntity.removedAtMs),
       or(inArray(haEntity.registryId, registryIds), inArray(haDevice.deviceId, deviceIds))))
     .orderBy(asc(haEntity.entityId), asc(haEntity.registryId)).all();
-  if (!readings.length) return [];
+  if (!readings.length) return result;
 
   const ids = readings.map(row => row.registryId);
   const owners = tx.select({
@@ -87,12 +96,9 @@ export function readBatteryReminders(tx: Db, assetId: string, links: readonly Ha
   const byReading = Map.groupBy(rules.filter(row => row.rule.scope === "entity"), row => row.registryId);
   const byUnit = Map.groupBy(rules.filter(row => row.rule.scope === "asset"), row => row.assetId);
 
-  const result: BatteryReminder[] = [];
   for (const row of readings) {
     const linked = direct.get(row.registryId);
     const whole = devices.get(row.deviceId);
-    // A link may have changed since the record was read. Never use a stale owner for setup.
-    if (!linked?.some(owner => owner.id === assetId) && !whole?.some(owner => owner.id === assetId)) continue;
     const candidates = new Map((linked ?? whole ?? []).map(owner => [owner.id, owner.name]));
     const shared = candidates.size > 1;
     const specific = byReading.get(row.registryId) ?? [];
@@ -100,16 +106,32 @@ export function readBatteryReminders(tx: Db, assetId: string, links: readonly Ha
     // Two owners with their own rules have no guaranteed lookup order. Don't claim a winner.
     const rule = specific.find(entry => entry.enabled)?.rule
       ?? (unitRules.length > 1 ? null : unitRules[0]?.rule ?? global);
-    const disabledRule = specific.find(entry => !entry.enabled)?.rule
-      ?? (candidates.has(assetId) ? byUnit.get(assetId)?.find(entry => !entry.enabled)?.rule : null) ?? null;
-    result.push({
-      registryId: row.registryId, deviceId: row.deviceId, entityId: row.entityId, name: row.name ?? row.entityId,
-      ownership: shared ? "shared" : candidates.has(assetId) ? "this" : "other",
-      ownerName: shared ? null : candidates.values().next().value ?? null,
-      eligible: !row.ignored && !row.deviceIgnored && row.hidden === null && row.disabled === null && row.deviceDisabled === null,
-      state: row.state, stateLastUpdatedMs: row.stateLastUpdatedMs, isStale: row.stale ?? false,
-      rule, disabledRule,
-    });
+    // A link may have changed since the record was read. Never use a stale owner for setup.
+    const related = new Set([...(linked ?? []), ...(whole ?? [])].map(owner => owner.id));
+    for (const assetId of related) {
+      if (!requested.has(assetId)) continue;
+      const disabledRule = specific.find(entry => !entry.enabled)?.rule
+        ?? (candidates.has(assetId) ? byUnit.get(assetId)?.find(entry => !entry.enabled)?.rule : null) ?? null;
+      const entries = result.get(assetId) ?? [];
+      entries.push({
+        registryId: row.registryId, deviceId: row.deviceId, entityId: row.entityId, name: row.name ?? row.entityId,
+        ownership: shared ? "shared" : candidates.has(assetId) ? "this" : "other",
+        ownerName: shared ? null : candidates.values().next().value ?? null,
+        eligible: !row.ignored && !row.deviceIgnored && row.hidden === null && row.disabled === null && row.deviceDisabled === null,
+        state: row.state, stateLastUpdatedMs: row.stateLastUpdatedMs, isStale: row.stale ?? false,
+        rule, disabledRule,
+      });
+      result.set(assetId, entries);
+    }
   }
   return result;
+}
+
+/** Both setup shortcuts inherit the household thresholds and timing, including future edits. */
+export function equipmentReminderDefaults(assetName: string, registryId: string) {
+  return {
+    kind: "low_battery", name: `Low battery · ${assetName}`.slice(0, 200),
+    scope: "entity", haEntityRegistryId: registryId,
+    titleTemplate: "Replace battery: {{asset}}", enabled: true, priority: "normal", assignmentMode: "shared",
+  } as const;
 }

@@ -9,7 +9,7 @@ import { asset, conditionEpisode, conditionRule, maintenanceOccurrence } from "@
 import { writeAudit } from "@/domain/inventory";
 import { action } from "@/server/api/action";
 import { HttpError } from "@/server/api/handler";
-import { readBatteryReminders } from "@/server/queries/assets/batteryReminders";
+import { equipmentReminderDefaults, readBatteryReminders } from "@/server/queries/assets/batteryReminders";
 import { readHaLinks } from "@/server/queries/assets/detail";
 import { readHouseholdRow, userContext } from "@/server/queries/settings/household";
 
@@ -53,15 +53,14 @@ export const startEquipmentReminder = action(input, (review, session) => {
     const id = newId();
     const at = nowMs();
     const ctx = userContext(session, tx);
-    const name = `Low battery · ${unit.name}`.slice(0, 200);
+    const defaults = equipmentReminderDefaults(unit.name, source.registryId);
     tx.insert(conditionRule).values({
-      id, kind: "low_battery", name, scope: "entity", haEntityRegistryId: source.registryId,
-      titleTemplate: "Replace battery: {{asset}}", enabled: true, priority: "normal", assignmentMode: "shared",
+      id, ...defaults,
       createdAtMs: at, updatedAtMs: at, createdBy: ctx.actorUserId, updatedBy: ctx.actorUserId,
     }).run();
     writeAudit(tx, ctx, {
       entityTable: "condition_rule", entityId: id, action: "created",
-      summary: `low_battery rule “${name}” (entity)`,
+      summary: `low_battery rule “${defaults.name}” (entity)`,
     });
     return id;
   });
