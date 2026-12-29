@@ -2,12 +2,13 @@ import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObjec
 import { SYSTEM_KIND_LABEL } from "@/features/assets/labels";
 import { SYMBOL_LABEL, type PlacementSymbol } from "@/house/model/placementSymbols";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
+import type { equipmentRooms } from "@/features/assets/coverageRooms";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { useAction } from "@/features/settings/actionClient";
 import { addSystemMembers, upsertSystem } from "@/server/actions/assets/systems";
 import type { SystemChoice } from "@/server/queries/assets/systemChoices";
 import type { ImportSystemReviewInput } from "@/server/queries/ha/importSystemReview";
-import { Button, Dialog, Field, Input, SegmentedControl, Select, focusRingInset } from "@/ui";
+import { Button, Checkbox, Dialog, Field, Input, SegmentedControl, Select, focusRingInset } from "@/ui";
 
 export interface SystemReview {
   /** A record sends only its own matching member ID and the total size of each system. */
@@ -54,14 +55,17 @@ export function AddToSystemDialog({
   onSaved,
 }: {
   review: SystemReview;
-  picker?: { name: string; kind: string; content: ReactNode; onRefresh: () => void; destinationId?: string };
+  picker?: { name: string; kind: string; content: ReactNode; onRefresh: () => void; destinationId?: string;
+    reviewAll?: boolean; rooms?: ReturnType<typeof equipmentRooms> };
   returnFocusRef: RefObject<HTMLElement | null>;
   onCancel: () => void;
   onSaved: (receipt: SystemReceipt) => void;
 }) {
   const active = useRecordActivity();
   const formId = useId();
-  const [choosing, setChoosing] = useState(Boolean(picker));
+  const [choosing, setChoosing] = useState(Boolean(picker && !picker.reviewAll));
+  const [coverRooms, setCoverRooms] = useState(false);
+  const rooms = picker?.rooms;
   const step = useRef<HTMLDivElement>(null);
   const sameName = picker ? systems.filter(choice => nameKey(choice.name) === nameKey(picker.name)) : [];
   const fixed = picker?.destinationId;
@@ -107,6 +111,7 @@ export function AddToSystemDialog({
       create.run({
         name: name.trim(), kind,
         ...checks,
+        ...(coverRooms && rooms && !rooms.tooMany ? rooms.selection : {}),
         members: rows.map(row => ({ assetId: row.id })),
         idempotencyKey: create.idempotencyKey,
       });
@@ -140,7 +145,7 @@ export function AddToSystemDialog({
         <>
           {picker && !choosing && !call.unconfirmed && !stale
             ? <Button variant="ghost" className="min-h-11 md:min-h-9" disabled={call.pending}
-                onClick={() => { call.reset(); setChoosing(true); }}>Back</Button>
+                onClick={() => { call.reset(); setCoverRooms(false); setChoosing(true); }}>Back</Button>
             : <Button variant="ghost" className="min-h-11 md:min-h-9" disabled={call.pending} onClick={cancel}>
                 Cancel
               </Button>}
@@ -171,6 +176,7 @@ export function AddToSystemDialog({
             value={mode}
             onValueChange={next => {
               call.reset();
+              setCoverRooms(false);
               setMode(next);
             }}
             items={[
@@ -219,6 +225,19 @@ export function AddToSystemDialog({
               />
             )}
           </Field>
+        )}
+        {creating && rooms && !rooms.tooMany && rooms.labels.length > 0 && (
+          <div className="[overflow-wrap:anywhere]">
+            <Checkbox disabled={locked} checked={coverRooms} onCheckedChange={value => setCoverRooms(value === true)}
+              label={`Also cover ${rooms.labels.length} equipment ${rooms.labels.length === 1 ? "room" : "rooms"}`}
+              hint={rooms.labels.length <= 3 ? rooms.labels.join(", ") : "Only include rooms this system serves."} />
+            {rooms.labels.length > 3 && <details className="pl-7 text-xs text-ink-2">
+              <summary className="min-h-11 cursor-pointer py-3 font-medium text-accent-text sm:min-h-8 sm:py-2">Review rooms</summary>
+              <ul className="max-h-36 space-y-1 overflow-y-auto" tabIndex={0}>
+                {rooms.labels.map((label, index) => <li key={rooms.selection.locationIds[index]}>{label}</li>)}
+              </ul>
+            </details>}
+          </div>
         )}
         {system && skipped > 0 && (
           <p role="status">{skipped} already in this system. {additions.length ? "Only new members will be added." : "Nothing to add."}</p>

@@ -887,6 +887,58 @@ test("open a system’s active equipment and keep filters while checking a recor
   await expect(fromToday).toBeVisible();
 });
 
+test("fill a missing installation month without dating hidden equipment", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/new" });
+  const prefix = `Pipe marker ${info.project.name} ${Date.now()}`;
+  for (const suffix of ["East", "West"]) {
+    if (suffix === "West") await page.goto("/equipment/new");
+    const name = `${prefix} ${suffix}`;
+    await page.getByLabel(/^Name/).first().fill(name);
+    await page.getByRole("button", { name: "Add the equipment", exact: true }).press("Enter");
+    await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  }
+  await page.goto("/equipment");
+  const search = page.getByRole("searchbox", { name: "Filter equipment" });
+  await search.fill(prefix);
+  const select = page.getByRole("button", { name: "Select equipment", exact: true });
+  const all = page.getByRole("checkbox", { name: "Select all filtered" });
+  await select.click();
+  await all.check();
+  await search.fill(prefix + " East");
+  await page.getByRole("button", { name: "Fill dates (2)", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Fill missing installation dates" });
+  const save = dialog.getByRole("button", { name: "Update 1 unit", exact: true });
+  await expect(save).toBeDisabled();
+  await expect(dialog.getByRole("checkbox", { name: prefix + " West" })).not.toBeChecked();
+  const year = dialog.getByLabel(/^Installation year/);
+  await year.fill("9999");
+  await expect(save).toBeDisabled();
+  await year.fill("2019");
+  await expect(save).toBeEnabled();
+  await dialog.getByText("Month", { exact: true }).click();
+  await expect(year).toHaveValue("2019");
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("combobox", { name: /^Installation month/ }).click();
+  await page.getByRole("option", { name: "October", exact: true }).click();
+  await expect(dialog.getByRole("status")).toContainText("October 2019");
+  await info.attach("fill-dates", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await save.click();
+  await expect(dialog).toBeHidden();
+  await page.reload();
+  await search.fill(prefix);
+  await select.click();
+  await all.check();
+  await page.getByRole("button", { name: "Fill dates (1)", exact: true }).click();
+  await expect(dialog.getByRole("checkbox", { name: prefix + " West" })).toBeChecked();
+  await expect(dialog.getByRole("checkbox", { name: prefix + " East" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("link", { name: new RegExp(`^${prefix} East`) }).click();
+  await expect(page.getByRole("dialog", { name: "Equipment", exact: true }).getByText("October 2019", { exact: true })).toBeVisible();
+});
+
 test("open a due task from Equipment before the reminder runs", async ({ page }, info) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
@@ -1751,6 +1803,21 @@ test("start a system from ungrouped House lighting without changing other equipm
   await expect(lighting).toBeVisible();
   const previous = Number((await lighting.innerText()).match(/\d+/)?.[0]);
   await info.attach("system-quick-start", { body: await page.screenshot(), contentType: "image/png" });
+  const all = section.getByRole("button", { name: `Review all ${previous} · Lighting`, exact: true });
+  await all.click();
+  const allReview = page.getByRole("dialog", { name: "Add to system", exact: true });
+  await expect(allReview.getByRole("list", { name: "Selected equipment" }).getByRole("listitem")).toHaveCount(previous);
+  const cover = allReview.getByRole("checkbox", { name: /^Also cover / });
+  await expect(cover).not.toBeChecked();
+  await cover.check();
+  await allReview.getByRole("button", { name: "Back" }).click();
+  const selection = page.getByRole("dialog", { name: "Lighting in House" });
+  await expect(selection.getByRole("checkbox", { checked: true })).toHaveCount(previous);
+  await selection.getByRole("button", { name: `Review ${previous} units` }).click();
+  await expect(cover).not.toBeChecked();
+  await allReview.getByRole("button", { name: "Back" }).click();
+  await selection.getByRole("button", { name: "Cancel" }).click();
+  await expect(all).toBeFocused();
   await lighting.click();
   const picker = page.getByRole("dialog", { name: "Lighting in House" });
   const search = picker.getByRole("searchbox", { name: "Find equipment" });
@@ -1769,6 +1836,10 @@ test("start a system from ungrouped House lighting without changing other equipm
   await expect(name).toHaveValue("Lighting");
   await expect(review.getByRole("combobox", { name: /^Kind/ })).toHaveText("Electrical");
   await name.fill(title);
+  await expect(cover).not.toBeChecked();
+  await expect(cover).toHaveAccessibleDescription(/Room A.*Lower floor/);
+  await cover.check();
+  await info.attach("lighting-rooms", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
   await review.getByRole("button", { name: "Create system" }).click();
   await expect(page).toHaveURL(/\/equipment\/systems\?system=.+/);
   await expect(page.getByText(title, { exact: true }).first()).toBeVisible();
@@ -1780,6 +1851,8 @@ test("start a system from ungrouped House lighting without changing other equipm
   await coverage.click();
   const manual = dialog.getByRole("checkbox", { name: /^Room B/ });
   const suggested = dialog.getByRole("checkbox", { name: /^Room A/ });
+  await expect(suggested).toBeChecked();
+  await suggested.uncheck();
   await manual.check();
   const addRooms = dialog.getByRole("button", { name: "Add 1 equipment room", exact: true });
   await expect(suggested).not.toBeChecked();

@@ -32,6 +32,7 @@ export interface EquipmentListRow {
   houseSymbol: PlacementSymbol | null;
   houseLink?: { href: string; kind: "equipment" | "room" };
   roomDifference?: RoomDifference;
+  missingInstallation?: { precision: "unknown" | null };
   updatedAtMs: number;
   status: AssetStatus;
   manufacturer: string | null;
@@ -52,6 +53,18 @@ export interface EquipmentListRow {
   /** Calendar work needing attention and open condition alerts, as on Today and Systems. */
   overdueTaskCount: number;
   dueTask?: { id: string; title: string };
+}
+
+/** Shared by the directory and the final check under the write lock. Keep all existing
+ * dates, including legacy exact days without a precision and dates hidden as unknown. */
+export function missingInstallation(row: Pick<typeof asset.$inferSelect,
+  "installedOn" | "installedOnPrecision" | "status" | "isVirtual" | "category" | "replacedByAssetId" | "removedOn"
+>): EquipmentListRow["missingInstallation"] {
+  if (row.status !== "installed" || row.isVirtual || row.category === "software" ||
+      row.replacedByAssetId !== null || row.removedOn !== null || row.installedOn !== null) return;
+  if (row.installedOnPrecision === null || row.installedOnPrecision === "unknown") {
+    return { precision: row.installedOnPrecision };
+  }
 }
 
 export interface EquipmentGroup {
@@ -104,6 +117,10 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       category: asset.category,
       updatedAtMs: asset.updatedAtMs,
       status: asset.status,
+      installedOn: asset.installedOn,
+      installedOnPrecision: asset.installedOnPrecision,
+      removedOn: asset.removedOn,
+      replacedByAssetId: asset.replacedByAssetId,
       manufacturer: asset.manufacturer,
       modelName: asset.modelName,
       productCode: asset.productCode,
@@ -236,6 +253,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       houseSymbol: houseSymbols.get(row.id) ?? null,
       houseLink: destination && { href: destination.href, kind: destination.selection.kind },
       roomDifference: differences.get(row.id),
+      missingInstallation: missingInstallation(row),
       updatedAtMs: row.updatedAtMs,
       status: row.status,
       manufacturer: row.manufacturer || reported?.manufacturer || null,

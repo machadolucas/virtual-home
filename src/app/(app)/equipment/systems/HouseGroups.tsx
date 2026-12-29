@@ -3,15 +3,19 @@ import { useRouter } from "next/navigation";
 import { ChevronRight } from "lucide-react";
 import { houseSymbolGroups, matchesSymbol } from "@/features/assets/houseSymbols";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
+import { equipmentRooms } from "@/features/assets/coverageRooms";
 import { SYMBOL_LABEL } from "@/house/model/placementSymbols";
 import type { HouseGroupCandidate } from "@/server/queries/assets/houseGroups";
 import type { SystemRow } from "@/server/queries/assets/systems";
 import { cn, focusRingInset } from "@/ui";
 import { AddToSystemDialog, type SystemReview } from "../AddToSystemDialog";
-import { SystemPicker } from "./SystemPicker";
+import { SystemPicker, type PickerOption } from "./SystemPicker";
 
 type Group = { value: string; name: string; rows: HouseGroupCandidate[] };
-type Draft = Group & { accountId: string; systems: SystemReview["systems"]; destinationId?: string };
+type Places = { assets?: PickerOption[]; locations?: PickerOption[] };
+type Draft = Group & Places & {
+  accountId: string; systems: SystemReview["systems"]; destinationId?: string; reviewAll: boolean;
+};
 
 function groupName(label: string) {
   const name = label.replace(/^All /, "");
@@ -24,7 +28,10 @@ function GroupDialog({ draft, opener, close }: {
   close: () => void;
 }) {
   const router = useRouter();
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string[]>(() => draft.reviewAll ? draft.rows.map(row => row.id) : []);
+  const rooms = useMemo(() => draft.assets && draft.locations
+    ? equipmentRooms({ memberAssetIds: selected, locationIds: [] }, draft.assets, draft.locations)
+    : undefined, [draft, selected]);
   const options = useMemo(() => draft.rows.map(row => ({
     value: row.id,
     label: row.name,
@@ -49,6 +56,8 @@ function GroupDialog({ draft, opener, close }: {
       }}
       picker={{
         name: draft.name,
+        reviewAll: draft.reviewAll,
+        rooms,
         destinationId: draft.destinationId,
         kind,
         onRefresh: () => { close(); router.refresh(); },
@@ -66,7 +75,7 @@ function GroupDialog({ draft, opener, close }: {
 }
 
 /** Only explicit House symbols suggest a group. Keep the reviewed candidates stable across refreshes. */
-export function HouseGroups({ accountId, candidates, systems, destination }: {
+export function HouseGroups({ accountId, candidates, systems, destination, assets, locations }: Places & {
   accountId: string;
   candidates: HouseGroupCandidate[];
   systems: SystemRow[];
@@ -80,26 +89,30 @@ export function HouseGroups({ accountId, candidates, systems, destination }: {
   if (!draft && (!groups.length || (destination &&
       (destination.status !== "active" || destination.members.length >= SYSTEM_MEMBER_LIMIT)))) return null;
   const total = groups.reduce((count, group) => count + group.rows.length, 0);
+  const capacity = SYSTEM_MEMBER_LIMIT - (destination?.members.length ?? 0);
+
+  function open(button: HTMLElement, group: Group, reviewAll: boolean) {
+    opener.current = button;
+    setDraft({
+      ...group, accountId, destinationId: destination?.id, reviewAll, assets, locations,
+      systems: (destination ? [destination] : systems).filter(row => row.status === "active").map(({ id, name, kind, members }) => ({
+        id, name, kind, memberAssetIds: members.map(member => member.assetId),
+      })),
+    });
+  }
 
   const choices = (
     <>
       <p className="mt-1 text-xs leading-5 text-ink-2">
         {total} {total === 1 ? "unit" : "units"} without an active system, grouped by saved symbol
       </p>
-      <div className="mt-2 grid auto-rows-fr gap-x-3 gap-y-1 min-[360px]:grid-cols-2 lg:grid-cols-3">
+      <div className="mt-2 grid gap-x-4 gap-y-1 sm:grid-cols-2 xl:grid-cols-3">
         {groups.map(group => (
-          <button key={group.value} type="button" aria-haspopup="dialog"
-            className={cn("flex min-h-12 min-w-0 flex-col justify-end gap-1.5 rounded-md px-2 py-2 text-left hover:bg-surface-2",
+          <div key={group.value} className="flex min-w-0 items-center gap-1">
+          <button type="button" aria-haspopup="dialog"
+            className={cn("flex min-h-12 min-w-0 flex-1 flex-col justify-center gap-1.5 rounded-md px-2 py-2 text-left hover:bg-surface-2",
               focusRingInset)}
-            onClick={event => {
-              opener.current = event.currentTarget;
-              setDraft({
-                ...group, accountId, destinationId: destination?.id,
-                systems: (destination ? [destination] : systems).filter(row => row.status === "active").map(({ id, name, kind, members }) => ({
-                  id, name, kind, memberAssetIds: members.map(member => member.assetId),
-                })),
-              });
-            }}>
+            onClick={event => open(event.currentTarget, group, false)}>
             <span className="flex w-full items-center gap-1 text-sm font-medium">
               <span className="min-w-0 flex-1 text-ink [overflow-wrap:anywhere]">{group.name}</span>
               <span className="vh-tnum text-accent-text">{group.rows.length}</span>
@@ -110,6 +123,14 @@ export function HouseGroups({ accountId, candidates, systems, destination }: {
                 style={{ width: `${100 * group.rows.length / total}%` }} />
             </span>
           </button>
+          {group.rows.length > 1 && group.rows.length <= capacity && (
+            <button type="button" aria-haspopup="dialog" aria-label={`Review all ${group.rows.length} · ${group.name}`}
+              onClick={event => open(event.currentTarget, group, true)}
+              className={cn("min-h-11 shrink-0 rounded-md px-2 text-xs font-medium text-accent-text hover:bg-surface-2", focusRingInset)}>
+              Review all
+            </button>
+          )}
+          </div>
         ))}
       </div>
       {draft && <GroupDialog draft={draft} opener={opener} close={() => setDraft(null)} />}

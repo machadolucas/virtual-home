@@ -83,7 +83,8 @@ export function SystemsView({ systems, assets, locations, units, places, work, m
         <FocusedRoute key={last.routeId} active={active} focus={focus} choices={routes.get(null) ?? []} systems={systems}
           accountId={accountId} candidates={candidates} />
       )}
-      {overview && <HouseGroups accountId={accountId} candidates={candidates} systems={systems} />}
+      {overview && <HouseGroups accountId={accountId} candidates={candidates} systems={systems}
+        assets={assets} locations={locations} />}
       {overview && <UnassignedRoutes choices={routes.get(null) ?? []} systems={systems} accountId={accountId} candidates={candidates} />}
       {last.routeId === undefined && focused.length === 0 && (!overview || (!routes.get(null)?.length && !candidates.length)) && (
         <EmptyState

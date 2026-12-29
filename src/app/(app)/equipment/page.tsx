@@ -137,6 +137,7 @@ export default async function EquipmentPage({
       ) : (
         <EquipmentList
           key={JSON.stringify([session.user.id, trash, placeId])}
+          today={today}
           accountId={session.user.id}
           groups={groups}
           systems={trash ? [] : listSystemChoices(db)}

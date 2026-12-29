@@ -27,12 +27,14 @@ import { Badge, Button, Checkbox, Dialog, Input, Panel, StatusDot, cn } from "@/
 import { CategoryDialog, type CategoryReview } from "./CategoryDialog";
 import { RoomReview } from "./RoomReview";
 import { BatteryBatch, type BatterySelection } from "./BatteryBatch";
+import { FillInstallationDates, type InstallationSelection } from "./FillInstallationDates";
 import type { RoomDifference } from "@/server/queries/assets/roomDifferences";
 import { ActiveEquipmentFilters, ALL_EQUIPMENT, EquipmentFilterMenu, UNGROUPED, type EquipmentFilters } from "./EquipmentFilters";
 import { AddToSystemDialog, type SystemReview, type SystemReceipt } from "./AddToSystemDialog";
 
 interface EquipmentListProps {
   accountId: string;
+  today: string;
   groups: EquipmentGroup[];
   systems: SystemChoice[];
   models: ModelGroup[];
@@ -67,6 +69,7 @@ type BatchReceipt = { ids: string[] } & (
 
 export function EquipmentList({
   accountId,
+  today,
   groups,
   systems,
   models,
@@ -101,6 +104,7 @@ export function EquipmentList({
   const [categoryReview, setCategoryReview] = useState<CategoryReview[] | null>(null);
   const [rooms, setRooms] = useState<RoomDifference[] | null>(null);
   const [batteryReview, setBatteryReview] = useState<BatterySelection | null>(null);
+  const [installationReview, setInstallationReview] = useState<InstallationSelection | null>(null);
   const filtered = Object.values(filters).some(Boolean);
   const modelMembers = useMemo(() => filters.model
     ? new Set(models.find(item => item.value === filters.model)?.assetIds ?? []) : null,
@@ -185,6 +189,7 @@ export function EquipmentList({
     .sort((a, b) => a.name.localeCompare(b.name));
   const hiddenSelected = selectedRows.length - visibleSelected;
   const withBattery = selectedRows.filter(row => row.battery !== null);
+  const undated = selectedRows.filter(row => row.missingInstallation);
   const exceedsLimit = hiddenSelected + visibleRows.length > SELECTION_LIMIT;
   // Keep the IDs for a follow-up, separate from the active selection. A filter may now
   // hide those rows, so re-read the details and visibility before opening either review.
@@ -399,6 +404,21 @@ export function EquipmentList({
                     <span className="hidden sm:inline">Change category</span>
                   </Button>
                 )}
+                {mode === "active" && undated.length > 0 && (
+                  <Button size="sm" className="min-h-11 flex-1 md:min-h-9" disabled={pending || undated.length > 200}
+                    onClick={event => {
+                      confirmReturnFocus.current = event.currentTarget;
+                      setInstallationReview({ accountId, skipped: selectedRows.length - undated.length,
+                        rows: undated.map(row => ({
+                          assetId: row.id, name: row.name, updatedAtMs: row.updatedAtMs, houseSymbol: row.houseSymbol,
+                          precision: row.missingInstallation!.precision, hidden: !visibleIds.has(row.id),
+                          hint: [row.locationPath, [row.manufacturer, row.modelName].filter(Boolean).join(" "),
+                            row.houseSymbol && SYMBOL_LABEL[row.houseSymbol]].filter(Boolean).join(" · "),
+                        })) });
+                    }}>
+                    Fill dates ({undated.length})
+                  </Button>
+                )}
                 {mode === "active" && withBattery.length > 0 && (
                   <Button size="sm" className="min-h-11 flex-1 md:min-h-9" disabled={pending || withBattery.length > 200}
                     onClick={event => {
@@ -429,6 +449,7 @@ export function EquipmentList({
                 <p role="status" className="w-full text-xs text-ink-2">
                   Select up to {SYSTEM_MEMBER_LIMIT} units to add to a system.
                   {withBattery.length > 200 && " Review up to 200 battery links at once."}
+                  {undated.length > 200 && " Fill up to 200 installation dates at once."}
                 </p>
               )}
             </div>
@@ -637,6 +658,13 @@ export function EquipmentList({
             router.refresh();
           }} />
       )}
+
+      {installationReview && <FillInstallationDates today={today} selection={installationReview} returnFocusRef={confirmReturnFocus}
+        onCancel={() => setInstallationReview(null)}
+        onSaved={() => {
+          setInstallationReview(null);
+          finishSelection();
+        }} />}
 
       {batteryReview && <BatteryBatch selection={batteryReview} returnFocusRef={confirmReturnFocus}
         onCancel={() => setBatteryReview(null)}

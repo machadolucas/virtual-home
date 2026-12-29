@@ -51,6 +51,7 @@ export function Checkbox({
 }: CheckboxProps) {
   const generated = useId();
   const controlId = id ?? generated;
+  const hintId = label && hint ? `${generated}-hint` : undefined;
 
   const box = (
     <RadixCheckbox.Root
@@ -63,7 +64,7 @@ export function Checkbox({
       disabled={disabled}
       required={required}
       aria-label={label ? undefined : ariaLabel}
-      aria-describedby={describedBy}
+      aria-describedby={[describedBy, hintId].filter(Boolean).join(" ") || undefined}
       className={cn(
         "grid size-[1.125rem] shrink-0 place-items-center rounded-xs border",
         "border-line-strong bg-surface-2 text-on-accent transition-colors duration-100",
@@ -100,7 +101,7 @@ export function Checkbox({
         >
           {label}
         </label>
-        {hint ? <span className="text-xs leading-5 text-ink-3">{hint}</span> : null}
+        {hint ? <span id={hintId} className="text-xs leading-5 text-ink-3">{hint}</span> : null}
       </span>
     </div>
   );

@@ -700,6 +700,11 @@ warranty date and expected life. Changes to different fields combine automatical
 If someone changed the same detail, compare both values and choose which one to keep.
 Price and currency always stay together.
 
+**Select equipment → Fill dates** sets one known installation year, month or exact day
+for up to 200 installed units without dates. Hidden selections start unchecked.
+The review leaves existing dates, schedules and service history alone. A partial date
+retains its precision and cannot serve as the exact start of a new schedule.
+
 **Matching model** lists models used by at least two installed physical units. Counts cover
 the whole home. The current search, location and other filters narrow the results further.
 The manufacturer, model, model suffix, device model code and saved product code must match.
@@ -769,9 +774,11 @@ Expand **Equipment work** for tasks on current members. The attention count uses
 rules as Today. Each task opens on the unit being serviced. The group's own work stays separate.
 
 **Group equipment from House** starts with current equipment that has an explicit House
-symbol and no active system. Open a group, filter the equipment and choose the units to
-include. Review their rooms and symbols, then select an existing system or edit the suggested
-name and kind. The shortcut leaves categories, placements and rooms served unchanged.
+symbol and no active system. Open a group to filter and choose units, or use **Review all**
+to start with the whole group selected when it fits. Back lets you refine the selection.
+Review the rooms and symbols, then select an existing system or edit the suggested name
+and kind. When creating a system, optionally include verified equipment rooms in coverage.
+Returning to selection clears this choice. Categories and placements stay unchanged.
 On an open active system, **Add equipment from House** offers the same groups and
 keeps that system as the destination. Review the selected units together before saving.
 Tasks keep their original target if a schedule moves later. **View system** returns to the
