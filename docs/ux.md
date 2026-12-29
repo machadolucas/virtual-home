@@ -121,6 +121,12 @@ assigned location. **Room from House** identifies a saved room. **Map level only
 a positioned marker on a floor's coordinate system, including outdoors. It appears when browsing
 that level, but only a recorded location or mapped room establishes membership in a building.
 Equipment → Edit details → Location lets members override the map location or return to it.
+**Compare rooms** shows the currently filtered units whose assigned room differs from a
+positioned House marker in another verified room. Choose which records should follow
+House. The review starts with none selected. Updating removes only those room overrides
+and leaves physical positions, zones, floor references and Home Assistant untouched.
+Older edits keep newer location and software choices unless the editor also changed
+them, in which case both versions appear for review.
 Changing the directory location keeps the marker at its saved coordinates.
 
 Adding equipment from a location opens the form with that location selected. The member can

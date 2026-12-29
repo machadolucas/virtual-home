@@ -1,13 +1,26 @@
 import { eq, inArray } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { writeTx, type DbHandle } from "@/db/client";
-import { asset, assetPlacement, householdSetting, location, modelNode, modelRevision } from "@/db/schema";
+import { setDbForTests, writeTx, type DbHandle } from "@/db/client";
+import { newId } from "@/db/ids";
+import { asset, assetPlacement, auditLog, householdSetting, location, modelNode, modelRevision } from "@/db/schema";
+import { saveHouseRooms } from "@/server/actions/assets/roomDifferences";
+import { equipmentRoomDifferences } from "@/server/queries/assets/roomDifferences";
 import { equipmentHouseDestinations, equipmentHouseSymbols, legacyEquipmentHouseHref } from "@/server/queries/equipmentHouse";
 import { listEquipment } from "@/server/queries/assets/list";
 import { listTrashEquipment } from "@/server/queries/assets/trash";
 import { searchRecords } from "@/server/queries/search";
-import { testDb } from "../helpers/db";
+import { seedUser, testDb } from "../helpers/db";
 vi.mock("server-only", () => ({}));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+const login = vi.hoisted(() => ({ id: null as string | null }));
+vi.mock("@/server/auth/session", () => {
+  class UnauthorizedError extends Error {}
+  const requireSession = async () => {
+    if (!login.id) throw new UnauthorizedError();
+    return { user: { id: login.id } };
+  };
+  return { UnauthorizedError, requireSession, requireFreshSession: requireSession };
+});
 
 let handle: DbHandle;
 const ids = ["placed", "room-only", "old-model", "old-revision", "unlocated", "partial", "pending", "secondary", "unmapped", "virtual", "retired", "legacy-room", "both-rooms"];
@@ -43,6 +56,119 @@ beforeEach(() => {
   });
 });
 afterEach(() => handle.close());
+
+describe("reviewing recorded rooms against House", () => {
+  beforeEach(() => {
+    setDbForTests(handle);
+    login.id = seedUser(handle, { username: "review", name: "Room Reviewer" }).id;
+    writeTx(handle.db, tx => {
+      tx.insert(location).values({ id: "garage", parentId: "site", kind: "room", slug: "fixture-garage", name: "Garage",
+        modelNodeId: "r-l-b", modelRevisionId: "rev", createdAtMs: 1, updatedAtMs: 1 }).run();
+      tx.update(asset).set({ locationId: "garage" }).where(inArray(asset.id, [
+        "placed", "old-model", "old-revision", "partial", "pending", "secondary", "retired", "virtual",
+      ])).run();
+      tx.update(asset).set({ locationId: "room", status: "planned" }).where(eq(asset.id, "legacy-room")).run();
+      tx.update(assetPlacement).set({ posX: 0, posY: 0, posZ: 0 }).where(eq(assetPlacement.assetId, "legacy-room")).run();
+    });
+  });
+  afterEach(() => {
+    login.id = null;
+    setDbForTests(null);
+  });
+
+  function review() {
+    const rows = [...equipmentRoomDifferences(handle.db, ids).values()];
+    expect(rows).toHaveLength(2);
+    return { accountId: login.id!, idempotencyKey: newId(), rows };
+  }
+
+  it("only compares distinct current verified rooms with a complete physical marker", () => {
+    const db = handle.db;
+    expect(equipmentRoomDifferences(db, []).size).toBe(0);
+    expect(equipmentRoomDifferences(db, ["unknown", "placed", "placed"])).toEqual(new Map([["placed", {
+      assetId: "placed", name: "placed", updatedAtMs: 1, placementId: "pin-placed",
+      assignedId: "garage", assignedPath: "Site · Garage", mappedId: "room", mappedPath: "Site · Workshop",
+    }]]));
+    expect(review().rows.map(row => row.assetId).sort()).toEqual(["legacy-room", "placed"]);
+    writeTx(db, tx => {
+      tx.update(asset).set({ locationId: "room" }).where(eq(asset.id, "placed")).run();
+      tx.update(asset).set({ category: "software" }).where(eq(asset.id, "legacy-room")).run();
+    });
+    expect(equipmentRoomDifferences(db, ids).size).toBe(0);
+  });
+
+  it("clears only reviewed overrides, follows future marker moves and safely replays a lost reply", async () => {
+    const db = handle.db;
+    const future = 4_000_000_000_000;
+    writeTx(db, tx => tx.update(asset).set({ updatedAtMs: future, notes: "Keep" }).where(eq(asset.id, "placed")).run());
+    const before = db.select().from(assetPlacement).all();
+    const input = review();
+    const directory = listEquipment(db, { nowMs: Date.now(), batteryThresholdPct: 20, batteryStaleHours: 24 });
+    const listed = directory.groups.flatMap(group => group.rows);
+    for (const row of input.rows) expect(listed.find(unit => unit.id === row.assetId)?.roomDifference).toEqual(row);
+    const saved = await saveHouseRooms(input);
+    expect(saved).toEqual({ ok: true, data: { updatedCount: 2 } });
+    expect(await saveHouseRooms(input)).toEqual(saved);
+    expect(await saveHouseRooms({ ...input, rows: input.rows.slice(1) })).toMatchObject({ ok: false, error: "equipment_changed" });
+    expect(db.select().from(assetPlacement).all()).toEqual(before);
+    const read = (id: string) => db.select().from(asset).where(eq(asset.id, id)).get();
+    expect(read("placed")).toMatchObject({ locationId: null, notes: "Keep", updatedAtMs: future + 1, updatedBy: login.id });
+    expect(read("legacy-room")).toMatchObject({ locationId: null, status: "planned" });
+    expect(read("both-rooms")).toMatchObject({ locationId: "room", updatedAtMs: 1 });
+    const audits = db.select().from(auditLog).where(eq(auditLog.requestId, input.idempotencyKey)).all();
+    expect(audits).toHaveLength(2);
+    for (const item of input.rows) {
+      expect(audits.find(event => event.entityId === item.assetId)).toMatchObject({
+        entityTable: "asset", actorUserId: login.id, action: "updated",
+        changesJson: JSON.stringify({ locationId: [item.assignedId, null] }),
+      });
+    }
+    expect(equipmentRoomDifferences(db, ids).size).toBe(0);
+    const room = () => listEquipment(db, { nowMs: 2000, batteryThresholdPct: 20, batteryStaleHours: 24 })
+      .groups.flatMap(group => group.rows).find(item => item.id === "placed");
+    expect(room()).toMatchObject({ locationId: "room", mappedKind: "room" });
+    writeTx(db, tx => tx.update(assetPlacement).set({ modelNodeId: "r-l-b" }).where(eq(assetPlacement.assetId, "placed")).run());
+    expect(room()).toMatchObject({ locationId: "garage", mappedKind: "room" });
+  });
+
+  it.each(["asset", "version", "assigned", "placement", "marker", "room", "parent", "floor", "revision", "model", "replacement"])(
+    "rejects the entire selection after a change to the %s", async change => {
+      const db = handle.db;
+      const input = review();
+      writeTx(db, tx => {
+        const unit = eq(asset.id, "placed");
+        const pin = eq(assetPlacement.assetId, "placed");
+        if (change === "asset") tx.update(asset).set({ name: "Renamed" }).where(unit).run();
+        if (change === "version") tx.update(asset).set({ updatedAtMs: 2 }).where(unit).run();
+        if (change === "assigned") tx.update(asset).set({ locationId: "unstamped" }).where(unit).run();
+        if (change === "placement") tx.update(assetPlacement).set({ id: "other-pin" }).where(pin).run();
+        if (change === "marker") tx.update(assetPlacement).set({ modelNodeId: "r-l-b" }).where(pin).run();
+        if (change === "room") tx.update(location).set({ needsReconciliation: true }).where(eq(location.id, "room")).run();
+        if (change === "parent") tx.update(location).set({ name: "New name" }).where(eq(location.id, "site")).run();
+        if (change === "floor") tx.update(modelNode).set({ kind: "floor" }).where(eq(modelNode.id, "room-node")).run();
+        if (change === "revision") tx.update(householdSetting).set({ currentModelRevisionId: "previous" }).run();
+        if (change === "model") tx.update(householdSetting).set({ currentModelId: "other-model" }).run();
+        if (change === "replacement") tx.update(asset).set({ replacedByAssetId: "room-only" }).where(unit).run();
+      });
+      const before = db.select().from(asset).all();
+      expect(await saveHouseRooms(input)).toMatchObject({ ok: false, error: "equipment_changed" });
+      expect(db.select().from(asset).all()).toEqual(before);
+      expect(db.select().from(auditLog).where(eq(auditLog.requestId, input.idempotencyKey)).all()).toHaveLength(0);
+    },
+  );
+
+  it("refuses duplicate, empty, oversized and cross-account reviews", async () => {
+    const input = review();
+    for (const rows of [[], [...input.rows, input.rows[0]], Array.from({ length: 201 }, (_, i) => ({ ...input.rows[0], assetId: String(i) }))]) {
+      expect(await saveHouseRooms({ ...input, rows })).toMatchObject({ ok: false, error: "invalid_request" });
+    }
+    login.id = "different-user";
+    expect(await saveHouseRooms(input)).toMatchObject({ ok: false, error: "account_changed" });
+    login.id = null;
+    expect(await saveHouseRooms(input)).toMatchObject({ ok: false, error: "unauthorized" });
+    expect(equipmentRoomDifferences(handle.db, ids).size).toBe(2);
+  });
+});
 
 describe("saved House symbols in the equipment directory", () => {
   it("only identifies fully positioned current physical bodies within the requested set", () => {

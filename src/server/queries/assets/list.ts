@@ -19,6 +19,7 @@ import { equipmentSearchNames } from "./searchNames";
 import type { EquipmentSearchNames } from "@/features/assets/searchNames";
 import type { PlacementSymbol } from "@/house/model/placementSymbols";
 import { equipmentDirectoryLocationId, equipmentHouseData } from "../equipmentHouse";
+import { equipmentRoomDifferences, type RoomDifference } from "./roomDifferences";
 
 export interface EquipmentListRow {
   searchNames?: EquipmentSearchNames;
@@ -27,6 +28,7 @@ export interface EquipmentListRow {
   category: AssetCategory;
   houseSymbol: PlacementSymbol | null;
   houseLink?: { href: string; kind: "equipment" | "room" };
+  roomDifference?: RoomDifference;
   updatedAtMs: number;
   status: AssetStatus;
   manufacturer: string | null;
@@ -124,6 +126,9 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
   const products = reportedProducts(tx);
   const assetIds = rows.map((row) => row.id);
   const { symbols: houseSymbols, destinations } = equipmentHouseData(tx, assetIds);
+  const differences = equipmentRoomDifferences(tx, rows.filter(row =>
+    row.assignedLocationId && row.locationKind === "room" && destinations.get(row.id)?.selection.kind === "equipment"
+  ).map(row => row.id));
   const parentNames = new Map(
     tx.select({ id: location.id, name: location.name }).from(location).all().map((r) => [r.id, r.name]),
   );
@@ -222,6 +227,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       category: row.category,
       houseSymbol: houseSymbols.get(row.id) ?? null,
       houseLink: destination && { href: destination.href, kind: destination.selection.kind },
+      roomDifference: differences.get(row.id),
       updatedAtMs: row.updatedAtMs,
       status: row.status,
       manufacturer: row.manufacturer || reported?.manufacturer || null,

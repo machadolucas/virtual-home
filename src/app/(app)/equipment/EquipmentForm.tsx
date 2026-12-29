@@ -66,6 +66,7 @@ export interface EquipmentFormInitial {
 
 const identifierFields = ["manufacturer", "modelName", "serialNumber"] as const;
 type IdentifierField = typeof identifierFields[number];
+type EquipmentLocation = { locationId: string | null; isVirtual: boolean };
 type Identifiers = Record<IdentifierField, string | null>;
 type EditorValues = EquipmentFormInitial & { expectedIdentifiers: Identifiers; identifierConflicts: Partial<Identifiers> };
 
@@ -179,6 +180,11 @@ export function EquipmentForm({
   const [newName, setNewName] = useState<string | null>(null);
   const [savedCategory, setSavedCategory] = useState(initial.category);
   const [categoryConflict, setCategoryConflict] = useState<AssetCategory | null>(null);
+  const [savedLocation, setSavedLocation] = useState<EquipmentLocation>(() => ({
+    locationId: initial.locationId || null, isVirtual: initial.isVirtual,
+  }));
+  const [locationConflict, setLocationConflict] = useState<EquipmentLocation | null>(null);
+  const locationAlert = useRef<HTMLDivElement>(null);
   const [openedStatus] = useState(initial.status);
   const [savedNotes, setSavedNotes] = useState<string | null>(initial.notes || null);
   const [notesConflict, setNotesConflict] = useState<{ current: string | null } | null>(null);
@@ -206,6 +212,12 @@ export function EquipmentForm({
       const current = result.details;
       if (current && typeof current === "object" && "category" in current) {
         setCategoryConflict(ASSET_CATEGORIES.find((category) => category === current.category) ?? null);
+      }
+    } else if (!result.ok && result.error === "equipment_location_changed") {
+      const current = result.details;
+      if (current && typeof current === "object" && "isVirtual" in current && typeof current.isVirtual === "boolean" &&
+        "locationId" in current && (typeof current.locationId === "string" || current.locationId === null)) {
+        setLocationConflict({ locationId: current.locationId, isVirtual: current.isVirtual });
       }
     } else if (!result.ok && result.error === "equipment_name_changed") {
       const current = result.details;
@@ -280,6 +292,7 @@ export function EquipmentForm({
       equipment_status_changed: "The service status changed while you were editing. Review it before saving your other details.",
       equipment_name_changed: "The name also changed elsewhere. Choose the name to keep.",
       equipment_category_changed: "The category changed elsewhere. Choose which category to save.",
+      equipment_location_changed: "The location or equipment type changed elsewhere. Choose which details to keep.",
       equipment_notes_changed: "The note changed while you were editing. Choose which note to save.",
       equipment_identifiers_changed: "Equipment identification changed while you were editing. Review the saved values before saving your changes.",
     },
@@ -325,8 +338,12 @@ export function EquipmentForm({
     if (notesConflict && notesDetails.current) notesDetails.current.open = true;
   }, [notesConflict]);
 
+  useEffect(() => {
+    if (locationConflict) locationAlert.current?.focus();
+  }, [locationConflict]);
+
   const submit = (): void => {
-    if (inFlight.current || conflictingSave || newName !== null || categoryConflict !== null) return;
+    if (inFlight.current || conflictingSave || newName !== null || categoryConflict !== null || locationConflict) return;
     if (!editing && confirming && submitted.current) {
       inFlight.current = true;
       create.run(submitted.current);
@@ -363,6 +380,7 @@ export function EquipmentForm({
         ...(serialNumber === undefined ? {} : { serialNumber }),
         expectedName: savedName,
         expectedCategory: savedCategory,
+        expectedLocation: savedLocation,
         expectedNotes: savedNotes,
         ...(form.notes === (savedNotes ?? "") ? {} : { notes: form.notes }),
         ...(openedStatus === "planned" && form.status === "installed" && !statusConflict ? { status: "installed" } : {}),
@@ -393,6 +411,25 @@ export function EquipmentForm({
   };
 
   const fieldError = (name: string): string | undefined => call.fieldErrors[name]?.[0];
+
+  const mapChoice = mappedLocation
+    ? `${mappedLocation.levelOnly ? "Use map level" : "Use room from House"} · ${mappedLocation.name}`
+    : "No location";
+  function locationLabel({ isVirtual, locationId }: EquipmentLocation) {
+    if (isVirtual) return "Software · No location";
+    if (!locationId) return `Hardware · ${mapChoice}`;
+    const option = locations.find(row => row.value === locationId);
+    return option ? [option.label, option.hint].filter(Boolean).join(" · ") : "Location outside this list";
+  }
+  function resolveLocation(useSaved: boolean) {
+    if (!locationConflict) return;
+    if (useSaved) setForm(draft => ({
+      ...draft, locationId: locationConflict.locationId ?? "", isVirtual: locationConflict.isVirtual,
+    }));
+    setSavedLocation(locationConflict);
+    setLocationConflict(null);
+    update.reset();
+  }
 
   const serviceStatus = (
     <Field label="Service status" error={fieldError("status")}
@@ -494,17 +531,28 @@ export function EquipmentForm({
             disabled={form.isVirtual}
             value={form.locationId === "" ? NONE : form.locationId}
             onValueChange={(value) => set("locationId", value === NONE ? "" : value)}
-            options={[{ value: NONE, label: mappedLocation && !form.isVirtual
-              ? `${mappedLocation.levelOnly ? "Use map level" : "Use room from House"} · ${mappedLocation.name}` : "No location" }, ...locations]}
+            options={[{ value: NONE, label: form.isVirtual ? "No location" : mapChoice }, ...locations]}
           />
         )}
       </Field>
+      {locationConflict && (
+        <div ref={locationAlert} tabIndex={-1} role="alert"
+          className="scroll-mt-24 space-y-2 rounded border border-line p-3 text-sm [overflow-wrap:anywhere] sm:col-span-2">
+          <p>Someone changed the location or equipment type.</p>
+          <p>Saved · <strong>{locationLabel(locationConflict)}</strong></p>
+          <p>Yours · <strong>{locationLabel(form)}</strong></p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" onClick={() => resolveLocation(true)}>Use saved location</Button>
+            <Button type="button" size="sm" onClick={() => resolveLocation(false)}>Keep my location</Button>
+          </div>
+        </div>
+      )}
     </>
   );
 
   const actions = (
     <>
-      <Button type="submit" variant="primary" loading={call.pending} disabled={invalidAdditionalInput || newName !== null || categoryConflict !== null || Boolean(conflictingSave)}>
+      <Button type="submit" variant="primary" loading={call.pending} disabled={invalidAdditionalInput || newName !== null || categoryConflict !== null || locationConflict !== null || Boolean(conflictingSave)}>
         {editing ? "Save changes" : confirming ? "Confirm equipment save" : "Add the equipment"}
       </Button>
       <Button

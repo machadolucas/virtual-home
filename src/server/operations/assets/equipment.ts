@@ -287,6 +287,12 @@ export const saveNameplateIdentifiers = action(saveNameplateIdentifiersInput, (i
   return result;
 });
 
+type EquipmentLocation = { locationId: string | null; isVirtual: boolean };
+
+function sameLocation(a: EquipmentLocation, b: EquipmentLocation) {
+  return a.locationId === b.locationId && a.isVirtual === b.isVirtual;
+}
+
 export const updateEquipment = action(updateAssetInput, (input, session) => {
   const { db } = getDb();
   const saved = mapDomainErrors(() =>
@@ -316,7 +322,16 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
       if (guardedNotes && (before.notes || null) !== input.expectedNotes && notes !== before.notes) {
         throw new ConflictError("equipment_notes_changed", "The equipment notes changed while this form was open.", { notes: before.notes });
       }
-      checkEquipmentLocation(tx, input);
+      // Selecting software also clears its room. Merge the two fields together so a
+      // parked edit cannot undo a move or combine a newer room with a software unit.
+      const current = { locationId: before.locationId, isVirtual: before.isVirtual };
+      const requested = { locationId: input.locationId ?? null, isVirtual: input.isVirtual };
+      const original = input.expectedLocation;
+      const place = original && sameLocation(original, requested) ? current : requested;
+      if (original && !sameLocation(original, current) && !sameLocation(place, current)) {
+        throw new ConflictError("equipment_location_changed", "The location or equipment type changed.", current);
+      }
+      checkEquipmentLocation(tx, place);
       if (input.parentAssetId === input.assetId) {
         throw new ValidationError("self_parent", "a unit cannot be its own parent");
       }
@@ -344,9 +359,9 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
           ? reviewedIdentifiers(before, input, input.expectedIdentifiers)
           : { modelName: input.modelName ?? null, serialNumber: input.serialNumber ?? null }),
         productCode: input.productCode ?? null,
-        locationId: input.locationId ?? null,
+        locationId: place.locationId,
         parentAssetId: input.parentAssetId ?? null,
-        isVirtual: input.isVirtual,
+        isVirtual: place.isVirtual,
         status,
         installedOn: requestedDate,
         installedOnPrecision: requestedPrecision,
@@ -379,11 +394,14 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
           changes,
         });
       }
-      return { statusChanged: status !== before.status, categoryChanged: category !== before.category, updatedAtMs: next.updatedAtMs };
+      return {
+        statusChanged: status !== before.status, categoryChanged: category !== before.category,
+        locationChanged: !sameLocation(place, current), updatedAtMs: next.updatedAtMs,
+      };
     }),
   );
   revalidateEquipment(input.assetId);
-  if (saved.categoryChanged) revalidatePath("/house");
+  if (saved.categoryChanged || saved.locationChanged) revalidatePath("/house");
   if (saved.statusChanged) {
     revalidatePath("/today");
     revalidatePath("/tasks/new");

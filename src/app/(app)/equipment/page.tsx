@@ -28,7 +28,7 @@ export default async function EquipmentPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  await requireSessionPage("/equipment");
+  const session = await requireSessionPage("/equipment");
   const params = await searchParams;
   const trash = firstValue(params["view"]) === "trash";
   const placeId = Array.isArray(params.location) ? "" : params.location;
@@ -129,7 +129,8 @@ export default async function EquipmentPage({
           note="Permanent deletion is only offered for records with no history or external references." />
       ) : (
         <EquipmentList
-          key={`${trash ? "trash" : "active"}:${placeId ?? ""}`}
+          key={JSON.stringify([session.user.id, trash, placeId])}
+          accountId={session.user.id}
           groups={groups}
           systems={trash ? [] : listSystemChoices(db)}
           total={total}

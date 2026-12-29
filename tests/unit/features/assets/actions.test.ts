@@ -61,6 +61,7 @@ import {
   haReview,
   householdSetting,
   infraRoute,
+  location,
   locationMapping,
   maintenanceOccurrence,
   maintenancePlan,
@@ -321,6 +322,69 @@ describe("updateEquipment", () => {
     expect(world.handle.db.select().from(asset).where(eq(asset.id, assetId)).get()).toMatchObject({
       name: form.name, locationId: world.locationId,
     });
+  });
+
+  it("keeps a newer directory override or return to the House room during an unrelated edit", async () => {
+    const { db } = world.handle;
+    const assetId = seedAsset(world, { locationId: null });
+    placeSensor(assetId);
+    writeTx(db, tx => tx.insert(location).values({
+      id: "workshop", kind: "room", name: "Workshop", slug: "workshop", parentId: world.propertyId,
+      modelRevisionId: "rev", modelNodeId: "room", createdAtMs: 1, updatedAtMs: 1,
+    }).run());
+    const originalPlacement = db.select().from(assetPlacement).all();
+    const form = { assetId, name: "Sensor", category: "other", isVirtual: false };
+    const fromHouse = { locationId: null, isVirtual: false };
+    const override = { locationId: world.locationId, isVirtual: false };
+    const read = () => db.select().from(asset).where(eq(asset.id, assetId)).get();
+    unwrap(await updateEquipment({ ...form, ...override }));
+    unwrap(await updateEquipment({ ...form, ...fromHouse, expectedLocation: fromHouse, notes: "First" }));
+    expect(read()).toMatchObject({ ...override, notes: "First" });
+    unwrap(await updateEquipment({ ...form, ...fromHouse, expectedLocation: override }));
+    unwrap(await updateEquipment({ ...form, ...override, expectedLocation: override, notes: "Second" }));
+    expect(read()).toMatchObject({ ...fromHouse, notes: "Second" });
+    const options = { nowMs: nowMs(), batteryThresholdPct: 20, batteryStaleHours: 24 };
+    expect(listEquipment(db, options).groups[0]?.rows[0]).toMatchObject({ locationId: "workshop", mappedKind: "room" });
+    expect(db.select().from(assetPlacement).all()).toEqual(originalPlacement);
+  });
+
+  it("refuses competing moves, accepts the same destination and allows a reviewed choice", async () => {
+    const { db } = world.handle;
+    const assetId = seedAsset(world);
+    const form = { assetId, name: "Sensor", category: "other", isVirtual: false };
+    const original = { locationId: world.locationId, isVirtual: false };
+    const elsewhere = { locationId: world.propertyId, isVirtual: false };
+    unwrap(await updateEquipment({ ...form, ...elsewhere, expectedLocation: original }));
+    const draft = { ...form, locationId: null, expectedLocation: original, notes: "My notes" };
+    const before = db.select().from(asset).all();
+    expect(await updateEquipment(draft)).toMatchObject({
+      ok: false, error: "equipment_location_changed", details: elsewhere,
+    });
+    expect(db.select().from(asset).all()).toEqual(before);
+    unwrap(await updateEquipment({ ...draft, ...elsewhere }));
+    expect(db.select().from(asset).get()).toMatchObject({ ...elsewhere, notes: draft.notes });
+    unwrap(await updateEquipment({ ...draft, expectedLocation: elsewhere }));
+    expect(db.select().from(asset).get()).toMatchObject({ locationId: null, isVirtual: false, notes: draft.notes });
+  });
+
+  it("keeps location and software together even when both versions have an empty location", async () => {
+    const { db } = world.handle;
+    const assetId = seedAsset(world, { locationId: null });
+    const physical = { locationId: null, isVirtual: false };
+    const software = { locationId: null, isVirtual: true };
+    const draft = { assetId, name: "Controller", category: "other", ...physical, expectedLocation: physical };
+    unwrap(await updateEquipment({ ...draft, ...software }));
+    unwrap(await updateEquipment({ ...draft, notes: "Controller details" }));
+    expect(db.select().from(asset).get()).toMatchObject({ ...software, notes: "Controller details" });
+    expect(await updateEquipment({ ...draft, locationId: world.locationId })).toMatchObject({
+      ok: false, error: "equipment_location_changed", details: software,
+    });
+    expect(expectRefusal(await updateEquipment({ ...draft, ...software, expectedLocation: software, locationId: world.locationId })))
+      .toBe("virtual_asset_has_location");
+    expect(expectRefusal(await updateEquipment({ ...draft, expectedLocation: { locationId: null } }))).toBe("invalid_request");
+    unwrap(await updateEquipment({ ...draft, expectedLocation: software, locationId: world.locationId }));
+    unwrap(await updateEquipment({ ...draft, ...software, expectedLocation: software }));
+    expect(db.select().from(asset).get()).toMatchObject({ locationId: world.locationId, isVirtual: false });
   });
 
   it("preserves a retirement during an ordinary edit and refuses an obsolete status change", async () => {

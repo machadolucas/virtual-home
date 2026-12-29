@@ -8,7 +8,7 @@ import { makeWorld, type TestWorld } from "../../domain/fixtures";
 vi.mock("server-only", () => ({}));
 vi.mock("next/navigation", () => ({ usePathname: () => "/equipment", useRouter: () => ({}) }));
 vi.mock("@/server/auth/session", () => ({
-  requireSessionPage: vi.fn(),
+  requireSessionPage: async () => ({ user: { id: world.lucas.id } }),
   requireSession: () => { throw new Error("Directory rendering must not run a server action"); },
   requireFreshSession: () => { throw new Error("Directory rendering must not run a server action"); },
 }));

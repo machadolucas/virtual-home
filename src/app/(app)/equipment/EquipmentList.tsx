@@ -24,10 +24,13 @@ import {
 } from "@/features/assets/labels";
 import { Badge, Button, Checkbox, Dialog, Input, Panel, StatusDot, cn } from "@/ui";
 import { CategoryDialog, type CategoryReview } from "./CategoryDialog";
+import { RoomReview } from "./RoomReview";
+import type { RoomDifference } from "@/server/queries/assets/roomDifferences";
 import { ActiveEquipmentFilters, ALL_EQUIPMENT, EquipmentFilterMenu, UNGROUPED, type EquipmentFilters } from "./EquipmentFilters";
 import { AddToSystemDialog, type SystemReview, type SystemReceipt } from "./AddToSystemDialog";
 
 interface EquipmentListProps {
+  accountId: string;
   groups: EquipmentGroup[];
   systems: SystemChoice[];
   total: number;
@@ -43,6 +46,7 @@ type BatchReceipt = { ids: string[] } & (
 );
 
 export function EquipmentList({
+  accountId,
   groups,
   systems,
   total,
@@ -53,6 +57,7 @@ export function EquipmentList({
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState(ALL_EQUIPMENT);
   const [categoryReview, setCategoryReview] = useState<CategoryReview[] | null>(null);
+  const [rooms, setRooms] = useState<RoomDifference[] | null>(null);
   const filtered = Boolean(filters.category || filters.systemId || filters.symbol || filters.issue);
   const systemMembers = useMemo(() => {
     if (!filters.systemId) return null;
@@ -82,7 +87,7 @@ export function EquipmentList({
           }
           const direct = matchesSearchTerms(terms, [
             row.name, row.manufacturer, row.modelName, row.locationName, row.locationPath, CATEGORY_LABEL[row.category],
-            symbolTerms(row.houseSymbol),
+            symbolTerms(row.houseSymbol), row.roomDifference?.mappedPath ?? null,
           ]);
           const code = !direct && [row.modelCode, row.productCode].find(value => value && matchesSearchTerms(terms,
             [value, row.name, row.locationName, row.locationPath, row.manufacturer, row.modelName]));
@@ -114,6 +119,8 @@ export function EquipmentList({
   const targetTab = filters.issue === "due" ? "maintenance"
     : filters.issue === "missing" || filters.issue === "unread" ? "connections" : null;
   const shownRows = filteredGroups.flatMap((group) => group.rows);
+  const differences = mode === "active" && !selecting && !receipt
+    ? shownRows.flatMap(row => row.roomDifference ? [row.roomDifference] : []) : [];
   const visibleRows = shownRows.filter((row) => mode === "active" || blockers[row.id] === undefined);
   const visibleSelected = visibleRows.filter((row) => selected.has(row.id)).length;
   const everyVisibleSelected = visibleRows.length > 0 && visibleSelected === visibleRows.length;
@@ -391,8 +398,8 @@ export function EquipmentList({
         )}
       </div>
 
-      {shortcuts.length > 0 && (
-        <div role="group" aria-label="Equipment needing attention" className="-my-1 flex flex-wrap gap-1.5 sm:gap-2">
+      {(shortcuts.length > 0 || differences.length > 0) && (
+        <div role="group" aria-label="Equipment checks" className="-my-1 flex flex-wrap gap-1.5 sm:gap-2">
           {shortcuts.map(({ value, count }) => (
             <Button key={value} size="sm" variant="secondary" className="min-h-11 px-2 md:min-h-9"
               aria-label={`${ISSUE_LABEL[value]}, ${count} ${count === 1 ? "unit" : "units"}`}
@@ -400,6 +407,15 @@ export function EquipmentList({
               {ISSUE_LABEL[value]} <span className="vh-tnum rounded bg-surface-2 px-1.5 text-ink-2">{count}</span>
             </Button>
           ))}
+          {differences.length > 0 && (
+            <Button size="sm" variant="secondary" className="min-h-11 px-2 md:min-h-9"
+              onClick={event => {
+                confirmReturnFocus.current = event.currentTarget;
+                setRooms(differences);
+              }}>
+              Compare rooms <span className="vh-tnum rounded bg-surface-2 px-1.5 text-ink-2">{differences.length}</span>
+            </Button>
+          )}
         </div>
       )}
 
@@ -473,6 +489,7 @@ export function EquipmentList({
                           {CATEGORY_LABEL[row.category]}
                         </Badge>
                         {row.mappedKind && <span className="text-xs text-ink-3">{row.mappedKind === "floor" ? "Map level only" : "Room from House"}</span>}
+                        {row.roomDifference && <span className="text-xs text-ink-2 [overflow-wrap:anywhere]">In House · {row.roomDifference.mappedPath}</span>}
                         {row.status === "installed" ? null : (
                           <Badge tone={ASSET_STATUS_TONE[row.status]} size="sm">
                             {ASSET_STATUS_LABEL[row.status]}
@@ -540,6 +557,16 @@ export function EquipmentList({
           ? `${total} out-of-service ${total === 1 ? "record" : "records"}. Each protected record shows why it is kept.`
           : `${total} ${total === 1 ? "unit" : "units"} in service or planned. “Battery unknown” means a reading is missing.`}
       </p>
+
+      {rooms && (
+        <RoomReview accountId={accountId} rows={rooms} returnFocusRef={confirmReturnFocus}
+          onCancel={() => setRooms(null)}
+          onSaved={() => {
+            confirmReturnFocus.current = searchInput.current;
+            setRooms(null);
+            router.refresh();
+          }} />
+      )}
 
       {categoryReview && (
         <CategoryDialog

@@ -772,6 +772,81 @@ test("review a category change across filters and distinguish a matching name fr
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("compare assigned and marked rooms and preserve the choice across an older edit", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment" });
+  const base = "/api/house-model/fixture-house";
+  const { fingerprint } = await (await page.request.get(`${base}/status`)).json() as { fingerprint: string };
+  const response = await page.request.get("/api/search", { params: { q: "Room B", kind: "rooms" } });
+  const data = await response.json() as { groups: { hits: { id: string; label: string }[] }[] };
+  const place = data.groups.flatMap(group => group.hits).find(hit => hit.label === "Room B")!;
+  const prefix = `Compare ${info.project.name} marker`;
+  const names = [`${prefix} light`, `${prefix} fan`];
+  const record = page.getByRole("dialog", { name: "Equipment", exact: true });
+  const urls: string[] = [];
+  for (const name of names) {
+    await page.goto(`/equipment/new?location=${encodeURIComponent(place.id)}`);
+    const form = page.getByRole("dialog", { name: "New equipment from Room B", exact: true });
+    await form.getByRole("textbox", { name: /^Name/ }).first().fill(name);
+    await form.getByRole("button", { name: "Add the equipment", exact: true }).click();
+    await expect(record.getByRole("heading", { name, exact: true })).toBeVisible();
+    urls.push(page.url());
+    const equipmentId = new URL(page.url()).pathname.split("/").at(-1)!;
+    const saved = await page.request.put(`${base}/placements`, { data: {
+      fingerprint, viewMode: "normal", placement: { equipmentId, placementKind: "body",
+        floorId: "f-lower", roomId: "r-l-a", position: [1, 1, 1], mount: { kind: "free", height: 1 } },
+    } });
+    expect(saved.ok()).toBe(true);
+  }
+  const peer = await page.context().newPage();
+  try {
+    await peer.goto(urls[0]!);
+    const editor = peer.getByRole("dialog", { name: "Equipment", exact: true });
+    await expect(editor.getByText(/Filed in .*Room B/)).toBeVisible();
+    await expect(editor.getByRole("link", { name: /Locate in House .*Room A/ })).toBeVisible();
+    await editor.getByRole("button", { name: "Edit details" }).click();
+    const editedName = `${names[0]} revised`;
+    await editor.getByRole("textbox", { name: /^Name/ }).first().fill(editedName);
+    await editor.getByRole("combobox", { name: /^Location/ }).click();
+    await peer.getByRole("option", { name: /^Room A/ }).click();
+    await page.goto("/equipment");
+    const filter = page.getByRole("searchbox", { name: "Filter equipment" });
+    await filter.fill(prefix);
+    const compare = page.getByRole("button", { name: "Compare rooms 2" });
+    await compare.click();
+    const review = page.getByRole("dialog", { name: "Compare rooms" });
+    const light = review.getByRole("checkbox", { name: names[0]!, exact: true });
+    await expect(light).not.toBeChecked();
+    await expect(review.getByRole("button", { name: "Use House rooms" })).toBeDisabled();
+    await review.getByText(names[0]!, { exact: true }).click();
+    await expect(light).toBeChecked();
+    await light.uncheck();
+    await review.getByRole("checkbox", { name: "Select all 2 shown" }).check();
+    await review.getByRole("checkbox", { name: names[1]!, exact: true }).uncheck();
+    await expect(light).toBeChecked();
+    await info.attach("room-comparison", { body: await page.screenshot(), contentType: "image/png" });
+    await review.getByRole("button", { name: "Update 1 record", exact: true }).click();
+    await expect(review).toBeHidden();
+    await expect(page.getByRole("button", { name: "Compare rooms 1" })).toBeVisible();
+    await expect(page.getByRole("link", { name: new RegExp(`^${names[0]}`) })).toContainText("Room from House");
+    await expect(page.getByRole("link", { name: new RegExp(`^${names[1]}`) })).toContainText("In House");
+    await filter.fill(`${prefix} light`);
+    await expect(page.getByRole("button", { name: /Compare rooms/ })).toHaveCount(0);
+    const save = editor.getByRole("group", { name: "Equipment form actions" }).getByRole("button", { name: "Save changes" });
+    await save.click();
+    const resolve = editor.getByRole("button", { name: "Use saved location" });
+    await expect(resolve).toBeVisible();
+    await expect(save).toBeDisabled();
+    await resolve.click();
+    await expect(editor.getByRole("combobox", { name: /^Location/ })).toContainText("Use room from House");
+    await save.click();
+    await expect(editor.getByRole("heading", { name: editedName, exact: true })).toBeVisible();
+    await expect(editor.getByRole("link", { name: /Locate equipment in House .*Room A/ })).toBeVisible();
+  } finally { await peer.close(); }
+});
+
 test("filter by saved House symbols across rooms and review only the intended equipment", async ({ page }, info) => {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/equipment/new" });

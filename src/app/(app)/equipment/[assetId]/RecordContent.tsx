@@ -43,6 +43,7 @@ import { EquipmentEditButton, EquipmentEditContent, EquipmentEditMode } from "..
 import { EquipmentTabs, EquipmentTabShortcut } from "../EquipmentTabs";
 import { ConsumablesEditor } from "./ConsumablesEditor";
 import { LinksPanel } from "./LinksPanel";
+import { equipmentRoomDifferences } from "@/server/queries/assets/roomDifferences";
 import { AddLinkDialog } from "./AddLinkDialog";
 import { AddUnitToSystem } from "./AddUnitToSystem";
 import { ReplaceFlow, RetireButton } from "./ReplaceFlow";
@@ -92,10 +93,13 @@ export default async function EquipmentDetailPage({
   const reported = reportedProducts(db, asset.id).get(asset.id);
   const { symbols, destinations } = equipmentHouseData(db, [asset.id]);
   const mapDestination = destinations.get(asset.id);
+  const differentRoom = asset.locationId && mapDestination?.selection.kind === "equipment"
+    ? equipmentRoomDifferences(db, [asset.id]).get(asset.id) : null;
 
   const combinesRecordedRoom = mapDestination?.recordedRoomLocationId === asset.locationId && Boolean(detail.locationPath);
   const mappedLocation = asset.locationId === null ? detail.mappedLocation : null;
-  const mapLabel = combinesRecordedRoom || (mappedLocation && mapDestination?.selection.kind === "room")
+  const mapLabel = differentRoom ? `Locate in House · ${differentRoom.mappedPath}`
+    : combinesRecordedRoom || (mappedLocation && mapDestination?.selection.kind === "room")
     ? `Show room in House · ${detail.locationPath}`
     : mappedLocation?.levelOnly ? `Locate equipment in House · Map level · ${mappedLocation.name}`
     : mappedLocation ? `Locate equipment in House · ${detail.locationPath}` : mapDestination?.label;
@@ -198,7 +202,7 @@ export default async function EquipmentDetailPage({
           <Badge tone={ASSET_STATUS_TONE[asset.status]}>{ASSET_STATUS_LABEL[asset.status]}</Badge>
           {asset.isVirtual ? <Badge tone="neutral">Software</Badge> : null}
           {!combinesRecordedRoom && !mappedLocation && (detail.locationPath || !mapDestination) && (
-            <span className="text-xs text-ink-3">{detail.locationPath ?? "No location recorded"}</span>
+            <span className="text-xs text-ink-3">{differentRoom ? `Filed in · ${differentRoom.assignedPath}` : detail.locationPath ?? "No location recorded"}</span>
           )}
           {mapDestination && (
             <Link href={mapDestination.href as Route}
