@@ -68,6 +68,7 @@ import {
   modelNode,
   modelRevision,
   part,
+  partCompatibility,
   project,
   projectLink,
   system,
@@ -265,6 +266,22 @@ describe("equipment supplies", () => {
     ]));
     unwrap(await setConsumables({ assetId, consumables: [{ ...filter, role: "seal" }] }));
     expect(read()).toMatchObject([{ partId, role: "seal", notes: null }]);
+  });
+
+  it("adds a supply from a current fit and refuses changed records without altering compatibility", async () => {
+    const { db } = world.handle;
+    const assetId = seedAsset(world, { name: "Synthetic ventilator" });
+    const partId = seedPart(world, { name: "Outlet cartridge" });
+    const fitId = newId();
+    writeTx(db, tx => tx.insert(partCompatibility).values({ id: fitId, assetId, partId, confidence: "likely" }).run());
+    const fromFit = { fitId, unitName: "Synthetic ventilator", partName: "Outlet cartridge", partId };
+    const first = { assetId, fromFit, expectedConsumables: [], consumables: [{ partId, role: "filter", qtyMilli: 2000 }] };
+    expect(expectRefusal(await setConsumables({ ...first, fromFit: { ...fromFit, fitId: newId() } }))).toBe("equipment_fit_changed");
+    unwrap(await setConsumables(first));
+    expect(db.select().from(partCompatibility).where(eq(partCompatibility.id, fitId)).get()?.confidence).toBe("likely");
+    writeTx(db, tx => tx.update(asset).set({ name: "Different unit" }).where(eq(asset.id, assetId)).run());
+    expect(expectRefusal(await setConsumables({ assetId, fromFit, consumables: [] }))).toBe("equipment_fit_changed");
+    expect(db.select().from(assetConsumable).where(eq(assetConsumable.assetId, assetId)).get()?.qtyMilli).toBe(2000);
   });
 
   it("guards stale changes and account switches while accepting identical retries without a second write", async () => {

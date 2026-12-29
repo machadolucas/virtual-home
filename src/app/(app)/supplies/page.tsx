@@ -212,16 +212,15 @@ function SuppliesList({ rows, today }: {
 }
 
 function describe(row: SupplyListRow): string | null {
-  const fits =
-    row.compatibleAssetNames.length === 0
-      ? null
-      : `Fits ${row.compatibleAssetNames.slice(0, 2).join(", ")}` +
-        (row.compatibleAssetNames.length > 2 ? ` +${row.compatibleAssetNames.length - 2} more` : "");
+  const summary = (label: string, names: readonly string[]) => names.length
+    ? `${label} ${names.slice(0, 2).join(", ")}${names.length > 2 ? ` +${names.length - 2} more` : ""}`
+    : null;
   const parts = [
     row.spec,
     [row.manufacturer, row.productCode].filter(Boolean).join(" ") || null,
     row.storagePlaceName,
-    fits,
+    summary("Used by", row.usedByAssetNames),
+    summary("Fit records for", row.compatibleAssetNames),
   ].filter((value): value is string => value !== null && value !== "");
   return parts.length === 0 ? null : parts.join(" · ");
 }

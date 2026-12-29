@@ -114,6 +114,24 @@ function savePart(input: z.output<typeof createPartInput>, session: OperationAct
         "only a kit carries a parts list — tick “this is a kit” first",
       );
     }
+    // The unique index covers individual units. Model-only suggestions can share a name.
+    const equipment = new Set<string>();
+    for (const { assetId, assetModelName } of input.compatibility) {
+      if (!assetId && !assetModelName) {
+        throw new ValidationError(
+          "compatibility_target_missing",
+          "a compatibility row needs either a piece of equipment or a model name",
+        );
+      }
+      if (!assetId) continue;
+      if (equipment.has(assetId)) {
+        const message = "List each unit once. Choose another unit or remove the extra row.";
+        throw new ValidationError("duplicate_compatible_equipment", message, {
+          assetId, fieldErrors: { compatibility: [message] },
+        });
+      }
+      equipment.add(assetId);
+    }
   });
 
   const saved = mapDomainErrors(() =>
@@ -192,12 +210,6 @@ function savePart(input: z.output<typeof createPartInput>, session: OperationAct
       }
 
       for (const entry of input.compatibility) {
-        if (!entry.assetId && !entry.assetModelName) {
-          throw new ValidationError(
-            "compatibility_target_missing",
-            "a compatibility row needs either a piece of equipment or a model name",
-          );
-        }
         tx.insert(partCompatibility)
           .values({
             id: newId(),

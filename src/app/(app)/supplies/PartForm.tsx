@@ -131,6 +131,9 @@ export function PartForm({
 
   const create = useAction(createPart, {
     successTitle: "Item added",
+    messages: {
+      duplicate_compatible_equipment: "Under “What it fits”, choose another unit or remove the duplicate row.",
+    },
     onSuccess: (data) => router.push(`/supplies/${data.partId}`),
   });
   const update = useAction(updatePart, {
@@ -154,6 +157,15 @@ export function PartForm({
     !editing &&
     componentErrors.some((entry) => entry.part !== null || entry.qty !== null);
 
+  const selectedEquipment = new Set<string>();
+  const compatibilityErrors = compatibility.map(({ assetId }) => {
+    if (!assetId) return undefined;
+    if (selectedEquipment.has(assetId)) return "Already listed. Choose another unit or remove this row.";
+    selectedEquipment.add(assetId);
+    return undefined;
+  });
+  const duplicateEquipment = compatibilityErrors.some(Boolean);
+
   const leadTime = readLeadTimeDays(form.leadTimeDays);
   const threshold = readOptionalQuantity(form.reorderThreshold);
   const target = readOptionalQuantity(form.reorderTarget);
@@ -161,14 +173,15 @@ export function PartForm({
     ? "Must be at least the reorder threshold." : null);
   const invalidPolicy = threshold.error !== null || targetError !== null || leadTime.error !== null;
 
-  const additionalError = invalidPolicy ||
+  const invalidForm = componentsIncomplete || invalidPolicy || duplicateEquipment;
+  const additionalError = invalidPolicy || duplicateEquipment ||
     Object.keys(call.fieldErrors).some((field) => ADDITIONAL_FIELDS.has(field));
   useEffect(() => {
     if (additionalError && additionalDetails.current) additionalDetails.current.open = true;
   }, [additionalError, call.fieldErrors]);
 
   const submit = (): void => {
-    if (componentsIncomplete || invalidPolicy) return;
+    if (invalidForm) return;
     const base = {
       name: form.name,
       spec: form.spec,
@@ -647,15 +660,22 @@ export function PartForm({
   const compatibilityDetails = !editing && assetOptions.length > 0 ? (
     <Panel
       title="What it fits"
-      subtitle="So the filter in your hand traces back to a room, and a task can pre-fill its materials."
+      subtitle="Record which units this item may fit. After saving, choose Set amount for any unit that uses it."
     >
       <div className="flex flex-col gap-3">
         {compatibility.map((row, index) => (
           <div key={index} className="flex flex-wrap items-end gap-2">
-            <Field label="Equipment" className="min-w-48 flex-1" hideLabel={index > 0}>
-              {({ id }) => (
+            <Field
+              label="Equipment"
+              className="min-w-48 flex-1"
+              hideLabel={index > 0}
+              error={compatibilityErrors[index]}
+            >
+              {({ id, describedBy, invalid }) => (
                 <Select
                   id={id}
+                  describedBy={describedBy}
+                  invalid={invalid}
                   ariaLabel="Equipment this part fits"
                   value={row.assetId}
                   onValueChange={(value) =>
@@ -833,7 +853,7 @@ export function PartForm({
       )}
 
       <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-line bg-surface/95 py-3 backdrop-blur">
-        <Button type="submit" variant="primary" loading={call.pending} disabled={componentsIncomplete || invalidPolicy}>
+        <Button type="submit" variant="primary" loading={call.pending} disabled={invalidForm}>
           {editing ? "Save changes" : "Add the item"}
         </Button>
         <Button

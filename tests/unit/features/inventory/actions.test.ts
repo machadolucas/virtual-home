@@ -36,7 +36,7 @@ vi.mock("@/server/auth/session", () => {
 });
 
 import { writeTx } from "@/db/client";
-import { appAlert, auditLog, idempotencyKey, part, partLot, partSupplier, shoppingRequest, stockTransaction, storagePlace } from "@/db/schema";
+import { appAlert, assetConsumable, auditLog, idempotencyKey, part, partCompatibility, partLot, partSupplier, shoppingRequest, stockTransaction, storagePlace } from "@/db/schema";
 import { getPart, getStock, raiseNegativeStockAlert, recordTransaction } from "@/domain/inventory";
 import { addDaysLocal, localDateOf } from "@/domain/time";
 import { userContext } from "@/server/queries/settings/household";
@@ -68,6 +68,7 @@ import {
 import {
   expectRefusal,
   makeWorld,
+  seedAsset,
   seedKitComponent,
   seedPart,
   teardown,
@@ -146,6 +147,30 @@ describe("createPart", () => {
     expect(row?.stockMode).toBe("stocked");
     // Defining an item is not the same as having any of it.
     expect(getStock(world.handle.db, partId).onHandMilli).toBe(0);
+  });
+
+  it("rejects repeated equipment IDs before creation and keeps possible fits separate from amounts", async () => {
+    const db = world.handle.db;
+    const first = seedAsset(world, { name: "Fixture unit" });
+    const second = seedAsset(world, { name: "Fixture unit" });
+    const draft = { name: "Fixture filter", unit: "pcs", trackingMode: "discrete" };
+    const fit = { assetId: first, confidence: "likely" };
+    expect(await createPart({
+      ...draft, compatibility: [fit, { ...fit, assetModelName: "Model A", confidence: "confirmed" }],
+    })).toMatchObject({
+      ok: false, error: "duplicate_compatible_equipment",
+      details: { assetId: first, fieldErrors: { compatibility: [expect.stringContaining("List each unit once")] } },
+    });
+    expect(db.select().from(part).all()).toHaveLength(0);
+    const model = { assetModelName: "Model A", confidence: "unverified" };
+    const { partId } = unwrap(await createPart({
+      ...draft, compatibility: [
+        fit, { ...fit, assetId: second },
+        { ...model, manufacturer: "Maker A" }, { ...model, manufacturer: "Maker B" },
+      ],
+    }));
+    expect(db.select().from(partCompatibility).where(eq(partCompatibility.partId, partId)).all()).toHaveLength(4);
+    expect(db.select().from(assetConsumable).where(eq(assetConsumable.partId, partId)).all()).toHaveLength(0);
   });
 
   it("refuses a reorder target below the threshold", async () => {

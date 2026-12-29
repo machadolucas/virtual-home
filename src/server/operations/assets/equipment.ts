@@ -10,6 +10,7 @@ import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { isWholeUnit } from "@/features/inventory/units";
 import { maintenanceOccurrence } from "@/db/schema";
+import { partCompatibility } from "@/db/schema";
 import { isActiveMember } from "@/domain/memberAccess";
 import { replaceAsset as replaceAssetDomain } from "@/domain/assets";
 import { writeAudit } from "@/domain/inventory";
@@ -487,6 +488,19 @@ export const setConsumables = action(setConsumablesInput, (input, session) => {
       // A retry after a lost response can already be fully applied. Neither reorder the
       // lines nor write a second audit entry. Other edits to the equipment are independent.
       const unchanged = sameSet(saved, requested);
+      if (!unchanged && input.fromFit) {
+        const fit = input.fromFit;
+        const currentFit = tx.select({ replaced: asset.replacedByAssetId, archived: part.archivedAtMs })
+          .from(partCompatibility)
+          .innerJoin(asset, eq(asset.id, partCompatibility.assetId))
+          .innerJoin(part, eq(part.id, partCompatibility.partId))
+          .where(and(eq(partCompatibility.id, fit.fitId), eq(asset.id, input.assetId),
+            eq(asset.name, fit.unitName), inArray(asset.status, ["installed", "planned"]),
+            eq(part.id, fit.partId), eq(part.name, fit.partName))).get();
+        if (!currentFit || currentFit.replaced !== null || currentFit.archived !== null) {
+          throw new ConflictError("equipment_fit_changed", "Check the latest equipment and supply before editing.");
+        }
+      }
       if (!unchanged && input.expectedConsumables && !sameSet(saved, byItemAndRole(input.expectedConsumables))) {
         throw new ConflictError("equipment_consumables_changed", "Review the latest supplies before saving.", {
           current: current.map(({ partId, role, qtyMilli, notes }) => ({ partId, role, qtyMilli, notes })),
@@ -531,6 +545,7 @@ export const setConsumables = action(setConsumablesInput, (input, session) => {
       inArray(maintenanceOccurrence.status, ["pending", "due"]))).all()) {
     revalidatePath(`/tasks/${task.id}`);
   }
+  if (input.fromFit) revalidatePath(`/supplies/${input.fromFit.partId}`);
   return { assetId: input.assetId, updatedAtMs };
 });
 

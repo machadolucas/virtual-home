@@ -143,6 +143,12 @@ supply and role when its amount changes. Cancel discards the draft, and saving c
 changes made elsewhere before replacing the list. An archived item can stay on the list
 or be removed. Parts-list kits do not show a shortage for the kit itself.
 
+Supplies search includes equipment names and rooms for saved amounts. **Used by equipment**
+lists installed and planned units, roles and quantities per change. **What it fits** keeps
+separate fit records and their confidence. Choose **Set amount** there to open that unit’s
+editor with the supply selected. Review the role and amount before saving. Recording a possible
+fit alone has no effect on a task or on stock.
+
 Adding equipment from a location opens the form with that location selected. The member can
 choose another location and return to the original directory. A planned unit can be recorded
 before installation and put into service from its details when ready. That change makes it

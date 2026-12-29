@@ -28,6 +28,8 @@ function supply(overrides: Partial<FilterableSupply> = {}): FilterableSupply {
     productCode: "MAC-F7-200",
     storagePlaceName: "Garage shelf B · Autotalli",
     compatibleAssetNames: ["Ilmanvaihtokone"],
+    usedByAssetNames: [],
+    usageTerms: [],
     lots: [],
     isKit: false,
     suggest: false,
@@ -68,6 +70,19 @@ describe("matchesQuery", () => {
     expect(matchesQuery(supply({ compatibleAssetNames: ["Ilmanvaihtökone"] }), "ilmanvaihtokone")).toBe(
       true,
     );
+  });
+
+  it("finds a configured supply by equipment, role or place without a separate fit record", () => {
+    const lot = { id: "batch", label: "RÄ-42" };
+    const item = supply({
+      name: "Insert", compatibleAssetNames: [], usedByAssetNames: ["Lämpöpumppu"],
+      usageTerms: ["filter", "Site · Päätyhuone"], lots: [lot],
+    });
+    expect(supplyQueryMatch(item, "lampopumppu")).toEqual({ lot: null });
+    expect(matchesQuery(item, "insert filter päätyhuone")).toBe(true);
+    expect(matchesQuery(item, "insert lampopumppu basement")).toBe(false);
+    expect(supplyQueryMatch(item, "lampopumppu ra-42")).toEqual({ lot });
+    expect(supplyQueryMatch({ ...item, usedByAssetNames: ["RÄ-42"] }, "ra-42")).toEqual({ lot });
   });
 
   it("requires every term, so two words narrow rather than widen", () => {

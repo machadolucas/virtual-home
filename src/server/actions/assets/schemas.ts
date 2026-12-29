@@ -138,6 +138,9 @@ export const updateAssetInput = assetFields.extend({
 
 export const setConsumablesInput = z.object({
   assetId: z.string().min(1),
+  fromFit: z.object({
+    fitId: z.string().min(1), unitName: z.string().min(1), partId: z.string().min(1), partName: z.string().min(1),
+  }).optional(),
   accountId: z.string().min(1).max(128).optional(),
   // Compare the exact text that was opened, without trimming or normalizing legacy notes.
   expectedConsumables: z.array(consumableLine.omit({ expectedUnit: true }).extend({

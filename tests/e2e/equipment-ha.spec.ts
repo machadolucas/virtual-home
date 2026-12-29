@@ -772,6 +772,61 @@ test("review a category change across filters and distinguish a matching name fr
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("turn a possible fit into a maintenance amount from the supply record", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/new" });
+  const suffix = `${info.project.name} ${Date.now()}`;
+  const unitName = `Example ventilator ${suffix}`;
+  const partName = `Fan cartridge ${suffix}`;
+  const form = page.getByRole("dialog", { name: "New equipment", exact: true });
+  await form.getByRole("textbox", { name: /^Name/ }).first().fill(unitName);
+  await form.getByRole("button", { name: "Add the equipment", exact: true }).press("Enter");
+  await expect(page.getByRole("heading", { name: unitName, exact: true })).toBeVisible();
+  await page.goto("/supplies/new");
+  await page.getByLabel(/^Name/).fill(partName);
+  await page.locator("summary").filter({ hasText: "Additional details" }).press("Enter");
+  const addFit = async () => {
+    await page.getByRole("button", { name: "Add equipment", exact: true }).press("Enter");
+    await page.getByRole("combobox", { name: "Equipment this part fits" }).last().click();
+    const search = page.getByRole("searchbox", { name: "Search options" });
+    if (await search.isVisible()) await search.fill(unitName);
+    await page.getByRole("option").filter({ has: page.getByText(unitName, { exact: true }) }).click();
+  };
+  await addFit();
+  await addFit();
+  const create = page.getByRole("button", { name: "Add the item", exact: true });
+  await expect(create).toBeDisabled();
+  await expect(page.getByText(/Already listed/).first()).toBeVisible();
+  await page.getByRole("button", { name: "Remove this equipment" }).last().click();
+  await create.press("Enter");
+  await expect(page.getByRole("heading", { name: partName, exact: true })).toBeVisible();
+  const fit = page.getByRole("button", { name: `Set amount for ${unitName}` });
+  await expect(page.getByText("Used by equipment", { exact: true })).toHaveCount(0);
+  await fit.click();
+  const edit = page.getByRole("dialog", { name: "What this unit consumes" });
+  await expect(edit.getByRole("combobox", { name: "Item this unit consumes" })).toContainText(partName);
+  const save = edit.getByRole("button", { name: "Save", exact: true });
+  await expect(save).toBeDisabled();
+  await edit.getByRole("combobox", { name: "What role it plays" }).click();
+  await page.getByRole("option", { name: "Filter", exact: true }).click();
+  await edit.getByRole("textbox", { name: "How many it takes" }).fill("2");
+  await save.click();
+  await expect(edit).toBeHidden();
+  await expect(page.getByText("Filter · 2 pcs per change", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Likely — the specification matches/)).toBeVisible();
+  await expect(page.getByRole("button", { name: `Edit amounts for ${unitName}` })).toBeVisible();
+  await info.attach("supply-fit", { body: await page.screenshot(), contentType: "image/png" });
+  await page.goto(`/supplies?q=${encodeURIComponent(unitName)}`);
+  const entry = page.getByRole("link").filter({ hasText: partName });
+  await expect(entry).toContainText(`Used by ${unitName}`);
+  await expect(entry).not.toContainText("Fit records for");
+  await entry.click();
+  await page.getByRole("link", { name: unitName, exact: true }).and(page.locator('[href*="tab=maintenance"]')).click();
+  await expect(page.getByRole("tab", { name: "Maintenance", selected: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: partName, exact: true })).toBeVisible();
+});
+
 test("edit the supplies for a unit without losing notes or a newer edit", async ({ page }, info) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });

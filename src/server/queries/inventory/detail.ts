@@ -14,6 +14,7 @@ import {
   storagePlace,
   stockTransaction,
   user,
+  type AssetStatus,
   type CompatibilityConfidence,
   type PartUnit,
 } from "@/db/schema";
@@ -26,6 +27,9 @@ import {
   equipmentPlaceParent,
   listEquipmentChoices,
 } from "../assets/equipmentChoices";
+import { supplyUsage, type EquipmentUsage } from "./usage";
+
+export type { EquipmentUsage } from "./usage";
 
 export type PartRow = typeof part.$inferSelect;
 export type LotRow = typeof partLot.$inferSelect;
@@ -65,6 +69,9 @@ export interface CompatibilityEntry {
   assetId: string | null;
   label: string;
   locationName: string | null;
+  status: AssetStatus | null;
+  replacedByAssetId: string | null;
+  active: boolean;
   confidence: CompatibilityConfidence;
   note: string | null;
 }
@@ -81,6 +88,7 @@ export interface PartDetail {
   memberOfKits: { partId: string; name: string; onHandMilli: number; qtyMilli: number }[];
   components: KitComponentEntry[];
   compatibility: CompatibilityEntry[];
+  usage: EquipmentUsage[];
   /** Kit-explode groups that can still be undone (no reversal row exists yet). */
   undoableExplodeGroups: { groupId: string; occurredAtMs: number; kitQtyMilli: number }[];
 }
@@ -165,6 +173,8 @@ export function readPartDetail(
       id: partCompatibility.id,
       assetId: partCompatibility.assetId,
       assetName: asset.name,
+      status: asset.status,
+      replacedByAssetId: asset.replacedByAssetId,
       modelName: partCompatibility.assetModelName,
       manufacturer: partCompatibility.manufacturer,
       ...equipmentPlaceFields,
@@ -176,7 +186,7 @@ export function readPartDetail(
     .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
     .leftJoin(equipmentPlaceParent, eq(equipmentPlaceParent.id, location.parentId))
     .where(eq(partCompatibility.partId, partId))
-    .orderBy(asc(partCompatibility.confidence))
+    .orderBy(asc(partCompatibility.confidence), asc(asset.name), asc(partCompatibility.id))
     .all()
     .map((entry) => ({
       id: entry.id,
@@ -186,6 +196,9 @@ export function readPartDetail(
         [entry.manufacturer, entry.modelName].filter(Boolean).join(" ") ??
         "Unnamed",
       locationName: equipmentPlaceHint(entry),
+      status: entry.status,
+      replacedByAssetId: entry.replacedByAssetId,
+      active: entry.replacedByAssetId === null && (entry.status === "installed" || entry.status === "planned"),
       confidence: entry.confidence,
       note: entry.note,
     }));
@@ -201,6 +214,7 @@ export function readPartDetail(
     components,
     memberOfKits,
     compatibility,
+    usage: supplyUsage(tx, [partId]).get(partId) ?? [],
     undoableExplodeGroups: undoableExplodeGroups(tx, partId),
   };
 }

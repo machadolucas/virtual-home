@@ -20,6 +20,9 @@ export interface FilterableSupply {
   productCode: string | null;
   storagePlaceName: string | null;
   compatibleAssetNames: readonly string[];
+  usedByAssetNames: readonly string[];
+  /** Equipment roles and place hints on the current usage lines. */
+  usageTerms: readonly string[];
   lots: readonly SupplyLotClue[];
   isKit: boolean;
   suggest: boolean;
@@ -48,7 +51,8 @@ export function supplyQueryMatch(row: FilterableSupply, query: string): { lot: S
   const exact = row.lots.find(lot => normaliseSearchText(lot.label) === wanted);
   if (exact) return { lot: exact };
   const description = normaliseSearchText([
-    row.name, row.spec, row.manufacturer, row.productCode, row.storagePlaceName, ...row.compatibleAssetNames,
+    row.name, row.spec, row.manufacturer, row.productCode, row.storagePlaceName,
+    ...row.compatibleAssetNames, ...row.usedByAssetNames, ...row.usageTerms,
   ].join(" "));
   const missing = terms.filter(term => !description.includes(term));
   if (!missing.length) return { lot: null };

@@ -12,13 +12,16 @@ import {
   type ConsumableOption, type ConsumableRowDraft, type SavedConsumable,
 } from "../ConsumableRows";
 
+type Fit = { fitId: string; partId: string; partName: string; unitName: string };
 type Snapshot = {
   accountId: string;
   assetId: string;
   initial: readonly SavedConsumable[];
+  fromFit?: Fit;
 };
 
 type Submission = {
+  fromFit?: Fit;
   accountId: string;
   assetId: string;
   expectedConsumables: Pick<SavedConsumable, "partId" | "role" | "qtyMilli" | "notes">[];
@@ -28,7 +31,7 @@ type Submission = {
 const conflict = "The saved supplies changed while you were editing. Load the saved list to replace your draft with those changes.";
 
 export function ConsumablesEditor({
-  assetId, accountId, initial, partOptions,
+  assetId, accountId, initial, partOptions, fromFit,
 }: Snapshot & { partOptions: readonly ConsumableOption[] }) {
   const router = useRouter();
   const [refreshing, startRefresh] = useTransition();
@@ -41,6 +44,7 @@ export function ConsumablesEditor({
     messages: {
       ...consumableMessages,
       equipment_consumables_changed: conflict,
+      equipment_fit_changed: "The equipment or fit record changed. Close this form and reopen the supply before saving.",
       equipment_account_changed: "Sign back into the account that opened this editor before saving.",
     },
     onError: message => {
@@ -60,11 +64,16 @@ export function ConsumablesEditor({
   const open = () => {
     call.reset();
     submitted.current = null;
+    const suggested = fromFit && partOptions.find(part => part.value === fromFit.partId);
+    const addLine = suggested && !initial.some(row => row.partId === suggested.value) && initial.length < 30;
     setDraft({
-      assetId, accountId, initial,
-      rows: initial.map(({ partId, role, qtyMilli, notes, unit }) => ({
-        partId, role, qty: formatMilli(qtyMilli), notes: notes ?? "", expectedUnit: unit,
-      })),
+      assetId, accountId, initial, fromFit,
+      rows: [
+        ...(addLine ? [{ partId: suggested.value, role: "" as const, qty: "1", expectedUnit: suggested.unit }] : []),
+        ...initial.map(({ partId, role, qtyMilli, notes, unit }) => ({
+          partId, role, qty: formatMilli(qtyMilli), notes: notes ?? "", expectedUnit: unit,
+        })),
+      ],
     });
   };
 
@@ -77,6 +86,7 @@ export function ConsumablesEditor({
     }
     if (!reading.values) return;
     submitted.current = {
+      fromFit: draft.fromFit,
       accountId: draft.accountId,
       assetId: draft.assetId,
       expectedConsumables: draft.initial.map(({ partId, role, qtyMilli, notes }) => ({ partId, role, qtyMilli, notes })),
@@ -100,9 +110,13 @@ export function ConsumablesEditor({
     }}
     hideClose={locked}
     size="lg"
-    trigger={<Button size="sm" icon={<Pencil aria-hidden="true" />}>Edit consumables</Button>}
+    trigger={<Button size="sm" className="min-h-11 md:min-h-8" icon={<Pencil aria-hidden="true" />}>
+      {fromFit ? <>{initial.some(row => row.partId === fromFit.partId) ? "Edit amounts" : "Set amount"}
+        <span className="sr-only"> for {fromFit.unitName}</span></> : "Edit consumables"}
+    </Button>}
     title="What this unit consumes"
-    description="Save the amounts needed for one change. You can reuse them when adding supplies to work on this unit."
+    description={draft?.fromFit ? `Edit supplies for ${draft.fromFit.unitName}. Check the role and amount needed for one change.`
+      : "Save the amounts needed for one change. You can reuse them when adding supplies to work on this unit."}
     footer={<>
       {call.error && <p role="alert" className="w-full text-sm font-medium text-overdue">{call.error}</p>}
       <Button variant="ghost" onClick={close} disabled={call.pending}>{call.unconfirmed ? "Close" : "Cancel"}</Button>

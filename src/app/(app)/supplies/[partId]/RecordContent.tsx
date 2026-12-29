@@ -25,6 +25,9 @@ import {
   stockDisplay,
 } from "@/features/inventory/units";
 import { equipmentHouseDestinations } from "@/server/queries/equipmentHouse";
+import { suppliesPerUnit } from "@/server/queries/inventory/usage";
+import { ASSET_STATUS_LABEL, CONSUMABLE_ROLE_LABEL } from "@/features/assets/labels";
+import { ConsumablesEditor } from "../../equipment/[assetId]/ConsumablesEditor";
 import type { PartFormInitial } from "../PartForm";
 import { CorrectRow } from "./CorrectRow";
 import {
@@ -77,9 +80,11 @@ export default async function PartDetailPage({
     horizonDays: household.reorderHorizonDays,
   });
   if (detail === null) return <p role="status">This record is unavailable. It may have been removed. Close this view to continue.</p>;
-  const mapDestinations = equipmentHouseDestinations(db, detail.compatibility.flatMap(row => row.assetId ? [row.assetId] : []));
-
   const { part, stock, suggestion } = detail;
+  const usage = Map.groupBy(detail.usage, row => row.assetId);
+  const candidates = detail.compatibility.flatMap(row => row.active && row.assetId ? [row.assetId] : []);
+  const mapDestinations = equipmentHouseDestinations(db, [...new Set([...candidates, ...usage.keys()])]);
+  const savedLines = suppliesPerUnit(db, part.archivedAtMs === null ? candidates : []);
   const locatedLot = detail.lots.find(lot => lot.id === requestedLot);
   const { totalMilli: shelfMilli, lots: lotBalances } = shelfBalancesOn(db, part.id, today);
   const display = stockDisplay(
@@ -93,8 +98,13 @@ export default async function PartDetailPage({
     label: place.name,
     hint: place.locationName ?? undefined,
   }));
-  const componentOptions = listPartOptions(db, { excludeKits: true })
-    .filter((option) => option.id !== partId)
+  const choices = listPartOptions(db);
+  const partOptions = candidates.length ? choices.map(option => ({
+    value: option.id, label: option.name, hint: option.spec ?? option.unit,
+    unit: option.unit, trackingMode: option.trackingMode, isKit: option.isKit,
+  })) : [];
+  const componentOptions = choices
+    .filter((option) => !option.isKit && option.id !== partId)
     .map((option) => ({
       value: option.id,
       label: option.name,
@@ -562,15 +572,40 @@ export default async function PartDetailPage({
             )}
           </Panel>
 
-          <Panel title="What it fits">
+          {usage.size > 0 && <Panel title="Used by equipment"
+            subtitle="Saved amounts for one change. Open a unit to review its maintenance supplies.">
+            <ul className="divide-y divide-line">
+              {Array.from(usage, ([assetId, rows]) => {
+                const unit = rows[0]!;
+                const target = mapDestinations.get(assetId);
+                return <li key={assetId} className="flex flex-wrap items-center justify-between gap-2 py-2 [overflow-wrap:anywhere]">
+                  <div className="min-w-0">
+                    <Link href={`/equipment/${assetId}?tab=maintenance`}
+                      className="text-sm font-medium text-accent-text underline underline-offset-2">{unit.name}</Link>
+                    {unit.status === "planned" && <Badge className="ml-2" tone="neutral" size="sm">Planned</Badge>}
+                    {unit.locationName && <p className="text-xs text-ink-3">{unit.locationName}</p>}
+                    {rows.map(row => <p key={row.id} className="vh-tnum text-sm text-ink-2">
+                      {CONSUMABLE_ROLE_LABEL[row.role]} · {formatQuantity(row.qtyMilli, part.unit, part.isKit)} per change
+                    </p>)}
+                  </div>
+                  {target && <Link href={target.href as Route}
+                    className="inline-flex min-h-11 items-center text-xs text-accent-text underline underline-offset-2">
+                    {target.label}<span className="sr-only"> for {unit.name}</span>
+                  </Link>}
+                </li>;
+              })}
+            </ul>
+          </Panel>}
+
+          <Panel title="What it fits" subtitle="Fit records describe compatibility. Only a saved amount sets up a supply for maintenance.">
             {detail.compatibility.length === 0 ? (
               <p className="text-sm text-ink-3">
-                Nothing recorded. Adding equipment here is what lets a task pre-fill its materials.
+                No fit records.
               </p>
             ) : (
               <ul className="flex list-none flex-col gap-2">
                 {detail.compatibility.map((entry) => {
-                  const destination = entry.assetId ? mapDestinations.get(entry.assetId) : undefined;
+                  const destination = entry.assetId && !usage.has(entry.assetId) ? mapDestinations.get(entry.assetId) : undefined;
                   return (
                     <li key={entry.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
                       {entry.assetId === null ? (
@@ -586,6 +621,9 @@ export default async function PartDetailPage({
                       {entry.locationName === null ? null : (
                         <span className="text-xs text-ink-3">{entry.locationName}</span>
                       )}
+                      {entry.status && !entry.active && <Badge tone="neutral" size="sm">
+                        {entry.replacedByAssetId ? "Replaced" : ASSET_STATUS_LABEL[entry.status]}
+                      </Badge>}
                       <Badge
                         tone={entry.confidence === "confirmed" ? "ok" : "neutral"}
                         size="sm"
@@ -596,6 +634,11 @@ export default async function PartDetailPage({
                             ? "Likely — the specification matches"
                             : "Unverified"}
                       </Badge>
+                      {entry.assetId && entry.active && part.archivedAtMs === null &&
+                        <ConsumablesEditor assetId={entry.assetId} accountId={session.user.id}
+                          initial={savedLines.get(entry.assetId) ?? []} partOptions={partOptions}
+                          fromFit={{ fitId: entry.id, partId, partName: part.name, unitName: entry.label }} />}
+                      {entry.note && <p className="w-full whitespace-pre-wrap text-xs text-ink-2 [overflow-wrap:anywhere]">{entry.note}</p>}
                       {destination && (
                         <Link
                           href={destination.href as Route}

@@ -2,7 +2,7 @@ import { eq, inArray } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setDbForTests, writeTx, type DbHandle } from "@/db/client";
 import { newId } from "@/db/ids";
-import { asset, assetPlacement, auditLog, householdSetting, location, modelNode, modelRevision, part, partCompatibility } from "@/db/schema";
+import { asset, assetConsumable, assetPlacement, auditLog, householdSetting, location, modelNode, modelRevision, part, partCompatibility } from "@/db/schema";
 import { saveHouseRooms } from "@/server/actions/assets/roomDifferences";
 import { equipmentRoomDifferences } from "@/server/queries/assets/roomDifferences";
 import { equipmentHouseDestinations, equipmentHouseSymbols, legacyEquipmentHouseHref } from "@/server/queries/equipmentHouse";
@@ -10,6 +10,8 @@ import { listEquipment } from "@/server/queries/assets/list";
 import { listSpareOptions } from "@/server/queries/assets/detail";
 import { listTrashEquipment } from "@/server/queries/assets/trash";
 import { listAssetOptions, readPartDetail } from "@/server/queries/inventory/detail";
+import { listSupplies } from "@/server/queries/inventory/list";
+import { matchesQuery } from "@/features/inventory/filter";
 import { searchRecords } from "@/server/queries/search";
 import { seedUser, testDb } from "../helpers/db";
 vi.mock("server-only", () => ({}));
@@ -265,6 +267,64 @@ describe("equipment and compatible supply map destinations", () => {
       expect.objectContaining({ assetId: null, label: "Demo A", locationName: null }),
     ]));
     expect(db.select({ assigned: asset.locationId }).from(asset).where(eq(asset.id, "placed")).get()?.assigned).toBeNull();
+  });
+
+  it("finds the equipment using each supply without promoting a fit or counting a replaced unit", () => {
+    const db = handle.db;
+    const options = { today: "2026-01-01", horizonDays: 30 };
+    writeTx(db, tx => {
+      tx.update(asset).set({ name: "Intake" }).where(eq(asset.id, "placed")).run();
+      tx.update(asset).set({ name: "Intake", status: "planned" }).where(eq(asset.id, "room-only")).run();
+      tx.update(asset).set({ replacedByAssetId: "secondary" }).where(eq(asset.id, "unlocated")).run();
+      tx.update(asset).set({ replacesAssetId: "unlocated", name: "Pump" }).where(eq(asset.id, "secondary")).run();
+      tx.insert(part).values([
+        { id: "pad", name: "Mesh pad", trackingMode: "discrete", unit: "pcs", createdAtMs: 1, updatedAtMs: 1 },
+        { id: "oil", name: "Oil", trackingMode: "measured", unit: "l", createdAtMs: 1, updatedAtMs: 1 },
+      ]).run();
+      tx.insert(assetConsumable).values([
+        { id: "first", partId: "pad", assetId: "placed", role: "filter", qtyMilli: 2000 },
+        { id: "second", partId: "pad", assetId: "placed", role: "other", qtyMilli: 1000 },
+        { id: "third", partId: "pad", assetId: "room-only", role: "filter", qtyMilli: 3000 },
+        { id: "past", partId: "pad", assetId: "retired", role: "bag", qtyMilli: 1000 },
+        { id: "prior", partId: "oil", assetId: "unlocated", role: "fluid", qtyMilli: 750 },
+        { id: "now", partId: "oil", assetId: "secondary", role: "fluid", qtyMilli: 250 },
+      ]).run();
+      tx.insert(partCompatibility).values([
+        { id: "overlap", partId: "pad", assetId: "placed", confidence: "unverified" },
+        { id: "old", partId: "pad", assetId: "retired", confidence: "confirmed" },
+        { id: "replaced", partId: "pad", assetId: "unlocated", confidence: "likely" },
+        { id: "model", partId: "pad", assetModelName: "H7", confidence: "likely" },
+      ]).run();
+    });
+
+    const list = listSupplies(db, options).rows;
+    const pad = list.find(row => row.partId === "pad")!;
+    expect(pad.usedByAssetNames).toEqual(["Intake", "Intake"]);
+    expect(pad.compatibleAssetNames).toEqual(["H7", "retired", "unlocated"]);
+    expect(matchesQuery(pad, "intake filter workshop")).toBe(true);
+    expect(matchesQuery(pad, "bag")).toBe(false);
+    expect(matchesQuery(pad, "h7")).toBe(true);
+    const oil = list.find(row => row.partId === "oil")!;
+    expect(oil.usedByAssetNames).toEqual(["Pump"]);
+    expect(matchesQuery(oil, "pump oil")).toBe(true);
+    expect(matchesQuery(oil, "unlocated")).toBe(false);
+
+    const detail = readPartDetail(db, "pad", options)!;
+    const mapped = { assetId: "placed", name: "Intake", status: "installed", locationName: "Room from House · Site · Workshop" };
+    expect(detail.usage).toEqual([
+      { ...mapped, id: "first", role: "filter", qtyMilli: 2000 },
+      { ...mapped, id: "second", role: "other", qtyMilli: 1000 },
+      { id: "third", assetId: "room-only", name: "Intake", status: "planned", locationName: "Site · Workshop", role: "filter", qtyMilli: 3000 },
+    ]);
+    expect(detail.compatibility).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "overlap", active: true, status: "installed", confidence: "unverified" }),
+      expect.objectContaining({ id: "old", active: false, status: "retired", confidence: "confirmed" }),
+      expect.objectContaining({ id: "replaced", active: false, replacedByAssetId: "secondary" }),
+      expect.objectContaining({ id: "model", active: false, status: null, assetId: null }),
+    ]));
+    expect(readPartDetail(db, "oil", options)?.usage).toEqual([
+      { id: "now", assetId: "secondary", name: "Pump", status: "installed", locationName: null, role: "fluid", qtyMilli: 250 },
+    ]);
   });
 
   it("uses a placement for Locate and a verified room for Room in the directory", () => {
