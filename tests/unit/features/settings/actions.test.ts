@@ -142,6 +142,25 @@ function householdInput(overrides: Record<string, unknown> = {}) {
 }
 
 describe("updateHouseholdSettings", () => {
+  it.each([
+    [{ thresholdPct: 20 }, { batteryClearPct: 20 }, "batteryClearPct"],
+    [{ clearThresholdPct: 25 }, { batteryThresholdPct: 26 }, "batteryThresholdPct"],
+  ] as const)("keeps inherited battery levels valid for a rule with %o", async (rule, input, field) => {
+    unwrap(await updateHouseholdSettings(householdInput()));
+    const { ruleId } = unwrap(await upsertConditionRule({
+      name: "Sensor reminder", kind: "low_battery", scope: "all_batteries", titleTemplate: "Replace cell", ...rule,
+    }));
+    const result = await updateHouseholdSettings(householdInput(input));
+    expect(result).toMatchObject({
+      ok: false, error: "rule_thresholds_conflict",
+      details: { fieldErrors: { [field]: [expect.stringContaining("Sensor reminder")] } },
+    });
+    expect(world.handle.db.select().from(householdSetting).get()).toMatchObject({ batteryThresholdPct: 15, batteryClearPct: 30 });
+    unwrap(await setConditionRuleEnabled({ ruleId, enabled: false }));
+    unwrap(await updateHouseholdSettings(householdInput(input)));
+    expect(expectRefusal(await setConditionRuleEnabled({ ruleId, enabled: true }))).toBe("rule_thresholds_invalid");
+  });
+
   it("saves the whole form and attributes the change", async () => {
     unwrap(
       await updateHouseholdSettings(
@@ -1306,9 +1325,12 @@ describe("condition rules", () => {
     const assetId = seedAsset(world);
     const at = nowMs();
     const registryId = newId();
+    const deviceId = newId();
     writeTx(world.handle.db, (tx) => {
+      tx.insert(haDevice).values({ deviceId, firstSeenMs: at, lastSeenMs: at }).run();
       tx.insert(haEntity)
         .values({
+          deviceId,
           registryId,
           entityId: "sensor.thing_battery",
           uniqueId: "u-1",
@@ -1319,6 +1341,7 @@ describe("condition rules", () => {
           lastSeenMs: at,
         })
         .run();
+      tx.update(haDevice).set({ canonicalBatteryEntityId: registryId }).where(eq(haDevice.deviceId, deviceId)).run();
     });
     const { ruleId } = unwrap(
       await upsertConditionRule({

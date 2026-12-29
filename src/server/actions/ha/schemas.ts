@@ -121,8 +121,14 @@ export const importDeviceInput = z.object({
   idempotencyKey: z.string().min(8).max(200).optional(),
 });
 
+const ruleReview = {
+  expectedAccountId: z.string().min(1).max(240).optional(),
+  expectedUpdatedAtMs: z.number().int().nonnegative().optional(),
+};
+
 export const upsertConditionRuleInput = z
   .object({
+    ...ruleReview,
     ruleId: z.string().min(1).nullable().optional(),
     name: z.string().trim().min(1).max(200),
     kind: z.enum(CONDITION_RULE_KINDS),
@@ -159,11 +165,12 @@ export const upsertConditionRuleInput = z
   );
 
 export const setConditionRuleEnabledInput = z.object({
+  ...ruleReview,
   ruleId: z.string().min(1),
   enabled: z.boolean(),
 });
 
-export const deleteConditionRuleInput = z.object({ ruleId: z.string().min(1) });
+export const deleteConditionRuleInput = z.object({ ...ruleReview, ruleId: z.string().min(1) });
 
 export type ImportDeviceInput = z.infer<typeof importDeviceInput>;
 export type UpsertConditionRuleInput = z.infer<typeof upsertConditionRuleInput>;

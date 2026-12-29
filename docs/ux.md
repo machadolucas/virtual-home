@@ -807,6 +807,13 @@ reading" call for different actions.
 
 ### 10.5 HA link states are not all failures
 
+**Reminder rules** in Home Assistant settings use household battery levels and times by
+default. Choose one reading to search the registry by device, room, name or address.
+For low-battery rules the search lists the monitored level of each eligible device. A low
+reading without a linked unit raises a warning. A task needs equipment for its history.
+An enabled rule for a single reading takes priority over equipment and whole-house rules.
+The low and clear limits are inclusive. Both forms check each effective pair before saving.
+
 A Home Assistant rename updates the active connection by registry ID. Names originally imported
 from the device follow it automatically until edited locally. History stays in Settings. The bell
 stays quiet. A missing connection needs review only while its identity is absent or uncertain.

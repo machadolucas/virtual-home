@@ -83,6 +83,8 @@ import { defaultEquipmentEntityRole } from "@/features/assets/equipmentEntityRol
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { GET as controls } from "@/app/api/equipment/[assetId]/controls/route";
 import { GET as devices } from "@/app/api/equipment/[assetId]/ha-devices/route";
+import { GET as ruleEntities } from "@/app/api/ha/rule-entities/route";
+import { readCanonicalBatteryStates } from "@/server/ha/stateCache";
 import { equipmentDeviceChoices, linkTarget } from "@/server/queries/ha/equipmentDevices";
 import { connectEquipmentDevice } from "@/server/actions/assets/connectDevice";
 import { browseRegistry, listLinkableEntities } from "@/server/queries/ha/registry";
@@ -1690,6 +1692,72 @@ describe("device and entity role compatibility", () => {
   });
 });
 
+
+describe("reminder rule entity picker", () => {
+  function get(query: string, account: string | null = world.user.id) {
+    return ruleEntities(new Request("http://localhost/api/ha/rule-entities?" + query, {
+      headers: account === null ? {} : { "x-vh-account": account },
+    }), { params: Promise.resolve({}) });
+  }
+
+  it("searches the full registry and pages the worker's battery readings independently", async () => {
+    const { db } = world.handle;
+    const batteries = Array.from({ length: 21 }, () => seedHaDevice());
+    const target = batteries[20]!;
+    const other = seedHaDevice();
+    writeTx(db, tx => {
+      tx.insert(haEntity).values(Array.from({ length: 401 }, (_, n) => ({
+        registryId: "early-" + n, entityId: "sensor.aaa_" + n, domain: "sensor", firstSeenMs: 1, lastSeenMs: 1,
+      }))).run();
+      tx.insert(haArea).values({ areaId: "bench", name: "Workshop", lastSeenMs: 1 }).run();
+      for (const { deviceId, registryId } of batteries) {
+        tx.update(haDevice).set({ canonicalBatteryEntityId: registryId }).where(eq(haDevice.deviceId, deviceId)).run();
+      }
+      tx.update(haDevice).set({ areaId: "bench", nameByUser: "East window" })
+        .where(eq(haDevice.deviceId, target.deviceId)).run();
+      tx.update(haEntity).set({ entityId: "sensor.zzz_charge" }).where(eq(haEntity.registryId, target.registryId)).run();
+      tx.insert(haEntityRename).values({ id: newId(), registryId: target.registryId, oldEntityId: target.entityId,
+        newEntityId: "sensor.zzz_charge", source: "event", detectedAtMs: 1 }).run();
+      tx.insert(haEntityState).values({ registryId: target.registryId, entityId: "sensor.zzz_charge", state: "unavailable",
+        lastUpdatedMs: 1, observedAtMs: 1, lastChangedMs: 1, attributesJson: JSON.stringify({ friendly_name: "Välianturi" }) }).run();
+    });
+
+    expect(listLinkableEntities(db, { limit: 400 }).entities.some(r => r.registryId === target.registryId)).toBe(false);
+    const read = async (query: string): Promise<{ entities: { registryId: string }[]; hasMore: boolean }> => {
+      const response = await get(query);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      return response.json();
+    };
+    const first = await read("battery=1");
+    const second = await read("battery=1&page=2");
+    expect(first.hasMore).toBe(true);
+    expect(first.entities).toHaveLength(20);
+    expect(second).toMatchObject({ hasMore: false, entities: [{
+      registryId: target.registryId, name: "Välianturi", canonicalBattery: true, state: "unavailable",
+    }] });
+    expect([...first.entities, ...second.entities].map(row => row.registryId).sort())
+      .toEqual(readCanonicalBatteryStates(db).map(row => row.registryId).sort());
+    expect(await read("battery=1&q=valianturi+east+workshop")).toEqual(second);
+    expect(await read("battery=1&q=" + target.entityId)).toMatchObject({
+      entities: [{ registryId: target.registryId, previousAddress: target.entityId }],
+    });
+    expect(await read("battery=1&q=" + other.entityId)).toEqual({ entities: [], hasMore: false });
+    expect(await read("battery=0&q=" + other.entityId)).toMatchObject({
+      entities: [{ registryId: other.registryId, canonicalBattery: false }],
+    });
+  });
+
+  it("checks the active account and rejects invalid search parameters", async () => {
+    for (const query of ["page=0", "page=1.5", "page=1000001", "battery=false", "q=" + "a".repeat(161)]) {
+      expect((await get(query)).status).toBe(400);
+    }
+    expect((await get("", null)).status).toBe(403);
+    expect((await get("", "another-account")).status).toBe(403);
+    mocks.userId.current = null;
+    expect((await get("")).status).toBe(401);
+  });
+});
 
 describe("equipment entity picker", () => {
   it("keeps an address-like equipment name from matching the wrong device in the registry", async () => {

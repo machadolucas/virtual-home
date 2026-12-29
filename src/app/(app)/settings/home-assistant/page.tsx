@@ -9,12 +9,11 @@ import { PageHeader } from "@/ui/shell";
 import type { IntegrationState } from "@/db/schema";
 import { pageContext } from "@/server/queries/settings/household";
 import { listLocationOptions } from "@/server/queries/assets/list";
-import { listAssetOptions } from "@/server/queries/inventory/detail";
+import { listEquipmentChoices } from "@/server/queries/assets/equipmentChoices";
 import { importTargets } from "@/server/queries/ha/importReview";
 import { listPartOptions } from "@/server/queries/inventory/list";
 import {
   browseRegistry,
-  listLinkableEntities,
   readEntitiesByDevice,
 } from "@/server/queries/ha/registry";
 import { listConditionRules, listLocationMappings } from "@/server/queries/ha/mappings";
@@ -98,12 +97,6 @@ export default async function HomeAssistantSettingsPage({
     }));
   }
 
-  const assets = listAssetOptions(db).map((asset) => ({
-    value: asset.id,
-    label: asset.name,
-    hint: asset.locationName ?? undefined,
-  }));
-
   const browser = (
     <RegistryBrowser
       key={JSON.stringify([session.user.id, destination?.value])}
@@ -168,16 +161,6 @@ export default async function HomeAssistantSettingsPage({
       </Link>
     </>;
   }
-
-  // The condition-rule picker discloses its cap. Equipment linking searches the registry on demand.
-  const linkable = listLinkableEntities(db, { limit: 400 });
-  const ruleEntities = linkable.entities.map((entity) => ({
-    value: entity.registryId,
-    label: entity.entityId,
-    hint:
-      [entity.deviceName, entity.areaName, entity.deviceClass].filter(Boolean).join(" · ") ||
-      entity.domain,
-  }));
 
   const connected = alive && status?.state === "subscribed";
   const setupNeeded = !env.HA_URL || status?.state === "auth_failed";
@@ -296,9 +279,10 @@ export default async function HomeAssistantSettingsPage({
       >
         <RulesPanel
           rules={listConditionRules(db)}
-          assets={assets}
-          entities={ruleEntities}
-          entitiesTruncated={linkable.truncated}
+          assets={listEquipmentChoices(db)
+            .filter(unit => unit.status === "installed" || unit.status === "planned")
+            .map(unit => ({ value: unit.id, label: unit.name, hint: unit.locationName ?? undefined }))}
+          accountId={session.user.id}
           parts={listPartOptions(db, { excludeKits: true }).map((part) => ({
             value: part.id,
             label: part.name,

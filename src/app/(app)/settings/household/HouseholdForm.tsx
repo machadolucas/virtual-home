@@ -46,6 +46,7 @@ export function HouseholdForm({
   const [form, setForm] = useState(initial);
 
   const call = useAction(updateHouseholdSettings, {
+    messages: { rule_thresholds_conflict: "A reminder rule uses this default. Check the battery levels below." },
     successTitle: "Settings saved",
     successDescription: () => "The worker picks these up on its next tick — no restart needed.",
     onSuccess: () => router.refresh(),
@@ -308,7 +309,7 @@ export function HouseholdForm({
       >
         <div className="grid gap-4 sm:grid-cols-2">
           <Field
-            label="Low below"
+            label="Low at or below"
             required
             help="A battery at or under this is worth acting on."
             error={fieldError("batteryThresholdPct")}
@@ -328,7 +329,7 @@ export function HouseholdForm({
           </Field>
 
           <Field
-            label="Clear above"
+            label="Clear at or above"
             required
             help="Must be above the low level. The gap between the two is what stops a battery sitting on the line from opening and closing a task forever."
             error={fieldError("batteryClearPct")}
@@ -492,5 +493,5 @@ export function HouseholdForm({
 
 /** `""` becomes `NaN`, which zod rejects with a field error — better than silently sending 0. */
 function int(raw: string): number {
-  return Number.parseInt(raw, 10);
+  return /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : Number.NaN;
 }

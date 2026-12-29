@@ -625,7 +625,10 @@ export interface LinkableEntity {
  */
 export function listLinkableEntities(
   tx: Db,
-  options: { limit?: number; offset?: number; query?: string; includeHidden?: boolean; assetId?: string } = {},
+  options: {
+    limit?: number; offset?: number; query?: string; includeHidden?: boolean;
+    assetId?: string; canonicalOnly?: boolean;
+  } = {},
 ): { entities: LinkableEntity[]; truncated: boolean } {
   const limit = options.limit ?? 500;
   const name = entityDisplayName();
@@ -663,6 +666,8 @@ export function listLinkableEntities(
     .where(
       and(
         isNull(haEntity.removedAtMs), isNull(haDevice.removedAtMs),
+        // The worker watches this registry identity, even when the latest value is unavailable.
+        options.canonicalOnly ? eq(haEntity.registryId, haDevice.canonicalBatteryEntityId) : undefined,
         ...terms.map(term => exact?.typed === term
           ? sql`${haEntity.registryId} = ${exact.registryId}` : sql`instr(${searchable}, ${term}) > 0`),
         options.includeHidden

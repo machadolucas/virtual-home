@@ -8,6 +8,7 @@ import {
   HOUSEHOLD_SETTING_ID,
   appAlert,
   assetHaLink,
+  conditionRule,
   haNotifyCommand,
   householdSetting,
   user,
@@ -73,6 +74,22 @@ export const updateHouseholdSettings = action(householdSettingsInput, async (inp
         updatedAtMs: nowMs(),
         updatedBy: ctx.actorUserId,
       };
+      // A rule can override just one side of the gap. Check the inherited side
+      // again under the same lock as the settings change.
+      if (before.batteryThresholdPct !== next.batteryThresholdPct || before.batteryClearPct !== next.batteryClearPct) {
+        const watching = tx.select({
+          name: conditionRule.name, low: conditionRule.thresholdPct, clear: conditionRule.clearThresholdPct,
+        }).from(conditionRule).where(and(eq(conditionRule.enabled, true), eq(conditionRule.kind, "low_battery"))).all();
+        for (const rule of watching) {
+          const low = rule.low ?? next.batteryThresholdPct;
+          const clear = rule.clear ?? next.batteryClearPct;
+          if (clear > low) continue;
+          const field = rule.low === null ? "batteryThresholdPct" : "batteryClearPct";
+          const fix = rule.low === null ? `below ${clear}%` : `above ${low}%`;
+          const message = `Choose a value ${fix} or edit “${rule.name}” in Home Assistant reminder rules.`;
+          throw new ValidationError("rule_thresholds_conflict", message, { fieldErrors: { [field]: [message] } });
+        }
+      }
       tx.update(householdSetting)
         .set(next)
         .where(eq(householdSetting.id, HOUSEHOLD_SETTING_ID))

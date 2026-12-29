@@ -12,9 +12,23 @@ import {
   upsertConditionRule,
 } from "@/server/actions/ha/rules";
 
+import { RuleEntityPicker } from "./RuleEntityPicker";
+
+const ruleErrors = {
+  ha_link_account_changed: "Sign back in with the account that opened this rule.",
+  rule_changed: "This rule changed. Reload the page before editing it again.",
+  rule_thresholds_invalid: "The clear level must be higher than the low level, including household defaults.",
+  rule_battery_unavailable: "That reading is no longer monitored. Choose a current battery level.",
+  rule_already_enabled: "An active battery rule already covers this exact target. Edit it or turn it off first.",
+  rule_open_episode: "Turn this rule off before changing what it watches. Its existing tasks will stay open.",
+  rule_open_supply: "Open work uses this rule’s supply. Finish or close that work before changing the supply.",
+  rule_open_override: "Another rule still has an open alert or task here. Review that work or leave this rule off.",
+};
+
 const NO_TARGET = "__none";
 
 export interface RuleView {
+  updatedAtMs: number;
   id: string;
   name: string;
   kind: string;
@@ -75,8 +89,8 @@ const KIND_COPY: Record<ConditionRuleKind, KindCopy> = {
   low_battery: {
     hasThresholds: true,
     unit: "%",
-    lowLabel: "Low below",
-    clearLabel: "Clears above",
+    lowLabel: "Low at or below",
+    clearLabel: "Clears at or above",
     lowHelp: "Blank uses the household default.",
     clearHelp: "Must be above the low level. Blank uses the household default.",
     usesHouseholdDefaults: true,
@@ -131,17 +145,13 @@ function evaluatedYet(kind: ConditionRuleKind): boolean {
 export function RulesPanel({
   rules,
   assets,
-  entities,
-  entitiesTruncated,
+  accountId,
   parts,
   householdDefaults,
 }: {
   rules: readonly RuleView[];
   assets: readonly RuleChoice[];
-  /** Linkable entities, for a rule scoped to one entity. */
-  entities: readonly RuleChoice[];
-  /** The entity list is capped; say so rather than presenting a shortlist as everything. */
-  entitiesTruncated: boolean;
+  accountId: string;
   parts: readonly RuleChoice[];
   householdDefaults: {
     thresholdPct: number;
@@ -153,33 +163,27 @@ export function RulesPanel({
   return (
     <div className="flex flex-col gap-4">
       <p className="max-w-prose text-sm leading-6 text-ink-2">
-        A rule watches a reading and opens a task when it stays out of range. The gap between the
-        low level and the clear level, plus the two “for at least” times, are what stop a battery
-        sitting on the line from opening and closing a task forever. On a{" "}
-        <strong className="font-semibold text-ink">low battery</strong> rule — and only that kind —
-        a blank field falls back to the household default: below{" "}
-        <strong className="font-semibold text-ink">{householdDefaults.thresholdPct} %</strong>,
-        clears above{" "}
-        <strong className="font-semibold text-ink">{householdDefaults.clearPct} %</strong>,
-        sustained {householdDefaults.sustainMinutes} min, recovered{" "}
-        {householdDefaults.clearSustainMinutes} min. The other kinds have no such fallback, and a
-        blank field on one of them is genuinely unset.
+        Low-battery tasks open at or below <strong>{householdDefaults.thresholdPct}%</strong> for{" "}
+        {householdDefaults.sustainMinutes} min. The alert clears at or above{" "}
+        <strong>{householdDefaults.clearPct}%</strong> for {householdDefaults.clearSustainMinutes} min.
+        These household defaults apply wherever a battery rule leaves a field blank.
       </p>
 
       {rules.length === 0 ? (
         <p className="text-sm text-ink-3">
-          No rules yet. Without one, battery levels are shown but never become work.
+          No rules yet. Add one to turn low readings into tasks for linked equipment.
         </p>
       ) : (
         <ul className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
           {rules.map((rule) => (
-            <li key={rule.id} className="flex flex-col gap-1.5 px-3 py-3">
+            <li key={rule.id} id={`rule-${rule.id}`} tabIndex={-1}
+              className="flex scroll-mt-24 flex-col gap-1.5 px-3 py-3 target:bg-surface-2 [overflow-wrap:anywhere]">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-semibold text-ink">{rule.name}</span>
                 <Badge tone="neutral" size="sm">
                   {KIND_LABEL[rule.kind as ConditionRuleKind] ?? rule.kind}
                 </Badge>
-                <Badge tone="neutral" size="sm">
+                <Badge tone="neutral" size="sm" className="h-auto min-h-5 max-w-full whitespace-normal [overflow-wrap:anywhere]">
                   {rule.scope === "all_batteries"
                     ? "Every battery"
                     : rule.scope === "asset"
@@ -187,20 +191,22 @@ export function RulesPanel({
                       : (rule.entityId ?? "one entity")}
                 </Badge>
                 <span className="ml-auto flex items-center gap-1">
-                  <ToggleRule ruleId={rule.id} enabled={rule.enabled} name={rule.name} />
+                  <ToggleRule rule={rule} accountId={accountId} />
                   <RuleDialog
                     assets={assets}
-                    entities={entities}
-                    entitiesTruncated={entitiesTruncated}
+                    accountId={accountId}
+                    defaults={householdDefaults}
                     parts={parts}
                     triggerLabel={`Edit ${rule.name}`}
                     iconOnly
                     initial={{
                       ruleId: rule.id,
+                      updatedAtMs: rule.updatedAtMs,
                       name: rule.name,
                       kind: rule.kind as ConditionRuleKind,
                       scope: rule.scope as "all_batteries" | "asset" | "entity",
                       assetId: rule.assetId ?? "",
+                      assetLabel: rule.assetName ?? "",
                       haEntityRegistryId: rule.haEntityRegistryId ?? "",
                       entityLabel: rule.entityId ?? "",
                       thresholdPct: rule.thresholdPct === null ? "" : String(rule.thresholdPct),
@@ -218,7 +224,7 @@ export function RulesPanel({
                       enabled: rule.enabled,
                     }}
                   />
-                  <DeleteRule ruleId={rule.id} name={rule.name} />
+                  <DeleteRule rule={rule} accountId={accountId} />
                 </span>
               </div>
 
@@ -249,8 +255,8 @@ export function RulesPanel({
       <div className="flex flex-wrap items-center gap-2">
         <RuleDialog
           assets={assets}
-          entities={entities}
-          entitiesTruncated={entitiesTruncated}
+          accountId={accountId}
+          defaults={householdDefaults}
           parts={parts}
           triggerLabel="New rule"
           initial={{
@@ -258,6 +264,7 @@ export function RulesPanel({
             kind: "low_battery",
             scope: "all_batteries",
             assetId: "",
+            assetLabel: "",
             haEntityRegistryId: "",
             entityLabel: "",
             thresholdPct: "",
@@ -271,8 +278,7 @@ export function RulesPanel({
           }}
         />
         <span className="text-xs text-ink-3">
-          Switching a rule off closes its open episodes but leaves the tasks it opened open — a job
-          nobody did is still a job.
+          Turning off a rule stops its alerts. Existing tasks stay open.
         </span>
       </div>
     </div>
@@ -281,12 +287,14 @@ export function RulesPanel({
 
 interface RuleDraft {
   ruleId?: string;
+  updatedAtMs?: number;
   name: string;
   kind: ConditionRuleKind;
   scope: "all_batteries" | "asset" | "entity";
   assetId: string;
+  assetLabel: string;
   haEntityRegistryId: string;
-  /** `entity_id` of `haEntityRegistryId`, so a target outside the capped list still has a name. */
+  /** Preserve the address even if the registry stops listing this reading. */
   entityLabel: string;
   thresholdPct: string;
   clearThresholdPct: string;
@@ -300,27 +308,29 @@ interface RuleDraft {
 
 function RuleDialog({
   initial,
+  defaults,
   assets,
-  entities,
-  entitiesTruncated,
+  accountId,
   parts,
   triggerLabel,
   iconOnly = false,
 }: {
   initial: RuleDraft;
   assets: readonly RuleChoice[];
-  entities: readonly RuleChoice[];
-  entitiesTruncated: boolean;
+  accountId: string;
+  defaults: HouseholdDefaults;
   parts: readonly RuleChoice[];
   triggerLabel: string;
   iconOnly?: boolean;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(initial);
+  const [draft, setDraft] = useState({ ...initial, accountId });
+  const [choosing, setChoosing] = useState(false);
   const editing = initial.ruleId !== undefined;
 
   const call = useAction(upsertConditionRule, {
+    messages: ruleErrors,
     successTitle: editing ? "Rule saved" : "Rule created",
     onSuccess: () => {
       setOpen(false);
@@ -333,26 +343,37 @@ function RuleDialog({
 
   const copy = KIND_COPY[draft.kind];
 
-  // A rule can point at an entity the capped list does not contain (it is hidden, diagnostic, or
-  // simply beyond the cap). Dropping it from the options would silently retarget the rule on the
-  // next save, so the current value is always present.
-  const entityOptions =
-    draft.haEntityRegistryId !== "" &&
-    !entities.some((entity) => entity.value === draft.haEntityRegistryId)
-      ? [
-          {
-            value: draft.haEntityRegistryId,
-            label: draft.entityLabel === "" ? draft.haEntityRegistryId : draft.entityLabel,
-            hint: "currently targeted; not in the list above",
-          },
-          ...entities,
-        ]
-      : entities;
+  const low = optionalInt(draft.thresholdPct);
+  const clear = optionalInt(draft.clearThresholdPct);
+  const sustain = optionalInt(draft.sustainMinutes);
+  const recovered = optionalInt(draft.clearSustainMinutes);
+  const lowError = numberError(low, 100);
+  const effectiveLow = low ?? (copy.usesHouseholdDefaults ? defaults.thresholdPct : null);
+  const effectiveClear = clear ?? (copy.usesHouseholdDefaults ? defaults.clearPct : null);
+  const clearError = numberError(clear, 100) ?? (
+    !lowError && effectiveLow !== null && effectiveClear !== null && effectiveClear <= effectiveLow
+      ? `Clear above ${effectiveLow}%. The current clear level is ${effectiveClear}%.` : undefined);
+  const sustainError = numberError(sustain, 20_160);
+  const recoveredError = numberError(recovered, 20_160);
+  const missingTarget = (draft.scope === "entity" && !draft.haEntityRegistryId)
+    || (draft.scope === "asset" && !draft.assetId);
+  const invalidLevels = Boolean(sustainError || recoveredError || (copy.hasThresholds && (lowError || clearError)));
+  const invalid = missingTarget || invalidLevels || choosing;
+  const savedUnit = initial.assetId && !assets.some(unit => unit.value === initial.assetId)
+    ? [{ value: initial.assetId, label: initial.assetLabel || "Previous equipment", hint: "No longer in use" }] : [];
 
   return (
     <Dialog
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={next => {
+        if (call.pending) return;
+        if (next) {
+          call.reset();
+          setChoosing(false);
+          setDraft({ ...initial, accountId });
+        }
+        setOpen(next);
+      }}
       size="lg"
       trigger={
         iconOnly ? (
@@ -369,7 +390,7 @@ function RuleDialog({
         )
       }
       title={editing ? `Edit ${initial.name}` : "New condition rule"}
-      description="Turns a reading into a task, with the hysteresis that stops it flapping."
+      description="Choose what to watch and when to open a task."
       footer={
         <>
           <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>
@@ -377,10 +398,12 @@ function RuleDialog({
           </Button>
           <Button
             loading={call.pending}
-            disabled={draft.name.trim() === "" || draft.titleTemplate.trim() === ""}
+            disabled={invalid || !draft.name.trim() || !draft.titleTemplate.trim()}
             onClick={() =>
               call.run({
                 ruleId: draft.ruleId ?? null,
+                expectedAccountId: draft.accountId,
+                expectedUpdatedAtMs: draft.updatedAtMs,
                 name: draft.name,
                 kind: draft.kind,
                 scope: draft.scope,
@@ -389,10 +412,10 @@ function RuleDialog({
                   draft.scope === "entity" && draft.haEntityRegistryId !== ""
                     ? draft.haEntityRegistryId
                     : null,
-                thresholdPct: optionalInt(draft.thresholdPct),
-                clearThresholdPct: optionalInt(draft.clearThresholdPct),
-                sustainMinutes: optionalInt(draft.sustainMinutes),
-                clearSustainMinutes: optionalInt(draft.clearSustainMinutes),
+                thresholdPct: copy.hasThresholds ? low : null,
+                clearThresholdPct: copy.hasThresholds ? clear : null,
+                sustainMinutes: sustain,
+                clearSustainMinutes: recovered,
                 defaultPartId: draft.defaultPartId === "" ? null : draft.defaultPartId,
                 priority: draft.priority as (typeof PRIORITIES)[number],
                 titleTemplate: draft.titleTemplate,
@@ -400,7 +423,7 @@ function RuleDialog({
               })
             }
           >
-            {editing ? "Save" : "Create it"}
+            {editing ? "Save" : "Create rule"}
           </Button>
         </>
       }
@@ -411,6 +434,7 @@ function RuleDialog({
             {({ id }) => (
               <Input
                 id={id}
+                maxLength={200}
                 value={draft.name}
                 onChange={(event) => set("name", event.target.value)}
                 autoFocus
@@ -422,7 +446,14 @@ function RuleDialog({
               <Select
                 id={id}
                 value={draft.kind}
-                onValueChange={(value) => set("kind", value as ConditionRuleKind)}
+                onValueChange={(value) => {
+                  setChoosing(false);
+                  setDraft(current => ({
+                    ...current, kind: value as ConditionRuleKind,
+                    ...(value === "low_battery" && current.kind !== value
+                      ? { haEntityRegistryId: "", entityLabel: "" } : {}),
+                  }));
+                }}
                 options={CONDITION_RULE_KINDS.map((kind) => ({
                   value: kind,
                   label: KIND_LABEL[kind],
@@ -433,16 +464,17 @@ function RuleDialog({
           <Field
             label="Scope"
             required
-            help="“Every battery” covers each device's canonical battery entity, which is the one the app picks and verifies numerically."
+            help={draft.kind === "low_battery" ? "A rule for one reading takes priority over equipment and whole-house rules." : undefined}
           >
             {({ id, describedBy }) => (
               <Select
                 id={id}
                 describedBy={describedBy}
                 value={draft.scope}
-                onValueChange={(value) =>
-                  set("scope", value as "all_batteries" | "asset" | "entity")
-                }
+                onValueChange={(value) => {
+                  setChoosing(false);
+                  set("scope", value as RuleDraft["scope"]);
+                }}
                 options={[
                   { value: "all_batteries", label: "Every battery in the house" },
                   { value: "asset", label: "One piece of equipment" },
@@ -460,54 +492,51 @@ function RuleDialog({
                   invalid={invalid}
                   value={draft.assetId === "" ? NO_TARGET : draft.assetId}
                   onValueChange={(value) => set("assetId", value === NO_TARGET ? "" : value)}
-                  options={[{ value: NO_TARGET, label: "Choose equipment…" }, ...assets]}
+                  options={[{ value: NO_TARGET, label: "Choose equipment…" }, ...savedUnit, ...assets]}
                 />
               )}
             </Field>
           ) : null}
-          {/* Without this the “One specific entity” scope was unreachable: the server refuses the
-              save (`haEntityRegistryId` is required for it) and nothing on screen said which field
-              was missing, because the field did not exist. */}
-          {draft.scope === "entity" ? (
-            <Field
-              label="Which entity"
-              required
-              help={
-                entityOptions.length === 0
-                  ? "The registry cache holds no linkable entities yet, so there is nothing to point at."
-                  : entitiesTruncated
-                    ? "The first 400 entities the registry cache holds, by entity id. If the one you want is not here, link it from its device first."
-                    : "Every linkable entity in the registry cache, by entity id."
-              }
-              error={call.fieldErrors["haEntityRegistryId"]?.[0]}
-            >
-              {({ id, describedBy, invalid }) => (
-                <Select
-                  id={id}
-                  describedBy={describedBy}
-                  invalid={invalid}
-                  value={draft.haEntityRegistryId === "" ? NO_TARGET : draft.haEntityRegistryId}
-                  onValueChange={(value) =>
-                    set("haEntityRegistryId", value === NO_TARGET ? "" : value)
-                  }
-                  options={[{ value: NO_TARGET, label: "Choose an entity…" }, ...entityOptions]}
-                />
+          {draft.scope === "entity" && (
+            <Field label={draft.kind === "low_battery" ? "Battery reading" : "Which entity"}
+              required className="min-w-0 sm:col-span-2"
+              help={draft.kind === "low_battery" ? "Only monitored battery levels are listed. A reading without linked equipment raises a link warning instead of a task." : undefined}
+              error={call.fieldErrors["haEntityRegistryId"]?.[0]}>
+              {({ id, describedBy }) => (
+                <RuleEntityPicker key={draft.kind} id={id} describedBy={describedBy} accountId={draft.accountId}
+                  onChanging={setChoosing}
+                  battery={draft.kind === "low_battery"} registryId={draft.haEntityRegistryId} label={draft.entityLabel}
+                  onChoose={entity => {
+                    call.reset();
+                    setDraft(current => ({ ...current, haEntityRegistryId: entity.registryId, entityLabel: entity.entityId }));
+                  }} />
               )}
             </Field>
-          ) : null}
+          )}
         </div>
 
-        <div className="grid gap-4 border-t border-line pt-4 sm:grid-cols-2">
+        <details className="border-t border-line" key={draft.kind} open={!copy.usesHouseholdDefaults || editing}>
+          <summary className="cursor-pointer py-3 text-sm font-medium">
+            Levels and timing
+            {invalidLevels ? <span className="ml-2 text-overdue">Check values</span>
+              : copy.usesHouseholdDefaults && <span className="mt-1 block text-xs font-normal text-ink-2">
+                Open at or below {effectiveLow}% for {sustain ?? defaults.sustainMinutes} min.
+                Clear at or above {effectiveClear}% for {recovered ?? defaults.clearSustainMinutes} min.
+              </span>}
+          </summary>
+          <div className="grid gap-4 sm:grid-cols-2">
           {/* “Device unavailable” has no reading to compare, so it has no levels — showing two
               percentage boxes for it invited numbers that mean nothing. */}
           {copy.hasThresholds ? (
             <>
-              <Field label={copy.lowLabel} help={copy.lowHelp}>
+              <Field label={copy.lowLabel} help={copy.lowHelp} error={lowError}>
                 {({ id, describedBy }) => (
                   <Input
                     id={id}
                     aria-describedby={describedBy}
                     inputMode="numeric"
+                    placeholder={copy.usesHouseholdDefaults ? String(defaults.thresholdPct) : undefined}
+                    aria-invalid={Boolean(lowError) || undefined}
                     value={draft.thresholdPct}
                     onChange={(event) => set("thresholdPct", event.target.value)}
                     trailing={<span className="text-xs text-ink-3">{copy.unit}</span>}
@@ -517,7 +546,7 @@ function RuleDialog({
               <Field
                 label={copy.clearLabel}
                 help={copy.clearHelp}
-                error={call.fieldErrors["clearThresholdPct"]?.[0]}
+                error={clearError ?? call.fieldErrors["clearThresholdPct"]?.[0]}
               >
                 {({ id, describedBy, invalid }) => (
                   <Input
@@ -525,6 +554,7 @@ function RuleDialog({
                     aria-describedby={describedBy}
                     aria-invalid={invalid || undefined}
                     inputMode="numeric"
+                    placeholder={copy.usesHouseholdDefaults ? String(defaults.clearPct) : undefined}
                     value={draft.clearThresholdPct}
                     onChange={(event) => set("clearThresholdPct", event.target.value)}
                     trailing={<span className="text-xs text-ink-3">{copy.unit}</span>}
@@ -540,6 +570,7 @@ function RuleDialog({
           )}
           <Field
             label="Low for at least"
+            error={sustainError}
             help={
               copy.usesHouseholdDefaults
                 ? "Blank uses the household default."
@@ -551,6 +582,8 @@ function RuleDialog({
                 id={id}
                 aria-describedby={describedBy}
                 inputMode="numeric"
+                placeholder={copy.usesHouseholdDefaults ? String(defaults.sustainMinutes) : undefined}
+                aria-invalid={Boolean(sustainError) || undefined}
                 value={draft.sustainMinutes}
                 onChange={(event) => set("sustainMinutes", event.target.value)}
                 trailing={<span className="text-xs text-ink-3">minutes</span>}
@@ -559,6 +592,7 @@ function RuleDialog({
           </Field>
           <Field
             label="Recovered for at least"
+            error={recoveredError}
             help={
               copy.usesHouseholdDefaults
                 ? "Blank uses the household default."
@@ -570,6 +604,8 @@ function RuleDialog({
                 id={id}
                 aria-describedby={describedBy}
                 inputMode="numeric"
+                placeholder={copy.usesHouseholdDefaults ? String(defaults.clearSustainMinutes) : undefined}
+                aria-invalid={Boolean(recoveredError) || undefined}
                 value={draft.clearSustainMinutes}
                 onChange={(event) => set("clearSustainMinutes", event.target.value)}
                 trailing={<span className="text-xs text-ink-3">minutes</span>}
@@ -585,9 +621,18 @@ function RuleDialog({
               </span>
             </p>
           )}
-        </div>
+          </div>
+        </details>
 
-        <div className="grid gap-4 border-t border-line pt-4 sm:grid-cols-2">
+        <details className="border-t border-line" open={editing}>
+          <summary className="cursor-pointer py-3 text-sm font-medium">
+            Task and supply
+            <span className="mt-1 block text-xs font-normal text-ink-2 [overflow-wrap:anywhere]">
+              {draft.titleTemplate.trim() || "Enter a task title"} · {draft.priority} priority
+              {draft.defaultPartId && ` · ${parts.find(part => part.value === draft.defaultPartId)?.label ?? "Saved part"}`}
+            </span>
+          </summary>
+          <div className="grid gap-4 sm:grid-cols-2">
           <Field
             label="Task title"
             required
@@ -597,6 +642,7 @@ function RuleDialog({
               <Input
                 id={id}
                 aria-describedby={describedBy}
+                maxLength={200}
                 value={draft.titleTemplate}
                 onChange={(event) => set("titleTemplate", event.target.value)}
               />
@@ -627,7 +673,8 @@ function RuleDialog({
               />
             )}
           </Field>
-        </div>
+          </div>
+        </details>
 
         <Switch
           checked={draft.enabled}
@@ -646,42 +693,43 @@ function RuleDialog({
   );
 }
 
-function ToggleRule({
-  ruleId,
-  enabled,
-  name,
-}: {
-  ruleId: string;
-  enabled: boolean;
-  name: string;
-}) {
+function ToggleRule({ rule, accountId }: { rule: RuleView; accountId: string }) {
+  const { id: ruleId, enabled, name } = rule;
   const router = useRouter();
-  const call = useAction(setConditionRuleEnabled, { onSuccess: () => router.refresh() });
+  const call = useAction(setConditionRuleEnabled, { messages: ruleErrors, onSuccess: () => router.refresh() });
   return (
     <Switch
       checked={enabled}
       disabled={call.pending}
-      onCheckedChange={(checked) => call.run({ ruleId, enabled: checked })}
+      onCheckedChange={(checked) => call.run({
+        ruleId, enabled: checked, expectedAccountId: accountId, expectedUpdatedAtMs: rule.updatedAtMs,
+      })}
       ariaLabel={enabled ? `Switch off ${name}` : `Switch on ${name}`}
     />
   );
 }
 
-function DeleteRule({ ruleId, name }: { ruleId: string; name: string }) {
+function DeleteRule({ rule, accountId }: { rule: RuleView; accountId: string }) {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const [review, setReview] = useState<{ rule: RuleView; accountId: string } | null>(null);
+  const name = (review?.rule ?? rule).name;
   const call = useAction(deleteConditionRule, {
+    messages: ruleErrors,
     successTitle: "Rule deleted",
     onSuccess: () => {
-      setOpen(false);
+      setReview(null);
       router.refresh();
     },
   });
 
   return (
     <Dialog
-      open={open}
-      onOpenChange={setOpen}
+      open={Boolean(review)}
+      onOpenChange={next => {
+        if (call.pending) return;
+        if (next) call.reset();
+        setReview(next ? { rule, accountId } : null);
+      }}
       trigger={
         <IconButton
           label={`Delete ${name}`}
@@ -691,21 +739,22 @@ function DeleteRule({ ruleId, name }: { ruleId: string; name: string }) {
         />
       }
       title={`Delete ${name}?`}
-      description="A rule that has already produced tasks cannot be deleted — those tasks were real. Disabling it is the honest alternative."
+      description="You can turn off rules with task history to keep their records."
       footer={
         <>
-          <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>
+          <Button variant="ghost" onClick={() => setReview(null)} disabled={call.pending}>
             Cancel
           </Button>
-          <Button variant="danger" loading={call.pending} onClick={() => call.run({ ruleId })}>
+          <Button variant="danger" loading={call.pending} onClick={() => review && call.run({
+            ruleId: review.rule.id, expectedAccountId: review.accountId, expectedUpdatedAtMs: review.rule.updatedAtMs,
+          })}>
             Delete it
           </Button>
         </>
       }
     >
       <p className="text-sm leading-6 text-ink-2">
-        If the deletion is refused, that is the database protecting the tasks this rule opened. Turn
-        the rule off instead: it stops watching and keeps the record of what it once did.
+        This permanently removes the rule for {review?.rule.entityId ?? review?.rule.assetName ?? "the selected scope"}.
       </p>
       {call.error === null ? null : (
         <p role="alert" className="mt-3 text-sm font-medium text-overdue">
@@ -758,6 +807,9 @@ function ruleSummary(rule: RuleView, defaults: HouseholdDefaults): string {
 
   const low = level(rule.thresholdPct, defaults.thresholdPct);
   const clear = level(rule.clearThresholdPct, defaults.clearPct);
+  if (kind === "low_battery") {
+    return `At or below ${low} for ${sustain}, clears at or above ${clear} for ${clearSustain}.`;
+  }
   const direction = kind === "threshold_above" ? "Above" : "Below";
   return `${direction} ${low} for ${sustain}, clears at ${clear} for ${clearSustain}.`;
 }
@@ -765,6 +817,11 @@ function ruleSummary(rule: RuleView, defaults: HouseholdDefaults): string {
 function optionalInt(raw: string): number | null {
   const trimmed = raw.trim();
   if (trimmed === "") return null;
-  const value = Number.parseInt(trimmed, 10);
-  return Number.isFinite(value) ? value : null;
+  return /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+}
+
+function numberError(value: number | null, max: number): string | undefined {
+  if (value !== null && (!Number.isInteger(value) || value < 0 || value > max)) {
+    return `Enter a whole number from 0 to ${max}.`;
+  }
 }

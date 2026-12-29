@@ -125,6 +125,7 @@ export function listLocationMappings(tx: Db): MappingRow[] {
 
 export interface ConditionRuleListRow {
   id: string;
+  updatedAtMs: number;
   name: string;
   kind: string;
   scope: string;
@@ -154,6 +155,7 @@ export function listConditionRules(tx: Db): ConditionRuleListRow[] {
   return tx
     .select({
       id: conditionRule.id,
+      updatedAtMs: conditionRule.updatedAtMs,
       name: conditionRule.name,
       kind: conditionRule.kind,
       scope: conditionRule.scope,
