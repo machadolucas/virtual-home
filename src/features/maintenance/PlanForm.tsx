@@ -18,6 +18,7 @@ import { NEW_PROPERTY_TARGET } from "@/domain/wholeProperty";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { SCHEDULE_TITLE_LIMIT, useScheduleExcerpt, type SelectedScheduleText } from "./ScheduleExcerpt";
 import { repeatInTitle, type ExcerptInterval } from "./excerptInterval";
+import { titleTargetMatcher } from "./titleTarget";
 import { ScheduleFileLink } from "./ScheduleFileLink";
 import type { PageInstructions, ScheduleFileStart } from "@/server/queries/maintenance/planFile";
 import { PageInstructionChoices, refreshPageInstructions } from "./PageInstructionChoices";
@@ -25,9 +26,9 @@ import { PlanSupplyCreator, type WorkSupply } from "./PlanSupplyCreator";
 import { ProviderPicker } from "@/features/providers/ProviderPicker";
 import { installationDateLabel } from "@/features/assets/installationDate";
 import { exactInstallationDay, type StoredInstallationDate } from "@/domain/installationDate";
-import { isValidLocalDate } from "@/domain/time";
+import { addDaysLocal, isValidLocalDate } from "@/domain/time";
 import { startNowAnchor, describeRule, type RecurrenceRule } from "@/domain/recurrence";
-import { useCallback, useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { isRedirectError } from "next/dist/client/components/redirect-error";
 import { getURLFromRedirectError } from "next/dist/client/components/redirect";
@@ -414,7 +415,12 @@ export function PlanForm({
     (creating && procedureStart && !reviewInstructions ? instructionVersion?.linkedEquipmentIds : undefined);
   const linkedValues = new Set(citedEquipment?.map(id => `asset:${id}`));
   const linkedTargets = citedEquipment ? eligibleTargets.filter(option => linkedValues.has(option.value)) : [];
-  const singleSuggestion = !target && linkedTargets.length === 1 ? linkedTargets[0] : undefined;
+  const fileSuggestion = !target && linkedTargets.length === 1 ? linkedTargets[0] : undefined;
+  const quickTarget = creating && taskEntry && !chosenTarget && !initial?.target && !unavailableTarget &&
+    !fileStart && !procedureStart && !choice.reviewIds && !unavailableTargets.length;
+  const matchTitle = useMemo(() => quickTarget ? titleTargetMatcher(targets) : null, [quickTarget, targets]);
+  const singleSuggestion = fileSuggestion ?? matchTitle?.(title);
+  const property = quickTarget && !singleSuggestion ? targets.find(option => option.wholeProperty) : undefined;
   const fileHint = fileStart ? "Linked to this file" : "Shares a file with these instructions";
   const orderedTargetOptions = linkedTargets.length ? [
     ...linkedTargets.map(option => ({ ...option, hint: [fileHint, option.hint].filter(Boolean).join(" · ") })),
@@ -656,6 +662,12 @@ export function PlanForm({
     setChoice({ value });
   }
 
+  function applyTarget(value: string) {
+    if (formScope.current) markEditorDirty(formScope.current);
+    chooseTarget(value);
+    document.getElementById(`${optionsId}-target`)?.focus();
+  }
+
   const dateField = (
     <Field
       label={once ? "Due date" : seedKind === "first_due_date" ? "First task due on" : seedKind === "baseline_approx" ? "Approximate date" : compactStartingPoints && seedKind === "baseline_exact" ? "Last done on" : "Date"}
@@ -870,8 +882,10 @@ export function PlanForm({
       {fileStart && <ScheduleFileLink {...fileStart} />}
       <fieldset className="contents" disabled={Boolean(fileStart && (pending || unconfirmedFileSave))}
         inert={fileStart && (pending || unconfirmedFileSave) ? true : undefined}>
-      {!setupOnly && <Panel title={taskEntry ? undefined : "What and where"}>
-        <div className="flex flex-col gap-4">
+      {!setupOnly && <Panel title={taskEntry ? undefined : "What and where"}
+        className={taskEntry ? "max-sm:overflow-visible max-sm:border-0 max-sm:bg-transparent max-sm:shadow-none" : undefined}
+        bodyClassName={taskEntry ? "max-sm:p-0" : undefined}>
+        <div className={taskEntry ? "flex flex-col gap-3 sm:gap-4" : "flex flex-col gap-4"}>
           <Field
             label="What needs doing"
             required
@@ -881,6 +895,8 @@ export function PlanForm({
               <Input
                 id={id}
                 value={title}
+                data-record-initial-focus={creating && taskEntry && !title ? "" : undefined}
+                className={taskEntry ? "min-h-11 text-base md:min-h-9 md:text-sm" : undefined}
                 placeholder={creating ? taskEntry ? "Check filters every 3 months" : "Replace the ventilation filters" : undefined}
                 aria-describedby={describedBy}
                 maxLength={fileStart ? SCHEDULE_TITLE_LIMIT : undefined}
@@ -893,10 +909,10 @@ export function PlanForm({
               <Button size="sm" className="min-h-11 md:min-h-8" variant="secondary" disabled={pending} onClick={toggleTitleRepeat}>
                 {repeatOffer ? `Repeat every ${describeInterval(repeatOffer.interval.every, repeatOffer.interval.unit)}` : taskEntry ? "Undo repeat" : "Undo interval"}
               </Button>
-              <span role="status" className="text-sm text-ink-2">
+              <span role="status" className="text-sm text-ink-2 max-sm:text-xs">
                 {titleRepeat && schedule.every
                   ? `Repeats ${describeInterval(schedule.every, schedule.unit)} after each completion.`
-                  : taskEntry ? "Keep the due date and repeat after each completion." : "Use this interval after each completion."}
+                  : taskEntry ? "Keep the due date. Repeat after completion." : "Use this interval after each completion."}
               </span>
             </div>
           )}
@@ -972,19 +988,21 @@ export function PlanForm({
               })}</ul>
             </section>
           )}
+          {property && (
+            <Button size="sm" variant="ghost" className="-mt-2 min-h-11 self-start px-1 text-accent-text md:min-h-8"
+              disabled={pending} onClick={() => applyTarget(property.value)}>
+              {property.label}
+            </Button>
+          )}
           {singleSuggestion && (
             <div className="-mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <Button size="sm" className="!h-auto min-h-11 max-w-full py-1 text-left md:min-h-8"
-                aria-describedby={`${optionsId}-file-equipment`}
-                onClick={() => {
-                  if (formScope.current) markEditorDirty(formScope.current);
-                  chooseTarget(singleSuggestion.value);
-                  document.getElementById(`${optionsId}-target`)?.focus();
-                }}>
+                disabled={pending} aria-describedby={`${optionsId}-suggestion`}
+                onClick={() => applyTarget(singleSuggestion.value)}>
                 <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">Use {singleSuggestion.label}</span>
               </Button>
-              <span id={`${optionsId}-file-equipment`} className="min-w-0 text-xs text-ink-3 [overflow-wrap:anywhere]">
-                {[fileHint, singleSuggestion.hint].filter(Boolean).join(" · ")}
+              <span id={`${optionsId}-suggestion`} className="min-w-0 text-xs text-ink-3 [overflow-wrap:anywhere]">
+                {[fileSuggestion ? fileHint : singleSuggestion.value.startsWith("asset:") && "Equipment", singleSuggestion.hint].filter(Boolean).join(" · ")}
               </span>
             </div>
           )}
@@ -1014,10 +1032,29 @@ export function PlanForm({
               }}
             />
           ) : <p className="text-sm text-ink-2">No instructions attached.</p>)}
-          {(quickOnce || quickRepeat) && dateField}
+          {(quickOnce || quickRepeat) && (
+            <div className="flex flex-wrap items-end gap-x-3 gap-y-1">
+              <div className="min-w-40 flex-1">{dateField}</div>
+              <div role="group" aria-label="Quick deadlines" className="flex flex-wrap items-center gap-1">
+                {([["Today", 0], ["Tomorrow", 1], ["In a week", 7]] as const).map(([label, days]) => {
+                  const date = addDaysLocal(today, days);
+                  return (
+                    <Button key={days} size="sm" className="min-h-11 px-2! md:min-h-9"
+                      variant={seedDate === date ? "secondary" : "ghost"} aria-pressed={seedDate === date}
+                      disabled={pending} onClick={() => {
+                        if (formScope.current) markEditorDirty(formScope.current);
+                        setSeedDate(date);
+                      }}>
+                      {label}
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           {taskEntry && (
             <>
-              <p className="text-sm text-ink-2">
+              <p className="text-sm text-ink-2 max-sm:text-xs">
                 {quickOnce ? "One-time task" : quickRepeat ? "Repeating task" : explanationFor(schedule.kind).label} · {scopeLabel} · {priority} priority
               </p>
               <Button

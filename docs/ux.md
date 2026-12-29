@@ -404,6 +404,13 @@ and the pure helpers in `src/features/maintenance/*`. The helpers are React-free
 
 ### 10.1 The rule the whole slice is shaped by
 
+In **Today → Add work**, type a task title first. If it names one piece of equipment or one
+system unambiguously, **Use** selects it in one step. The picker remains available for places,
+duplicate names and other choices. **Whole property** is a shortcut for general work.
+**Today**, **Tomorrow** and **In a week** set the deadline using the household calendar.
+Applying a suggested repeat carries the deadline forward as the first due date. Undo keeps
+edits to that date. These shortcuts never set a date for previous work.
+
 AGENTS.md rule 6 — **never fabricate maintenance history** — is a UI problem as much as a schema
 one, because every convenient shortcut is a way to write a lie. So, concretely:
 
