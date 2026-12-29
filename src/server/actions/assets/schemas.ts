@@ -203,6 +203,19 @@ export const permanentlyDeleteAssetsInput = z.object({
 export const replaceAssetInput = z
   .object({
     oldAssetId: z.string().min(1),
+    review: z.strictObject({
+      accountId: z.string().min(1),
+      oldUpdatedAtMs: z.number().int().nonnegative(),
+      spare: z.strictObject({ id: z.string().min(1), updatedAtMs: z.number().int().nonnegative() }).nullable(),
+      moveSystems: z.array(z.strictObject({
+        id: z.string().min(1).max(128),
+        name: z.string().min(1).max(200),
+        kind: z.enum(SYSTEM_KINDS),
+        role: z.string().max(500).nullable(),
+        updatedAtMs: z.number().int().nonnegative(),
+      })).min(1).max(200).refine(rows => new Set(rows.map(row => row.id)).size === rows.length)
+        .optional().describe("Move all reviewed active memberships and roles from the old unit. Omit to keep them there."),
+    }).optional(),
     replacedOn: localDate,
     reason: z.enum(REPLACEMENT_REASONS),
     notes: z
@@ -225,7 +238,9 @@ export const replaceAssetInput = z
       message: "choose either a brand-new unit or an existing spare, not both",
       path: ["existingAssetId"],
     },
-  );
+  ).refine(value => !value.review || (value.review.spare?.id ?? null) === (value.existingAssetId ?? null), {
+    message: "Review the selected replacement first.",
+  });
 
 export const linkHaEntityInput = z.object({
   fromDevice: z.strictObject({

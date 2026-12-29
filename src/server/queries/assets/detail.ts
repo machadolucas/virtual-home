@@ -33,6 +33,8 @@ import {
   type ConsumableRole,
   type HaLinkRole,
   type HaLinkState,
+  type SystemKind,
+  type SystemStatus,
 } from "@/db/schema";
 import type { LocalDate } from "@/domain/time";
 import { describeStoredRule } from "@/domain/recurrence";
@@ -160,7 +162,7 @@ export interface AssetDetail {
   mappedLocation: { name: string; levelOnly: boolean } | null;
   battery: BatteryDisplay | null;
   consumables: ConsumableEntry[];
-  systems: { id: string; name: string; kind: string; role: string | null }[];
+  systems: { id: string; name: string; kind: SystemKind; role: string | null; status: SystemStatus; updatedAtMs: number }[];
   haLinks: HaLinkEntry[];
   plans: PlanEntry[];
   instructions: { id: string; title: string; publishedVersion: number | null }[];
@@ -281,6 +283,8 @@ export function readAssetDetail(
       name: system.name,
       kind: system.kind,
       role: systemAsset.role,
+      status: system.status,
+      updatedAtMs: system.updatedAtMs,
     })
     .from(systemAsset)
     .innerJoin(system, eq(system.id, systemAsset.systemId))

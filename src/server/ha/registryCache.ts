@@ -16,8 +16,8 @@
  *  - **One transaction per sync.** The web must never observe a half-updated registry.
  *
  * Device titles follow the original import until edited locally. When the *same registry id*
- * reappears, the row is resurrected and
- * its links go back to `active`. That is not the "replacement" case §7.2 forbids automating — the
+ * reappears, the row is resurrected and its missing links on current equipment go
+ * back to `active`. That is not the "replacement" case §7.2 forbids automating — the
  * identity is unchanged, so no physical-identity claim is being made on the owner's behalf.
  */
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -254,19 +254,25 @@ interface LinkRow {
   id: string;
   assetId: string;
   assetName: string;
+  assetStatus: string;
+  replacedByAssetId: string | null;
   linkState: string;
   entityIdSnapshot: string | null;
 }
 
+const linkFields = {
+  id: assetHaLink.id,
+  assetId: assetHaLink.assetId,
+  assetName: asset.name,
+  assetStatus: asset.status,
+  replacedByAssetId: asset.replacedByAssetId,
+  linkState: assetHaLink.linkState,
+  entityIdSnapshot: assetHaLink.entityIdSnapshot,
+};
+
 function linksForEntity(tx: Db, registryId: string): LinkRow[] {
   return tx
-    .select({
-      id: assetHaLink.id,
-      assetId: assetHaLink.assetId,
-      assetName: asset.name,
-      linkState: assetHaLink.linkState,
-      entityIdSnapshot: assetHaLink.entityIdSnapshot,
-    })
+    .select(linkFields)
     .from(assetHaLink)
     .innerJoin(asset, eq(asset.id, assetHaLink.assetId))
     .where(eq(assetHaLink.haEntityRegistryId, registryId))
@@ -275,13 +281,7 @@ function linksForEntity(tx: Db, registryId: string): LinkRow[] {
 
 function linksForDevice(tx: Db, deviceId: string): LinkRow[] {
   return tx
-    .select({
-      id: assetHaLink.id,
-      assetId: assetHaLink.assetId,
-      assetName: asset.name,
-      linkState: assetHaLink.linkState,
-      entityIdSnapshot: assetHaLink.entityIdSnapshot,
-    })
+    .select(linkFields)
     .from(assetHaLink)
     .innerJoin(asset, eq(asset.id, assetHaLink.assetId))
     .where(eq(assetHaLink.haDeviceId, deviceId))
@@ -327,10 +327,14 @@ function entitySnapshots(record: EntityRecord) {
 function reactivateLinks(tx: Db, links: readonly LinkRow[], nowMs: number, entity?: EntityRecord): void {
   for (const link of links) {
     if (link.linkState !== "missing") continue;
-    tx.update(assetHaLink)
-      .set({ ...(entity && entitySnapshots(entity)), linkState: "active", linkStateChangedAtMs: nowMs, updatedAtMs: nowMs })
-      .where(eq(assetHaLink.id, link.id))
-      .run();
+    // Older retirements could leave a missing link behind. A registry return
+    // clears its warning but must never put that unit back in service.
+    if (link.replacedByAssetId === null && (link.assetStatus === "planned" || link.assetStatus === "installed")) {
+      tx.update(assetHaLink)
+        .set({ ...(entity && entitySnapshots(entity)), linkState: "active", linkStateChangedAtMs: nowMs, updatedAtMs: nowMs })
+        .where(eq(assetHaLink.id, link.id))
+        .run();
+    }
     resolveAlert(tx, linkMissingDedupeKey(link.id), nowMs);
   }
 }
@@ -1128,7 +1132,8 @@ function applyAll(
       tx.run(sql`UPDATE app_alert SET resolved_at_ms=${nowMs} WHERE resolved_at_ms IS NULL
         AND kind='ha_link_missing' AND entity_table='asset_ha_link' AND dedupe_key='ha_link_missing:' || entity_id
         AND NOT EXISTS (SELECT 1 FROM asset_ha_link l JOIN asset a ON a.id=l.asset_id
-          WHERE l.id=app_alert.entity_id AND l.link_state='missing' AND a.status IN ('planned','installed'))`);
+          WHERE l.id=app_alert.entity_id AND l.link_state='missing' AND a.status IN ('planned','installed')
+            AND a.replaced_by_asset_id IS NULL)`);
       recomputeCanonicalBatteries(tx, nowMs, counters, states);
       const syncRunId = writeSyncRun(tx, counters, startedAtMs, nowMs);
       return { ...counters, syncRunId };

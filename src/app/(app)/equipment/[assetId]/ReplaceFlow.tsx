@@ -9,16 +9,20 @@ import {
   REPLACEMENT_REASONS,
   type AssetCategory,
   type ReplacementReason,
+  type SystemKind,
 } from "@/db/schema";
 import { Button, Checkbox, Dialog, Field, Input, RadioGroup, Select, Textarea } from "@/ui";
-import { CATEGORY_LABEL, REPLACEMENT_REASON_LABEL } from "@/features/assets/labels";
+import { CATEGORY_LABEL, REPLACEMENT_REASON_LABEL, SYSTEM_KIND_LABEL } from "@/features/assets/labels";
 import { useAction, type ActionResult } from "@/features/settings/actionClient";
 import { replaceEquipmentAndOpen, retireEquipment } from "@/server/actions/assets/equipment";
 
 export interface SpareOption {
   value: string;
   label: string;
-  hint?: string;
+  hint: string;
+  installed: boolean;
+  updatedAtMs: number;
+  hasAssignedLocation: boolean;
 }
 
 async function submitReplacement(input: unknown): Promise<ActionResult<void>> {
@@ -47,22 +51,31 @@ async function submitReplacement(input: unknown): Promise<ActionResult<void>> {
  */
 export function ReplaceFlow({
   assetId,
+  accountId,
+  updatedAtMs,
   assetName,
   category,
   today,
   spares,
+  systems,
   alreadyReplaced,
 }: {
   assetId: string;
+  accountId: string;
+  updatedAtMs: number;
   assetName: string;
   category: AssetCategory;
   today: string;
   spares: readonly SpareOption[];
+  systems: { id: string; name: string; kind: SystemKind; role: string | null; updatedAtMs: number }[];
   alreadyReplaced: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<"new" | "existing">("new");
-  const [existingAssetId, setExistingAssetId] = useState(spares[0]?.value ?? "");
+  const [review, setReview] = useState({ accountId, updatedAtMs, spares, assetName, systems });
+  const [moveSystems, setMoveSystems] = useState(false);
+  const [existingAssetId, setExistingAssetId] = useState("");
+  const spare = mode === "existing" ? review.spares.find(row => row.value === existingAssetId) : undefined;
   const [replacedOn, setReplacedOn] = useState(today);
   const [reason, setReason] = useState<ReplacementReason>("end_of_life");
   const [notes, setNotes] = useState("");
@@ -75,6 +88,14 @@ export function ReplaceFlow({
   const [newSerial, setNewSerial] = useState("");
 
   const call = useAction(submitReplacement, {
+    messages: {
+      replacement_changed: "The equipment changed. Refresh and check both units again.",
+      replacement_systems_changed: "System memberships changed. Refresh and review the systems again.",
+      replacement_system_role_conflict: "The spare has a different role in a system. Check the roles or turn off Move active system memberships.",
+      replacement_spare_changed: "This spare is no longer available. Refresh and choose another unit.",
+      replacement_links_conflict: "Check both units’ connections or turn off Copy the Home Assistant links.",
+      account_changed: "Return to the account that started the replacement.",
+    },
     successTitle: "Replacement recorded",
     onSuccess: () => setOpen(false),
   });
@@ -90,15 +111,24 @@ export function ReplaceFlow({
   return (
     <Dialog
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={next => {
+        if (call.pending) return;
+        if (next && !call.unconfirmed) {
+          setReview({ accountId, updatedAtMs, spares, assetName, systems });
+          setMoveSystems(false);
+          setExistingAssetId("");
+          call.reset();
+        }
+        setOpen(next);
+      }}
       size="lg"
       trigger={
         <Button variant="secondary" size="sm" icon={<ArrowRightLeft aria-hidden="true" />}>
           Replace equipment
         </Button>
       }
-      title={`Replace ${assetName}`}
-      description="A new row is created and the two are linked. The old unit keeps its whole service history; active plans move to the new one."
+      title={`Replace ${review.assetName}`}
+      description="The old unit keeps its service history. Active plans move to the replacement."
       footer={
         <>
           <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>
@@ -106,10 +136,13 @@ export function ReplaceFlow({
           </Button>
           <Button
             loading={call.pending}
-            disabled={mode === "existing" && existingAssetId === ""}
+            disabled={!replacedOn || (mode === "existing" && !spare)}
             onClick={() =>
               call.run({
                 oldAssetId: assetId,
+                review: { accountId: review.accountId, oldUpdatedAtMs: review.updatedAtMs,
+                  ...(moveSystems ? { moveSystems: review.systems } : {}),
+                  spare: spare ? { id: spare.value, updatedAtMs: spare.updatedAtMs } : null },
                 replacedOn,
                 reason,
                 notes,
@@ -130,12 +163,12 @@ export function ReplaceFlow({
               })
             }
           >
-            Record the replacement
+            {call.unconfirmed ? "Confirm replacement" : "Record the replacement"}
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-5" inert={call.pending || call.unconfirmed}>
         <RadioGroup
           ariaLabel="What replaced it"
           value={mode}
@@ -150,23 +183,29 @@ export function ReplaceFlow({
               value: "existing",
               label: "A spare that is already recorded",
               hint:
-                spares.length === 0
+                review.spares.length === 0
                   ? "No unattached spare is recorded, so this is unavailable."
                   : "Marks that spare as installed and links it to this one.",
-              disabled: spares.length === 0,
+              disabled: review.spares.length === 0,
             },
           ]}
         />
 
         {mode === "existing" ? (
-          <Field label="Which spare" required>
-            {({ id }) => (
+          <Field label="Which spare" required help={spare ? <>
+            <span className="block font-medium text-ink [overflow-wrap:anywhere]">{spare.hint}</span>
+            {spare.installed ? "This unit is already in service. The swap date replaces its installation date. "
+              : "The swap date becomes its installation date. "}
+            {spare.hasAssignedLocation ? "It keeps its assigned location." : "It inherits the old unit’s assigned location, if any."}
+          </> : "Choose the unit that took its place. Planned units appear first."}>
+            {({ id, describedBy }) => (
               <Select
                 id={id}
+                describedBy={describedBy}
                 value={existingAssetId}
                 onValueChange={setExistingAssetId}
                 placeholder="Choose a spare…"
-                options={spares}
+                options={review.spares}
               />
             )}
           </Field>
@@ -259,6 +298,19 @@ export function ReplaceFlow({
         </div>
 
         <div className="flex flex-col gap-3">
+          {review.systems.length > 0 && review.systems.length <= 200 && (
+            <Checkbox
+              checked={moveSystems}
+              onCheckedChange={checked => setMoveSystems(checked === true)}
+              label="Move active system memberships"
+              hint={<>
+                <span className="block [overflow-wrap:anywhere]">
+                  {review.systems.map(row => [row.name, row.role || SYSTEM_KIND_LABEL[row.kind]].join(" · ")).join(", ")}
+                </span>
+                The replacement takes the old unit’s place in these systems. Existing tasks and history stay on the original unit.
+              </>}
+            />
+          )}
           <Checkbox
             checked={cloneConsumables}
             onCheckedChange={(checked) => setCloneConsumables(checked === true)}
@@ -269,7 +321,7 @@ export function ReplaceFlow({
             checked={cloneHaLinks}
             onCheckedChange={(checked) => setCloneHaLinks(checked === true)}
             label="Copy the Home Assistant links"
-            hint="Only if the same physical sensor stayed in place. If the new unit reports through new entities, leave this off and link it afterwards — you will be reminded."
+            hint="Copy live connections only if the physical device stayed in place. Missing and retired links stay with the old unit."
           />
         </div>
 
@@ -287,17 +339,10 @@ export function ReplaceFlow({
         </Field>
 
         <p className="text-xs leading-5 text-ink-3">
-          A replacement is not a completion. If a task covered this work, complete that task as
-          well — telemetry recovering and a swap being recorded are both different from somebody
-          saying the job is done.
+          Replacement leaves open tasks unchanged. Record the work separately when it is done.
         </p>
-
-        {call.error === null ? null : (
-          <p role="alert" className="text-sm font-medium text-overdue">
-            {call.error}
-          </p>
-        )}
       </div>
+      {call.error && <p role="alert" className="mt-3 text-sm font-medium text-overdue">{call.error}</p>}
     </Dialog>
   );
 }

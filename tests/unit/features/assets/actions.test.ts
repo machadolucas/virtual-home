@@ -555,6 +555,25 @@ describe("updateEquipment", () => {
 });
 
 describe("replaceEquipment", () => {
+  it("binds a spare selection to the account and both reviewed equipment versions", async () => {
+    const { db } = world.handle;
+    const oldAssetId = seedAsset(world);
+    const existingAssetId = seedAsset(world, { status: "planned" });
+    const version = (id: string) => db.select().from(asset).where(eq(asset.id, id)).get()!.updatedAtMs;
+    const review = { accountId: world.user.id, oldUpdatedAtMs: version(oldAssetId),
+      spare: { id: existingAssetId, updatedAtMs: version(existingAssetId) } };
+    const input = { oldAssetId, existingAssetId, replacedOn: "2026-09-01", reason: "failure" } as const;
+    const submit = (changes: Partial<typeof review>) => replaceEquipment({ ...input, review: { ...review, ...changes } });
+    expect(expectRefusal(await submit({ accountId: "another" }))).toBe("account_changed");
+    expect(expectRefusal(await submit({ oldUpdatedAtMs: 1 }))).toBe("replacement_changed");
+    expect(expectRefusal(await submit({ spare: { ...review.spare, id: "another" } }))).toBe("invalid_request");
+    writeTx(db, tx => tx.update(asset).set({ name: "Moved spare", updatedAtMs: review.spare.updatedAtMs + 1 })
+      .where(eq(asset.id, existingAssetId)).run());
+    expect(expectRefusal(await submit({}))).toBe("replacement_changed");
+    expect(db.select().from(assetReplacement).all()).toHaveLength(0);
+    expect(unwrap(await submit({ spare: { ...review.spare, updatedAtMs: version(existingAssetId) } })).newAssetId).toBe(existingAssetId);
+  });
+
   it("creates a new unit, links the chain, and leaves the old record intact", async () => {
     const oldId = seedAsset(world, { name: "Old air handling unit" });
     const result = unwrap(
@@ -777,6 +796,29 @@ describe("legacy Home Assistant renames", () => {
 });
 
 describe("retireEquipment", () => {
+  it.each(["single", "bulk"])("closes only this unit's missing connection alerts for %s retirement", async mode => {
+    const { db } = world.handle;
+    const assetId = seedAsset(world);
+    const { registryId } = seedHaDevice();
+    const { linkId } = unwrap(await linkHaEntity({ assetId, registryId, role: "status" }));
+    writeTx(db, tx => {
+      tx.update(assetHaLink).set({ linkState: "missing" }).where(eq(assetHaLink.id, linkId)).run();
+      for (const [table, id, key] of [
+        ["asset_ha_link", linkId, `ha_link_missing:${linkId}`],
+        ["asset", assetId, `ha_link_missing:asset:${assetId}`],
+        ["asset_ha_link", "another", "ha_link_missing:another"],
+      ] as const) {
+        tx.insert(appAlert).values({ id: newId(), kind: "ha_link_missing", severity: "warning", title: "Missing",
+          entityTable: table, entityId: id, dedupeKey: key, firstSeenAtMs: 42, lastSeenAtMs: 42 }).run();
+      }
+    });
+    if (mode === "bulk") unwrap(await bulkRemoveEquipment({ assetIds: [assetId], idempotencyKey: "retire-missing-link" }));
+    else unwrap(await retireEquipment({ assetId, status: "retired", removedOn: "2026-09-05" }));
+    expect(db.select().from(assetHaLink).where(eq(assetHaLink.id, linkId)).get()?.linkState).toBe("retired");
+    const open = db.select().from(appAlert).all().filter(row => row.resolvedAtMs === null);
+    expect(open.map(row => row.entityId)).toEqual(["another"]);
+  });
+
   it("takes a unit out of service and retires its links without deleting them", async () => {
     const { registryId } = seedHaDevice();
     const assetId = seedAsset(world);
@@ -1253,6 +1295,131 @@ describe("systems", () => {
   function readMembers(id: string) {
     return world.handle.db.select().from(systemAsset).where(eq(systemAsset.systemId, id)).all();
   }
+
+  function replacement(oldAssetId: string, existingAssetId?: string) {
+    const { db } = world.handle;
+    const detail = readAssetDetail(db, oldAssetId, {
+      today: "2026-09-01", nowMs: nowMs(), batteryThresholdPct: 20, batteryStaleHours: 24,
+    })!;
+    const moveSystems = detail.systems.filter(row => row.status === "active")
+      .map(({ id, name, kind, role, updatedAtMs }) => ({ id, name, kind, role, updatedAtMs }));
+    return {
+      oldAssetId, existingAssetId, replacedOn: "2026-09-01", reason: "failure", idempotencyKey: newId(),
+      newAsset: existingAssetId ? undefined : { name: "Replacement" },
+      review: {
+        accountId: world.user.id, oldUpdatedAtMs: detail.asset.updatedAtMs, moveSystems,
+        spare: existingAssetId ? {
+          id: existingAssetId, updatedAtMs: db.select().from(asset).where(eq(asset.id, existingAssetId)).get()!.updatedAtMs,
+        } : null,
+      },
+    };
+  }
+
+  it("moves active memberships in place at capacity and keeps coverage, decommissioned links and open tasks", async () => {
+    const { db } = world.handle;
+    const old = seedAsset(world);
+    const others = Array.from({ length: SYSTEM_MEMBER_LIMIT - 1 }, () => ({ assetId: seedAsset(world) }));
+    const details = { name: "Heating", kind: "heating", members: [{ assetId: old, role: "valve" }, ...others] };
+    const { systemId } = unwrap(await upsertSystem({ ...details, locationIds: [world.locationId] }));
+    const before = readSystem(systemId);
+    const { systemId: former } = unwrap(await upsertSystem({
+      name: "Previous", kind: "water", status: "decommissioned", members: [{ assetId: old }],
+    }));
+    writeTx(db, tx => tx.insert(maintenanceOccurrence).values({
+      id: newId(), source: "manual", assetId: old, title: "Check valve", status: "pending",
+      dueDate: "2026-09-01", originalDueDate: "2026-09-01", assignmentMode: "shared",
+      createdAtMs: nowMs(), updatedAtMs: nowMs(),
+    }).run());
+    const input = replacement(old);
+    expect(input.review.moveSystems).toMatchObject([{ id: systemId, role: "valve" }]);
+    const { newAssetId } = unwrap(await replaceEquipment(input));
+    expect(mocks.freshSessionCalls.current).toBe(1);
+    const members = readMembers(systemId);
+    expect(members).toHaveLength(SYSTEM_MEMBER_LIMIT);
+    expect(members).toContainEqual({ systemId, assetId: newAssetId, role: "valve" });
+    expect(members.map(row => row.assetId).sort()).toEqual([newAssetId, ...others.map(row => row.assetId)].sort());
+    expect(readSystem(systemId).updatedAtMs).toBeGreaterThan(before.updatedAtMs);
+    expect(readMembers(former)).toMatchObject([{ assetId: old }]);
+    expect(db.select().from(systemLocation).all()).toEqual([{ systemId, locationId: world.locationId }]);
+    expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([{ assetId: old, status: "pending" }]);
+    const expected = { updatedAtMs: before.updatedAtMs, memberAssetIds: details.members.map(row => row.assetId) };
+    expect(expectRefusal(await upsertSystem({ ...details, systemId, expected }))).toBe("system_changed");
+  });
+
+  it("merges compatible spare roles, leaves unrelated groups alone and confirms an exact retry after a later edit", async () => {
+    const { db } = world.handle;
+    const old = seedAsset(world);
+    const spare = seedAsset(world, { status: "planned" });
+    const pair = async (name: string, role: string | null, spareRole: string | null) => unwrap(await upsertSystem({
+      name, kind: "heating", members: [{ assetId: old, role }, { assetId: spare, role: spareRole }],
+    })).systemId;
+    const one = await pair("One", null, "primary");
+    const two = await pair("Two", "primary", null);
+    const three = await pair("Three", "primary", "primary");
+    const { systemId: other } = unwrap(await upsertSystem({
+      name: "Other", kind: "water", members: [{ assetId: spare, role: "valve" }],
+    }));
+    const input = replacement(old, spare);
+    const saved = unwrap(await replaceEquipment(input));
+    expect(saved.newAssetId).toBe(spare);
+    for (const id of [one, two, three]) {
+      expect(readMembers(id)).toEqual([{ systemId: id, assetId: spare, role: "primary" }]);
+    }
+    expect(readMembers(other)).toMatchObject([{ assetId: spare, role: "valve" }]);
+    unwrap(await upsertSystem({ systemId: one, name: "One", kind: "heating", members: [] }));
+    expect(unwrap(await replaceEquipment(input))).toEqual(saved);
+    expect(readMembers(one)).toEqual([]);
+    expect(expectRefusal(await replaceEquipment({ ...input, reason: "end_of_life" }))).toBe("replacement_changed");
+    const audits = db.select().from(auditLog).where(eq(auditLog.requestId, input.idempotencyKey)).all();
+    expect(audits.map(row => row.entityId).sort()).toEqual([one, two, three].sort());
+    expect(audits.every(row => row.actorUserId === world.user.id && row.entityTable === "system")).toBe(true);
+    expect(db.select().from(assetReplacement).all()).toHaveLength(1);
+  });
+
+  it("rolls back the swap on conflicting roles and lets the user keep the original memberships", async () => {
+    const { db } = world.handle;
+    const old = seedAsset(world);
+    const spare = seedAsset(world, { status: "planned" });
+    const { systemId } = unwrap(await upsertSystem({
+      name: "Heating", kind: "heating", members: [{ assetId: old, role: "intake" }, { assetId: spare, role: "return" }],
+    }));
+    const before = readMembers(systemId);
+    const input = replacement(old, spare);
+    expect(expectRefusal(await replaceEquipment(input))).toBe("replacement_system_role_conflict");
+    expect(db.select().from(assetReplacement).all()).toHaveLength(0);
+    expect(db.select().from(asset).where(eq(asset.id, spare)).get()?.status).toBe("planned");
+    expect(readMembers(systemId)).toEqual(before);
+    const unchecked = { ...input, review: { ...input.review, moveSystems: undefined } };
+    const result = unwrap(await replaceEquipment(unchecked));
+    expect(unwrap(await replaceEquipment(unchecked))).toEqual(result);
+    expect(readMembers(systemId)).toEqual(before);
+  });
+
+  it("requires the whole active membership review even when the equipment revision is unchanged", async () => {
+    const { db } = world.handle;
+    const old = seedAsset(world);
+    const details = { name: "Heating", kind: "heating", members: [{ assetId: old, role: "intake" }] };
+    const { systemId } = unwrap(await upsertSystem(details));
+    const input = replacement(old);
+    const entry = input.review.moveSystems[0]!;
+    const submit = (moveSystems: typeof input.review.moveSystems) =>
+      replaceEquipment({ ...input, review: { ...input.review, moveSystems } });
+    expect(expectRefusal(await submit([]))).toBe("invalid_request");
+    expect(expectRefusal(await submit([entry, entry]))).toBe("invalid_request");
+    for (const change of [{ id: newId() }, { role: null }, { name: "Other" }, { kind: "other" as const }, { updatedAtMs: 1 }]) {
+      expect(expectRefusal(await submit([{ ...entry, ...change }]))).toBe("replacement_systems_changed");
+    }
+    const { systemId: added } = unwrap(await upsertSystem({ ...details, name: "New" }));
+    expect(expectRefusal(await replaceEquipment(input))).toBe("replacement_systems_changed");
+    const latest = replacement(old);
+    unwrap(await upsertSystem({ ...details, systemId: added, status: "decommissioned" }));
+    expect(expectRefusal(await replaceEquipment(latest))).toBe("replacement_systems_changed");
+    writeTx(db, tx => tx.update(asset).set({ status: "retired" }).where(eq(asset.id, old)).run());
+    expect(expectRefusal(await replaceEquipment(input))).toBe("replacement_changed");
+    expect(db.select().from(asset).all()).toHaveLength(1);
+    expect(db.select().from(assetReplacement).all()).toHaveLength(0);
+    expect(readMembers(systemId)).toEqual([{ systemId, assetId: old, role: "intake" }]);
+  });
 
   it("checks only reviewed equipment rooms, preserves manual coverage and safely retries a saved selection", async () => {
     const db = world.handle.db;

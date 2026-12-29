@@ -36,6 +36,9 @@ export function listEquipmentChoices(tx: Db) {
       name: asset.name,
       category: asset.category,
       status: asset.status,
+      updatedAtMs: asset.updatedAtMs,
+      manufacturer: asset.manufacturer,
+      modelName: asset.modelName,
       replacesAssetId: asset.replacesAssetId,
       ...equipmentPlaceFields,
     })
@@ -50,14 +53,21 @@ export function listEquipmentChoices(tx: Db) {
       name: row.name,
       category: row.category,
       status: row.status,
+      updatedAtMs: row.updatedAtMs,
+      manufacturer: row.manufacturer,
+      modelName: row.modelName,
+      hasAssignedLocation: row.assignedLocationId !== null,
       replacesAssetId: row.replacesAssetId,
       locationName: equipmentPlaceHint(row),
     }));
 }
 
-export function spareOptions(choices: ReturnType<typeof listEquipmentChoices>, excludeAssetId: string) {
+export function eligibleSpares(choices: ReturnType<typeof listEquipmentChoices>, excludeAssetId: string) {
   return choices
     .filter(row => row.id !== excludeAssetId && row.replacesAssetId === null &&
-      (row.status === "planned" || row.status === "installed"))
-    .map(({ id, name, category, locationName }) => ({ id, name, category, locationName }));
+      (row.status === "planned" || row.status === "installed"));
+}
+
+export function spareOptions(choices: ReturnType<typeof listEquipmentChoices>, excludeAssetId: string) {
+  return eligibleSpares(choices, excludeAssetId).map(({ id, name, category, locationName }) => ({ id, name, category, locationName }));
 }

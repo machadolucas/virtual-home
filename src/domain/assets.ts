@@ -10,23 +10,26 @@
  * Everything here takes a `tx` already inside `writeTx()`; `completion.ts` calls `replaceAsset`
  * from inside the completion transaction.
  */
-import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { newId } from "@/db/ids";
 import {
   asset,
+  appAlert,
   assetConsumable,
   assetHaLink,
   assetReplacement,
   completion,
   conditionEpisode,
+  haDevice,
+  haEntity,
   maintenancePlan,
   type AssetCategory,
   type DatePrecision,
   type ReplacementReason,
 } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
-import { raiseAlert, writeAudit, type DomainContext } from "@/domain/inventory";
+import { raiseAlert, resolveAlert, writeAudit, type DomainContext } from "@/domain/inventory";
 
 export type AssetRow = typeof asset.$inferSelect;
 export type AssetReplacementRow = typeof assetReplacement.$inferSelect;
@@ -67,7 +70,7 @@ export interface ReplaceAssetInput {
   completionId?: string | null;
   /** Copy the old unit's `asset_consumable` rows onto the new one. */
   cloneConsumables?: boolean;
-  /** Clone the old unit's `asset_ha_link` rows as `active` on the new one (same physical device). */
+  /** Carry live connections over when the same physical device stays in place. */
   cloneHaLinks?: boolean;
   notes?: string | null;
 }
@@ -179,6 +182,41 @@ export function assetHistory(tx: Db, assetId: string): AssetHistory {
   };
 }
 
+/** Retirement closes connection warnings for the affected units and their own links only. */
+export function retireEquipmentLinks(tx: Db, ctx: DomainContext, assetIds: string[], atMs: number) {
+  const links = tx.select({ id: assetHaLink.id }).from(assetHaLink).where(inArray(assetHaLink.assetId, assetIds));
+  tx.update(appAlert).set({ resolvedAtMs: atMs }).where(and(
+    eq(appAlert.kind, "ha_link_missing"), isNull(appAlert.resolvedAtMs), or(
+      and(eq(appAlert.entityTable, "asset_ha_link"), inArray(appAlert.entityId, links),
+        eq(appAlert.dedupeKey, sql`'ha_link_missing:' || ${appAlert.entityId}`)),
+      and(eq(appAlert.entityTable, "asset"), inArray(appAlert.entityId, assetIds),
+        eq(appAlert.dedupeKey, sql`'ha_link_missing:asset:' || ${appAlert.entityId}`)),
+    ),
+  )).run();
+  tx.update(assetHaLink)
+    .set({ linkState: "retired", linkStateChangedAtMs: atMs, updatedAtMs: atMs, updatedBy: ctx.actorUserId })
+    .where(and(inArray(assetHaLink.assetId, assetIds), inArray(assetHaLink.linkState, ["active", "renamed", "missing"])))
+    .run();
+}
+
+function liveLink(link: AssetHaLinkRow) {
+  return link.linkState === "active" || link.linkState === "renamed";
+}
+
+/** A spare keeps its own links and roles, including a deliberate retirement.
+ * The unique role constraint also covers historical rows. */
+function shouldCopyLink(link: AssetHaLinkRow, existing: AssetHaLinkRow[]) {
+  const same = existing.filter(row => row.linkKind === link.linkKind && (link.linkKind === "device"
+    ? row.haDeviceId === link.haDeviceId : row.haEntityRegistryId === link.haEntityRegistryId));
+  const [duplicate] = same;
+  if (same.length === 1 && duplicate && liveLink(duplicate) && duplicate.role === link.role) return false;
+  const unique = link.role === "primary" || link.role === "battery_level";
+  if (same.length || (unique && existing.some(row => row.role === link.role))) {
+    throw new ConflictError("replacement_links_conflict", "Check the spare's existing connections before copying links.");
+  }
+  return true;
+}
+
 /**
  * Swap a unit. Both sides of `replaces` / `replaced_by` are written here, in this transaction, so
  * they can never disagree.
@@ -225,12 +263,24 @@ export function replaceAsset(
         { oldAssetId: old.id, newAssetId: existing.id },
       );
     }
+    // The chooser may be stale. Also check the swap history and the reverse
+    // pointers so an incomplete legacy chain cannot acquire a second owner.
+    if ((existing.status !== "planned" && existing.status !== "installed") ||
+        existing.replacesAssetId !== null || existing.replacedByAssetId !== null ||
+        tx.select({ id: assetReplacement.id }).from(assetReplacement).where(or(
+          eq(assetReplacement.oldAssetId, existing.id), eq(assetReplacement.newAssetId, existing.id),
+        )).get() ||
+        tx.select({ id: asset.id }).from(asset).where(or(
+          eq(asset.replacesAssetId, existing.id), eq(asset.replacedByAssetId, existing.id),
+        )).get()) {
+      throw new ConflictError("replacement_spare_changed", "Choose a current unit outside any replacement chain.");
+    }
     created = tx
       .update(asset)
       .set({
         status: "installed",
         installedOn: input.replacedOn,
-        installedOnPrecision: existing.installedOnPrecision ?? "exact",
+        installedOnPrecision: "exact",
         replacesAssetId: old.id,
         locationId: existing.locationId ?? old.locationId,
         updatedAtMs: now,
@@ -358,16 +408,20 @@ export function replaceAsset(
     });
   }
 
-  // HA links: the old unit's links are `replaced`; clones are `active` on the new unit when the
-  // physical registry entry is the same. If we do not clone, the user has to re-link — say so.
+  // Supersede current links, including missing ones that could otherwise return on a sync.
+  // Keep the original timestamps and decisions on links that were already closed.
   const oldLinks = tx
-    .select()
+    .select({ link: assetHaLink, deviceId: haDevice.deviceId, registryId: haEntity.registryId, address: haEntity.entityId })
     .from(assetHaLink)
-    .where(eq(assetHaLink.assetId, old.id))
+    .leftJoin(haDevice, and(eq(haDevice.deviceId, assetHaLink.haDeviceId), isNull(haDevice.removedAtMs)))
+    .leftJoin(haEntity, and(eq(haEntity.registryId, assetHaLink.haEntityRegistryId), isNull(haEntity.removedAtMs)))
+    .where(and(eq(assetHaLink.assetId, old.id), inArray(assetHaLink.linkState, ["active", "renamed", "missing"])))
     .all();
+  const existingLinks = isExistingRef(input.newAsset)
+    ? tx.select().from(assetHaLink).where(eq(assetHaLink.assetId, created.id)).all() : [];
   const retiredLinkIds: string[] = [];
   const clonedLinkIds: string[] = [];
-  for (const link of oldLinks) {
+  for (const { link, deviceId, registryId, address } of oldLinks) {
     tx.update(assetHaLink)
       .set({
         linkState: "replaced",
@@ -378,8 +432,12 @@ export function replaceAsset(
       .where(eq(assetHaLink.id, link.id))
       .run();
     retiredLinkIds.push(link.id);
+    if (link.linkState === "missing") resolveAlert(tx, ctx, `ha_link_missing:${link.id}`);
 
-    if (input.cloneHaLinks) {
+    if (input.cloneHaLinks && liveLink(link) && shouldCopyLink(link, existingLinks)) {
+      if (link.linkKind === "device" ? !deviceId : !registryId || registryId === address) {
+        throw new ConflictError("replacement_links_conflict", "A current registry identity is needed to copy a connection.");
+      }
       const clone = tx
         .insert(assetHaLink)
         .values({
@@ -403,16 +461,16 @@ export function replaceAsset(
         .returning()
         .get();
       clonedLinkIds.push(clone.id);
+      existingLinks.push(clone);
     }
   }
-  if (oldLinks.length > 0 && !input.cloneHaLinks) {
+  resolveAlert(tx, ctx, `ha_link_missing:asset:${old.id}`);
+  if (oldLinks.length > 0 && !existingLinks.some(liveLink)) {
     raiseAlert(tx, ctx, {
       kind: "ha_link_missing",
       severity: "warning",
       title: `Link ${created.name} to Home Assistant`,
-      body:
-        `${old.name} was replaced on ${input.replacedOn}; its ${oldLinks.length} Home Assistant ` +
-        `link(s) were retired and the new unit has none yet.`,
+      body: `${old.name} was replaced on ${input.replacedOn}. The new unit has no active Home Assistant connection yet.`,
       entityTable: "asset",
       entityId: created.id,
       dedupeKey: `ha_link_missing:asset:${created.id}`,

@@ -194,7 +194,11 @@ legitimately emit no change for days.
 - **`removed`** means "present before, absent now". Callers **soft-delete** (`removed_at_ms`) and
   never hard-delete: links point at these rows.
 
-A returning registry ID restores its missing links and refreshes their address and integration snapshots.
+A returning registry ID restores missing links on current installed or planned equipment and
+refreshes their address and integration snapshots. Retiring a unit also retires its missing
+links. A registry return cannot reactivate connections on a superseded or inactive unit.
+Replacement copies only live connections when requested. Conflicting roles or retired targets
+on a spare require review, and a matching live connection stays in place.
 A return known only by an entity address needs review because HA can reuse the address. Open the warning to
 see the affected equipment connection. **Review replacements** lists eligible entries sharing an integration ID,
 a previous address, a device and reading type, or a device identifier. Search is available for other replacements.

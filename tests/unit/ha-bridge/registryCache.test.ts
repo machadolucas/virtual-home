@@ -8,7 +8,7 @@
 import { searchRecords } from "@/server/queries/search";
 import { equipmentSearchNames } from "@/server/queries/assets/searchNames";
 import { readFileSync } from "node:fs";
-import { auditLog, appAlert } from "@/db/schema";
+import { asset, auditLog, appAlert } from "@/db/schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -480,6 +480,39 @@ describe("registry cache", () => {
         `SELECT resolved_at_ms FROM app_alert WHERE kind = 'ha_link_missing'`,
       )?.resolved_at_ms,
     ).toBe(T0 + 10_000);
+  });
+
+  it("restores returning device and entity links only on current equipment, even after legacy retirements", () => {
+    applySnapshot(handle, snapshotOf(registry), T0);
+    const successor = seedAsset(handle, { name: "Successor" });
+    const owners = (["removed", "retired", "lost", "superseded", "planned", "installed"] as const).map(status => {
+      const assetId = seedAsset(handle, { name: status });
+      const device = linkDevice(handle, { assetId, deviceId: "dev_door_sensor" });
+      const entity = linkEntity(handle, { assetId, registryId: DOOR_CONTACT,
+        entityIdSnapshot: "binary_sensor.bedroom_door_sensor_contact", role: "status" });
+      return { status, assetId, device, entity };
+    });
+    // Both links disappeared while in service. Older versions could leave them
+    // missing after a retirement, even when the owner had been superseded.
+    applyRegistryList(handle, "entity", registry.entities.filter(row => row.id !== DOOR_CONTACT), T0 + 1);
+    applyRegistryList(handle, "device", registry.devices.filter(row => row.id !== "dev_door_sensor"), T0 + 2);
+    writeTx(handle.db, tx => {
+      for (const { status, assetId } of owners) {
+        tx.update(asset).set(status === "superseded" ? { replacedByAssetId: successor } : { status })
+          .where(eq(asset.id, assetId)).run();
+      }
+    });
+    applyRegistryList(handle, "device", registry.devices, T0 + 3);
+    applyRegistryList(handle, "entity", registry.entities, T0 + 4);
+    for (const { status, device, entity } of owners) {
+      const live = status === "installed" || status === "planned";
+      for (const id of [device, entity]) {
+        expect(one(handle, "SELECT link_state FROM asset_ha_link WHERE id=?", id))
+          .toEqual({ link_state: live ? "active" : "missing" });
+        expect(one(handle, "SELECT resolved_at_ms FROM app_alert WHERE entity_id=?", id))
+          .toEqual({ resolved_at_ms: id === device ? T0 + 3 : T0 + 4 });
+      }
+    }
   });
 
   it("restores a returning registry identity at its new address and keeps a reused address separate", () => {

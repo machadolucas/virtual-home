@@ -13,6 +13,7 @@ const session = vi.hoisted(() => ({ userId: "", invalidate: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: session.invalidate }));
 vi.mock("@/server/auth/session", () => ({
+  requireFreshSession: async () => { throw new Error("Unexpected destructive operation during upload"); },
   requireSession: async () => ({ user: { id: session.userId } }), UnauthorizedError: class extends Error {},
 }));
 

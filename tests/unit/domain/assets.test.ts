@@ -17,10 +17,12 @@ import {
   assetReplacement,
   auditLog,
   conditionEpisode,
+  haDevice,
   maintenancePlan,
 } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { completeOccurrence } from "@/domain/completion";
+import { raiseAlert } from "@/domain/inventory";
 import {
   activeHaLinks,
   assetHistory,
@@ -160,6 +162,79 @@ describe("replaceAsset", () => {
     expect(alerts[0]?.dedupeKey).toBe(`ha_link_missing:asset:${result.newAsset.id}`);
   });
 
+  it("copies only current links and leaves earlier retirement and replacement decisions intact", () => {
+    const old = f.addAsset({ name: "Old alarm" });
+    const device = f.addDevice();
+    const live = f.linkAsset(old, { deviceId: device });
+    const missing = f.linkAsset(old, { entityRegistryId: f.addEntity({ entityId: "sensor.missing" }), role: "power" });
+    const retired = f.linkAsset(old, { deviceId: f.addDevice(), role: "status" });
+    const replaced = f.linkAsset(old, { deviceId: f.addDevice(), role: "diagnostic" });
+    f.tx(tx => {
+      tx.update(assetHaLink).set({ linkState: "renamed" }).where(eq(assetHaLink.id, live)).run();
+      tx.update(assetHaLink).set({ linkState: "missing" }).where(eq(assetHaLink.id, missing)).run();
+      tx.update(assetHaLink).set({ linkState: "retired", updatedAtMs: 1 }).where(eq(assetHaLink.id, retired)).run();
+      tx.update(assetHaLink).set({ linkState: "replaced", updatedAtMs: 2 }).where(eq(assetHaLink.id, replaced)).run();
+      raiseAlert(tx, f.ctx, { kind: "ha_link_missing", severity: "warning", title: "Check link",
+        entityTable: "asset_ha_link", entityId: missing, dedupeKey: `ha_link_missing:${missing}` });
+    });
+    const result = swap(old, { cloneHaLinks: true });
+    expect(result.retiredLinkIds.sort()).toEqual([live, missing].sort());
+    expect(result.clonedLinkIds).toHaveLength(1);
+    expect(f.tx(tx => activeHaLinks(tx, result.newAsset.id))).toMatchObject([{ haDeviceId: device, role: "primary" }]);
+    const links = f.tx(tx => tx.select().from(assetHaLink).where(eq(assetHaLink.assetId, old)).all());
+    expect(links.find(row => row.id === missing)?.linkState).toBe("replaced");
+    expect(links.find(row => row.id === retired)).toMatchObject({ linkState: "retired", updatedAtMs: 1 });
+    expect(links.find(row => row.id === replaced)).toMatchObject({ linkState: "replaced", updatedAtMs: 2 });
+    expect(f.tx(tx => tx.select().from(appAlert).where(isNull(appAlert.resolvedAtMs)).all())).toHaveLength(0);
+  });
+
+  it("asks for a connection when only missing links were present and copying was requested", () => {
+    const old = f.addAsset({ name: "Old unit" });
+    const id = f.linkAsset(old, { deviceId: f.addDevice() });
+    f.tx(tx => tx.update(assetHaLink).set({ linkState: "missing" }).where(eq(assetHaLink.id, id)).run());
+    const result = swap(old, { cloneHaLinks: true });
+    expect(result.clonedLinkIds).toEqual([]);
+    expect(f.tx(tx => tx.select().from(appAlert).all())).toMatchObject([
+      { kind: "ha_link_missing", entityId: result.newAsset.id },
+    ]);
+  });
+
+  it.each([true, false])("preserves the spare's own live connection without a false reminder (copy %s)", copy => {
+    const old = f.addAsset({ name: "Old unit" });
+    const spare = f.addAsset({ name: "Spare" });
+    const deviceId = f.addDevice();
+    f.linkAsset(old, { deviceId });
+    const saved = f.linkAsset(spare, { deviceId: copy ? deviceId : f.addDevice() });
+    f.tx(tx => tx.update(assetHaLink).set({ linkState: "renamed" }).where(eq(assetHaLink.id, saved)).run());
+    const result = swap(old, { newAsset: { existingAssetId: spare }, cloneHaLinks: copy });
+    expect(result.clonedLinkIds).toEqual([]);
+    expect(f.tx(tx => activeHaLinks(tx, spare))).toMatchObject([{ id: saved, linkState: "renamed" }]);
+    expect(f.tx(tx => tx.select().from(appAlert).all())).toHaveLength(0);
+  });
+
+  it.each(["occupied", "different role", "retired", "removed registry entry"])(
+    "rolls back the swap when copying connections would conflict (%s)", conflict => {
+      const old = f.addAsset({ name: "Old unit" });
+      const spare = f.addAsset({ name: "Spare", status: "planned" });
+      const deviceId = f.addDevice();
+      const link = f.linkAsset(old, { deviceId });
+      if (conflict === "removed registry entry") {
+        f.tx(tx => tx.update(haDevice).set({ removedAtMs: 1 }).where(eq(haDevice.deviceId, deviceId)).run());
+      } else {
+        const saved = f.linkAsset(spare, { deviceId: conflict === "occupied" ? f.addDevice() : deviceId,
+          role: conflict === "different role" ? "status" : "primary" });
+        if (conflict === "retired") {
+          f.tx(tx => tx.update(assetHaLink).set({ linkState: "retired" }).where(eq(assetHaLink.id, saved)).run());
+        }
+      }
+      expect(() => swap(old, { newAsset: { existingAssetId: spare }, cloneHaLinks: true }))
+        .toThrow(expect.objectContaining({ code: "replacement_links_conflict" }));
+      expect(assetRow(old)).toMatchObject({ status: "installed", replacedByAssetId: null });
+      expect(assetRow(spare)).toMatchObject({ status: "planned", replacesAssetId: null });
+      expect(f.tx(tx => activeHaLinks(tx, old))).toMatchObject([{ id: link }]);
+      expect(f.tx(tx => tx.select().from(assetReplacement).all())).toHaveLength(0);
+    });
+
   it("installs an existing spare unit and keeps its own identity", () => {
     const oldAssetId = f.addAsset({ name: "Old pump", category: "plumbing" });
     const spareId = f.addAsset({
@@ -169,6 +244,7 @@ describe("replaceAsset", () => {
       installedOn: null,
     });
 
+    f.tx(tx => tx.update(asset).set({ installedOnPrecision: "unknown" }).where(eq(asset.id, spareId)).run());
     const result = swap(oldAssetId, { newAsset: { existingAssetId: spareId } });
 
     expect(result.newAsset.id).toBe(spareId);
@@ -176,10 +252,40 @@ describe("replaceAsset", () => {
     expect(spare?.name).toBe("Spare pump");
     expect(spare?.status).toBe("installed");
     expect(spare?.installedOn).toBe(START_DATE);
+    expect(spare?.installedOnPrecision).toBe("exact");
     expect(spare?.replacesAssetId).toBe(oldAssetId);
     expect(assetRow(oldAssetId)?.replacedByAssetId).toBe(spareId);
     // No second asset row was invented.
     expect(f.tx((tx) => tx.select().from(asset).all())).toHaveLength(2);
+  });
+
+  it.each(["removed", "retired", "lost"] as const)("refuses a spare marked %s since review", status => {
+    const old = f.addAsset({ name: "Failed unit" });
+    const spare = f.addAsset({ name: "Out of service", status });
+    expect(() => swap(old, { newAsset: { existingAssetId: spare } }))
+      .toThrow(expect.objectContaining({ code: "replacement_spare_changed" }));
+    expect(assetRow(old)?.replacedByAssetId).toBeNull();
+    expect(assetRow(spare)?.status).toBe(status);
+  });
+
+  it("protects both ends of a competing replacement, even with missing legacy pointers", () => {
+    const old = f.addAsset({ name: "Failed unit" });
+    const previous = f.addAsset({ name: "Another unit" });
+    const spare = swap(previous).newAsset.id;
+    const attempt = (id: string) => swap(old, { newAsset: { existingAssetId: id } });
+    const conflict = expect.objectContaining({ code: "replacement_spare_changed" });
+    expect(() => attempt(spare)).toThrow(conflict);
+    expect(() => attempt(previous)).toThrow(conflict);
+    expect(assetRow(spare)?.replacesAssetId).toBe(previous);
+    expect(assetRow(previous)?.replacedByAssetId).toBe(spare);
+    f.tx(tx => {
+      tx.update(asset).set({ replacesAssetId: null }).where(eq(asset.id, spare)).run();
+      tx.update(asset).set({ replacedByAssetId: null, status: "installed", removedOn: null }).where(eq(asset.id, previous)).run();
+    });
+    expect(() => attempt(spare)).toThrow(conflict);
+    expect(() => attempt(previous)).toThrow(conflict);
+    expect(assetRow(old)?.replacedByAssetId).toBeNull();
+    expect(f.tx(tx => tx.select().from(assetReplacement).all())).toHaveLength(1);
   });
 
   it("does not duplicate a consumable the replacement already declares", () => {

@@ -3,6 +3,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { revalidatePath, type OperationActor } from "@/server/operations/core";
 import { and, count, eq, inArray, isNotNull } from "drizzle-orm";
+import { alias } from "drizzle-orm/sqlite-core";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
 import { asset, assetConsumable, assetHaLink, attachment, EQUIPMENT_CREATE_RECEIPT_PREFIX, EQUIPMENT_FROM_FILE_RECEIPT_PREFIX, idempotencyKey, location, maintenancePlan, part, system, systemAsset } from "@/db/schema";
@@ -12,8 +13,8 @@ import { isWholeUnit } from "@/features/inventory/units";
 import { maintenanceOccurrence } from "@/db/schema";
 import { partCompatibility } from "@/db/schema";
 import { isActiveMember } from "@/domain/memberAccess";
-import { replaceAsset as replaceAssetDomain } from "@/domain/assets";
-import { writeAudit } from "@/domain/inventory";
+import { replaceAsset as replaceAssetDomain, retireEquipmentLinks } from "@/domain/assets";
+import { writeAudit, type DomainContext } from "@/domain/inventory";
 import { defineOperation as action } from "@/server/operations/core";
 import { userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
@@ -27,6 +28,7 @@ import {
   type EquipmentDraft,
   createEquipmentFromFileInput,
   type CreateAssetInput,
+  type ReplaceAssetFormInput,
   replaceAssetInput,
   retireAssetInput,
   saveNameplateIdentifiersInput,
@@ -584,15 +586,7 @@ export const retireEquipment = action(retireAssetInput, (input, session) => {
 
       // Links to a unit that is gone are retired, not deleted: the history of what was linked is
       // part of the record, and a deleted link cannot be explained later.
-      tx.update(assetHaLink)
-        .set({
-          linkState: "retired",
-          linkStateChangedAtMs: nowMs(),
-          updatedAtMs: nowMs(),
-          updatedBy: ctx.actorUserId,
-        })
-        .where(and(eq(assetHaLink.assetId, input.assetId), inArray(assetHaLink.linkState, ["active", "renamed"])))
-        .run();
+      retireEquipmentLinks(tx, ctx, [input.assetId], ctx.clock.now());
 
       writeAudit(tx, ctx, {
         entityTable: "asset",
@@ -607,12 +601,71 @@ export const retireEquipment = action(retireAssetInput, (input, session) => {
   return { assetId: input.assetId };
 });
 
+/** Swap the reviewed links in place, even in a full system. Membership edits can happen
+ * independently of either equipment revision. Declared rooms and prior work stay untouched. */
+function moveReplacementSystems(tx: Db, ctx: DomainContext, input: ReplaceAssetFormInput, newAssetId: string): void {
+  const reviewed = input.review?.moveSystems;
+  if (!reviewed) return;
+  const spare = alias(systemAsset, "spare");
+  const rows = tx.select({
+    id: system.id, name: system.name, kind: system.kind, updatedAtMs: system.updatedAtMs,
+    role: systemAsset.role, spareId: spare.assetId, spareRole: spare.role,
+  }).from(systemAsset)
+    .innerJoin(system, eq(system.id, systemAsset.systemId))
+    .leftJoin(spare, and(eq(spare.systemId, system.id), eq(spare.assetId, newAssetId)))
+    .where(and(eq(systemAsset.assetId, input.oldAssetId), eq(system.status, "active"))).all();
+  const expected = new Map(reviewed.map(row => [row.id, row]));
+  if (rows.length !== expected.size || rows.some(row => {
+    const saved = expected.get(row.id);
+    return !saved || saved.name !== row.name || saved.kind !== row.kind ||
+      saved.updatedAtMs !== row.updatedAtMs || saved.role !== row.role;
+  })) throw new ConflictError("replacement_systems_changed");
+  if (rows.some(row => row.role !== null && row.spareRole !== null && row.spareRole !== row.role)) {
+    throw new ConflictError("replacement_system_role_conflict");
+  }
+
+  for (const row of rows) {
+    const oldLink = and(eq(systemAsset.systemId, row.id), eq(systemAsset.assetId, input.oldAssetId));
+    const role = row.spareRole ?? row.role;
+    if (row.spareId === null) {
+      tx.update(systemAsset).set({ assetId: newAssetId }).where(oldLink).run();
+    } else {
+      tx.delete(systemAsset).where(oldLink).run();
+      if (role !== row.spareRole) tx.update(systemAsset).set({ role })
+        .where(and(eq(systemAsset.systemId, row.id), eq(systemAsset.assetId, newAssetId))).run();
+    }
+    tx.update(system).set({
+      updatedBy: ctx.actorUserId, updatedAtMs: Math.max(ctx.clock.now(), row.updatedAtMs + 1),
+    }).where(eq(system.id, row.id)).run();
+    writeAudit(tx, ctx, {
+      entityTable: "system", entityId: row.id, action: "updated", requestId: input.idempotencyKey,
+      summary: `Moved equipment membership in ${row.name} to the replacement unit`,
+      changes: {
+        oldMember: [{ assetId: input.oldAssetId, role: row.role }, null],
+        newMember: [row.spareId === null ? null : { assetId: row.spareId, role: row.spareRole }, { assetId: newAssetId, role }],
+      },
+    });
+  }
+}
+
 export const replaceEquipment = action(replaceAssetInput, (input, session) => {
+  if (input.review && input.review.accountId !== session.user.id) throw new HttpError(403, "account_changed");
   const { db } = getDb();
   const result = mapDomainErrors(() =>
     writeTx(db, (tx) => {
+      if (input.review) {
+        const ids = input.existingAssetId ? [input.oldAssetId, input.existingAssetId] : [input.oldAssetId];
+        const versions = new Map(tx.select({ id: asset.id, at: asset.updatedAtMs, status: asset.status }).from(asset)
+          .where(inArray(asset.id, ids)).all().map(row => [row.id, row]));
+        const source = versions.get(input.oldAssetId);
+        if (!source || source.at !== input.review.oldUpdatedAtMs ||
+            (input.review.moveSystems && source.status !== "installed" && source.status !== "planned") ||
+            (input.existingAssetId && versions.get(input.existingAssetId)?.at !== input.review.spare?.updatedAtMs)) {
+          throw new ConflictError("replacement_changed");
+        }
+      }
       const ctx = userContext(session, tx);
-      return replaceAssetDomain(tx, ctx, {
+      const swap = replaceAssetDomain(tx, ctx, {
         oldAssetId: input.oldAssetId,
         replacedOn: input.replacedOn,
         reason: input.reason,
@@ -640,6 +693,8 @@ export const replaceEquipment = action(replaceAssetInput, (input, session) => {
                 notes: input.newAsset?.notes,
               },
       });
+      moveReplacementSystems(tx, ctx, input, swap.newAsset.id);
+      return swap;
     }),
   );
   revalidateEquipment(input.oldAssetId);

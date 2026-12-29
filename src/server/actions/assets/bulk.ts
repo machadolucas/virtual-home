@@ -3,7 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { and, inArray, isNull, sql } from "drizzle-orm";
 import { getDb, writeTx } from "@/db/client";
-import { asset, assetHaLink } from "@/db/schema";
+import { asset } from "@/db/schema";
+import { retireEquipmentLinks } from "@/domain/assets";
 import { writeAudit } from "@/domain/inventory";
 import { localDateOf } from "@/domain/time";
 import { action, freshAction } from "@/server/api/action";
@@ -106,20 +107,7 @@ export const bulkRemoveEquipment = freshAction(bulkRemoveAssetsInput, async (inp
       .where(inArray(asset.id, input.assetIds))
       .run();
 
-    tx.update(assetHaLink)
-      .set({
-        linkState: "retired",
-        linkStateChangedAtMs: atMs,
-        updatedAtMs: atMs,
-        updatedBy: ctx.actorUserId,
-      })
-      .where(
-        and(
-          inArray(assetHaLink.assetId, input.assetIds),
-          inArray(assetHaLink.linkState, ["active", "renamed", "missing"]),
-        ),
-      )
-      .run();
+    retireEquipmentLinks(tx, ctx, input.assetIds, atMs);
 
     for (const row of rows) {
       writeAudit(tx, ctx, {

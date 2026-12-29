@@ -19,7 +19,7 @@ import { listLocationOptions } from "@/server/queries/assets/list";
 import { listSystemChoices } from "@/server/queries/assets/systemChoices";
 import { equipmentHouseData } from "@/server/queries/equipmentHouse";
 import { readAssetDetail, type TaskEntry } from "@/server/queries/assets/detail";
-import { listEquipmentChoices, spareOptions } from "@/server/queries/assets/equipmentChoices";
+import { eligibleSpares, listEquipmentChoices } from "@/server/queries/assets/equipmentChoices";
 import { listPartOptions } from "@/server/queries/inventory/list";
 import {
   ASSET_STATUS_LABEL,
@@ -269,7 +269,7 @@ export default async function EquipmentDetailPage({
             </Panel>
           )}
 
-          {(nextTask || waitingPlans.length > 0 || manuals.length > 0 || hasHomeAssistant) && (
+          {(nextTask || waitingPlans.length > 0 || manuals.length > 0 || hasHomeAssistant || detail.replaces) && (
             <Panel title="Quick access">
               <ul className="space-y-2">
                 {nextTask && (
@@ -308,6 +308,15 @@ export default async function EquipmentDetailPage({
                         ? `Review ${missingConnections} missing ${missingConnections === 1 ? "connection" : "connections"}`
                         : "Home Assistant"}
                     </EquipmentTabShortcut>
+                  </li>
+                )}
+                {detail.replaces && (
+                  <li className="flex flex-wrap items-baseline gap-x-3">
+                    <span className="text-xs font-medium text-ink-3">Previous unit</span>
+                    <Link href={`/equipment/${detail.replaces.id}`}
+                      className="inline-flex min-h-11 min-w-0 max-w-full items-center text-sm font-medium text-accent-text underline underline-offset-2 [overflow-wrap:anywhere] md:min-h-8">
+                      {detail.replaces.name}
+                    </Link>
                   </li>
                 )}
               </ul>
@@ -410,15 +419,27 @@ export default async function EquipmentDetailPage({
               <div className="flex flex-wrap items-center gap-3 px-3 pb-3">
                 {canReplace && (
                   <ReplaceFlow
+                    key={JSON.stringify([asset.id, session.user.id])}
                     assetId={asset.id}
+                    accountId={session.user.id}
+                    updatedAtMs={asset.updatedAtMs}
                     assetName={asset.name}
+                    systems={isActiveUnit ? detail.systems.filter(row => row.status === "active")
+                      .map(({ id, name, kind, role, updatedAtMs }) => ({ id, name, kind, role, updatedAtMs })) : []}
                     category={asset.category}
                     today={today}
-                    spares={spareOptions(equipmentChoices, asset.id).map((spare) => ({
-                      value: spare.id,
-                      label: spare.name,
-                      hint: spare.locationName ?? CATEGORY_LABEL[spare.category],
-                    }))}
+                    spares={eligibleSpares(equipmentChoices, asset.id)
+                      .sort((a, b) => Number(b.status === "planned") - Number(a.status === "planned") ||
+                        Number(b.category === asset.category) - Number(a.category === asset.category))
+                      .map(spare => ({
+                        value: spare.id,
+                        label: spare.name,
+                        updatedAtMs: spare.updatedAtMs,
+                        installed: spare.status === "installed",
+                        hasAssignedLocation: spare.hasAssignedLocation,
+                        hint: [spare.status === "planned" ? "Planned" : "In service", CATEGORY_LABEL[spare.category],
+                          spare.manufacturer, spare.modelName, spare.locationName].filter(Boolean).join(" · "),
+                      }))}
                     alreadyReplaced={false}
                   />
                 )}

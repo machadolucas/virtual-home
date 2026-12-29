@@ -880,7 +880,19 @@ link and the household settings again. No reading is needed to set a reminder.
 A Home Assistant rename updates the active connection by registry ID. Names originally imported
 from the device follow it automatically until edited locally. History stays in Settings. The bell
 stays quiet. A missing connection needs review only while its identity is absent or uncertain.
-Returning stable IDs restore their links automatically. A different device requires confirmation.
+Returning stable IDs restore their links on current equipment. A different device requires confirmation.
+
+**Replace equipment** lets you choose a recorded spare. Planned units appear first and
+the selection starts blank. Check the room, model and status, especially when choosing
+equipment already in service. The swap date becomes the replacement’s installation date.
+The spare keeps its assigned location or inherits the old unit’s assignment if it has none.
+Only live Home Assistant connections can be copied. Retiring equipment also retires its
+missing links and closes their warnings. Open **Previous unit** in Quick access to
+check the original record and service history.
+Use **Move active system memberships** to put the replacement in the same systems
+with the same roles. This is optional. If the spare already has a conflicting role,
+resolve the difference or leave the option off. Past work and open tasks stay with
+their original unit.
 
 Search and the equipment directory also recognize previous equipment names from the change
 history. Paste a full Home Assistant entity ID to find the connected equipment. A previous ID
