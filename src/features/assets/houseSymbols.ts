@@ -1,6 +1,10 @@
 import { isPlacementSymbol, SYMBOL_LABEL, type PlacementSymbol } from "@/house/model/placementSymbols";
 
 // These shortcuts only filter explicit symbols. They never assign a category or system.
+const climate: { value: string; label: string; symbols: PlacementSymbol[] }[] = [
+  { value: "heat", label: "Heating", symbols: ["heat_pump_indoor", "heat_pump_outdoor", "radiator", "floor_heating"] },
+  { value: "ventilation", label: "Ventilation", symbols: ["vent", "ventilation_machine", "fan"] },
+];
 const groups = [
   { value: "lights", label: "All lighting", symbols: [
     "ceiling_lamp", "wall_lamp", "floor_lamp", "lamp_post", "wall_spot", "floor_spot", "ceiling_spot",
@@ -9,14 +13,15 @@ const groups = [
   { value: "sensors", label: "All sensors", symbols: ["sensor", "motion_sensor"] },
   { value: "controls", label: "Switches and remotes", symbols: ["switch", "remote_control"] },
   { value: "network", label: "Network equipment", symbols: ["network_switch", "wifi_access_point", "router", "server_rack", "nas", "nvr"] },
-  { value: "heating", label: "Heating and ventilation", symbols: [
-    "heat_pump_indoor", "heat_pump_outdoor", "radiator", "floor_heating", "vent", "ventilation_machine", "fan",
-  ] },
+  { value: "heating", label: "Heating and ventilation", symbols: climate.flatMap(group => group.symbols) },
   { value: "water", label: "Water fixtures", symbols: ["water_tap", "valve", "sink", "shower", "toilet", "hot_water_tank"] },
 ] satisfies { value: string; label: string; symbols: PlacementSymbol[] }[];
 
 const bySymbol = new Map<PlacementSymbol, { value: string; label: string }>();
-export const houseSymbolGroups = groups;
+// Keep the combined directory filter and previously opened reviews valid. In
+// Systems each marker belongs to exactly one shortcut and can suggest a kind.
+export const houseSymbolGroups = [...groups, ...climate];
+export const systemSymbolGroups = houseSymbolGroups.filter(group => group.value !== "heating");
 for (const group of groups) {
   for (const symbol of group.symbols) bySymbol.set(symbol, group);
 }
@@ -24,12 +29,13 @@ for (const group of groups) {
 export function symbolFilterLabel(value: string) {
   if (value === "none") return "No saved symbol";
   if (isPlacementSymbol(value)) return SYMBOL_LABEL[value];
-  return groups.find(group => group.value === value)?.label ?? "Unavailable symbol";
+  return houseSymbolGroups.find(group => group.value === value)?.label ?? "Unavailable symbol";
 }
 
 export function matchesSymbol(value: string, symbol: PlacementSymbol | null) {
   if (!value) return true;
   if (symbol === null) return value === "none";
+  if (value === "heat" || value === "ventilation") return !!climate.find(group => group.value === value)?.symbols.includes(symbol);
   return value === symbol || value === bySymbol.get(symbol)?.value;
 }
 
@@ -39,8 +45,7 @@ export function routeEquipmentShortlist<T extends { houseSymbol: PlacementSymbol
   const matches = rows.filter(({ houseSymbol: symbol }) => {
     if (kind === "networking") return matchesSymbol("network", symbol);
     if (kind === "water") return matchesSymbol("water", symbol);
-    if (kind === "ventilation") return ["vent", "ventilation_machine", "fan"].includes(symbol);
-    if (kind === "heating") return ["heat_pump_indoor", "heat_pump_outdoor", "radiator", "floor_heating"].includes(symbol);
+    if (kind === "ventilation" || kind === "heating") return matchesSymbol(kind === "heating" ? "heat" : kind, symbol);
     return false;
   });
   return matches.length <= 3 ? matches : [];
@@ -54,7 +59,8 @@ export function symbolTerms(symbol: PlacementSymbol | null) {
 }
 
 /** Counts follow the search and other filters. A choice remains visible even if it drops to zero. */
-export function symbolOptions(all: readonly (PlacementSymbol | null)[], matching: readonly (PlacementSymbol | null)[], selected: string) {
+export function symbolOptions(all: readonly (PlacementSymbol | null)[], matching: readonly (PlacementSymbol | null)[], selected: string,
+  scope: "directory" | "systems" = "directory") {
   const available = new Set(all);
   const counts = new Map<string, number>();
   for (const symbol of matching) {
@@ -63,7 +69,13 @@ export function symbolOptions(all: readonly (PlacementSymbol | null)[], matching
     const group = symbol && bySymbol.get(symbol);
     if (group) counts.set(group.value, (counts.get(group.value) ?? 0) + 1);
   }
-  const shortcuts = groups.filter(group => group.symbols.some(symbol => available.has(symbol))).map(group => group.value);
+  if (scope === "systems") {
+    for (const group of climate) {
+      counts.set(group.value, matching.filter(symbol => symbol && group.symbols.includes(symbol)).length);
+    }
+  }
+  const shortcuts = (scope === "systems" ? houseSymbolGroups : groups)
+    .filter(group => group.symbols.some(symbol => available.has(symbol))).map(group => group.value);
   const exact = [...available].filter(symbol => symbol !== null).sort((a, b) => SYMBOL_LABEL[a].localeCompare(SYMBOL_LABEL[b]));
   if (!exact.length && !selected) return [];
   const values = new Set([...shortcuts, ...exact]);

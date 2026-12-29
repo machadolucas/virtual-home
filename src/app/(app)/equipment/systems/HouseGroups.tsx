@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronRight } from "lucide-react";
-import { houseSymbolGroups, matchesSymbol, routeEquipmentShortlist } from "@/features/assets/houseSymbols";
+import { systemSymbolGroups, matchesSymbol, routeEquipmentShortlist } from "@/features/assets/houseSymbols";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { equipmentRooms } from "@/features/assets/coverageRooms";
 import { SYMBOL_LABEL } from "@/house/model/placementSymbols";
@@ -41,7 +41,8 @@ function GroupDialog({ draft, opener, close }: {
   const ids = new Set(selected);
   const chosen = draft.rows.filter(row => ids.has(row.id));
   const kind = draft.value === "lights" ? "electrical" : draft.value === "network" ? "networking"
-    : draft.value === "water" ? "water" : draft.value === "heating" ? "" : "other";
+    : draft.value === "water" ? "water" : draft.value === "heat" ? "heating"
+    : draft.value === "ventilation" ? "ventilation" : "other";
   const capacity = SYSTEM_MEMBER_LIMIT - (draft.systems.find(row => row.id === draft.destinationId)?.memberAssetIds.length ?? 0);
 
   return (
@@ -86,7 +87,7 @@ export function HouseGroups({ accountId, candidates, systems, destination, asset
 }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const groups = useMemo(() => houseSymbolGroups.map(({ value, label }) => ({
+  const groups = useMemo(() => systemSymbolGroups.map(({ value, label }) => ({
     value, name: groupName(label), rows: candidates.filter(row => matchesSymbol(value, row.houseSymbol)),
   })).filter(group => group.rows.length).sort((a, b) => b.rows.length - a.rows.length), [candidates]);
   if (!draft && (!groups.length || (destination &&
@@ -119,7 +120,7 @@ export function HouseGroups({ accountId, candidates, systems, destination, asset
           <button type="button" aria-haspopup="dialog"
             className={cn("flex min-h-12 min-w-0 flex-1 flex-col justify-center gap-1.5 rounded-md px-2 py-2 text-left hover:bg-surface-2",
               focusRingInset)}
-            onClick={event => open(event.currentTarget, group, false)}>
+            onClick={event => open(event.currentTarget, group, group.rows.length === 1)}>
             <span className="flex w-full items-center gap-1 text-sm font-medium">
               <span className="min-w-0 flex-1 text-ink [overflow-wrap:anywhere]">{group.name}</span>
               <span className="vh-tnum text-accent-text">{group.rows.length}</span>

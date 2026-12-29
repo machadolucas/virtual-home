@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { matchesSymbol, routeEquipmentShortlist, symbolFilterLabel, symbolOptions, symbolTerms } from "@/features/assets/houseSymbols";
+import { matchesSymbol, routeEquipmentShortlist, symbolFilterLabel, symbolOptions, symbolTerms, systemSymbolGroups } from "@/features/assets/houseSymbols";
 import { PLACEMENT_SYMBOLS } from "@/house/model/placementSymbols";
 
 it("offers only short, relevant lists of House symbols next to new route groups", () => {
@@ -12,6 +12,24 @@ it("offers only short, relevant lists of House symbols next to new route groups"
   expect(routeEquipmentShortlist("wastewater", rows)).toEqual([]);
   expect(routeEquipmentShortlist("", rows)).toEqual([]);
   expect(routeEquipmentShortlist("water", [...rows, ...rows])).toEqual([]);
+});
+
+it("separates heating and ventilation in Systems even above the suggestion limit", () => {
+  const all = ["ventilation_machine", "fan", "vent", "vent", "radiator", "heat_pump_indoor", "floor_heating"] as const;
+  for (const symbol of all) {
+    expect(systemSymbolGroups.filter(group => matchesSymbol(group.value, symbol))).toHaveLength(1);
+    expect(matchesSymbol("heating", symbol)).toBe(true);
+  }
+  const systems = symbolOptions(all, all, "", "systems").map(row => row.label);
+  expect(systems).toContain("Heating (3)");
+  expect(systems).toContain("Ventilation (4)");
+  expect(systems).toContain("Heating and ventilation (7)");
+  const directory = symbolOptions(all, all, "").map(row => row.label);
+  expect(directory).toContain("Heating and ventilation (7)");
+  expect(directory).not.toContain("Heating (3)");
+  expect(all.filter(symbol => matchesSymbol("ventilation", symbol))).toEqual(all.slice(0, 4));
+  expect(all.filter(symbol => matchesSymbol("heat", symbol))).toEqual(all.slice(4));
+  expect(routeEquipmentShortlist("ventilation", all.map(houseSymbol => ({ houseSymbol })))).toEqual([]);
 });
 
 it("keeps precise markers distinct from shortcuts and counts against the other filters", () => {

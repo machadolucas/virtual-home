@@ -289,6 +289,63 @@ it("groups only the reviewed runs by functional kind and confirms an interrupted
   expect(audit.filter(row => row.entityTable === "infra_route")).toHaveLength(6);
 });
 
+function setupEquipment() {
+  const { first, second, equipment } = reviewEquipment("fan");
+  return {
+    fan: { kind: "ventilation", ...equipment.rows.find(row => row.assetId === first)! },
+    valve: { kind: "water", ...equipment.rows.find(row => row.assetId === second)! },
+  };
+}
+
+it("adds only checked equipment to its own route group and confirms the same interrupted setup once", async () => {
+  const { db } = world.handle;
+  const { fan, valve } = setupEquipment();
+  const input = {
+    ...setup(setupRow("hot", "hot_water"), setupRow("air", "extract_air"), setupRow("waste", "waste", "planned")),
+    equipment: [fan, valve],
+  };
+  const placements = db.select().from(assetPlacement).all();
+  vi.mocked(revalidatePath).mockImplementationOnce(() => { throw new Error("Synthetic refresh failure"); });
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("internal");
+  const saved = unwrap(await changeSystemRoutes(input));
+  expect(saved).toEqual({ changedCount: 3, createdSystemIds: [expect.any(String), expect.any(String), expect.any(String)], addedCount: 2 });
+  const [water, air] = saved.createdSystemIds!;
+  expect(new Set(db.select().from(systemAsset).all())).toEqual(new Set([
+    { systemId: water, assetId: valve.assetId, role: null }, { systemId: air, assetId: fan.assetId, role: null },
+  ]));
+  expect(db.select().from(systemLocation).all()).toEqual([]);
+  expect(db.select().from(assetPlacement).all()).toEqual(placements);
+  const audit = db.select().from(auditLog).where(eq(auditLog.requestId, input.idempotencyKey)).all();
+  expect(audit.filter(row => row.entityTable === "system").map(row => row.summary).sort()).toEqual([
+    "Created Ventilation with 1 route and 1 unit", "Created Wastewater with 1 route", "Created Water with 1 route and 1 unit",
+  ]);
+  writeTx(db, tx => tx.delete(systemAsset).where(eq(systemAsset.assetId, fan.assetId)).run());
+  expect(unwrap(await changeSystemRoutes(input))).toEqual(saved);
+  expect(db.select().from(systemAsset).all()).toEqual([{ systemId: water, assetId: valve.assetId, role: null }]);
+  expect(expectRefusal(await changeSystemRoutes({ ...input, equipment: [valve] }))).toBe("system_routes_changed");
+  expect(db.select().from(idempotencyKey).all()).toHaveLength(1);
+});
+
+it("refuses duplicate, oversized, mismatched and stale setup choices without partially linking systems", async () => {
+  const { db } = world.handle;
+  const { fan, valve } = setupEquipment();
+  const input = setup(setupRow("pipe", "cold_water"), setupRow("duct", "supply_air"));
+  for (const equipment of [
+    [], [fan, { ...fan, kind: "water" }], [{ ...fan, kind: "networking" }],
+    Array.from({ length: 4 }, (_, i) => ({ ...valve, assetId: String(i) })),
+  ]) expect(expectRefusal(await changeSystemRoutes({ ...input, equipment }))).toBe("invalid_request");
+  for (const equipment of [[{ ...valve, kind: "ventilation" }], [fan, { ...valve, reviewHash: "0".repeat(64) }]]) {
+    expect(expectRefusal(await changeSystemRoutes({ ...input, equipment }))).toBe("house_group_changed");
+  }
+  writeTx(db, tx => tx.insert(systemAsset).values({ systemId: "a", assetId: fan.assetId }).run());
+  expect(expectRefusal(await changeSystemRoutes({ ...input, equipment: [valve, fan] }))).toBe("house_group_changed");
+  expect(db.select().from(system).all()).toHaveLength(2);
+  expect(db.select().from(systemAsset).all()).toEqual([{ systemId: "a", assetId: fan.assetId, role: null }]);
+  expect(db.select().from(infraRoute).all().every(row => row.systemId === null)).toBe(true);
+  expect(db.select().from(idempotencyKey).all()).toEqual([]);
+  expect(db.select().from(auditLog).all()).toEqual([]);
+});
+
 it("refuses a conflicting active name or kind but permits a single group after decommissioning", async () => {
   const { db } = world.handle;
   const network = setupRow("fibre", "fiber");
@@ -337,10 +394,11 @@ it("validates the complete setup and refuses unreviewed route changes", async ()
 
 it("rolls back earlier groups and audit rows if a later setup group fails to save", async () => {
   const { db, sqlite } = world.handle;
-  const input = setup(setupRow("pipe", "cold_water"), setupRow("duct", "supply_air"));
+  const input = { ...setup(setupRow("pipe", "cold_water"), setupRow("duct", "supply_air")), equipment: [setupEquipment().valve] };
   sqlite.exec("CREATE TEMP TRIGGER fail_second_group BEFORE INSERT ON system WHEN NEW.kind = 'ventilation' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
   expect(expectRefusal(await changeSystemRoutes(input))).toBe("internal");
   expect(db.select().from(system).all()).toHaveLength(2);
+  expect(db.select().from(systemAsset).all()).toEqual([]);
   expect(db.select().from(infraRoute).all().every(row => row.systemId === null)).toBe(true);
   expect(db.select().from(idempotencyKey).all()).toEqual([]);
   expect(db.select().from(auditLog).all()).toEqual([]);
@@ -604,14 +662,14 @@ it("creates and confirms one active system with only the reviewed routes and no 
   expect(expectRefusal(await changeSystemRoutes(input))).toBe("unauthorized");
 });
 
-function reviewEquipment() {
+function reviewEquipment(firstSymbol: "radiator" | "fan" = "radiator") {
   const { db } = world.handle;
-  const first = seedAsset(world, { name: "Radiator" });
+  const first = seedAsset(world, { name: firstSymbol === "fan" ? "Fan" : "Radiator" });
   const second = seedAsset(world, { name: "Valve", status: "planned" });
   const other = seedAsset(world, { name: "Spare valve" });
   writeTx(db, tx => tx.insert(assetPlacement).values([first, second, other].map((assetId, index) => ({
     id: `marker-${index}`, assetId, modelRevisionId: "rev", modelNodeId: "r", ...stamp,
-    posX: index, posY: 1, posZ: 1, symbol: index === 0 ? "radiator" : "valve",
+    posX: index, posY: 1, posZ: 1, symbol: index === 0 ? firstSymbol : "valve",
   }))).run());
   const rows = houseGroupCandidates(db).filter(row => row.id !== other)
     .map(({ id, reviewHash }) => ({ assetId: id, reviewHash }));

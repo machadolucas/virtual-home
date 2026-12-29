@@ -821,7 +821,9 @@ on different floors. Former members remain available with their status while the
 summary counts only installed and planned units. A level-only marker does not establish a room.
 
 **Group equipment from House** starts with current equipment that has an explicit House
-symbol and no active system. Open a group to filter and choose units, or use **Review all**
+symbol and no active system. Heating and ventilation have separate groups with editable
+names and matching kinds. A single unit opens directly in review. Use **Back** to change
+the selection. Open a larger group to filter and choose units, or use **Review all**
 to start with the whole group selected when it fits. Back lets you refine the selection.
 Review the rooms and symbols, then select an existing system or edit the suggested name
 and kind. When creating a system, optionally include verified equipment rooms in coverage.
@@ -856,8 +858,10 @@ On the **Systems** list, **Unassigned routes in House** groups the available dra
 When two or more known types have no active system with their name or kind, **Review systems**
 offers to create one system per type in a single save, up to 200 routes in total. Expand
 each group to inspect the runs. You can uncheck groups or exclude planned runs. The review
-links only the routes you saw. If one changes, none of the groups are saved. Equipment,
-coverage and the drawings stay as they were.
+can also include ungrouped equipment when one to three saved symbols match a type.
+Check the units you want under each group. Unchecking the group leaves its units out.
+If a selected route or unit changes, none of the groups are saved. Room coverage
+and drawings stay as they were.
 
 Choose the type to start with an empty selection or **Review all** to review up to 200
 runs of that type together, including planned runs. Back lets you adjust the selection.

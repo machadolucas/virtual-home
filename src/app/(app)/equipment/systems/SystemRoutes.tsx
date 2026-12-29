@@ -78,7 +78,7 @@ function RouteEquipment({ candidates, kind, selected, onChange }: {
 }) {
   const [filter, setFilter] = useState(() => {
     const group = kind === "networking" ? "network" : kind === "wastewater" ? "water"
-      : kind === "ventilation" ? "heating" : kind;
+      : kind === "heating" ? "heat" : kind;
     return candidates.some(row => matchesSymbol(group, row.houseSymbol)) ? group : "";
   });
   const symbols = useMemo(() => candidates.map(row => row.houseSymbol), [candidates]);
@@ -96,7 +96,7 @@ function RouteEquipment({ candidates, kind, selected, onChange }: {
         scope={{
           ids: new Set(candidates.filter(row => matchesSymbol(filter, row.houseSymbol)).map(row => row.id)),
           controls: <Select ariaLabel="Equipment symbol" value={filter || "__all"}
-            options={symbolOptions(symbols, symbols, filter)}
+            options={symbolOptions(symbols, symbols, filter, "systems")}
             onValueChange={value => setFilter(value === "__all" ? "" : value)} />,
         }} />
     </div>
@@ -427,7 +427,7 @@ export function UnassignedRoutes({ choices, systems, accountId, candidates }: Eq
   const active = systems.filter(row => row.status === "active");
   const eligible = [...groups.values()].flatMap(rows => {
     const target = routeSetupTarget(rows[0]!.medium);
-    return target && !routeSetupConflict(target, active) ? [{ name: target.name, rows }] : [];
+    return target && !routeSetupConflict(target, active) ? [{ ...target, rows }] : [];
   }).sort((a, b) => b.rows.length - a.rows.length);
   const offer = eligible.length > 1 && eligible.reduce((total, group) => total + group.rows.length, 0) <= routeLimit;
   const planned = choices.filter(row => row.lifecycle === "planned").length;
@@ -446,7 +446,9 @@ export function UnassignedRoutes({ choices, systems, accountId, candidates }: Eq
         {offer && <Button size="sm" variant="primary" aria-haspopup="dialog" className="min-h-11 w-full sm:min-h-9 sm:w-auto"
           onClick={event => {
             opener.current = event.currentTarget;
-            setSetup({ accountId, groups: eligible });
+            setSetup({ accountId, groups: eligible.map(group => ({
+              ...group, equipment: routeEquipmentShortlist(group.kind, candidates),
+            })) });
           }}>Review {eligible.length} systems</Button>}
         {[...groups.entries()].sort((a, b) => b[1].length - a[1].length).map(([group, rows]) => {
           const label = ROUTE_SYSTEM_LABEL[group];

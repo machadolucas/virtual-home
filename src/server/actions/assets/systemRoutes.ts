@@ -6,8 +6,9 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { newId } from "@/db/ids";
-import { idempotencyKey, INFRA_MEDIA, infraRoute, system, systemAsset, type SystemKind } from "@/db/schema";
+import { idempotencyKey, INFRA_MEDIA, infraRoute, system, systemAsset, SYSTEM_KINDS, type SystemKind } from "@/db/schema";
 import { writeAudit } from "@/domain/inventory";
+import { routeEquipmentShortlist } from "@/features/assets/houseSymbols";
 import { routeSetupConflict, routeSetupTarget } from "@/features/assets/routeSetup";
 import { systemNameKey } from "@/features/assets/systemName";
 import { RowIdSchema } from "@/features/projects/wire";
@@ -69,6 +70,9 @@ const input = z.discriminatedUnion("operation", [
       medium: z.enum(INFRA_MEDIA).refine(medium => routeSetupTarget(medium) !== null),
       lifecycle: z.enum(["installed", "planned"]),
     })).min(1).max(200).refine(rows => new Set(rows.map(row => row.id)).size === rows.length),
+    equipment: z.array(equipmentReview.shape.rows.element.extend({ kind: z.enum(SYSTEM_KINDS) }))
+      .min(1).max(3 * SYSTEM_KINDS.length).refine(rows => new Set(rows.map(row => row.assetId)).size === rows.length &&
+        [...Map.groupBy(rows, row => row.kind).values()].every(group => group.length <= 3)).optional(),
     idempotencyKey: batch.idempotencyKey,
   }),
 ]).transform(({ idempotencyKey: requestId, ...selection }) => ({ requestId, selection }));
@@ -116,6 +120,30 @@ function reviewedTargets(tx: Db, selection: Selection, ids: string[]): Target[] 
   return [{ id: target.id, name: target.name, updatedAtMs: target.updatedAtMs, createKind: null, ids }];
 }
 
+/** Only the checked equipment is reviewed. Another unit appearing in House cannot
+ * join a group, or invalidate the review of the chosen units. */
+function reviewedMembers(tx: Db, selection: Selection, targets: Target[]) {
+  const members = new Map<SystemKind, string[]>();
+  const rows = selection.operation === "setup" ? selection.equipment
+    : selection.operation === "create" ? selection.equipment?.rows : undefined;
+  if (!rows) return members;
+  const ids = rows.map(row => row.assetId);
+  const current = houseGroupCandidates(tx, ids);
+  const hashes = new Map(current.map(row => [row.id, row.reviewHash]));
+  if (rows.some(row => hashes.get(row.assetId) !== row.reviewHash)) throw conflict("house_group_changed");
+  if (selection.operation === "create") {
+    members.set(selection.kind, ids);
+  } else if (selection.operation === "setup" && selection.equipment) {
+    for (const [kind, chosen] of Map.groupBy(selection.equipment, row => row.kind)) {
+      if (!targets.some(target => target.createKind === kind)) throw new HttpError(400, "invalid_request");
+      const eligible = new Set(routeEquipmentShortlist(kind, current).map(row => row.id));
+      if (chosen.some(row => !eligible.has(row.assetId))) throw conflict("house_group_changed");
+      members.set(kind, chosen.map(row => row.assetId));
+    }
+  }
+  return members;
+}
+
 export const changeSystemRoutes = freshAction(input, ({ requestId, selection }, session) => {
   const { routes } = selection;
   const userId = session.user.id;
@@ -157,24 +185,19 @@ export const changeSystemRoutes = freshAction(input, ({ requestId, selection }, 
         ...targets.map(target => target.updatedAtMs + 1), ...routes.map(route => route.updatedAtMs + 1)),
     };
     const receipt: Result = { changedCount: ids.length };
-    const members = equipment?.rows.map(row => row.assetId) ?? [];
-    if (equipment) {
-      const currentMembers = new Map(houseGroupCandidates(tx, members).map(row => [row.id, row.reviewHash]));
-      if (equipment.rows.some(row => currentMembers.get(row.assetId) !== row.reviewHash)) {
-        throw conflict("house_group_changed");
-      }
-    }
+    const membersByKind = reviewedMembers(tx, selection, targets);
     if (selection.operation === "setup") receipt.createdSystemIds = targets.map(target => target.id);
     if (source) tx.update(system).set(stamp).where(eq(system.id, source.id)).run();
     for (const { id: systemId, createKind, name, ids: routeIds } of targets) {
       if (createKind !== null) {
+        const members = membersByKind.get(createKind) ?? [];
         tx.insert(system).values({
           id: systemId, name, kind: createKind, status: "active",
           createdBy: userId, createdAtMs: now, ...stamp,
         }).run();
         if (members.length) {
           tx.insert(systemAsset).values(members.map(assetId => ({ systemId, assetId }))).run();
-          receipt.addedCount = members.length;
+          receipt.addedCount = (receipt.addedCount ?? 0) + members.length;
         }
         writeAudit(tx, ctx, {
           entityTable: "system", entityId: systemId, action: "created",

@@ -10,6 +10,18 @@ test("set up multiple systems from reviewed route types in one recoverable save"
   const base = "/api/house-model/fixture-house";
   const { fingerprint } = await (await page.request.get(`${base}/status`)).json();
   const prefix = `Quick setup ${info.project.name} ${Date.now()}`;
+  const router = prefix + " router";
+  await page.goto("/equipment/new");
+  const form = page.getByRole("dialog", { name: "New equipment", exact: true });
+  await form.getByRole("textbox", { name: /^Name/ }).first().fill(router);
+  await form.getByRole("button", { name: "Add the equipment", exact: true }).click();
+  await expect(page.getByRole("heading", { name: router, exact: true })).toBeVisible();
+  const equipmentId = new URL(page.url()).pathname.split("/").at(-1)!;
+  const placement = await page.request.put(`${base}/placements`, { data: {
+    fingerprint, viewMode: "normal", placement: { equipmentId, placementKind: "body", symbol: "router",
+      floorId: "f-lower", roomId: "r-l-a", position: [1, 1, 1], mount: { kind: "free", height: 1 } },
+  } });
+  expect(placement.ok(), await placement.text()).toBe(true);
   type Run = { id: string; pointIds: string[]; name: string; lifecycle: string; systemId: string | null };
   const saved: Run[] = [];
   for (const [index, medium] of ["ethernet", "waste", "drain", "heating_water"].entries()) {
@@ -22,7 +34,7 @@ test("set up multiple systems from reviewed route types in one recoverable save"
     expect(response.ok(), await response.text()).toBe(true);
     saved.push((await response.json()).route);
   }
-  await page.reload();
+  await page.goto("/equipment/systems");
   const start = page.getByRole("button", { name: /^Review \d+ systems$/ });
   await start.click();
   const dialog = page.getByRole("dialog", { name: "Create systems from routes" });
@@ -32,17 +44,28 @@ test("set up multiple systems from reviewed route types in one recoverable save"
   const network = dialog.getByRole("checkbox", { name: "Networking", exact: true });
   await expect(wastewater).toBeChecked();
   await expect(network).toBeChecked();
+  const devices = dialog.getByRole("group", { name: "Networking equipment" });
+  const member = devices.getByRole("checkbox", { name: new RegExp("^" + router) });
+  await expect(member).not.toBeChecked();
+  await member.check();
+  await expect(dialog.getByRole("status")).toContainText("1 unit");
+  await network.uncheck();
+  await expect(devices).toBeHidden();
+  await expect(dialog.getByRole("status")).not.toContainText("1 unit");
+  await network.check();
+  await expect(member).toBeChecked();
   await dialog.locator("summary").filter({ hasText: "in Wastewater" }).click();
   const preview = dialog.getByRole("list", { name: "Wastewater routes" });
   await expect(preview).toContainText(saved[2]!.name);
   await info.attach("route-setup", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
   await plans.uncheck();
   await expect(preview).not.toContainText(saved[2]!.name);
-  for (const box of await dialog.getByRole("checkbox").all()) {
+  for (const box of await dialog.locator('input[aria-label][type="checkbox"]').all()) {
     if (await box.isChecked()) await box.uncheck();
   }
   await expect(dialog.getByRole("button", { name: "Create 0 systems" })).toBeDisabled();
   await network.check();
+  await expect(member).toBeChecked();
   await wastewater.check();
   const posts: string[] = [];
   await page.route("**/*", async route => {
@@ -77,6 +100,7 @@ test("set up multiple systems from reviewed route types in one recoverable save"
     await page.goto("/equipment/systems");
     await page.getByRole("link", { name: `Open ${name}`, exact: true }).click();
     await expect(page).toHaveURL(/\/equipment\/systems\?system=.+/);
+    await expect(page.getByRole("link", { name: new RegExp("^" + router) })).toHaveCount(name === "Networking" ? 1 : 0);
     await page.getByRole("button", { name: "Unlink routes", exact: true }).click();
     const unlink = page.getByRole("dialog", { name: `Unlink routes from ${name}` });
     for (const box of await unlink.getByRole("checkbox").all()) await box.check();
@@ -2311,6 +2335,20 @@ test("resume a new system and review only the matching ventilation equipment", a
     expect(placement.ok(), await placement.text()).toBe(true);
   }
   await page.goto("/equipment/systems");
+  const groups = page.getByRole("region", { name: "Group equipment from House" });
+  await expect(groups.getByRole("button", { name: /^Heating \d+/ })).toBeVisible();
+  await groups.getByRole("button", { name: "Ventilation 1", exact: true }).click();
+  const fanReview = page.getByRole("dialog", { name: "Add to system", exact: true });
+  await expect(fanReview).toContainText(prefix + " fan");
+  await expect(fanReview).not.toContainText(prefix + " radiator");
+  const newGroup = fanReview.getByText("New system", { exact: true });
+  if (await newGroup.isVisible()) await newGroup.click();
+  await expect(fanReview.getByRole("textbox", { name: /^Name/ })).toHaveValue("Ventilation");
+  await expect(fanReview.getByRole("combobox", { name: /^Kind/ })).toHaveText("Ventilation");
+  await fanReview.getByRole("button", { name: "Back" }).click();
+  const pick = page.getByRole("dialog", { name: "Ventilation in House" });
+  await expect(pick.getByRole("checkbox", { checked: true })).toHaveCount(1);
+  await pick.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "New system", exact: true }).click();
   const create = page.getByRole("dialog", { name: "New system", exact: true });
   const input = create.getByRole("textbox", { name: /^Name/ });
@@ -2453,8 +2491,12 @@ test("start a system from ungrouped House lighting without changing other equipm
   await page.getByRole("link", { name: "All systems", exact: true }).click();
   if (previous === 2) await expect(lighting).toHaveCount(0);
   else await expect(lighting).toHaveAccessibleName(`Lighting ${previous - 2}`);
-  await section.getByRole("button", { name: /^Network equipment \d+/ }).click();
+  const networkGroup = section.getByRole("button", { name: /^Network equipment \d+/ });
+  await expect(networkGroup).toBeVisible();
+  const singleton = await section.getByRole("button", { name: "Network equipment 1", exact: true }).isVisible();
+  await networkGroup.click();
   const network = page.getByRole("dialog", { name: /Network equipment in House/ });
+  if (singleton) await review.getByRole("button", { name: "Back" }).click();
   await network.getByRole("searchbox", { name: "Find equipment" }).fill(prefix);
   await expect(network.getByRole("checkbox")).toHaveCount(1);
   await network.getByRole("button", { name: "Cancel" }).click();
@@ -2465,9 +2507,11 @@ test("start a system from ungrouped House lighting without changing other equipm
   const shortcuts = page.locator("details").filter({ hasText: "Add equipment from House" });
   await shortcuts.locator("summary").click();
   await shortcuts.getByRole("button", { name: /^Network equipment \d+/ }).click();
-  await network.getByRole("searchbox", { name: "Find equipment" }).fill(prefix);
-  await network.getByRole("button", { name: "Select 1 shown" }).click();
-  await network.getByRole("button", { name: "Review 1 unit" }).click();
+  if (!singleton) {
+    await network.getByRole("searchbox", { name: "Find equipment" }).fill(prefix);
+    await network.getByRole("button", { name: "Select 1 shown" }).click();
+    await network.getByRole("button", { name: "Review 1 unit" }).click();
+  }
   await expect(review.getByText(title, { exact: true })).toBeVisible();
   await expect(review.getByRole("combobox")).toHaveCount(0);
   await expect(review.getByText("New system")).toHaveCount(0);
