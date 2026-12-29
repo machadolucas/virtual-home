@@ -22,11 +22,10 @@ function WorkList({ label, rows }: { label: string; rows: ReactNode[] }) {
 
 const workLink = "flex min-h-11 flex-col justify-center py-1 text-accent-text hover:underline";
 
-export function EquipmentWork({ work, overview }: { work: MemberWork; overview?: boolean }) {
+export function EquipmentWork({ work }: { work: MemberWork }) {
   const [expanded, setExpanded] = useState(false);
   const { tasks, attention } = work;
   const note = attention > 0 ? ` · ${attention} ${attention === 1 ? "needs" : "need"} attention` : "";
-  if (overview) return <span>Equipment work · {tasks.length} open{note}</span>;
   return (
     <section aria-label="Equipment work" className="mb-3 border-b border-line text-sm [overflow-wrap:anywhere]">
       <details onToggle={event => setExpanded(event.currentTarget.open)}>

@@ -1,15 +1,46 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
-import type { Db } from "@/db/client";
-import { asset, assetHaLink, attachmentLink, haDevice, haEntity, location, maintenancePlan } from "@/db/schema";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, ne, or } from "drizzle-orm";
+import { readTx, type Db } from "@/db/client";
+import { asset, assetHaLink, attachmentLink, haDevice, haEntity, location, maintenancePlan, system, systemAsset } from "@/db/schema";
 import { duplicateReferences } from "@/features/projects/routeReferences";
 import { searchTerms } from "@/features/search/terms";
+import { homeSystemExample } from "../assets/houseGroups";
 
 export interface HomeEquipmentExample {
   id: string;
   label: string;
   source: "manual" | "connections";
   hasSchedule: boolean;
+}
+
+export type HomeMembership =
+  | { kind: "single"; id: string; name: string; otherCount: number }
+  | { kind: "multiple"; count: number };
+
+/** A saved membership is independent of the unit's House symbol or suggested group.
+ * When it belongs to several active systems, let the user choose on Connections. */
+function membershipFor(db: Db, assetId: string): HomeMembership | null {
+  const active = db.select({ id: system.id, name: system.name }).from(systemAsset)
+    .innerJoin(system, eq(system.id, systemAsset.systemId))
+    .where(and(eq(systemAsset.assetId, assetId), eq(system.status, "active"))).all();
+  const [only] = active;
+  if (!only) return null;
+  if (active.length > 1) return { kind: "multiple", count: active.length };
+  // Match the Systems directory's current members, including planned units.
+  const others = db.select({ total: count() }).from(systemAsset)
+    .innerJoin(asset, eq(asset.id, systemAsset.assetId))
+    .where(and(eq(systemAsset.systemId, only.id), ne(systemAsset.assetId, assetId),
+      inArray(asset.status, ["installed", "planned"]), isNull(asset.replacedByAssetId))).get();
+  return { kind: "single", ...only, otherCount: others?.total ?? 0 };
+}
+
+/** Keep the manual or HA example, its memberships and the ungrouped suggestion
+ * consistent if someone changes the equipment while Today is loading. */
+export function homeConnections(db: Db) {
+  return readTx(db, tx => {
+    const example = homeEquipmentExample(tx);
+    return { example, membership: example && membershipFor(tx, example.id), group: homeSystemExample(tx) };
+  });
 }
 
 /** Give identical names a place when available, then a short reference if still ambiguous. */

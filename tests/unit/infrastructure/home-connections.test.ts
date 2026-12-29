@@ -7,7 +7,7 @@ import {
   maintenancePlan, modelNode, system, systemAsset,
 } from "@/db/schema";
 import { homeSystemExample, houseGroupCandidates } from "@/server/queries/assets/houseGroups";
-import { homeEquipmentExample } from "@/server/queries/maintenance/homeConnections";
+import { homeConnections, homeEquipmentExample } from "@/server/queries/maintenance/homeConnections";
 import { seedAsset, setupHarness, teardownHarness } from "./harness";
 
 vi.mock("server-only", () => ({}));
@@ -54,10 +54,55 @@ it("offers the largest eligible House group, using Systems order for ties and ke
       tx.update(assetPlacement).set({ symbol: "sensor" }).where(eq(assetPlacement.id, "fan")).run();
     });
     expect(homeSystemExample(db)).toEqual({ value: "lights", count: 2 });
+    expect(homeConnections(db)).toEqual({ example: null, membership: null, group: { value: "lights", count: 2 } });
     writeTx(db, tx => tx.update(assetPlacement).set({ symbol: "sensor" }).where(eq(assetPlacement.id, "heat")).run());
     expect(homeSystemExample(db)).toEqual({ value: "sensors", count: 3 });
     writeTx(db, tx => tx.update(system).set({ status: "decommissioned" }).where(eq(system.id, "existing")).run());
     expect(homeSystemExample(db)).toEqual({ value: "lights", count: 3 });
+  } finally { teardownHarness(h); }
+});
+
+it("links the featured unit by actual active membership and never chooses between systems by name", async () => {
+  const h = await setupHarness();
+  try {
+    const { db } = h.handle;
+    const stamp = { createdAtMs: 1, updatedAtMs: 1 };
+    const unit = seedAsset(h.handle, "Return fan");
+    const peer = seedAsset(h.handle, "Return fan");
+    const future = seedAsset(h.handle);
+    const retired = seedAsset(h.handle);
+    const old = seedAsset(h.handle);
+    const first = newId();
+    const second = newId();
+    writeTx(db, tx => {
+      tx.insert(haDevice).values({ deviceId: unit, name: "Extract", firstSeenMs: 1, lastSeenMs: 1 }).run();
+      tx.insert(assetHaLink).values({
+        id: newId(), assetId: unit, linkKind: "device", haDeviceId: unit, role: "status", linkState: "active", ...stamp,
+      }).run();
+      tx.update(asset).set({ status: "planned" }).where(eq(asset.id, future)).run();
+      tx.update(asset).set({ status: "retired" }).where(eq(asset.id, retired)).run();
+      tx.update(asset).set({ replacedByAssetId: peer }).where(eq(asset.id, old)).run();
+      tx.insert(system).values([
+        { id: first, name: "Extract", kind: "ventilation", ...stamp },
+        { id: second, name: "Extract", kind: "ventilation", status: "decommissioned", ...stamp },
+      ]).run();
+      tx.insert(systemAsset).values([
+        { assetId: unit, systemId: second },
+        ...[peer, future, retired, old].map(assetId => ({ assetId, systemId: first })),
+      ]).run();
+    });
+    expect(homeConnections(db)).toMatchObject({ example: { id: unit }, membership: null });
+    writeTx(db, tx => { tx.insert(systemAsset).values({ assetId: unit, systemId: first }).run(); });
+    expect(homeConnections(db).membership).toEqual({ kind: "single", id: first, name: "Extract", otherCount: 2 });
+    writeTx(db, tx => { tx.update(system).set({ status: "active" }).where(eq(system.id, second)).run(); });
+    expect(homeConnections(db).membership).toEqual({ kind: "multiple", count: 2 });
+    writeTx(db, tx => {
+      tx.update(system).set({ status: "decommissioned" }).where(eq(system.id, first)).run();
+      tx.update(system).set({ name: "Guest wing" }).where(eq(system.id, second)).run();
+    });
+    expect(homeConnections(db).membership).toEqual({ kind: "single", id: second, name: "Guest wing", otherCount: 0 });
+    writeTx(db, tx => { tx.update(asset).set({ replacedByAssetId: peer }).where(eq(asset.id, unit)).run(); });
+    expect(homeConnections(db)).toEqual({ example: null, membership: null, group: null });
   } finally { teardownHarness(h); }
 });
 
@@ -106,10 +151,14 @@ it("prefers an installed physical unit's own manual and distinguishes similar na
         id: newId(), assetId: peer, linkKind: "device", haDeviceId: peer, role: "status",
         linkState: "active", createdAtMs: 1, updatedAtMs: 1,
       }).run();
+      tx.insert(system).values({ id: "shared", name: "Air", kind: "ventilation", createdAtMs: 1, updatedAtMs: 1 }).run();
+      tx.insert(systemAsset).values({ assetId: id, systemId: "shared" }).run();
     });
     expect(homeEquipmentExample(db)).toEqual({ id, label: "Air handler · Annex", source: "manual", hasSchedule: false });
+    expect(homeConnections(db).membership).toEqual({ kind: "single", id: "shared", name: "Air", otherCount: 0 });
     writeTx(db, tx => { tx.update(asset).set({ replacedByAssetId: peer }).where(eq(asset.id, id)).run(); });
     expect(homeEquipmentExample(db)).toEqual({ id: peer, label: "AIR   handler", source: "connections", hasSchedule: false });
+    expect(homeConnections(db).membership).toBeNull();
   } finally { teardownHarness(h); }
 });
 

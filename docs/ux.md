@@ -876,6 +876,11 @@ If a connection drops while saving a system, membership or route link, **Confirm
 checks that same submission using the original account. Once a change is saved, confirmation
 recovers the result without repeating it, even after another member edits the system.
 
+**Saved systems** puts active groups first, with direct links to open work or plan
+setup. Search by system, equipment, model, room, route, endpoint, task or plan.
+Matches within a group lead to the relevant record. Decommissioned systems remain
+searchable. **Group more items** jumps to remaining setup choices.
+
 Open a system for its full equipment list. **Locate** goes to a verified marker in House and
 **Room** goes to the room when only that is known. A system’s declared coverage stays separate
 from each unit’s location. The system page also shows its own open tasks and recurring schedules.

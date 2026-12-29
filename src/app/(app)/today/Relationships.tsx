@@ -7,7 +7,7 @@ import {
   FileText, FolderKanban, House, Network, Package, Plug, ScrollText, ShoppingCart,
   Trees, Wrench, type LucideIcon,
 } from "lucide-react";
-import type { HomeEquipmentExample } from "@/server/queries/maintenance/homeConnections";
+import type { HomeEquipmentExample, HomeMembership } from "@/server/queries/maintenance/homeConnections";
 import type { HomeSystemExample } from "@/server/queries/assets/houseGroups";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { equipmentImportHref } from "../equipment/new/links";
@@ -149,6 +149,28 @@ function exampleLink(step: Step, unit: HomeEquipmentExample) {
   return null;
 }
 
+function SavedSystem({ unit, membership }: { unit: HomeEquipmentExample; membership: HomeMembership }) {
+  const style = "inline-flex min-h-11 min-w-0 items-center gap-2 py-2 text-accent-text hover:underline";
+  if (membership.kind === "multiple") {
+    const label = `${membership.count} active systems`;
+    // The HA example already opens Connections. Don't repeat its destination.
+    return unit.source === "connections"
+      ? <span className="text-xs text-ink-2">In {label}</span>
+      : <Link prefetch={false} href={`/equipment/${encodeURIComponent(unit.id)}?tab=connections`} className={style}>
+          <Network aria-hidden="true" className="size-4 shrink-0" />View {label}
+        </Link>;
+  }
+  const { id, name, otherCount } = membership;
+  return <Link prefetch={false} href={`/equipment/systems?system=${encodeURIComponent(id)}`} className={style}>
+    <Network aria-hidden="true" className="size-4 shrink-0" />
+    <span className="wrap-anywhere">Open system · {name}
+      <span className="text-ink-2">{otherCount
+        ? ` · ${otherCount} other ${otherCount === 1 ? "unit" : "units"}`
+        : " · Plan care"}</span>
+    </span>
+  </Link>;
+}
+
 function StepAction({ action }: { action: Step["action"] }) {
   const className = "inline-flex min-h-11 items-center gap-1 font-medium text-accent-text hover:underline";
   const content = <>{action.label}<ArrowRight aria-hidden="true" className="size-4" /></>;
@@ -158,7 +180,11 @@ function StepAction({ action }: { action: Step["action"] }) {
     : <Link href={action.href} prefetch={false} className={className}>{content}</Link>;
 }
 
-export function Relationships({ example, group }: { example: HomeEquipmentExample | null; group: HomeSystemExample | null }) {
+export function Relationships({ example, group, membership }: {
+  example: HomeEquipmentExample | null;
+  group: HomeSystemExample | null;
+  membership: HomeMembership | null;
+}) {
   const open = useSyncExternalStore(subscribe, guideIsOpen, () => false);
   const [selected, select] = useState(0);
   const step = steps[selected]!;
@@ -212,13 +238,19 @@ export function Relationships({ example, group }: { example: HomeEquipmentExampl
         </div>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 text-sm text-ink-2">
           {next && example ? (
-            <Link prefetch={false} href={next.href}
-              className="inline-flex min-h-11 min-w-0 items-center gap-2 py-2 text-accent-text hover:underline">
-              <span className="wrap-anywhere">{next.label} {example.label}</span>
-              <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
-            </Link>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3">
+              <Link prefetch={false} href={next.href}
+                className="inline-flex min-h-11 min-w-0 items-center gap-2 py-2 text-accent-text hover:underline">
+                <span className="wrap-anywhere">{next.label} {example.label}</span>
+                <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+              </Link>
+              {selected === 0 && membership && <SavedSystem unit={example} membership={membership} />}
+            </div>
           ) : <p className="py-2"><span className="font-medium">Example</span> · {step.example}</p>}
           <div className="flex flex-wrap gap-x-4">
+            {selected === 0 && group && (
+              <Link href="/equipment/systems" prefetch={false} className="inline-flex min-h-11 items-center text-accent-text hover:underline">All systems</Link>
+            )}
             {selected === 0 && (
               <Link href="/equipment" prefetch={false} className="inline-flex min-h-11 items-center text-accent-text hover:underline">View equipment</Link>
             )}

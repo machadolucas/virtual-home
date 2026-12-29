@@ -54,9 +54,10 @@ function hasChanges(draft: SystemDraft, opened: SystemDraft) {
 }
 
 export function SystemDialog({
-  initial = emptySystem, accountId, assets, locations, models, activeNames,
+  initial = emptySystem, accountId, assets, locations, models, activeNames, displayName,
 }: {
   initial?: SystemDraft;
+  displayName?: string;
   activeNames: ActiveSystem[];
   accountId: string;
   models: ModelGroup[];
@@ -137,13 +138,13 @@ export function SystemDialog({
           variant={editing ? "secondary" : "primary"}
           size="sm"
           className="min-h-11 md:min-h-8"
-          aria-label={editing ? `${paused ? "Resume editing" : "Edit"} ${initial.name}` : undefined}
+          aria-label={editing ? `${paused ? "Resume editing" : "Edit"} ${displayName ?? initial.name}` : undefined}
           icon={editing ? <Pencil aria-hidden="true" /> : <Plus aria-hidden="true" />}
         >
           {editing ? paused ? "Resume" : "Edit" : paused ? "Resume new system" : "New system"}
         </Button>
       }
-      title={<span className="line-clamp-2 [overflow-wrap:anywhere]">{editing ? `Edit ${snapshot.initial.name}` : "New system"}</span>}
+      title={<span className="line-clamp-2 [overflow-wrap:anywhere]">{editing ? `Edit ${snapshot.initial.name === initial.name ? displayName ?? initial.name : snapshot.initial.name}` : "New system"}</span>}
       description={<span className="max-sm:sr-only">Group equipment and choose the places it serves.</span>}
       footer={
         <>

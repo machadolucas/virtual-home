@@ -292,6 +292,104 @@ test("organize the home from marked units and routes in one recoverable save", a
   await expect(page.getByRole("dialog", { name: "Delete " + heating + "?" })).toBeHidden();
 });
 
+test("find saved systems by equipment and installed route, then open the system", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/new" });
+  const suffix = `${info.project.name} ${Date.now()}`;
+  const title = "Cellar rack " + suffix;
+  const member = "Verkko monitor " + suffix;
+  const routeName = "Länsi trunk " + suffix;
+  const form = page.getByRole("dialog", { name: "New equipment", exact: true });
+  await form.getByRole("textbox", { name: /^Name/ }).first().fill(member);
+  await form.getByRole("button", { name: "Add the equipment", exact: true }).click();
+  await expect(page.getByRole("heading", { name: member, exact: true })).toBeVisible();
+  const unitPath = new URL(page.url()).pathname;
+
+  await page.goto("/equipment/systems");
+  await page.getByRole("button", { name: "New system", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "New system", exact: true });
+  await editor.getByRole("textbox", { name: /^Name/ }).fill(title);
+  await editor.getByRole("tab", { name: /Equipment/ }).click();
+  await editor.getByRole("searchbox", { name: "Find equipment", exact: true }).fill(member);
+  await editor.getByRole("checkbox", { name: new RegExp("^" + member) }).check();
+  await editor.getByRole("button", { name: "Create system", exact: true }).click();
+  await expect(page).toHaveURL(/\/equipment\/systems\?system=.+/);
+  const systemId = new URL(page.url()).searchParams.get("system")!;
+  const systemPath = "/equipment/systems?system=" + encodeURIComponent(systemId);
+  const base = "/api/house-model/fixture-house";
+  const { fingerprint } = await (await page.request.get(base + "/status")).json();
+  const response = await page.request.put(base + "/routes", { data: {
+    fingerprint, viewMode: "normal", route: {
+      name: routeName, medium: "ethernet", lifecycle: "installed", certainty: "inferred", systemId,
+      points: [1, 2].map(x => ({ position: [x, 1, 1], floorId: "f-lower", roomId: "r-l-a" })),
+    },
+  } });
+  expect(response.ok(), await response.text()).toBe(true);
+  const { route } = await response.json() as { route: { id: string; systemId: string } };
+  expect(route.systemId).toBe(systemId);
+
+  try {
+    await page.goto("/equipment/systems");
+    const saved = page.getByRole("region", { name: "Saved systems", exact: true });
+    const find = saved.getByRole("searchbox", { name: "Find a system", exact: true });
+    const open = saved.getByRole("link", { name: "Open " + title, exact: true });
+    await expect(open).toHaveAttribute("href", systemPath);
+    await page.reload();
+    await expect(open).toContainText("1 unit · 1 route");
+    await expect(saved.getByRole("link", { name: "Start a plan for " + title, exact: true }))
+      .toHaveAttribute("href", "/plans/new?system=" + encodeURIComponent(systemId));
+    await find.fill(member);
+    await expect(saved.getByRole("link", { name: "Equipment · " + member, exact: true })).toHaveAttribute("href", unitPath);
+    await expect(open).toBeVisible();
+    // A hit must come from one item. The monitor and trunk belong to different records.
+    await find.fill("monitor trunk " + suffix);
+    await expect(open).toBeHidden();
+    await find.fill("lansi trunk " + suffix);
+    await expect(saved.getByRole("link", { name: "Route · " + routeName, exact: true }))
+      .toHaveAttribute("href", "/equipment/systems?route=" + encodeURIComponent(route.id));
+    await expect(open).toBeVisible();
+    expect(await saved.evaluate(node => node.scrollWidth <= node.clientWidth &&
+      document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await info.attach("saved-systems", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+    await saved.getByRole("button", { name: "Clear system search", exact: true }).click();
+    await expect(find).toHaveValue("");
+    await open.press("Enter");
+    await expect(page).toHaveURL(systemPath);
+    const linked = page.getByRole("region", { name: "System routes", exact: true });
+    await expect(linked).toContainText("1 installed");
+    await page.reload();
+    await expect(page.getByRole("link", { name: new RegExp("^" + member) })).toHaveAttribute("href", unitPath);
+    await linked.locator("summary", { hasText: "1 installed" }).click();
+    await expect(linked).toContainText(routeName);
+  } finally {
+    // Both viewports share the database. Only remove the rows created above.
+    await page.goto(systemPath);
+    await page.getByRole("button", { name: "Unlink routes", exact: true }).click();
+    const unlink = page.getByRole("dialog", { name: "Unlink routes from " + title, exact: true });
+    await unlink.getByRole("checkbox", { name: new RegExp("^" + routeName) }).check();
+    await unlink.getByRole("button", { name: "Unlink 1 route", exact: true }).click();
+    await expect(unlink).toBeHidden();
+    expect((await page.request.delete(base + "/routes/" + encodeURIComponent(route.id) + "?hard=1")).ok()).toBe(true);
+    await page.getByRole("button", { name: "Delete " + title, exact: true }).click();
+    const remove = page.getByRole("dialog", { name: "Delete " + title + "?", exact: true });
+    await remove.getByRole("button", { name: "Delete it", exact: true }).click();
+    await expect(remove).toBeHidden();
+    for (const trash of [false, true]) {
+      await page.goto(trash ? "/equipment?view=trash" : "/equipment");
+      await page.getByRole("searchbox", { name: "Filter equipment" }).fill(member);
+      await expect(page.getByRole("link", { name: new RegExp("^" + member) })).toHaveAttribute("href", unitPath);
+      await page.getByRole("button", { name: "Select equipment", exact: true }).click();
+      await page.getByRole("checkbox", { name: "Select " + member, exact: true }).check();
+      await page.getByRole("button", { name: trash ? "Delete permanently" : "Remove selected", exact: true }).click();
+      const confirm = page.getByRole("dialog");
+      await confirm.getByRole("button", { name: trash ? "Delete permanently" : "Remove 1", exact: true }).click();
+      await expect(confirm).toBeHidden();
+    }
+  }
+});
+
 test("the equipment card accepts a slow controls read and recovers after a failed refresh", async ({ page }) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });

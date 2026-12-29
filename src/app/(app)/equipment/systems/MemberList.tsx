@@ -19,9 +19,9 @@ export function memberDetails(member: SystemMember) {
 
 const pageSize = 12;
 
-export function MemberList({ system, overview, units, hints }: {
+export function MemberList({ system, hasRoutes, units, hints }: {
   system: SystemRow;
-  overview: boolean;
+  hasRoutes: boolean;
   units: ReadonlyMap<string, EquipmentHouseDestination>;
   hints: ReadonlyMap<string, string>;
 }) {
@@ -29,11 +29,12 @@ export function MemberList({ system, overview, units, hints }: {
   const [location, setLocation] = useState("");
   const [limit, setLimit] = useState(pageSize);
   const { members } = system;
-  if (!members.length) return <p className="mt-1 text-sm text-ink-2">Edit this system to add equipment.</p>;
+  if (!members.length) return <p className="mt-1 text-sm text-ink-2">{hasRoutes
+    ? "This system groups routes only." : "Edit this system to add equipment."}</p>;
 
   const terms = searchTerms(query);
-  const filtering = !overview && (terms.length > 0 || Boolean(location));
-  const controls = !overview && (members.length > pageSize || Boolean(query) || Boolean(location));
+  const filtering = terms.length > 0 || Boolean(location);
+  const controls = members.length > pageSize || Boolean(query) || Boolean(location);
   const places = new Map<string, string>();
   if (controls) for (const row of members) {
     if (row.locationId && row.locationName && row.mappedKind !== "floor") {
@@ -43,7 +44,7 @@ export function MemberList({ system, overview, units, hints }: {
   const matches = filtering ? members.filter(row =>
     (!location || (row.mappedKind !== "floor" && row.locationId === location)) &&
     matchesSearchTerms(terms, [row.assetName, memberDetails(row), hints.get(row.assetId) ?? null])) : members;
-  const visible = matches.slice(0, overview ? 3 : limit);
+  const visible = matches.slice(0, limit);
   const remaining = matches.length - visible.length;
 
   return <>
@@ -76,7 +77,7 @@ export function MemberList({ system, overview, units, hints }: {
     </div>}
     <ul className="mt-1 grid list-none gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
       {visible.map(member => {
-        const unit = !overview && units.get(member.assetId);
+        const unit = units.get(member.assetId);
         return <li key={member.assetId} className="flex min-w-0 items-center gap-1">
           <Link
             href={`/equipment/${member.assetId}`}
@@ -94,16 +95,8 @@ export function MemberList({ system, overview, units, hints }: {
           </Link>}
         </li>;
       })}
-      {overview && remaining > 0 && (
-        <li className="col-span-full">
-          <Link href={`/equipment/systems?system=${encodeURIComponent(system.id)}`}
-            className="inline-flex min-h-11 items-center text-sm text-accent-text hover:underline">
-            Browse all {members.length} equipment records
-          </Link>
-        </li>
-      )}
     </ul>
-    {!overview && remaining > 0 && <Button size="sm" variant="secondary" className="mt-2 min-h-11 sm:min-h-9"
+    {remaining > 0 && <Button size="sm" variant="secondary" className="mt-2 min-h-11 sm:min-h-9"
       onClick={() => setLimit(limit + pageSize)}>Show {Math.min(remaining, pageSize)} more {remaining === 1 ? "unit" : "units"}</Button>}
   </>;
 }

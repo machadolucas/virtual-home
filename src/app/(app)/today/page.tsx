@@ -1,6 +1,5 @@
 import { Relationships } from "./Relationships";
-import { homeSystemExample } from "@/server/queries/assets/houseGroups";
-import { homeEquipmentExample } from "@/server/queries/maintenance/homeConnections";
+import { homeConnections } from "@/server/queries/maintenance/homeConnections";
 import { addDaysLocal, instantOf } from "@/domain/time";
 import { TODAY_QUEUES, type TodayQueue } from "@/features/maintenance/todayFilters";
 import type { Metadata } from "next";
@@ -106,7 +105,7 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
           </Link>
         </section>
       ) : null}
-      <Relationships example={homeEquipmentExample(db)} group={homeSystemExample(db)} />
+      <Relationships {...homeConnections(db)} />
       <WorkFilters queue={queue} mine={mine} counts={counts} horizon={horizon} />
 
       {attentionBuckets.length > 0 ? (

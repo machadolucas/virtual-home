@@ -15,9 +15,11 @@ import { SYSTEM_KIND_LABEL, SYSTEM_STATUS_LABEL } from "@/features/assets/labels
 import { resolveRouteFocus, systemsScope } from "@/features/assets/routeFocus";
 import type { PickerOption } from "./SystemPicker";
 import { DeleteSystemButton, SystemDialog } from "./SystemsEditor";
+import { systemOptions } from "./NameReview";
 import { EquipmentWork, SystemMaintenance } from "./SystemMaintenance";
 import { FocusedRoute, SystemRoutes, UnassignedRoutes } from "./SystemRoutes";
 import { HouseGroups } from "./HouseGroups";
+import { SystemIndex } from "./SystemIndex";
 import { HouseSetup } from "./HouseSetup";
 import type { HouseGroupCandidate } from "@/server/queries/assets/houseGroups";
 import type { ModelGroup } from "@/server/queries/assets/modelGroups";
@@ -88,11 +90,39 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
   if (active && (requested.routeId !== last.routeId || requested.systemId !== last.systemId)) setLast(requested);
   const overview = last.routeId === undefined && last.systemId === undefined;
   const focus = last.routeId === undefined ? null : resolveRouteFocus(last.routeId, routes, systems);
-  const focused = overview ? systems : systems.filter(row => row.id === (focus?.system?.id ?? last.systemId));
+  const focused = overview ? [] : systems.filter(row => row.id === (focus?.system?.id ?? last.systemId));
   const hints = new Map(historicalHints);
   for (const item of assets) hints.set(item.value, item.hint);
   const activeNames = systems.filter(row => row.status === "active").map(({ id, name, kind }) => ({ id, name, kind }));
   const firstSystem = !activeNames.length && candidates.length > 0;
+  const systemLabels = new Map(systemOptions(systems, () => "").map(row => [row.value, row.label]));
+  const setup = !!(routes.get(null)?.length || candidates.length);
+  function editSystem(system: SystemRow) {
+    const memberAssetIds = system.members.map(member => member.assetId);
+    const historical = system.members.filter((member) => historicalHints.has(member.assetId)).map((member) => ({
+      value: member.assetId,
+      label: member.assetName,
+      hint: [memberDetails(member), hints.get(member.assetId)].filter(Boolean).join(" · "),
+    }));
+    return <SystemDialog
+      displayName={systemLabels.get(system.id)}
+      accountId={accountId}
+      activeNames={activeNames}
+      models={models}
+      assets={historical.length ? [...historical, ...assets] : assets}
+      locations={locations}
+      initial={{
+        systemId: system.id,
+        expected: { updatedAtMs: system.updatedAtMs, memberAssetIds },
+        name: system.name,
+        kind: system.kind,
+        status: system.status,
+        description: system.description ?? "",
+        memberAssetIds,
+        locationIds: system.declaredLocations.map((location) => location.id),
+      }}
+    />;
+  }
 
   return (
     <PageScroll>
@@ -123,9 +153,13 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
         <FocusedRoute key={last.routeId} active={active} focus={focus} choices={routes.get(null) ?? []} systems={systems}
           accountId={accountId} candidates={candidates} />
       )}
+      {overview && systems.length > 0 && <SystemIndex systems={systems} labels={systemLabels} hints={hints}
+        routes={routes} work={work} memberWork={memberWork} edit={editSystem} setup={setup} />}
+      {overview && setup && systems.length > 0 && <h2 id="organize-house" tabIndex={-1}
+        className="scroll-mt-20 font-semibold text-ink">Group more items</h2>}
       {overview && <SystemSetup choices={routes.get(null) ?? []} firstSystem={firstSystem}
         accountId={accountId} candidates={candidates} systems={systems} assets={assets} locations={locations} />}
-      {last.routeId === undefined && focused.length === 0 && (!overview || (!routes.get(null)?.length && !candidates.length)) && (
+      {last.routeId === undefined && focused.length === 0 && (!overview || (!systems.length && !setup)) && (
         <EmptyState
           icon={<Network />}
           title={overview ? "No systems yet" : "System unavailable"}
@@ -139,18 +173,14 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
         const activity = work.get(system.id) ?? { tasks: [], schedules: [] };
         const equipmentWork = memberWork.get(system.id);
         const linked = routes.get(system.id) ?? [];
-        const historical = system.members.filter((member) => historicalHints.has(member.assetId)).map((member) => ({
-          value: member.assetId,
-          label: member.assetName,
-          hint: [memberDetails(member), hints.get(member.assetId)].filter(Boolean).join(" · "),
-        }));
-        const activeCount = memberAssetIds.length - historical.length;
+        const activeCount = system.members.filter(member => !member.replaced &&
+          (member.status === "installed" || member.status === "planned")).length;
         return (
           <Panel
             key={system.id}
             title={
               <span className="flex flex-wrap items-center gap-2 whitespace-normal [overflow-wrap:anywhere]">
-                <span id={system.id} tabIndex={-1}>{system.name}</span>
+                <span id={system.id} tabIndex={-1}>{systemLabels.get(system.id) ?? system.name}</span>
                 <Badge tone="neutral" size="sm">{SYSTEM_KIND_LABEL[system.kind]}</Badge>
                 {system.status !== "active" && (
                   <Badge tone="neutral" size="sm">{SYSTEM_STATUS_LABEL[system.status]}</Badge>
@@ -158,34 +188,8 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
               </span>
             }
             subtitle={system.description && <span className="[overflow-wrap:anywhere]">{system.description}</span>}
-            actions={
-              <>
-                <SystemDialog
-                  accountId={accountId}
-                  activeNames={activeNames}
-                  models={models}
-                  assets={historical.length ? [...historical, ...assets] : assets}
-                  locations={locations}
-                  initial={{
-                    systemId: system.id,
-                    expected: { updatedAtMs: system.updatedAtMs, memberAssetIds },
-                    name: system.name,
-                    kind: system.kind,
-                    status: system.status,
-                    description: system.description ?? "",
-                    memberAssetIds,
-                    locationIds: system.declaredLocations.map((location) => location.id),
-                  }}
-                />
-                {overview && (
-                  <Link href={`/equipment/systems?system=${encodeURIComponent(system.id)}`}
-                    aria-label={`Open ${system.name}`} className={`${buttonClasses({ variant: "secondary", size: "sm" })} min-h-11 sm:min-h-8`}>
-                    Open <ChevronRight className="size-4" aria-hidden="true" />
-                  </Link>
-                )}
-              </>
-            }
-            footer={!overview && (
+            actions={editSystem(system)}
+            footer={(
               <div className="flex justify-end">
                 <DeleteSystemButton systemId={system.id} systemName={system.name} accountId={accountId}
                   updatedAtMs={system.updatedAtMs} memberAssetIds={memberAssetIds}
@@ -193,8 +197,8 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
               </div>
             )}
           >
-            {!overview && <SystemMaintenance systemId={system.id} active={system.status === "active"} work={activity} />}
-            {!overview && equipmentWork && <EquipmentWork work={equipmentWork} />}
+            <SystemMaintenance systemId={system.id} active={system.status === "active"} work={activity} />
+            {equipmentWork && <EquipmentWork work={equipmentWork} />}
             <dl className="grid gap-3 border-b border-line pb-3 text-sm [overflow-wrap:anywhere] sm:grid-cols-2">
               <div>
                 <dt className="text-xs font-medium text-ink-3">Serves</dt>
@@ -204,7 +208,7 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
                     const label = [location.parentName, location.name].filter(Boolean).join(" · ");
                     return <span key={location.id}>
                       {i > 0 && ", "}
-                      {!overview && destination ? (
+                      {destination ? (
                         <Link href={destination.href as Route} prefetch={false} title="Show in House"
                           className="text-accent-text underline decoration-line-strong underline-offset-2">{label}</Link>
                       ) : label}
@@ -219,25 +223,20 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
                 </dd>
               </div>
             </dl>
-            {!overview && <SystemRoutes accountId={accountId} system={system} linked={linked}
-              destinations={last.routeId === undefined ? systems : undefined} available={routes.get(null) ?? []} />}
+            <SystemRoutes accountId={accountId} system={system} linked={linked}
+              destinations={last.routeId === undefined ? systems : undefined} available={routes.get(null) ?? []} />
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3">
               <h3 className="font-medium">Equipment ({memberAssetIds.length})</h3>
-              {!overview && system.status === "active" && activeCount > 0 && (
+              {system.status === "active" && activeCount > 0 && (
                 <Link href={`/equipment?system=${encodeURIComponent(system.id)}`}
                   className={`${buttonClasses({ variant: "secondary", size: "sm" })} min-h-11 sm:min-h-8`}>
                   View active equipment ({activeCount}) <ChevronRight className="size-4" aria-hidden="true" />
                 </Link>
               )}
-              {overview && linked.length > 0 && <span>{linked.length} linked {linked.length === 1 ? "route" : "routes"}</span>}
-              {overview && (activity.tasks.length > 0 || activity.schedules.length > 0) && (
-                <span>Whole system · {activity.tasks.length} open · {activity.schedules.length} {activity.schedules.length === 1 ? "schedule" : "schedules"}</span>
-              )}
-              {overview && equipmentWork && <EquipmentWork work={equipmentWork} overview />}
             </div>
-            {!overview && <HouseGroups key={system.id} accountId={accountId} candidates={candidates}
-              systems={systems} destination={system} />}
-            <MemberList system={system} overview={overview} units={units} hints={hints} />
+            <HouseGroups key={system.id} accountId={accountId} candidates={candidates}
+              systems={systems} destination={system} />
+            <MemberList system={system} hasRoutes={linked.length > 0} units={units} hints={hints} />
           </Panel>
         );
       })}
