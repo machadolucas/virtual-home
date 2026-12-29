@@ -46,4 +46,13 @@ describe("endpoint discovery", () => {
     expect(connections.get(missing.id)?.map(run => run.id)).toEqual(["past"]);
     expect(connections.has(loose.id)).toBe(false);
   });
+
+  it("leaves a stale endpoint at property level even if a current room reuses its node ID", () => {
+    const stale = { ...vent, needsReconciliation: true };
+    expect(visibleEndpointRows([stale], entries, tree.get("room:r-l-a"), [])).toEqual([]);
+    expect(visibleEndpointRows([stale], entries, undefined, propertyTerms("huone east"))).toEqual([]);
+    expect(visibleEndpointRows([stale], entries, undefined, propertyTerms("east"))).toMatchObject([
+      { endpoint: stale, location: undefined },
+    ]);
+  });
 });

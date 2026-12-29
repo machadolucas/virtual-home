@@ -1,6 +1,9 @@
+import { MEDIUM_LABELS } from "@/features/projects/infraMedium";
 import type { HouseLabelPreferences } from "./labelPreferences";
 import { displayNameForNode } from "./labelPreferences";
 import type { ManifestIndex } from "./manifestIndex";
+import { isPlacementSymbol, type PlacementSymbol } from "./placementSymbols";
+import { recordedRoutePlaces } from "./recordedRoutePlaces";
 import { routePointPlace } from "./routePlaces";
 import type { Furnishing, Placement, Route, RouteKind, RouteSystem, Selection } from "./types";
 
@@ -26,6 +29,9 @@ export interface PropertyTreeNode {
   selection: Selection | null;
   furnishingId?: string;
   roomId?: string;
+  /** A route has one tree row per floor but can visit several rooms on each. */
+  routePlaces?: { rooms: Set<string>; floors: Set<string>; search: string };
+  symbol?: PlacementSymbol;
   tree?: boolean;
   children: string[];
   parent: string | null;
@@ -38,15 +44,6 @@ export interface PropertyTreeInput {
   routes: readonly Route[];
   furnishings: readonly Furnishing[];
   labelPreferences: HouseLabelPreferences;
-}
-
-export function routeFloorIds(route: Route): Set<string> {
-  const floorIds = new Set<string>();
-  for (let index = 0; index < route.points.length; index += 1) {
-    const floorId = routePointPlace(route, index).floorId;
-    if (floorId) floorIds.add(floorId);
-  }
-  return floorIds;
 }
 
 export const ROUTE_SYSTEM_LABEL: Record<RouteSystem, string> = {
@@ -89,6 +86,34 @@ const OUTDOOR_ZONES = [
   { kind: "balcony", name: "Balcony" },
 ] as const;
 
+/** Scope comes from recorded points, including a riser's last vertex. A room without a
+ * floor stamp still belongs under its known parent. Never assign a room from geometry. */
+function routeEntry(route: Route, index: ManifestIndex, labels: HouseLabelPreferences) {
+  const floors = new Set<string>();
+  const rooms = new Set<string>();
+  const stale = route.needsReconciliation || route.modelId !== index.modelId;
+  if (!stale) {
+    for (let i = 0; i < route.points.length; i++) {
+      const { floorId, roomId } = routePointPlace(route, i);
+      if (floorId && index.floors.has(floorId)) floors.add(floorId);
+      const room = roomId ? index.rooms.get(roomId) : undefined;
+      if (room && (!floorId || room.floorId === floorId) && index.floors.has(room.floorId)) {
+        rooms.add(room.id);
+        floors.add(room.floorId);
+      }
+    }
+  }
+  const medium = route.medium ? MEDIUM_LABELS[route.medium] : ROUTE_SYSTEM_LABEL[route.system];
+  const stage = route.lifecycle === "planned" ? "Planned" : route.lifecycle === "removed" ? "Removed" : "Installed";
+  const search = [route.system, ROUTE_KIND_LABEL[route.kind], medium, stage, route.certainty].join(" ");
+  const path = stale ? "Location needs review" : recordedRoutePlaces(route, index, labels).join(" → ");
+  return {
+    route,
+    routePlaces: { floors, rooms, search },
+    secondary: [medium, stage, path || "Location not recorded"].join(" · "),
+  };
+}
+
 /** Build the semantic navigation tree independently of React's expanded/focused row state. */
 export function buildPropertyTree({
   index,
@@ -103,6 +128,18 @@ export function buildPropertyTree({
     map.get(parentId)!.children.push(node.id);
     add(node);
   };
+
+  const runs = routes.map(route => routeEntry(route, index, labelPreferences));
+  const byFloor = new Map<string, typeof runs>();
+  for (const run of runs) {
+    for (const floorId of run.routePlaces.floors) {
+      const floorRuns = byFloor.get(floorId) ?? [];
+      floorRuns.push(run);
+      byFloor.set(floorId, floorRuns);
+    }
+  }
+  const currentSymbol = (placement: Placement) => placement.isCurrentPlacement &&
+    placement.modelId === index.modelId && isPlacementSymbol(placement.symbol) ? placement.symbol : undefined;
 
   const addFloorContents = (parentId: string, floorId: string, depth: number) => {
     const roomsId = `section:${floorId}:rooms`;
@@ -151,6 +188,7 @@ export function buildPropertyTree({
         kind: "equipment",
         selection: { kind: "equipment", id: placement.id },
         roomId: placement.roomId ?? undefined,
+        symbol: currentSymbol(placement),
         tree: placement.symbol === "tree",
         children: [],
         parent: equipmentId,
@@ -160,9 +198,9 @@ export function buildPropertyTree({
 
     const infrastructureId = `section:${floorId}:infrastructure`;
     append(parentId, section(infrastructureId, "Infrastructure", depth, parentId, floorId));
-    const floorRoutes = routes.filter((route) => routeFloorIds(route).has(floorId));
+    const floorRoutes = byFloor.get(floorId) ?? [];
     for (const routeKind of ROUTE_KIND_ORDER) {
-      const matching = floorRoutes.filter((route) => route.kind === routeKind);
+      const matching = floorRoutes.filter(({ route }) => route.kind === routeKind);
       if (matching.length === 0) continue;
       const groupId = `route-group:${floorId}:${routeKind}`;
       append(infrastructureId, {
@@ -175,11 +213,12 @@ export function buildPropertyTree({
         parent: infrastructureId,
         floorId,
       });
-      for (const route of matching) {
+      for (const { route, routePlaces, secondary } of matching) {
         append(groupId, {
           id: `route:${floorId}:${route.id}`,
           label: route.name,
-          secondary: route.system,
+          secondary,
+          routePlaces,
           depth: depth + 2,
           kind: "route",
           selection: { kind: "route", id: route.id },
@@ -259,6 +298,19 @@ export function buildPropertyTree({
     }
   }
 
+  // A run without a reliable place must still be discoverable for review at property level.
+  const unassignedRuns = runs.filter(run => run.routePlaces.floors.size === 0);
+  if (unassignedRuns.length) {
+    const parent = "section:unassigned-routes";
+    add({ id: parent, label: "Infrastructure", depth: 0, kind: "section", selection: null, children: [], parent: null });
+    for (const { route, routePlaces, secondary } of unassignedRuns) {
+      append(parent, {
+        id: `unassigned-route:${route.id}`, label: route.name, secondary, routePlaces, depth: 1,
+        kind: "route", selection: { kind: "route", id: route.id }, children: [], parent,
+      });
+    }
+  }
+
   const outdoorPlacements = placements.filter((placement) => !placement.roomId);
   const zones = OUTDOOR_ZONES.map((zone) => {
     const element = [...index.elements.values()].find((candidate) => candidate.kind === zone.kind);
@@ -296,6 +348,7 @@ export function buildPropertyTree({
         depth: 1,
         kind: "equipment",
         selection: { kind: "equipment", id: placement.id },
+        symbol: currentSymbol(placement),
         tree: placement.symbol === "tree",
         children: [],
         parent: "outside",

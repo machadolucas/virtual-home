@@ -922,6 +922,12 @@ An unassigned route opens a review with just that path selected and its correct 
 A linked route shows its system and offers a separate unlink review. An unavailable route
 does not fall back to another path. Edits to geometry leave system membership alone.
 
+Browse house → Infrastructure includes runs with recorded points in the selected room.
+A run can cross multiple rooms and floors and still appears only once per search. A line
+crossing a room on screen does not establish a connection. Search also recognizes saved
+equipment symbols. In **Not placed yet**, use **Show more** to reach matching units past
+the first twelve. Similar units include location, category and a short reference when needed.
+
 The workspace is three landmark regions — tree · canvas · inspector — around one store and one
 imperative scene. It is the only part of the app that draws pixels we do not own, and it once had
 its own colour vocabulary. It does not any more.

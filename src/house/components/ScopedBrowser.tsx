@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { ArrowLeft, Armchair, Box, ChevronRight, Focus, House, Layers, MapPin, Plus, Route, Trees } from "lucide-react";
 import { Button, Input } from "@/ui";
 import { buildPropertyTree, type PropertyTreeNode } from "../model/propertyTree";
+import { SYMBOL_LABEL } from "../model/placementSymbols";
 import {
   isPlace, placeableRows, propertyRows, propertyTerms, visibleEndpointRows, visiblePlaceableRows, visiblePropertyRows, type BrowseCategory,
 } from "../model/propertySearch";
@@ -155,6 +156,9 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
             : node.selection && state.selection?.kind === node.selection.kind && state.selection.id === node.selection.id;
           const Icon = node.kind === "furnishing" ? Armchair : node.kind === "route" ? Route
             : node.kind === "equipment" ? Box : node.kind === "room" ? House : Layers;
+          const hint = node.kind === "route" ? node.secondary
+            : [node.symbol && SYMBOL_LABEL[node.symbol], searching && location ? location : node.secondary ?? node.kind]
+              .filter(Boolean).join(" · ");
           return (
             <li key={node.id} className={`flex items-center rounded-md ${selected ? "bg-accent-soft" : "hover:bg-surface-2"}`}>
               <button
@@ -166,7 +170,7 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
                 <Icon className="size-4 shrink-0 text-ink-3" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm">{node.label}</span>
-                  <span className="block truncate text-[11px] text-ink-3">{searching && location ? location : node.secondary ?? node.kind}</span>
+                  <span title={hint} className="line-clamp-2 text-[11px] text-ink-3 [overflow-wrap:anywhere]">{hint}</span>
                 </span>
                 {outside && <ChevronRight className="size-4 shrink-0" />}
               </button>

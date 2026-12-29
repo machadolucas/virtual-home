@@ -15,11 +15,8 @@ import { MapPin } from "lucide-react";
 import { Input } from "@/ui";
 import { useHouseRuntime, useHouseStore, useShallow } from "../../hooks/useHouseStore";
 import { startPlacement } from "./startPlacement";
-import { placeableRows, propertyTerms, visiblePlaceableRows } from "../../model/propertySearch";
+import { PLACEMENT_PAGE, placeablePage, placeableRows, propertyTerms, visiblePlaceableRows } from "../../model/propertySearch";
 import type { PlaceableEquipment } from "../../store/dataApi";
-
-/** How many rows to render before asking the user to narrow the list. */
-const VISIBLE_LIMIT = 12;
 
 export function PlaceableList({ items, searching = false }: { items?: PlaceableEquipment[]; searching?: boolean }) {
   const runtime = useHouseRuntime();
@@ -27,6 +24,7 @@ export function PlaceableList({ items, searching = false }: { items?: PlaceableE
     useShallow((s) => ({ placeable: s.placeable, saving: s.editorSaving })),
   );
   const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(PLACEMENT_PAGE);
   const [browseOpen, setBrowseOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(true);
   const expanded = searching ? searchOpen : browseOpen;
@@ -39,7 +37,7 @@ export function PlaceableList({ items, searching = false }: { items?: PlaceableE
 
   if (catalog.length === 0) return null;
 
-  const shown = matches.slice(0, VISIBLE_LIMIT);
+  const { shown, more } = placeablePage(matches, limit);
 
   return (
     <section aria-label="Equipment not placed yet" className="flex flex-col gap-1">
@@ -58,12 +56,12 @@ export function PlaceableList({ items, searching = false }: { items?: PlaceableE
 
       <div id={listId} hidden={!expanded}>
         <div className="flex flex-col gap-1">
-          {!items && (catalog.length > VISIBLE_LIMIT || query) ? (
+          {!items && (catalog.length > PLACEMENT_PAGE || query) ? (
             <Input
               type="search"
               inputSize="sm"
               value={query}
-              onChange={(event) => setQuery(event.currentTarget.value)}
+              onChange={event => { setQuery(event.currentTarget.value); setLimit(PLACEMENT_PAGE); }}
               placeholder="Filter…"
               aria-label="Filter equipment that is not placed yet"
             />
@@ -73,21 +71,20 @@ export function PlaceableList({ items, searching = false }: { items?: PlaceableE
             <p className="px-1 text-xs text-ink-3">Nothing matches that.</p>
           ) : (
             <ul className="flex flex-col gap-0.5">
-              {shown.map((equipment) => (
+              {shown.map(({ item: equipment, hint }, index) => (
                 <li key={equipment.assetId} className="flex items-center gap-1">
                   <Link href={`/equipment/${encodeURIComponent(equipment.assetId)}`} scroll={false}
-                    className="min-w-0 flex-1 truncate py-2 text-xs text-accent-text hover:underline"
-                    aria-label={`Open record for ${equipment.name}`} title={equipment.name}>
+                    className="min-w-0 flex-1 py-2 text-xs text-accent-text hover:underline [overflow-wrap:anywhere]"
+                    aria-label={`Open record for ${equipment.name}`} title={equipment.name} aria-describedby={`${listId}-hint-${index}`}>
                     {equipment.name}
-                    {equipment.locationName ? (
-                      <span className="ml-1 text-[10px] text-ink-3">{equipment.locationName}</span>
-                    ) : null}
+                    <span id={`${listId}-hint-${index}`} className="block text-[11px] text-ink-3">{hint}</span>
                   </Link>
                   <button
                     type="button"
                     disabled={saving}
                     onClick={() => void requestEditSwitch(runtime,()=>{startPlacement(runtime,equipment);})}
-                    className="flex min-h-7 shrink-0 items-center gap-1 rounded border border-line px-1.5 text-[11px] font-medium text-ink hover:bg-surface-3 disabled:opacity-50"
+                    className="flex min-h-11 shrink-0 items-center gap-1 rounded border border-line px-2 text-xs font-medium text-ink hover:bg-surface-3 disabled:opacity-50 md:min-h-8"
+                    aria-describedby={`${listId}-hint-${index}`}
                     // "Place" alone is the same name on every row; the equipment has to be in the
                     // accessible name for a screen reader (or a test) to tell the buttons apart.
                     aria-label={`Place ${equipment.name} in the model`}
@@ -105,10 +102,11 @@ export function PlaceableList({ items, searching = false }: { items?: PlaceableE
             </ul>
           )}
 
-          {matches.length > shown.length ? (
-            <p className="px-1 text-[10px] text-ink-3">
-              {matches.length - shown.length} more. {items ? "Narrow the property search." : "Narrow the filter."}
-            </p>
+          {more > 0 ? (
+            <button type="button" className="min-h-11 rounded px-2 text-left text-xs font-medium text-accent-text hover:bg-surface-3 md:min-h-8"
+              onClick={() => setLimit(current => current + PLACEMENT_PAGE)}>
+              Show {more} more · {shown.length} of {matches.length} shown
+            </button>
           ) : null}
         </div>
       </div>

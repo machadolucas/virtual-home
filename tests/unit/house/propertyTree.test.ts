@@ -1,13 +1,29 @@
 import { describe, expect, it } from "vitest";
 import { EMPTY_LABEL_PREFERENCES } from "@/house/model/labelPreferences";
 import { buildManifestIndex } from "@/house/model/manifestIndex";
-import { placeableRows, propertyRows, propertyTerms, visiblePlaceableRows, visiblePropertyRows } from "@/house/model/propertySearch";
+import { PLACEMENT_PAGE, placeablePage, placeableRows, propertyRows, propertyTerms, visiblePlaceableRows, visiblePropertyRows } from "@/house/model/propertySearch";
 import { buildPropertyTree } from "@/house/model/propertyTree";
 import type { Furnishing, Manifest, Placement, Route } from "@/house/model/types";
 import { FIXTURE_DIR, loadManifest } from "./glb";
 
 const manifest = loadManifest(FIXTURE_DIR);
 const index = buildManifestIndex(manifest);
+
+it("reaches an unplaced unit past the first twelve even when all labels match", () => {
+  const items = Array.from({ length: 25 }, (_, n) => ({
+    assetId: `pending-${String(n).padStart(6, "0")}`, name: "Temperature probe",
+    category: "sensor", locationName: "Workshop", status: "planned",
+  }));
+  const rows = visiblePlaceableRows(placeableRows(items, [], []), undefined, propertyTerms("planned probe workshop"));
+  const first = placeablePage(rows, PLACEMENT_PAGE);
+  expect(first.shown).toHaveLength(12);
+  expect(first.more).toBe(12);
+  expect(placeablePage(rows, 24).more).toBe(1);
+  const all = placeablePage(rows, 36);
+  expect(all.more).toBe(0);
+  expect(all.shown.map(row => row.item.assetId)).toEqual(items.map(item => item.assetId));
+  expect(new Set(all.shown.map(row => row.hint)).size).toBe(25);
+});
 
 const placement: Placement = {
   id: "equipment-one",
@@ -147,6 +163,85 @@ describe("property browser search", () => {
     { assetId: "gauge", name: "Sensor gauge", category: "other", status: "planned", locationName: "Studio" },
   ];
   const unplaced = placeableRows(items, [{ assetId: "spare", name: "Spare sensor", roomId: "r-l-a" }], entries);
+
+  it("finds a single run in every recorded room including the last point of a riser", () => {
+    const browse = (scope?: string, query = "") =>
+      visiblePropertyRows(entries, scope ? nodes.get(scope) : undefined, "infrastructure", propertyTerms(query));
+    const result = browse();
+    expect(result).toHaveLength(1);
+    expect(result[0]?.node.secondary).toBe("Water · Installed · Studio · Lower floor → Upper room · Upper floor");
+    for (const id of ["room:r-l-a", "floor:f-lower", "room:r-u-a", "floor:f-upper"]) {
+      expect(nodes.has(id)).toBe(true);
+      expect(browse(id)).toHaveLength(1);
+      expect(browse(id)[0]?.node.floorId).toBe(nodes.get(id)?.floorId);
+    }
+    expect(browse("room:r-l-b")).toEqual([]);
+    // Text search spans the whole property, even after browsing into another room.
+    for (const query of ["studio SUPPLY", "supply huone", "ylakerta water", "studio upper pipes", "2. kerros installed"]) {
+      expect(browse("room:r-l-b", query).map(row => row.node.label)).toEqual(["Main supply"]);
+    }
+  });
+
+  it("indexes recorded medium and lifecycle, accepts room-only stamps, and uses old span locations", () => {
+    const tree = build({ routes: [
+      { ...route, id: "hot", name: "Riser", medium: "hot_water", lifecycle: "planned",
+        pointPlaces: [{ floorId: null, roomId: "r-l-b" }, { floorId: "f-lower", roomId: "r-l-a" },
+          { floorId: null, roomId: "r-l-b" }] },
+      { ...route, id: "old", name: "Archive", pointPlaces: undefined, lifecycle: "removed" },
+    ] });
+    const rows = propertyRows(tree, index);
+    function find(query: string, scope?: string) {
+      return visiblePropertyRows(rows, scope ? tree.get(scope) : undefined, "infrastructure", propertyTerms(query));
+    }
+    expect(find("planned hot").map(row => row.node.label)).toEqual(["Riser"]);
+    expect(find("removed water").map(row => row.node.label)).toEqual(["Archive"]);
+    expect(find("", "room:r-l-b").map(row => row.node.label)).toEqual(["Riser"]);
+    expect(find("", "room:r-l-b")[0]?.node.secondary).toContain("Room B · Floor not recorded");
+    expect(find("", "room:r-l-a")).toHaveLength(2);
+    expect(find("", "room:r-u-a")).toEqual([]);
+  });
+
+  it("keeps paths with missing, conflicting or stale references findable without implying a room", () => {
+    const tree = build({ routes: [
+      { ...route, name: "Mismatch", id: "mismatch", pointPlaces: route.points.map(() => ({ floorId: "f-lower", roomId: "r-u-a" })) },
+      { ...route, name: "Unknown", id: "unknown", pointPlaces: route.points.map(() => ({ floorId: null, roomId: null })) },
+      { ...route, name: "Review", id: "review", needsReconciliation: true },
+      { ...route, name: "Vanished", id: "vanished", pointPlaces: route.points.map(() => ({ floorId: "old", roomId: "r-l-a" })) },
+    ] });
+    const rows = propertyRows(tree, index);
+    const runs = (scope?: string, query = "") => visiblePropertyRows(rows, scope ? tree.get(scope) : undefined,
+      "infrastructure", propertyTerms(query)).map(row => row.node.label);
+    expect(runs()).toEqual(["Mismatch", "Unknown", "Review", "Vanished"]);
+    expect(runs("floor:f-lower")).toEqual(["Mismatch"]);
+    expect(runs("room:r-u-a")).toEqual([]);
+    expect(runs("room:r-l-a")).toEqual([]);
+    expect(runs(undefined, "ylakerta")).toEqual([]);
+    expect(runs(undefined, "huone")).toEqual([]);
+    expect(runs(undefined, "vanished")).toEqual(["Vanished"]);
+  });
+
+  it("matches explicit current equipment symbols indoors and outside without guessing from a category", () => {
+    const body = { ...placement, isCurrentPlacement: true, placementKind: "body" as const };
+    const tree = build({ placements: [
+      { ...body, name: "Desk", id: "lamp", symbol: "ceiling_lamp" },
+      { ...body, name: "Entry", id: "entry", symbol: "motion_sensor" },
+      { ...body, name: "Garden", id: "garden", roomId: null, symbol: "wifi_access_point" },
+      { ...body, name: "No symbol", id: "empty", category: "lighting" },
+      { ...body, name: "Old", id: "old", isCurrentPlacement: false, symbol: "wall_lamp" },
+      { ...body, name: "Bad symbol", id: "bad", symbol: "lamp" },
+      { ...body, name: "No flag", id: "unknown", isCurrentPlacement: undefined, symbol: "sensor" },
+    ] });
+    const rows = propertyRows(tree, index);
+    const search = (query: string) => visiblePropertyRows(rows, undefined, "equipment", propertyTerms(query))
+      .map(row => row.node.label);
+    expect(search("lights huone")).toEqual(["Desk"]);
+    expect(search("lamp")).toEqual(["Desk"]);
+    expect(search("sensors")).toEqual(["Entry"]);
+    expect(search("outside wifi")).toEqual(["Garden"]);
+    expect(search("lighting")).toEqual(["Desk"]);
+    expect(search("network")).toEqual(["Garden"]);
+    expect(search("")).toHaveLength(7);
+  });
 
   it("ranks own names and Finnish aliases before descendants, retains compatibility forms, and matches words across fields", () => {
     const search = (value: string) => visiblePropertyRows(entries, room, null, propertyTerms(value));
