@@ -18,7 +18,7 @@ import { reportedProducts } from "./haProduct";
 import { equipmentSearchNames } from "./searchNames";
 import type { EquipmentSearchNames } from "@/features/assets/searchNames";
 import type { PlacementSymbol } from "@/house/model/placementSymbols";
-import { equipmentDirectoryLocationId, equipmentHouseSymbols } from "../equipmentHouse";
+import { equipmentDirectoryLocationId, equipmentHouseData } from "../equipmentHouse";
 
 export interface EquipmentListRow {
   searchNames?: EquipmentSearchNames;
@@ -26,6 +26,7 @@ export interface EquipmentListRow {
   name: string;
   category: AssetCategory;
   houseSymbol: PlacementSymbol | null;
+  houseLink?: { href: string; kind: "equipment" | "room" };
   updatedAtMs: number;
   status: AssetStatus;
   manufacturer: string | null;
@@ -122,7 +123,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
   const names = equipmentSearchNames(tx, true);
   const products = reportedProducts(tx);
   const assetIds = rows.map((row) => row.id);
-  const houseSymbols = equipmentHouseSymbols(tx, assetIds);
+  const { symbols: houseSymbols, destinations } = equipmentHouseData(tx, assetIds);
   const parentNames = new Map(
     tx.select({ id: location.id, name: location.name }).from(location).all().map((r) => [r.id, r.name]),
   );
@@ -205,6 +206,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
 
   const listRows: EquipmentListRow[] = rows.map((row) => {
     const reported = products.get(row.id);
+    const destination = destinations.get(row.id);
     const mappedKind = row.assignedLocationId === null && (row.locationKind === "room" || row.locationKind === "floor")
       ? row.locationKind : null;
     const registryId = batteryLinks.get(row.id);
@@ -219,6 +221,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       name: row.name,
       category: row.category,
       houseSymbol: houseSymbols.get(row.id) ?? null,
+      houseLink: destination && { href: destination.href, kind: destination.selection.kind },
       updatedAtMs: row.updatedAtMs,
       status: row.status,
       manufacturer: row.manufacturer || reported?.manufacturer || null,

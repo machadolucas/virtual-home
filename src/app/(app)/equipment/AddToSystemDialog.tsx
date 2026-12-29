@@ -2,13 +2,15 @@ import { useId, useState, type RefObject } from "react";
 import { SYSTEM_KIND_LABEL } from "@/features/assets/labels";
 import { SYMBOL_LABEL, type PlacementSymbol } from "@/house/model/placementSymbols";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
+import { useRecordActivity } from "@/features/records/RecordActivity";
 import { useAction } from "@/features/settings/actionClient";
 import { addSystemMembers, upsertSystem } from "@/server/actions/assets/systems";
 import type { SystemChoice } from "@/server/queries/assets/systemChoices";
 import { Button, Dialog, Field, Input, SegmentedControl, Select } from "@/ui";
 
 export interface SystemReview {
-  systems: SystemChoice[];
+  /** A record sends only its own matching member ID and the total size of each system. */
+  systems: (SystemChoice & { memberCount?: number })[];
   rows: { id: string; name: string; locationPath: string | null; houseSymbol: PlacementSymbol | null; hidden: boolean }[];
 }
 
@@ -39,6 +41,7 @@ export function AddToSystemDialog({
   onCancel: () => void;
   onSaved: (receipt: SystemReceipt) => void;
 }) {
+  const active = useRecordActivity();
   const formId = useId();
   const [mode, setMode] = useState<"existing" | "new">(systems.length ? "existing" : "new");
   const [systemId, setSystemId] = useState("");
@@ -50,7 +53,7 @@ export function AddToSystemDialog({
   const additions = rows.filter(row => !members.has(row.id));
   const skipped = rows.length - additions.length;
   const hidden = rows.filter(row => row.hidden).length;
-  const tooMany = members.size + additions.length > SYSTEM_MEMBER_LIMIT;
+  const tooMany = (system?.memberCount ?? members.size) + additions.length > SYSTEM_MEMBER_LIMIT;
 
   const create = useAction(upsertSystem, {
     messages,
@@ -89,7 +92,7 @@ export function AddToSystemDialog({
 
   return (
     <Dialog
-      open
+      open={active}
       hideClose
       onOpenChange={open => { if (!open) cancel(); }}
       returnFocusRef={returnFocusRef}
@@ -151,7 +154,7 @@ export function AddToSystemDialog({
                 }}
                 options={systems.map(choice => ({
                   value: choice.id, label: choice.name,
-                  hint: `${SYSTEM_KIND_LABEL[choice.kind]} · ${units(choice.memberAssetIds.length)}`,
+                  hint: `${SYSTEM_KIND_LABEL[choice.kind]} · ${units(choice.memberCount ?? choice.memberAssetIds.length)}`,
                 }))}
               />
             )}

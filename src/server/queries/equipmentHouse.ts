@@ -57,21 +57,35 @@ function positioned(body: { x: number | null; y: number | null; z: number | null
 
 /** Automatic symbols may depend on the very category being reviewed. Only use explicit choices. */
 export function equipmentHouseSymbols(db: Db, ids?: readonly string[]): Map<string, PlacementSymbol> {
+  if (ids?.length === 0) return new Map();
+  return savedSymbols(currentBodies(db, ids && [...new Set(ids)]));
+}
+
+function savedSymbols(bodies: ReturnType<typeof currentBodies>) {
   const symbols = new Map<string, PlacementSymbol>();
-  if (ids?.length === 0) return symbols;
-  for (const body of currentBodies(db, ids && [...new Set(ids)])) {
+  for (const body of bodies) {
     if (positioned(body) && isPlacementSymbol(body.symbol)) symbols.set(body.assetId, body.symbol);
   }
   return symbols;
 }
 
-/** Physical body placements take precedence over a recorded room. Neither is inferred from a name. */
-export function equipmentHouseDestinations(db: Db, assetIds: readonly string[]): Map<string, EquipmentHouseDestination> {
-  const destinations = new Map<string, EquipmentHouseDestination>();
-  if (!assetIds.length) return destinations;
+/** The directory and open record need both, from a single read of the current placements. */
+export function equipmentHouseData(db: Db, assetIds: readonly string[]) {
   const ids = [...new Set(assetIds)];
+  const bodies = ids.length ? currentBodies(db, ids) : [];
+  return { symbols: savedSymbols(bodies), destinations: resolveDestinations(db, ids, bodies) };
+}
+
+export function equipmentHouseDestinations(db: Db, assetIds: readonly string[]): Map<string, EquipmentHouseDestination> {
+  const ids = [...new Set(assetIds)];
+  return resolveDestinations(db, ids, ids.length ? currentBodies(db, ids) : []);
+}
+
+/** Physical body placements take precedence over a recorded room. Neither is inferred from a name. */
+function resolveDestinations(db: Db, ids: string[], bodies: ReturnType<typeof currentBodies>) {
+  const destinations = new Map<string, EquipmentHouseDestination>();
   const locationOnly = new Map<string, EquipmentHouseDestination>();
-  for (const body of currentBodies(db, ids)) {
+  for (const body of bodies) {
     if (positioned(body)) {
       destinations.set(body.assetId, {
         selection: { kind: "equipment", id: body.id }, href: `/house?sel=equipment:${encodeURIComponent(body.id)}`, label: "Locate equipment in House",

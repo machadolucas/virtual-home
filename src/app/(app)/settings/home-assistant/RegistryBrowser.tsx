@@ -101,6 +101,10 @@ export interface Choice {
 }
 type ImportTarget = Choice & { reviewKey: string; primaryKind: string | null; hasBattery: boolean };
 
+function availableForImport(device: BrowserDevice) {
+  return !device.ignored && device.linkedAssetId === null;
+}
+
 /**
  * Browse the cached Home Assistant registry and turn a device into equipment.
  *
@@ -216,7 +220,7 @@ export function RegistryBrowser({
       const areas = floor.areas.flatMap(area => {
         const devices = area.devices.filter(device =>
           (!hideImported || device.linkedAssetId === null) && (!destination || device.entryType !== "service"));
-        return devices.length ? [{ ...area, devices }] : [];
+        return devices.length ? [{ ...area, devices, available: devices.filter(availableForImport) }] : [];
       });
       if (destination) areas.sort((a, b) => Number(matchesDestination(b)) - Number(matchesDestination(a)));
       return areas.length ? [{ ...floor, areas }] : [];
@@ -228,6 +232,10 @@ export function RegistryBrowser({
     floor.areas.flatMap(area => area.devices.map(device => [device.deviceId, device] as const)))), [visibleGroups]);
   const visibleDeviceCount = visible.size;
   const needsReference = useMemo(() => duplicateNames(visible.values()), [visible]);
+  // During a debounced search the rows can still belong to the previous query.
+  const matchingAreas = !destination && query.trim() && draftQuery === query
+    ? visibleGroups.flatMap(floor => floor.areas.filter(area => area.available.length > 0))
+    : [];
 
   const push = useCallback(
     (next: { q?: string; hidden?: boolean; dead?: boolean }) => {
@@ -350,6 +358,8 @@ export function RegistryBrowser({
         </details>
       </div>
 
+      {matchingAreas.length > 1 && <SelectAvailable devices={matchingAreas.flatMap(area => area.available)}
+        disabled={locked} selected={selected} select={select} />}
       {visibleDeviceCount === 0 ? (
         <p className="text-sm text-ink-3">
           {destination ? "No devices match. Clear the search or check Device filters for previously imported or offline devices."
@@ -367,7 +377,7 @@ export function RegistryBrowser({
               <div key={area.areaId ?? "__none"} className="flex flex-col gap-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-1">
                   <h4 className="text-sm font-medium text-ink-2">{area.areaName}</h4>
-                  {!destination && <SelectArea name={area.areaName} devices={area.devices} disabled={locked}
+                  {!destination && <SelectAvailable name={area.areaName} devices={area.available} disabled={locked}
                     selected={selected} select={select} />}
                 </div>
                 <ul className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
@@ -377,7 +387,7 @@ export function RegistryBrowser({
                       className="grid scroll-mb-24 grid-cols-[1.5rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2 px-3 py-2.5 sm:grid-cols-[2.75rem_minmax(0,1fr)_auto]"
                     >
                       <span className="flex w-6 shrink-0 items-center gap-3 sm:w-11">
-                        {!destination && !device.ignored && device.linkedAssetId === null ? (
+                        {!destination && availableForImport(device) ? (
                           <>
                           {/* The name is the label, but repeating it inline would double every
                               row; an external sr-only label keeps the accessible name. */}
@@ -491,17 +501,19 @@ export function RegistryBrowser({
   );
 }
 
-function SelectArea({ name, devices, selected, disabled, select }: {
-  name: string; devices: BrowserDevice[]; selected: Map<string, PickedDevice>; disabled: boolean;
+function SelectAvailable({ name, devices, selected, disabled, select }: {
+  name?: string; devices: BrowserDevice[]; selected: Map<string, PickedDevice>; disabled: boolean;
   select: (devices: BrowserDevice[], checked: boolean) => void;
 }) {
-  const available = devices.filter(device => !device.ignored && !device.linkedAssetId);
-  if (available.length < 2) return null;
-  const all = available.every(device => selected.has(device.deviceId));
-  return <Button variant="ghost" size="sm" disabled={disabled}
-    aria-label={`${all ? "Deselect" : "Select"} ${available.length} available devices in ${name}`}
-    onClick={() => select(available, !all)}>
-    {all ? "Deselect" : "Select"} {available.length} available
+  if (devices.length < 2) return null;
+  const acrossAreas = name === undefined;
+  const all = devices.every(device => selected.has(device.deviceId));
+  const label = `${all ? "Deselect" : "Select"} ${devices.length} available`;
+  return <Button variant={acrossAreas ? "secondary" : "ghost"} size="sm" disabled={disabled}
+    className={acrossAreas ? "min-h-11 self-start md:min-h-9" : undefined}
+    aria-label={acrossAreas ? undefined : `${label} devices in ${name}`}
+    onClick={() => select(devices, !all)}>
+    {acrossAreas ? `${label} matches` : label}
   </Button>;
 }
 

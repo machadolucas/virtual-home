@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { ListChecks, Network, Search, Tags, Trash2 } from "lucide-react";
+import type { Route } from "next";
+import { ListChecks, MapPin, Network, Search, Tags, Trash2 } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { EquipmentGroup, EquipmentListRow } from "@/server/queries/assets/list";
@@ -201,16 +202,30 @@ export function EquipmentList({
     });
   }
 
-  function setVisibleSelected(checked: boolean | "indeterminate"): void {
-    if (!selecting || pending || (checked === true && exceedsLimit)) return;
+  function selectRows(rows: EquipmentListRow[], checked: boolean): void {
+    if (!selecting || pending) return;
     setSelected((current) => {
       const next = new Set(current);
-      for (const row of visibleRows) {
-        if (checked === true) next.add(row.id);
+      for (const row of rows) {
+        if (checked) next.add(row.id);
         else next.delete(row.id);
       }
-      return next;
+      return next.size > SELECTION_LIMIT ? current : next;
     });
+  }
+
+  function groupAction(group: EquipmentGroup) {
+    if (mode !== "active" || !selecting || filteredGroups.length < 2 || group.rows.length < 2) return null;
+    const remaining = group.rows.filter(row => !selected.has(row.id)).length;
+    const label = `${remaining ? "Select" : "Clear"} ${group.rows.length} shown`;
+    return (
+      <Button size="sm" variant="ghost" className="min-h-11 text-accent-text sm:min-h-9"
+        aria-label={`${label} in ${group.rows[0]?.locationPath ?? group.locationName}`}
+        disabled={pending || selected.size + remaining > SELECTION_LIMIT}
+        onClick={() => selectRows(group.rows, remaining > 0)}>
+        {label}
+      </Button>
+    );
   }
 
   return (
@@ -271,7 +286,7 @@ export function EquipmentList({
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
               <Checkbox
                 checked={everyVisibleSelected ? true : visibleSelected > 0 ? "indeterminate" : false}
-                onCheckedChange={setVisibleSelected}
+                onCheckedChange={checked => selectRows(visibleRows, checked === true)}
                 disabled={pending || visibleRows.length === 0 || exceedsLimit}
                 label={!filtered && terms.length === 0 ? "Select all" : "Select all filtered"}
               />
@@ -389,6 +404,7 @@ export function EquipmentList({
             key={group.locationId ?? "__none"}
             flush
             title={group.locationName}
+            actions={groupAction(group)}
             subtitle={
               group.locationId === null
                 ? undefined
@@ -452,7 +468,7 @@ export function EquipmentList({
                       <span className="text-xs text-ink-3">Kept: {blockers[row.id]}</span>
                     )}
 
-                    <span className="flex shrink-0 flex-wrap items-center gap-3 sm:w-80 sm:justify-end">
+                    <span className="flex shrink-0 flex-wrap items-center gap-3 sm:max-w-56 sm:justify-end lg:max-w-80">
                       {row.openTaskCount === 0 ? null : (
                         <span className="flex items-center gap-1.5">
                           <StatusDot
@@ -477,6 +493,15 @@ export function EquipmentList({
                       )}
                     </span>
                   </Link>
+                  {mode === "active" && !selecting && row.houseLink && (
+                    <Link href={row.houseLink.href as Route} prefetch={false}
+                      aria-label={row.houseLink.kind === "equipment"
+                        ? `Locate ${row.name} in House` : `Show room in House for ${row.name}`}
+                      className="inline-flex min-h-11 w-16 shrink-0 flex-col items-center justify-center gap-1 text-xs font-medium text-accent-text hover:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:w-24 sm:flex-row">
+                      <MapPin aria-hidden="true" className="size-4" />
+                      {row.houseLink.kind === "equipment" ? "Locate" : "Room"}
+                    </Link>
+                  )}
                 </li>
               ))}
             </ul>

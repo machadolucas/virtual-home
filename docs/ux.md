@@ -590,6 +590,11 @@ selections. The action skips units already in that category and refuses the whol
 reviewed record has changed. It leaves locations, software flags, links and placements alone.
 Saving unrelated edits in an older equipment form preserves the newer category.
 
+Choose **Select equipment** to select or clear all visible units in one room while keeping
+other rooms and hidden selections intact. When only one room is visible, use **Select all
+filtered**. Outside selection mode, **Locate** goes straight to the unit's verified marker in
+House. **Room** opens a known room when there is no exact position.
+
 **House symbol** groups units by the symbol saved on their current physical marker. Choose
 **All lighting** to see lamps, spots and LED bars across rooms, or pick an exact symbol.
 Counts include the current search and other filters. **No saved symbol** includes automatic
@@ -610,7 +615,8 @@ links open the matching group directly.
 **Select equipment → Add to system** groups the selection in a new or existing active system.
 Review includes units hidden by the current filter and marks existing members. Additions leave
 other memberships, roles and coverage intact. Open **View system** to see just that group, then
-**All systems** to return to the list. An equipment record’s Connections tab links to the same group.
+**All systems** to return to the list. From any current unit, **Connections → Add to system**
+opens the same review without leaving the record. Its memberships link directly to each group.
 
 Open a system for its full equipment list. **Locate** goes to a verified marker in House and
 **Room** goes to the room when only that is known. A system’s declared coverage stays separate

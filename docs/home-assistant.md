@@ -444,7 +444,10 @@ targets, preserves existing records and records separate counts for creations an
 
 The whole-device link and one unambiguous battery percentage reading are suggested by default.
 For several devices, open **Settings → Home Assistant → Import & link**. Select individual
-devices or the available devices in an area. Open **Review equipment** to check the list, including
+devices or the available devices in an area. When search finds available devices across areas,
+**Select N available matches** selects the displayed matches together. It preserves any edits
+and skips ignored or linked devices. A location-specific import keeps its own location review.
+Open **Review equipment** to check the list, including
 devices hidden by a later filter. The suggested categories are editable. A room is filled in only
 for a confirmed area mapping. Each import checks the selected device, existing links and readings
 against the reviewed details. Changed devices stay in the list for review. If the response is lost,

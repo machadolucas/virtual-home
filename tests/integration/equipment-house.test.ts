@@ -98,6 +98,22 @@ describe("saved House symbols in the equipment directory", () => {
 });
 
 describe("equipment and compatible supply map destinations", () => {
+  it("uses a placement for Locate and a verified room for Room in the directory", () => {
+    const options = { nowMs: 2000, batteryThresholdPct: 20, batteryStaleHours: 24 };
+    const directory = () => new Map(listEquipment(handle.db, options).groups.flatMap(
+      group => group.rows.map(row => [row.id, row.houseLink] as const),
+    ));
+    const rows = directory();
+    expect(rows.get("placed")).toEqual({ kind: "equipment", href: "/house?sel=equipment:pin-placed" });
+    expect(rows.get("legacy-room")).toEqual({ kind: "room", href: "/house?sel=room:r-l-b" });
+    for (const id of ["room-only", "both-rooms", "partial", "pending", "old-model", "old-revision"]) {
+      expect(rows.get(id)).toEqual({ kind: "room", href: "/house?sel=room:r-l-a" });
+    }
+    for (const id of ["unlocated", "secondary", "unmapped", "virtual"]) expect(rows.get(id)).toBeUndefined();
+    writeTx(handle.db, tx => tx.update(householdSetting).set({ currentModelRevisionId: null }).run());
+    expect([...directory().values()].some(Boolean)).toBe(false);
+  });
+
   it("finds equipment by its recorded or mapped room without assigning a location", () => {
     const db = handle.db;
     writeTx(db, tx => {

@@ -16,7 +16,8 @@ import { Badge, EmptyState, Panel, StatusDot, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { pageContext } from "@/server/queries/settings/household";
 import { listLocationOptions } from "@/server/queries/assets/list";
-import { equipmentHouseDestinations } from "@/server/queries/equipmentHouse";
+import { listSystemChoices } from "@/server/queries/assets/systemChoices";
+import { equipmentHouseData } from "@/server/queries/equipmentHouse";
 import { listSpareOptions, readAssetDetail, type TaskEntry } from "@/server/queries/assets/detail";
 import { listAssetOptions } from "@/server/queries/inventory/detail";
 import { listPartOptions } from "@/server/queries/inventory/list";
@@ -43,6 +44,7 @@ import { EquipmentTabs, EquipmentTabShortcut } from "../EquipmentTabs";
 import { ConsumablesEditor } from "./ConsumablesEditor";
 import { LinksPanel } from "./LinksPanel";
 import { AddLinkDialog } from "./AddLinkDialog";
+import { AddUnitToSystem } from "./AddUnitToSystem";
 import { ReplaceFlow, RetireButton } from "./ReplaceFlow";
 
 export async function generateMetadata({
@@ -88,7 +90,8 @@ export default async function EquipmentDetailPage({
 
   const { asset } = detail;
   const reported = reportedProducts(db, asset.id).get(asset.id);
-  const mapDestination = equipmentHouseDestinations(db, [asset.id]).get(asset.id);
+  const { symbols, destinations } = equipmentHouseData(db, [asset.id]);
+  const mapDestination = destinations.get(asset.id);
 
   const combinesRecordedRoom = mapDestination?.recordedRoomLocationId === asset.locationId && Boolean(detail.locationPath);
   const mappedLocation = asset.locationId === null ? detail.mappedLocation : null;
@@ -118,6 +121,20 @@ export default async function EquipmentDetailPage({
   );
   const isActiveUnit = asset.status === "installed" || asset.status === "planned";
   const canReplace = asset.replacedByAssetId === null;
+  const systemReview = isActiveUnit && canReplace ? {
+    systems: listSystemChoices(db).map(({ memberAssetIds, ...system }) => ({
+      ...system,
+      memberCount: memberAssetIds.length,
+      memberAssetIds: memberAssetIds.includes(asset.id) ? [asset.id] : [],
+    })),
+    rows: [{
+      id: asset.id,
+      name: asset.name,
+      locationPath: detail.locationPath,
+      houseSymbol: symbols.get(asset.id) ?? null,
+      hidden: false,
+    }],
+  } : null;
   const savedManuals = asset.status === "installed" && canReplace && asset.manufacturer && asset.modelName
     ? manualsForModel(db, asset.id) : [];
   const hasKnownDetails = asset.installedOn !== null || asset.installedOnPrecision === "unknown" ||
@@ -595,24 +612,33 @@ export default async function EquipmentDetailPage({
             </Panel>
           )}
 
-          {detail.systems.length === 0 ? null : (
-            <Panel title="Systems it belongs to">
-              <ul className="flex list-none flex-wrap gap-2">
-                {detail.systems.map((system) => (
-                  <li key={system.id}>
-                    <Link
-                      href={`/equipment/systems?system=${encodeURIComponent(system.id)}`}
-                      className="inline-flex items-center gap-2 rounded-md border border-line bg-surface-2 px-2.5 py-1.5 text-sm text-ink-2 hover:bg-surface-3"
-                    >
-                      <span className="font-medium text-ink">{system.name}</span>
-                      <span className="text-xs text-ink-3">
-                        {SYSTEM_KIND_LABEL[system.kind as keyof typeof SYSTEM_KIND_LABEL]}
-                        {system.role === null ? "" : ` · ${system.role}`}
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
+          {(systemReview || detail.systems.length > 0) && (
+            <Panel
+              title="Systems it belongs to"
+              actions={systemReview && (
+                <AddUnitToSystem key={JSON.stringify([asset.id, session.user.id])} review={systemReview} />
+              )}
+            >
+              {detail.systems.length === 0 ? (
+                <p className="text-sm text-ink-3">No systems linked.</p>
+              ) : (
+                <ul aria-label="Linked systems" aria-live="polite" className="flex list-none flex-wrap gap-2">
+                  {detail.systems.map((system) => (
+                    <li key={system.id} className="min-w-0">
+                      <Link
+                        href={`/equipment/systems?system=${encodeURIComponent(system.id)}`}
+                        className="inline-flex min-h-11 max-w-full flex-wrap items-center gap-x-2 rounded-md border border-line bg-surface-2 px-2.5 py-1.5 text-sm text-ink-2 [overflow-wrap:anywhere] hover:bg-surface-3 md:min-h-8"
+                      >
+                        <span className="font-medium text-ink">{system.name}</span>
+                        <span className="text-xs text-ink-3">
+                          {SYSTEM_KIND_LABEL[system.kind as keyof typeof SYSTEM_KIND_LABEL]}
+                          {system.role === null ? "" : ` · ${system.role}`}
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </Panel>
           )}
 
