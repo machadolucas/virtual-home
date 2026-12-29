@@ -1475,6 +1475,188 @@ describe("seedPlan", () => {
 });
 
 describe("updatePlan", () => {
+  function edit(planId: string, original: ReturnType<typeof planFields>, changes: Record<string, unknown>) {
+    const { target, materials, ...expectedFields } = original;
+    return {
+      planId, expectedTarget: target, expectedMaterials: materials, expectedFields,
+      expectedAccountId: world.lucas.id, editRequestId: "edit-open-plan",
+      plan: { ...original, ...changes },
+    };
+  }
+
+  it("keeps a pause, schedule, instructions, assignment and provider when another tab edits the title", async () => {
+    const { db } = world.handle;
+    const unit = makeAsset(world);
+    const original = planFields(unit);
+    const { planId } = expectOk(await createPlan({ plan: original, seed: { kind: "start_now" } }));
+    const open = db.select().from(maintenanceOccurrence).get()!;
+    const { procedureId } = expectOk(await createProcedure({ title: "Test flow", writtenSteps: [{ title: "Inspect" }] }));
+    const { providerId } = expectOk(await createProvider({ name: "Service company" }));
+    const rule = { v: 1, kind: "fixed_yearly", month: 8, day: 1 };
+    const peer = {
+      status: "paused", procedureId, description: "New instructions", estimatedMinutes: 45,
+      priority: "high", assignmentMode: "user", assigneeUserId: world.marja.id,
+      requiresProfessional: true, defaultProviderId: providerId,
+    };
+    expectOk(await updatePlan({ planId, plan: { ...original, ...peer, scheduleFormKind: rule.kind, rule } }));
+    expectOk(await updatePlan(edit(planId, original, { title: "Annual check" })));
+    expect(db.select().from(maintenancePlan).get()).toMatchObject({
+      ...peer, title: "Annual check", scheduleKind: "fixed_calendar", recurrenceJson: JSON.stringify(rule),
+    });
+    expect(db.select().from(maintenanceOccurrence).all()).toEqual([open]);
+  });
+
+  it("reports all conflicting answers and accepts a deliberate review without dropping independent changes", async () => {
+    const { db } = world.handle;
+    const original = planFields(makeAsset(world));
+    const { planId } = expectOk(await createPlan({ plan: original, seed: { kind: "start_now" } }));
+    const { providerId } = expectOk(await createProvider({ name: "Local maintenance" }));
+    const { procedureId } = expectOk(await createProcedure({ title: "First guide" }));
+    const other = expectOk(await createProcedure({ title: "Second guide" }));
+    const peer = {
+      title: "Their title", rule: { ...SIX_MONTHS, every: 3 }, procedureId,
+      assignmentMode: "user", assigneeUserId: world.marja.id, requiresProfessional: true, status: "paused",
+    };
+    expectOk(await updatePlan({ planId, plan: { ...original, ...peer } }));
+    const mine = {
+      title: "My title", rule: { ...SIX_MONTHS, every: 9 }, procedureId: other.procedureId,
+      assignmentMode: "user", assigneeUserId: world.lucas.id, defaultProviderId: providerId, priority: "high",
+    };
+    const request = edit(planId, original, mine);
+    const before = db.select().from(maintenancePlan).get();
+    expect(expectFail(await updatePlan(request))).toMatchObject({
+      error: "plan_fields_changed", details: {
+        fields: ["title", "procedureId", "schedule", "assignment", "professional"], current: peer,
+      },
+    });
+    expect(db.select().from(maintenancePlan).get()).toEqual(before);
+    expect(db.select().from(idempotencyKey).all()).toHaveLength(0);
+    // Review only the conflicting answers. The independent pause must stay in force.
+    expectOk(await updatePlan({ ...request, expectedFields: { ...request.expectedFields, ...peer, status: "active" } }));
+    expect(db.select().from(maintenancePlan).get()).toMatchObject({
+      title: mine.title, priority: "high", procedureId: other.procedureId, status: "paused",
+      assigneeUserId: world.lucas.id, defaultProviderId: providerId, requiresProfessional: false,
+    });
+    // Both people independently reaching the same answer is safe.
+    expectOk(await updatePlan({ ...request, editRequestId: "another-editor" }));
+  });
+
+  it("does not mistake the form's sorted months or omitted default clamp for schedule changes", async () => {
+    const { db } = world.handle;
+    for (const [stored, displayed] of [
+      [{ ...SIX_MONTHS, clamp: "end_of_month" }, SIX_MONTHS],
+      [{ v: 1, kind: "fixed_monthly", months: [10, 4], dayOfMonth: "last" },
+        { v: 1, kind: "fixed_monthly", months: [4, 10], dayOfMonth: "last" }],
+    ] as const) {
+      const original = planFields(makeAsset(world), { rule: stored, scheduleFormKind: stored.kind });
+      const { planId } = expectOk(await createPlan({ plan: original, seed: { kind: "start_now" } }));
+      const read = () => db.select().from(maintenancePlan).where(eq(maintenancePlan.id, planId)).get()!;
+      const initial = read();
+      const request = edit(planId, original, { rule: displayed, title: "Only a title" });
+      expectOk(await updatePlan({ ...request, editRequestId: "unchanged-" + planId }));
+      expect(read().recurrenceJson).toBe(initial.recurrenceJson);
+      expectOk(await updatePlan({ planId, plan: { ...original, rule: { ...SIX_MONTHS, every: 4 }, scheduleFormKind: SIX_MONTHS.kind } }));
+      expectOk(await updatePlan({ ...request, editRequestId: "newer-rule-" + planId }));
+      expect(loadPlanDetail(db, planId)?.rule).toMatchObject({ every: 4 });
+    }
+  });
+
+  it("keeps pinned instructions until the procedure changes, without rewriting the open task", async () => {
+    const { db } = world.handle;
+    const first = expectOk(await createProcedure({ title: "Previous method", writtenSteps: [{ title: "Inspect" }] }));
+    const next = expectOk(await createProcedure({ title: "New method", writtenSteps: [{ title: "Measure" }] }));
+    const original = planFields(makeAsset(world), { procedureId: first.procedureId });
+    const { planId } = expectOk(await createPlan({ plan: original, seed: { kind: "start_now" } }));
+    writeTx(db, tx => tx.update(maintenancePlan).set({ pinProcedureVersionId: first.versionId })
+      .where(eq(maintenancePlan.id, planId)).run());
+    expectOk(await updatePlan(edit(planId, original, { title: "Renamed" })));
+    expect(db.select().from(maintenancePlan).get()?.pinProcedureVersionId).toBe(first.versionId);
+    expectOk(await updatePlan({ ...edit(planId, original, { procedureId: next.procedureId }), editRequestId: "switch-guide" }));
+    expect(db.select().from(maintenancePlan).get()).toMatchObject({
+      title: "Renamed", procedureId: next.procedureId, pinProcedureVersionId: null,
+    });
+    expect(db.select().from(maintenanceOccurrence).get()?.procedureVersionId).toBe(first.versionId);
+  });
+
+  it("rejects a parked edit if a condition now owns the schedule", async () => {
+    const { db } = world.handle;
+    const original = planFields(makeAsset(world));
+    const { planId } = expectOk(await createPlan({ plan: original, seed: { kind: "ask_later" } }));
+    writeTx(db, tx => tx.update(maintenancePlan).set({
+      scheduleKind: "condition", recurrenceJson: JSON.stringify({ v: 1, kind: "condition" }),
+    }).where(eq(maintenancePlan.id, planId)).run());
+    expect(expectFail(await updatePlan(edit(planId, original, { title: "Changed" }))).error).toBe("schedule_changed");
+    expect(db.select().from(maintenancePlan).get()?.scheduleKind).toBe("condition");
+    expect(db.select().from(maintenanceOccurrence).all()).toHaveLength(0);
+    expect(db.select().from(idempotencyKey).all()).toHaveLength(0);
+  });
+
+  it("confirms only the original plan edit after a lost reply and later changes", async () => {
+    const { db } = world.handle;
+    const original = planFields(makeAsset(world));
+    const { planId, firstOccurrenceId } = expectOk(await createPlan({ plan: original, seed: { kind: "start_now" } }));
+    const partId = makePart(world);
+    const material = { partId, qtyMilli: 1000, isRequired: true };
+    const request = edit(planId, original, { title: "First save", materials: [material] });
+    vi.mocked(revalidatePath).mockImplementationOnce(() => { throw new Error("Interrupted after commit"); });
+    expect(expectFail(await updatePlan(request)).error).toBe("internal");
+    const receipt = db.select().from(idempotencyKey).get()!;
+    expect(receipt.userId).toBe(world.lucas.id);
+    expect(db.select().from(planMaterial).get()).toMatchObject(material);
+    expectOk(await updatePlan({ planId, plan: { ...original, title: "Later save", status: "paused" } }));
+    const before = db.select().from(maintenancePlan).get();
+    const audit = db.select().from(auditLog).all();
+    clock.set(Date.parse("2026-09-12T09:00:00+03:00"));
+    expect(runHousekeeping({ handle: world.handle, clock, checkpoint: false }).idempotencyDeleted).toBe(0);
+    signIn(world.marja.id);
+    expect(expectFail(await updatePlan(request)).error).toBe("plan_material_account_changed");
+    signIn(world.lucas.id);
+    for (const change of [
+      { planId: "different-plan" }, { plan: { ...request.plan, title: "Unsaved change" } },
+      { expectedFields: { ...request.expectedFields, status: "paused" } },
+      { expectedMaterials: [material] }, { targetReviewed: true },
+    ]) {
+      expect(expectFail(await updatePlan({ ...request, ...change }))).toMatchObject({
+        error: "plan_edit_request_conflict", details: { planId },
+      });
+    }
+    const refreshed = vi.mocked(revalidatePath).mockClear();
+    expect(expectOk(await updatePlan(request))).toEqual({ planId });
+    expect(refreshed).toHaveBeenCalledWith(`/tasks/${firstOccurrenceId}`);
+    expect(refreshed).toHaveBeenCalledWith(`/supplies/${partId}`);
+    expect(db.select().from(auditLog).all()).toEqual(audit);
+    expect(db.select().from(maintenancePlan).get()).toEqual(before);
+    expect(db.select().from(planMaterial).all()).toHaveLength(0);
+    expect(db.select().from(stockTransaction).all()).toHaveLength(0);
+    expect(db.select().from(completion).all()).toHaveLength(0);
+  });
+
+  it("binds the edit to one account and baseline, retaining target, supply and assignee checks", async () => {
+    const { db } = world.handle;
+    const unit = makeAsset(world);
+    const original = planFields(unit);
+    const { planId } = expectOk(await createPlan({ plan: original, seed: { kind: "start_now" } }));
+    const request = edit(planId, original, { description: "Keep for next time" });
+    for (const change of [
+      { expectedAccountId: undefined }, { expectedFields: undefined }, { idempotencyKey: "legacy-edit" },
+      { plan: { ...request.plan, scheduleFormKind: "one_off" } },
+    ]) {
+      expect(expectFail(await updatePlan({ ...request, ...change })).error).toBe("invalid_request");
+    }
+    expect(expectFail(await updatePlan(edit(planId, original, { assignmentMode: "user", assigneeUserId: "missing" }))).error)
+      .toBe("inactive_assignee");
+    expect(expectFail(await updatePlan(edit(planId, original, { target: "asset:missing" }))).error)
+      .toBe("plan_target_unavailable");
+    const material = { partId: makePart(world), qtyMilli: 1000, isRequired: true };
+    expectOk(await updatePlan({ planId, plan: { ...original, materials: [material] } }));
+    expect(expectFail(await updatePlan(request)).error).toBe("plan_materials_changed");
+    expect(db.select().from(maintenancePlan).get()?.description).toBeNull();
+    expect(db.select().from(idempotencyKey).all()).toHaveLength(0);
+    writeTx(db, tx => tx.update(asset).set({ status: "retired" }).where(eq(asset.id, unit)).run());
+    expectOk(await updatePlan({ ...request, expectedMaterials: [material], plan: { ...request.plan, materials: [material] } }));
+    expect(db.select().from(maintenancePlan).get()).toMatchObject({ assetId: unit, description: "Keep for next time" });
+  });
+
   it("preserves a replacement as the plan target when a parked edit only changes notes", async () => {
     const original = makeAsset(world);
     const fields = planFields(original);

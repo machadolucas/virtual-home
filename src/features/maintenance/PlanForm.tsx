@@ -54,6 +54,7 @@ import {
   updatePlan,
 } from "@/server/actions/maintenance/plans";
 import { messageFor, useAction, type ActionFailure } from "./useAction";
+import { planEditConflict, type PlanFields } from "./planEditReview";
 import { ScheduleDates, SchedulePicker } from "./SchedulePicker";
 import { SupplyAmounts, validAmounts, type SupplyLine, type SupplyOption } from "./SupplyAmounts";
 import { supplyAmounts, supplyUnits } from "./materialDraft";
@@ -66,6 +67,7 @@ import {
   SEED_EXPLANATIONS,
   describeInterval,
   explanationFor,
+  formStateFromRule,
   toRecurrenceRule,
   type ScheduleFormState,
   type SeedExplanationKind,
@@ -315,6 +317,17 @@ export function PlanForm({
   const [cancelReason, setCancelReason] = useState("");
 
   const ruleResult = toRecurrenceRule(schedule);
+  const [expectedFields, setExpectedFields] = useState<PlanFields | null>(() => {
+    if (creating || setupOnly) return null;
+    const rule = savedRule ?? (ruleResult.ok ? ruleResult.rule : null);
+    if (!rule || rule.kind === "condition") return null;
+    return {
+      title, description: description.trim() || null, procedureId: procedureId === NO_PROCEDURE ? null : procedureId,
+      scheduleFormKind: rule.kind, rule, assignmentMode, assigneeUserId: assignmentMode === "user" ? assigneeUserId : null,
+      priority, estimatedMinutes: estimatedMinutes.trim() ? Number(estimatedMinutes) : null, requiresProfessional,
+      defaultProviderId: defaultProviderId === NO_PROVIDER ? null : defaultProviderId, status,
+    };
+  });
   const matchFields = fileStart && ruleResult.ok
     ? JSON.stringify([fileStart.fileId, fileStart.page, target, title.trim(), ruleResult.rule]) : "";
   const [existingSchedule, setExistingSchedule] = useState<{
@@ -372,7 +385,20 @@ export function PlanForm({
     inlineErrors: true,
     reviewFailure: failure => failure.error === "plan_target_unavailable",
   });
-  const update = useAction(updatePlan, { success: "Plan saved.", inlineErrors: true });
+  const [unconfirmedEdit, setUnconfirmedEdit] = useState<Record<string, unknown> | null>(null);
+  const update = useAction(async (input: Record<string, unknown>) => {
+    try {
+      const result = await updatePlan(input);
+      if (!result.ok && result.error === "internal") setUnconfirmedEdit(input);
+      else if (result.ok || !["unauthorized", "plan_material_account_changed"].includes(result.error)) {
+        setUnconfirmedEdit(null);
+      }
+      return result;
+    } catch (error) {
+      setUnconfirmedEdit(input);
+      throw error;
+    }
+  }, { inlineErrors: true });
   const review = targetReview(update.failure);
   const seed = useAction(seedPlan, { success: "Starting point recorded. No completion was logged.", onDone: onSaved, inlineErrors: setupOnly });
   const setupError = setupOnly ? seed.failure?.error : null;
@@ -484,7 +510,6 @@ export function PlanForm({
       pickedFor: { target, label, name: supply.name, unit: supply.unit, isKit: supply.isKit },
     }]);
   }
-  const canSave = amountsReady && !reviewMaterials.length && !review && !reviewInstructions && target !== "" && title.trim() !== "" && ruleResult.ok && (!creating || seedReady);
 
   const seedOptions = SEED_EXPLANATIONS.filter((entry) =>
     (entry.kind !== "first_due_date" || completionInterval) &&
@@ -523,11 +548,15 @@ export function PlanForm({
     };
   }
 
+  const changed = update.failure?.error === "plan_fields_changed"
+    ? planEditConflict(update.failure.details, { procedures, providers, members }, ruleResult.ok ? planPayload() : null) : null;
+  const canSave = (creating || expectedFields !== null) && !changed && amountsReady && !reviewMaterials.length &&
+    !review && !reviewInstructions && target !== "" && title.trim() !== "" && ruleResult.ok && (!creating || seedReady);
   const duplicate = create.failure?.error === "plan_file_duplicate" && existingSchedule?.fields === matchFields
     ? existingSchedule : null;
   async function save(reviewedDuplicate?: string): Promise<void> {
     if (alreadySaved || (duplicate && !reviewedDuplicate)) return;
-    if (!canSave && !unconfirmed) return;
+    if (!canSave && !unconfirmed && !unconfirmedEdit) return;
     if (creating) {
       if (submitting.current) return;
       if (savedWork.current) { router.push(savedWork.current); return; }
@@ -554,15 +583,18 @@ export function PlanForm({
       } finally { submitting.current = false; }
       return;
     }
-    if (planId === undefined) return;
-    const result = await update.run({
-      planId, plan: planPayload(), expectedTarget: savedTarget.value, targetReviewed: savedTarget.reviewed || usesEquipmentSupply,
-      expectedAccountId: editorAccount,
-      expectedMaterials,
-      expectedMaterialUnits: expectedMaterialUnits.length ? expectedMaterialUnits : undefined,
-      idempotencyKey: update.requestKey,
-    });
-    if (result !== null) onSaved?.();
+    if (planId === undefined || submitting.current) return;
+    submitting.current = true;
+    try {
+      if (formScope.current) markEditorDirty(formScope.current);
+      const result = await update.run(unconfirmedEdit ?? {
+        planId, plan: planPayload(), expectedTarget: savedTarget.value, targetReviewed: savedTarget.reviewed || usesEquipmentSupply,
+        expectedAccountId: editorAccount, expectedFields, expectedMaterials,
+        expectedMaterialUnits: expectedMaterialUnits.length ? expectedMaterialUnits : undefined,
+        editRequestId: update.requestKey,
+      });
+      if (result !== null) onSaved?.();
+    } finally { submitting.current = false; }
   }
 
   const failure = create.failure ?? update.failure ?? seed.failure ?? cancel.failure;
@@ -656,7 +688,32 @@ export function PlanForm({
     typeof conflictDetails.planId === "string" ? conflictDetails.planId : null;
   const savedTask = conflictDetails && typeof conflictDetails === "object" && "taskId" in conflictDetails &&
     typeof conflictDetails.taskId === "string" ? conflictDetails.taskId : null;
-  const creatingLocked = creating && (pending || Boolean(unconfirmed));
+  const locked = pending || Boolean(unconfirmed || unconfirmedEdit);
+
+  function resolveFields(useSaved: boolean) {
+    if (!changed || !expectedFields) return;
+    const { values } = changed;
+    setExpectedFields({ ...expectedFields, ...values });
+    if (useSaved) {
+      if (values.title !== undefined) setTitle(values.title);
+      if (values.description !== undefined) setDescription(values.description ?? "");
+      if (values.procedureId !== undefined) setProcedureId(values.procedureId ?? NO_PROCEDURE);
+      if (values.rule) editSchedule(formStateFromRule(values.rule));
+      if (values.assignmentMode) {
+        setAssignmentMode(values.assignmentMode);
+        setAssigneeUserId(values.assigneeUserId ?? members[0]?.id ?? "");
+      }
+      if (values.priority) setPriority(values.priority);
+      if (values.estimatedMinutes !== undefined) setEstimatedMinutes(values.estimatedMinutes?.toString() ?? "");
+      if (values.requiresProfessional !== undefined) {
+        setRequiresProfessional(values.requiresProfessional);
+        setDefaultProviderId(values.defaultProviderId ?? NO_PROVIDER);
+      }
+      if (values.status) setStatus(values.status);
+    }
+    update.clearFailure();
+    requestAnimationFrame(() => formScope.current?.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus());
+  }
 
   function chooseTarget(value: string) {
     if (create.failure?.error === "equipment_unavailable" || create.failure?.error === "plan_target_unavailable" ||
@@ -888,8 +945,8 @@ export function PlanForm({
         {openedSetup.name}{openedSetup.hint && ` · ${openedSetup.hint}`} · {describeRule(openedSetup.rule)}
       </p>}
       {fileStart && <ScheduleFileLink {...fileStart} />}
-      <fieldset className="contents" disabled={creatingLocked || Boolean(alreadySaved)}
-        inert={creatingLocked || Boolean(alreadySaved)}>
+      <fieldset className="contents" disabled={locked || Boolean(alreadySaved)}
+        inert={locked || Boolean(alreadySaved)}>
       {!setupOnly && <Panel title={taskEntry ? undefined : "What and where"}
         className={taskEntry ? "max-sm:overflow-visible max-sm:border-0 max-sm:bg-transparent max-sm:shadow-none" : undefined}
         bodyClassName={taskEntry ? "max-sm:p-0" : undefined}>
@@ -1214,7 +1271,25 @@ export function PlanForm({
       )}
 
       </fieldset>
-      {review ? (
+      {changed ? (
+        <div role="alert" ref={revealTargetConflict} tabIndex={-1} className="space-y-2 rounded-md border border-line bg-surface-2 px-3 py-3 text-sm text-ink">
+          <p>This plan changed while you were editing.</p>
+          <dl className="space-y-2">
+            {changed.rows.map(row => (
+              <div key={row.label}>
+                <dt className="font-medium">{row.label}</dt>
+                <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]"><span className="text-ink-2">Saved · </span>{row.value}</dd>
+                {row.mine !== undefined && <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]"><span className="text-ink-2">Yours · </span>{row.mine}</dd>}
+              </div>
+            ))}
+          </dl>
+          <p>Choose which to keep, then save. Your other edits will stay.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="secondary" onClick={() => resolveFields(true)}>Use saved values</Button>
+            <Button type="button" variant="secondary" onClick={() => resolveFields(false)}>Keep my values</Button>
+          </div>
+        </div>
+      ) : review ? (
         <div role="alert" ref={revealTargetConflict} tabIndex={-1} className="space-y-2 rounded-md border border-line bg-surface-2 px-3 py-3 text-sm text-ink">
           <p>{update.failure?.error === "plan_target_changed"
             ? "The plan’s target changed while you were editing."
@@ -1271,6 +1346,10 @@ export function PlanForm({
             : unconfirmed && ["unauthorized", "plan_linked_account_changed", "plan_file_account_changed"].includes(failure.error)
               ? "Sign-in changed. Check Maintenance plans under the original account before creating this work again."
             : failure.error === "unauthorized" ? messageFor(failure)
+            : failure.error === "plan_edit_request_conflict" ? "These changes were already confirmed with different details. Reopen the plan before editing again."
+            : failure.error === "schedule_changed" || failure.error === "plan_fields_changed" ? "The saved plan has changed. Reopen it to review the current details."
+            : unconfirmedEdit && failure.error === "plan_material_account_changed" ? "Return to the account that opened this plan to confirm your changes."
+            : unconfirmedEdit ? "The save was not confirmed. Check the original changes below."
             : failure.error === "plan_linked_account_changed" ? "Sign back into the account that opened this work."
             : failure.error === "plan_target_unavailable" ? "Choose another target. Your other entries are kept."
             : fileStart && failure.error === "plan_file_unavailable" ? "The source file is no longer available. Your draft is kept."
@@ -1286,19 +1365,19 @@ export function PlanForm({
           variant="primary"
           size="lg"
           loading={pending}
-          disabled={Boolean(alreadySaved || duplicate) || (!unconfirmed && !canSave)}
+          disabled={Boolean(alreadySaved || duplicate) || (!unconfirmedEdit && !unconfirmed && !canSave)}
           aria-describedby={disabledHint ? `${optionsId}-hint` : undefined}
           icon={<Save aria-hidden="true" />}
           type="submit"
         >
-          {unconfirmed ? (unconfirmed.openTask ? "Confirm original task" : "Confirm original schedule") : quickOnce ? "Create task" : quickRepeat ? "Create repeating task" : fileStart ? "Create schedule" : mode === "create" ? "Create the plan" : "Save changes"}
+          {unconfirmedEdit ? "Confirm original changes" : unconfirmed ? (unconfirmed.openTask ? "Confirm original task" : "Confirm original schedule") : quickOnce ? "Create task" : quickRepeat ? "Create repeating task" : fileStart ? "Create schedule" : mode === "create" ? "Create the plan" : "Save changes"}
         </Button>
         {creating ? (
           <SheetClose asChild>
-            <Button data-discard-editor variant="ghost" size="lg" disabled={creatingLocked}>Cancel</Button>
+            <Button data-discard-editor variant="ghost" size="lg" disabled={locked}>Cancel</Button>
           </SheetClose>
         ) : (
-          <Button variant="ghost" size="lg" disabled={pending} onClick={onDiscard}>Discard changes</Button>
+          <Button variant="ghost" size="lg" disabled={locked} onClick={onDiscard}>Discard changes</Button>
         )}
         {disabledHint && <span id={`${optionsId}-hint`} className="text-xs text-ink-3">{disabledHint}</span>}
         {canCancel && planId !== undefined ? (
@@ -1307,6 +1386,7 @@ export function PlanForm({
             size="lg"
             className="ms-auto"
             icon={<Trash2 aria-hidden="true" />}
+            disabled={locked}
             onClick={() => setCancelOpen(true)}
           >
             Cancel this plan

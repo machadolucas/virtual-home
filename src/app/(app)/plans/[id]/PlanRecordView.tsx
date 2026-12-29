@@ -7,7 +7,7 @@ import { CalendarPlus, Pencil } from "lucide-react";
 import { confirmDiscardEdits, recordHasUnsavedEdits } from "@/features/forms/unsaved";
 import { PlanForm, type PlanFormProps } from "@/features/maintenance/PlanForm";
 import { useRecordActivity } from "@/features/records/RecordActivity";
-import { Button } from "@/ui";
+import { Button, dismissToast, toast } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell/Page";
 
 type PanelMode = "edit" | "setup";
@@ -35,6 +35,7 @@ export function PlanRecordView({
   const href = form ? `/plans/${form.planId}` : null;
   const setupLink = useSearchParams().get("view") === "setup";
   const openedFromLink = useRef(false);
+  const savedNotice = useRef<string | null>(null);
 
   useEffect(() => {
     if (!active || !setupLink) {
@@ -88,6 +89,7 @@ export function PlanRecordView({
 
   function open(next: PanelMode) {
     if (mounted !== next && formRegion.current && !confirmDiscardEdits(formRegion.current)) return;
+    if (savedNotice.current) dismissToast(savedNotice.current);
     focusNext.current = "form";
     setMounted(next);
     setView(next);
@@ -144,6 +146,7 @@ export function PlanRecordView({
             visible={active && view !== null}
             canCancel={mounted === "edit"}
             onSaved={() => {
+              if (mounted === "edit") savedNotice.current = toast({ title: "Plan saved.", tone: "success" });
               if (!href || !recordHasUnsavedEdits(href)) showPlan();
             }}
             onDiscard={() => {

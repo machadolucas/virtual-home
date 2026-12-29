@@ -30,6 +30,7 @@ import {
   writeAuditLog,
   SEED_KINDS,
   type DomainCtx,
+  type PlanRow,
 } from "@/domain/occurrence";
 import { NEW_PROPERTY_TARGET, PROPERTY_SLUG, WHOLE_PROPERTY_LABEL, wholeProperty } from "@/domain/wholeProperty";
 import { parseRecurrenceRule, recurrenceRuleSchema } from "@/domain/recurrence";
@@ -50,7 +51,6 @@ import { listPlanTargets, parseTargetValue, resolveTargets, targetKey, targetOf,
 import {
   domainCall,
   id,
-  invalid,
   idempotencyKey,
   localDate,
   optionalNote,
@@ -515,6 +515,59 @@ function editPlanTarget(tx: Db, ctx: DomainCtx, existing: TargetRef, requested: 
   return proposed;
 }
 
+const editableFields = planFields.omit({ target: true, materials: true });
+type EditableFields = z.infer<typeof editableFields>;
+
+// The picker sorts months and omits the default clamp. Compare what the member saw
+// without rewriting an untouched rule or counting these as concurrent schedule edits.
+function comparableRule({ rule }: EditableFields) {
+  if (rule.kind === "fixed_monthly") return { ...rule, months: [...rule.months].sort((a, b) => a - b) };
+  if (rule.kind === "interval_from_completion") return { ...rule, clamp: "end_of_month" };
+  return rule;
+}
+
+/** Targets and supply lists have separate review flows. For other fields, keep changes
+ * from another tab unless both people changed the same answer in different ways. */
+function mergePlanEdit(existing: PlanRow, expected: EditableFields, requested: z.infer<typeof planFields>) {
+  const rule = parseRecurrenceRule(existing.recurrenceJson);
+  if (rule.kind === "condition" || existing.scheduleKind === "condition") {
+    throw new ConflictError("schedule_changed", "Check the condition on this plan.");
+  }
+  const current: EditableFields = {
+    title: existing.title, description: existing.description, procedureId: existing.procedureId,
+    scheduleFormKind: rule.kind, rule,
+    assignmentMode: existing.assignmentMode, assigneeUserId: existing.assigneeUserId,
+    priority: existing.priority, estimatedMinutes: existing.estimatedMinutes,
+    requiresProfessional: existing.requiresProfessional, defaultProviderId: existing.defaultProviderId,
+    status: existing.status === "paused" ? "paused" : "active",
+  };
+  const fields: string[] = [];
+  function choose(name: string, read: (values: EditableFields) => unknown) {
+    const before = read(expected);
+    const after = read(requested);
+    const saved = read(current);
+    if (isDeepStrictEqual(before, after) || isDeepStrictEqual(saved, after)) return current;
+    if (!isDeepStrictEqual(before, saved)) fields.push(name);
+    return requested;
+  }
+  const title = choose("title", p => p.title.trim()).title;
+  const description = choose("description", p => p.description?.trim() || null).description;
+  const procedureId = choose("procedureId", p => p.procedureId ?? null).procedureId;
+  const { scheduleFormKind, rule: nextRule } = choose("schedule", comparableRule);
+  const { assignmentMode, assigneeUserId } = choose("assignment", p =>
+    [p.assignmentMode, p.assignmentMode === "user" ? p.assigneeUserId : null]);
+  const priority = choose("priority", p => p.priority).priority;
+  const estimatedMinutes = choose("estimatedMinutes", p => p.estimatedMinutes ?? null).estimatedMinutes;
+  const { requiresProfessional, defaultProviderId } = choose("professional", p =>
+    [p.requiresProfessional, p.defaultProviderId ?? null]);
+  const status = choose("status", p => p.status).status;
+  if (fields.length) throw new ConflictError("plan_fields_changed", "Review the changed plan details.", { fields, current });
+  return {
+    ...requested, title, description, procedureId, scheduleFormKind, rule: nextRule,
+    assignmentMode, assigneeUserId, priority, estimatedMinutes, requiresProfessional, defaultProviderId, status,
+  };
+}
+
 /**
  * The task's saved target and procedure version remain pinned. Its material defaults
  * read the plan's current supply list. Schedule changes apply to the next occurrence.
@@ -528,21 +581,51 @@ export const updatePlan = action(
     expectedMaterialUnits,
     expectedMaterials: z.array(materialInput).max(50).optional(),
     targetReviewed: z.boolean().default(false),
+    expectedFields: editableFields.optional(),
+    editRequestId: idempotencyKey.optional(),
     idempotencyKey: idempotencyKey.optional(),
-  }),
+  }).refine(input => !input.editRequestId || (input.expectedFields && input.expectedAccountId && !input.idempotencyKey), {
+    message: "An edit confirmation requires its original plan fields, account and a single request key.",
+  }).refine(input => !input.expectedFields || (!input.idempotencyKey &&
+    input.expectedFields.scheduleFormKind === input.expectedFields.rule.kind &&
+    input.plan.scheduleFormKind === input.plan.rule.kind)),
   (input, session) => {
-    if (input.expectedAccountId && input.expectedAccountId !== session.user.id) throw new HttpError(403, "plan_material_account_changed");
-    const { handle, ctx } = maintenanceContext(session.user.id);
-    const { plan } = input;
-    if (plan.assignmentMode === "user" && (plan.assigneeUserId ?? null) === null) {
-      throw invalid("assignee_required", "pick who this plan is assigned to");
-    }
+    const userId = session.user.id;
+    if (input.expectedAccountId && input.expectedAccountId !== userId) throw new HttpError(403, "plan_material_account_changed");
+    const { handle, ctx } = maintenanceContext(userId);
+    const receipt = input.editRequestId ? {
+      key: PLAN_FROM_FILE_RECEIPT_PREFIX + "edit:" + digest([userId, input.editRequestId]),
+      payloadHash: digest(input),
+    } : null;
 
     domainCall("update_plan", () =>
       writeTx(handle.db, (tx) => {
+        if (receipt) {
+          const saved = tx.select({ response: receiptTable.responseJson }).from(receiptTable)
+            .where(and(eq(receiptTable.key, receipt.key), eq(receiptTable.userId, userId))).get();
+          if (saved) {
+            const previous = JSON.parse(saved.response) as { payloadHash: string; planId: string };
+            if (previous.payloadHash !== receipt.payloadHash) {
+              throw new ConflictError("plan_edit_request_conflict", "Check the previously saved changes.", { planId: previous.planId });
+            }
+            const parts = [...input.plan.materials, ...(input.expectedMaterials ?? [])];
+            if (parts.length) revalidatePlanSupplies(parts.map(line => line.partId));
+            const priorAsset = input.expectedTarget && parseTargetValue(input.expectedTarget)?.assetId;
+            if (priorAsset) revalidatePath(`/equipment/${priorAsset}`);
+            if (input.expectedFields?.procedureId) revalidatePath(`/procedures/${input.expectedFields.procedureId}`);
+            const open = openOccurrenceOfPlan(tx, input.planId);
+            if (open) revalidatePath(`/tasks/${open.id}`);
+            refreshPlanSources(tx, input.planId);
+            return;
+          }
+        }
         const existing = loadPlan(tx, input.planId);
         if (existing.status === "cancelled") {
           throw new ConflictError("plan_cancelled", "a cancelled plan cannot be edited");
+        }
+        const plan = input.expectedFields ? mergePlanEdit(existing, input.expectedFields, input.plan) : input.plan;
+        if (plan.assignmentMode === "user" && !plan.assigneeUserId) {
+          throw new ValidationError("assignee_required", "pick who this plan is assigned to");
         }
         const ref = editPlanTarget(tx, ctx, existing, plan.target, input.expectedTarget, input.targetReviewed);
         if (plan.assignmentMode === "user" && (!plan.assigneeUserId || !isActiveMember(tx, plan.assigneeUserId))) throw new ValidationError("inactive_assignee", "Choose an active member.");
@@ -558,6 +641,8 @@ export const updatePlan = action(
             systemId: ref.systemId,
             locationId: ref.locationId,
             procedureId,
+            // A version pinned to the previous procedure must not supply future tasks.
+            pinProcedureVersionId: existing.procedureId === procedureId ? existing.pinProcedureVersionId : null,
             scheduleKind: scheduleKindOf(plan.scheduleFormKind),
             recurrenceJson: JSON.stringify(plan.rule),
             assignmentMode: plan.assignmentMode,
@@ -599,6 +684,12 @@ export const updatePlan = action(
         if (existing.assetId && existing.assetId !== ref.assetId) revalidatePath(`/equipment/${existing.assetId}`);
         if (existing.procedureId && procedureId !== existing.procedureId) revalidatePath(`/procedures/${existing.procedureId}`);
         refreshPlanSources(tx, input.planId);
+        if (receipt) {
+          tx.insert(receiptTable).values({
+            key: receipt.key, userId, createdAtMs: now,
+            responseJson: JSON.stringify({ payloadHash: receipt.payloadHash, planId: input.planId }),
+          }).run();
+        }
       }),
     );
     revalidateMaintenance(undefined, input.planId);

@@ -501,6 +501,11 @@ offers **Confirm original task** or **Confirm original schedule**. Keep the same
 session to recover the result. A confirmed retry opens the original work without creating a
 second copy. After a reload or sign-in change, check Maintenance plans before starting over.
 
+When editing a plan, changes to separate fields can save together. For example, renaming
+a plan leaves a newer pause in place. If two people change the same field, compare the saved
+and draft values together and choose which to keep. **Confirm original changes** checks the
+same edit after an interrupted reply. Later changes stay in place.
+
 On Today, choose a task title to see the work or choose its equipment name to open
 **Maintenance**. For a condition alert, the name opens **Connections** so you can check
 the reading. A system name opens the system. Equipment links on tasks and schedules

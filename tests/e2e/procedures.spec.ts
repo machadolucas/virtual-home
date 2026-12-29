@@ -74,6 +74,86 @@ for (const repeat of [false, true]) {
   });
 }
 
+test("edit a plan across tabs and confirm a lost reply without overwriting newer changes", async ({ page, context }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/plans/new" });
+  const name = `Replace screen ${info.project.name} ${Date.now()}`;
+  await page.getByLabel(/^What needs doing/).fill(name);
+  await page.getByRole("combobox", { name: /^What it is attached to/ }).click();
+  await page.getByRole("option", { name: /Yard lamp/ }).click();
+  await page.getByRole("radio", { name: /^Start today/ }).check();
+  await page.getByRole("button", { name: "Create the plan", exact: true }).click();
+  const view = (p: Page) => p.getByRole("dialog", { name: "Maintenance plan", exact: true });
+  const edit = (p: Page) => view(p).getByRole("button", { name: "Edit plan", exact: true });
+  const title = (p: Page) => view(p).getByLabel(/^What needs doing/);
+  const save = (p: Page) => view(p).getByRole("button", { name: "Save changes", exact: true });
+  const heading = (p: Page, name: string) => view(p).getByRole("heading", { name, exact: true });
+  await expect(heading(page, name)).toBeVisible();
+  const path = new URL(page.url()).pathname;
+  const peer = await context.newPage();
+  try {
+    await disableServiceWorkerRegistration(peer);
+    await peer.goto(path);
+    await edit(page).click();
+    await title(page).fill(name + " A");
+    await edit(peer).click();
+    await view(peer).getByRole("combobox", { name: /^Status/ }).click();
+    await peer.getByRole("option", { name: "Paused", exact: true }).click();
+    await save(peer).click();
+    await expect(edit(peer)).toBeVisible();
+    await save(page).click();
+    await expect(heading(page, name + " A")).toBeVisible();
+    await expect(view(page).getByText("Paused", { exact: true }).first()).toBeVisible();
+
+    await edit(page).click();
+    await title(page).fill(name + " B");
+    await peer.reload();
+    await edit(peer).click();
+    await title(peer).fill(name + " C");
+    await save(peer).click();
+    await expect(heading(peer, name + " C")).toBeVisible();
+    await save(page).click();
+    const conflict = view(page).getByRole("alert");
+    await expect(conflict).toContainText(name + " C");
+    await expect(conflict).toContainText(name + " B");
+    await expect(page.getByText("Plan saved.", { exact: true })).toHaveCount(0);
+    await expect(title(page)).toHaveValue(name + " B");
+    await expect(save(page)).toBeDisabled();
+    await info.attach("plan-changes", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+    await conflict.getByRole("button", { name: "Keep my values" }).click();
+    await expect(save(page)).toBeFocused();
+    const requests: string[] = [];
+    await page.route(url => url.pathname === path, async route => {
+      const request = route.request();
+      const body = request.postData();
+      if (!request.headers()["next-action"] || !body?.includes('"editRequestId"')) return route.continue();
+      requests.push(body);
+      if (requests.length > 1) return route.continue();
+      expect((await route.fetch()).ok()).toBe(true);
+      await route.abort();
+    });
+    await save(page).press("Enter");
+    const confirm = view(page).getByRole("button", { name: "Confirm original changes", exact: true });
+    await expect(confirm).toBeEnabled();
+    await expect(title(page)).toBeDisabled();
+    await expect(view(page).getByRole("button", { name: "Cancel this plan" })).toBeDisabled();
+    await peer.reload();
+    await expect(heading(peer, name + " B")).toBeVisible();
+    await edit(peer).click();
+    await title(peer).fill(name + " D");
+    await save(peer).click();
+    await expect(heading(peer, name + " D")).toBeVisible();
+    await confirm.click();
+    await expect(edit(page)).toBeVisible();
+    await expect(heading(page, name + " D")).toBeVisible();
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toBe(requests[1]);
+  } finally {
+    await peer.close();
+  }
+});
+
 test("start work on the original unit from instructions shared through a manual", async ({ page, context }, info) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
