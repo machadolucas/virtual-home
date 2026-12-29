@@ -1524,6 +1524,14 @@ Open **Home Assistant** from the sidebar, **More** on phones or **Equipment → 
 Connection details, all room matches, reminder rules and name changes are under **Home Assistant settings**.
 Old import bookmarks and room links still open the device list.
 
+Choose **Check readings** on an import receipt or in **Equipment**. Filter by
+room, model or system first to compare just those units. Pick Lights to see
+which are on, Power to rank individual meters, or a sensor type to compare
+readings. An equipment name opens its Connections. Map pins in the directory
+review locate a unit or its room in House. Refresh gets the latest worker
+snapshot. A new link may need to wait for its first report. Older readings and
+disconnected snapshots are labelled and kept out of the current summaries.
+
 On the main **Home Assistant** page, expand the missing connection count.
 Choose **Review** by a reading or device to see replacements without leaving
 your search. The unit name opens its full **Connections** tab. To compare several

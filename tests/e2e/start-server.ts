@@ -425,6 +425,24 @@ async function seedHaImportDevices(handle: DbHandle): Promise<void> {
         source: "confirmed", createdAtMs: at, updatedAtMs: at }).run();
       tx.insert(haDevice).values({ deviceId: "fixture-display", name: "Mapped fixture display", areaId,
         firstSeenMs: at, lastSeenMs: at }).run();
+      // Independent, read-only equipment samples. No worker, imports or registry devices required.
+      for (const [part, watts] of [["Desk", "12"], ["Wall", "362"], ["Pendant", "unavailable"]] as const) {
+        const id = "studio-" + part.toLowerCase();
+        tx.insert(asset).values({ id, name: "Studio " + part, locationId: room.id, category: "electrical",
+          status: "installed", createdAtMs: at, updatedAtMs: at }).run();
+        for (const domain of ["light", "sensor"]) {
+          const entityId = domain + "." + id.replace("-", "_");
+          const registryId = "fixture-" + domain + "-" + id;
+          tx.insert(haEntity).values({ registryId, entityId, domain, name: domain === "light" ? "Lamp" : "Meter",
+            firstSeenMs: at, lastSeenMs: at }).run();
+          tx.insert(haEntityState).values({ registryId, entityId, state: domain === "light" ? part === "Wall" ? "off" : "on" : watts,
+            attributesJson: domain === "light" ? "{}" : JSON.stringify({ device_class: "power", unit_of_measurement: "W" }),
+            lastUpdatedMs: at, lastChangedMs: at, observedAtMs: at }).run();
+          tx.insert(assetHaLink).values({ id: registryId, assetId: id, linkKind: "entity", haEntityRegistryId: registryId,
+            entityIdSnapshot: entityId, role: domain === "light" ? "primary" : "power", linkState: "active",
+            createdAtMs: at, updatedAtMs: at }).run();
+        }
+      }
     }
     // Standalone entities stay out of device import while exercising the equipment picker's old 400-row cutoff.
     for (let index = 0; index < 405; index++) {

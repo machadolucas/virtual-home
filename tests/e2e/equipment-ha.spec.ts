@@ -554,6 +554,60 @@ test("choose a recorded spare explicitly before replacing equipment", async ({ p
   await expect(membership).toBeVisible();
 });
 
+test("check readings together for filtered equipment and keep the directory when opening Connections", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment" });
+  const filter = page.getByRole("searchbox", { name: "Filter equipment" });
+  await filter.fill("Studio");
+  const controls: string[] = [];
+  const reads: string[] = [];
+  page.on("request", req => {
+    if (req.url().includes("/controls")) controls.push(req.url());
+    if (req.headers()["next-action"] && req.postData()?.includes("studio-wall")) reads.push(req.url());
+  });
+  const button = page.getByRole("button", { name: "Check readings", exact: true });
+  await button.click();
+  const review = page.getByRole("dialog", { name: "Equipment readings" });
+  await expect(review).toContainText("3 installed units");
+  const lights = review.getByRole("region", { name: "Lights" });
+  await expect(lights.getByRole("listitem")).toHaveCount(3);
+  const known = review.getByRole("button", { name: "Lights 2 on" });
+  const on = review.getByRole("button", { name: "On only · 2" });
+  if (await known.isVisible()) {
+    await on.click();
+    await expect(lights.getByRole("listitem")).toHaveCount(2);
+    await expect(lights).not.toContainText("Studio Wall");
+  } else {
+    await expect(review).toContainText("Showing last known readings");
+    await expect(on).toHaveCount(0);
+  }
+  await review.getByRole("button", { name: /^Power / }).click();
+  const meters = review.getByRole("region", { name: "Power readings" });
+  await expect(meters.getByRole("listitem")).toHaveCount(3);
+  await expect(meters.getByText("362 W", { exact: true })).toBeVisible();
+  await expect(meters.getByText("12 W", { exact: true })).toBeVisible();
+  await expect(meters.getByText("Unavailable", { exact: true })).toBeVisible();
+  await expect(meters).not.toContainText("374 W");
+  await info.attach("check-readings", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  await review.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(review).toContainText("3 installed units");
+  await expect(meters).toBeVisible();
+  expect(await review.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(reads).toHaveLength(2);
+  expect(controls).toHaveLength(0);
+  await meters.getByRole("link", { name: /^Studio Wall/ }).click();
+  await expect(review).toBeHidden();
+  const record = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await expect(record.getByRole("tabpanel", { name: "Connections" })).toBeVisible();
+  await record.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(filter).toHaveValue("Studio");
+  await filter.fill("Studio Wall");
+  await button.click();
+  await expect(review).toContainText("1 installed unit");
+  await expect(review).not.toContainText("Studio Desk");
+});
+
 test("repair missing connections from devices and confirm an interrupted save while keeping the search", async ({ page }, info) => {
   const key = haFixtureKey(info.project.name);
   const old = "sensor.exhaust_" + key + "_former";
@@ -1174,6 +1228,10 @@ test("review a room across filters and confirm a saved batch after a lost respon
   await info.attach("imported-system", { body: await page.screenshot(), contentType: "image/png" });
   await group.getByRole("button", { name: "Create system" }).click();
   await expect(page.getByText(`Added 2 to ${title}.`, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Check readings", exact: true }).click();
+  const afterGrouping = page.getByRole("dialog", { name: "Equipment readings" });
+  await expect(afterGrouping).toContainText("2 installed units");
+  await afterGrouping.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("link", { name: "View system" }).click();
   await expect(page.getByRole("button", { name: `Edit ${title}` })).toBeVisible();
 });
@@ -4015,6 +4073,13 @@ test("match several areas and review lighting across the matched rooms without l
   await batch.getByRole("button", { name: "Import 2", exact: true }).click();
   await expect(batch).toBeHidden();
   await expect(page.getByRole("button", { name: "Add 2 to system" })).toBeVisible();
+  await page.getByRole("button", { name: "Check readings", exact: true }).click();
+  const readings = page.getByRole("dialog", { name: "Equipment readings" });
+  await expect(readings).toContainText("2 installed units");
+  await expect(readings).toContainText(sconce + "west outer");
+  await expect(readings).not.toContainText(sconce + "west inner");
+  await expect(readings).toContainText("2 waiting for a first reading");
+  await readings.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "Dismiss import summary" }).click();
   await expect(guide).toContainText("2 areas matched · 1 device to review");
   await expect(guide).toContainText(sconce + "west inner");

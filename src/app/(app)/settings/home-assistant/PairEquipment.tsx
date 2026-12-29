@@ -182,7 +182,7 @@ function PairReview({ snapshot, current, opener, close }: {
     footer={unit ? <Button className={touch} icon={<ArrowLeft aria-hidden="true" />} onClick={() => setUnit(undefined)}>
       Back to {review ? "review" : "equipment"}
     </Button> : saved ? <>
-      {submitted && <ImportedSystem accountId={snapshot.accountId} current={current} filtering={false}
+      {submitted && <ImportedSystem accountId={snapshot.accountId} current={current} filtering={false} onVisit={close}
         result={{ created: 0, linked: save.data?.linkedCount, skipped: [], remaining: [], confirmed: [{
           requestId: submitted.idempotencyKey,
           devices: pairs.map(({ option }) => ({ deviceId: option.device.deviceId, reference: option.reference })),

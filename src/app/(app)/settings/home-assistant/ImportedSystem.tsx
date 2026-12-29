@@ -5,15 +5,17 @@ import { useAction } from "@/features/settings/actionClient";
 import { reviewImportedEquipment } from "@/server/actions/ha/import";
 import { Button } from "@/ui";
 import { AddToSystemDialog, type SystemReceipt } from "../../equipment/AddToSystemDialog";
+import { CheckReadings } from "../../equipment/CheckReadings";
 import type { ImportProgress } from "./importBatch";
 import type { BrowserDevice } from "./RegistryBrowser";
 
 /** Present a separate, optional grouping review for the exact completed batch. */
-export function ImportedSystem({ accountId, result, current, filtering }: {
+export function ImportedSystem({ accountId, result, current, filtering, onVisit }: {
   accountId: string;
   result: ImportProgress;
   current: Map<string, BrowserDevice>;
   filtering: boolean;
+  onVisit?: () => void;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [saved, setSaved] = useState<SystemReceipt | null>(null);
@@ -26,14 +28,15 @@ export function ImportedSystem({ accountId, result, current, filtering }: {
   });
   const count = result.created + (result.linked ?? 0);
   if (!count || result.remaining.length || result.uncertain) return null;
+  const receipts = result.confirmed ?? [];
+  const expectedImport = { accountId, requestIds: receipts.map(chunk => chunk.requestId), expectedCount: count };
   if (saved) return <div role="status" className="flex min-w-0 flex-wrap items-center gap-x-2 text-sm">
     <span className="[overflow-wrap:anywhere]">{saved.addedCount ? `Added ${saved.addedCount} to` : "Already in"} {saved.name}.</span>
     <Link href={`/equipment/systems?system=${encodeURIComponent(saved.systemId)}`}
       className="inline-flex min-h-11 items-center text-accent-text underline underline-offset-4 md:min-h-8">View system</Link>
+    <CheckReadings scope={expectedImport} disabled={filtering} onVisit={onVisit} />
   </div>;
-  const receipts = result.confirmed ?? [];
   const references = new Map(receipts.flatMap(chunk => chunk.devices.map(row => [row.deviceId, row.reference] as const)));
-  const expectedImport = { accountId, requestIds: receipts.map(chunk => chunk.requestId), expectedCount: count };
   const data = review.data;
   const mismatch = data && (data.rows.length !== count || data.rows.some(row => !references.has(row.deviceId)));
   const equipment = <Link href="/equipment" className="inline-flex min-h-11 items-center text-sm text-accent-text underline md:min-h-8">Open Equipment</Link>;
@@ -54,6 +57,7 @@ export function ImportedSystem({ accountId, result, current, filtering }: {
       loading={review.pending} onClick={() => review.run(expectedImport)}>
       Add {count} to system
     </Button>
+    <CheckReadings scope={expectedImport} disabled={filtering || review.pending} onVisit={onVisit} />
     {review.error && <p role="alert" className="basis-full text-sm text-overdue">
       {review.unconfirmed ? "Couldn’t load the review. Try again." : review.error} {equipment}
     </p>}

@@ -27,6 +27,7 @@ import {
 import { Badge, Button, Checkbox, Dialog, Input, Panel, StatusDot, cn } from "@/ui";
 import { CategoryDialog, type CategoryReview } from "./CategoryDialog";
 import { RoomReview } from "./RoomReview";
+import { CheckReadings } from "./CheckReadings";
 import { BatteryBatch, type BatterySelection } from "./BatteryBatch";
 import { FillInstallationDates, type InstallationSelection } from "./FillInstallationDates";
 import type { RoomDifference } from "@/server/queries/assets/roomDifferences";
@@ -170,6 +171,8 @@ export function EquipmentList({
     : filters.issue === "missing" || filters.issue === "unread" || filters.issue === "battery" ? "connections" : null;
   const shownRows = filteredGroups.flatMap((group) => group.rows);
   const canReviewShown = mode === "active" && !selecting && !receipt && shownRows.length > 0;
+  const connected = canReviewShown ? shownRows.filter(row => row.status === "installed" &&
+    !row.isVirtual && row.category !== "software" && !!row.linkCount) : [];
   const showDateReview = canReviewShown && filters.issue === "undated";
   const appliances = canReviewShown && filters.symbol ? shownRows.filter(row => row.category === "appliance") : [];
   const suggested = appliances.length <= SELECTION_LIMIT ? suggestedHouseCategory(appliances) : undefined;
@@ -496,8 +499,12 @@ export function EquipmentList({
         )}
       </div>
 
-      {(shortcuts.length > 0 || differences.length > 0 || showDateReview || showBatteryReview || suggested) && (
+      {(shortcuts.length > 0 || differences.length > 0 || showDateReview || showBatteryReview || suggested || connected.length > 0) && (
         <div role="group" aria-label="Equipment checks" className="-my-1 flex flex-wrap gap-1.5 sm:gap-2">
+          {connected.length > 0 && (connected.length <= 500
+            ? <CheckReadings scope={{ accountId, ids: connected.map(row => row.id) }} disabled={pending}
+                locations={new Map(connected.map(row => [row.id, row.houseLink]))} />
+            : <p className="text-sm text-ink-2">Filter to 500 connected units or fewer to check readings together.</p>)}
           {suggested && (
             <Button size="sm" variant="secondary" className="h-auto min-h-11 max-w-full whitespace-normal px-2 md:min-h-9" disabled={pending}
               onClick={event => reviewCategory(appliances, event.currentTarget)}>

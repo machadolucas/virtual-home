@@ -228,6 +228,16 @@ any unrecognised warning retain separate attention. Expand a device to inspect e
 connection or mark the displayed warnings seen. The full Notifications page retains
 each alert. Grouping changes neither its status nor which registry entry is linked.
 
+## Checking readings together
+
+**Check readings** reads the worker cache on demand for up to 500 filtered,
+installed units, or for verified units on a completed import receipt. A direct
+link and a whole-device link count once for the same registry entry. Shared
+readings list the relevant equipment together. Registry ID and current address
+must agree. No pre-link state is used. Missing and restored values stay unknown.
+Power is shown in watts and temperatures in °C. Power readings can overlap and
+are never added together. The view sends no Home Assistant commands.
+
 ## Battery dedupe
 
 HA typically exposes several related entities per battery device:
