@@ -17,13 +17,15 @@ import { batteryDisplay, type BatteryDisplay } from "@/features/assets/battery";
 import { reportedProducts } from "./haProduct";
 import { equipmentSearchNames } from "./searchNames";
 import type { EquipmentSearchNames } from "@/features/assets/searchNames";
-import { equipmentDirectoryLocationId } from "../equipmentHouse";
+import type { PlacementSymbol } from "@/house/model/placementSymbols";
+import { equipmentDirectoryLocationId, equipmentHouseSymbols } from "../equipmentHouse";
 
 export interface EquipmentListRow {
   searchNames?: EquipmentSearchNames;
   id: string;
   name: string;
   category: AssetCategory;
+  houseSymbol: PlacementSymbol | null;
   updatedAtMs: number;
   status: AssetStatus;
   manufacturer: string | null;
@@ -120,6 +122,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
   const names = equipmentSearchNames(tx, true);
   const products = reportedProducts(tx);
   const assetIds = rows.map((row) => row.id);
+  const houseSymbols = equipmentHouseSymbols(tx, assetIds);
   const parentNames = new Map(
     tx.select({ id: location.id, name: location.name }).from(location).all().map((r) => [r.id, r.name]),
   );
@@ -215,6 +218,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       searchNames: names.get(row.id),
       name: row.name,
       category: row.category,
+      houseSymbol: houseSymbols.get(row.id) ?? null,
       updatedAtMs: row.updatedAtMs,
       status: row.status,
       manufacturer: row.manufacturer || reported?.manufacturer || null,

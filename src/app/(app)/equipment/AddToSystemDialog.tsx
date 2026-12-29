@@ -1,5 +1,6 @@
 import { useId, useState, type RefObject } from "react";
 import { SYSTEM_KIND_LABEL } from "@/features/assets/labels";
+import { SYMBOL_LABEL, type PlacementSymbol } from "@/house/model/placementSymbols";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { useAction } from "@/features/settings/actionClient";
 import { addSystemMembers, upsertSystem } from "@/server/actions/assets/systems";
@@ -8,7 +9,7 @@ import { Button, Dialog, Field, Input, SegmentedControl, Select } from "@/ui";
 
 export interface SystemReview {
   systems: SystemChoice[];
-  rows: { id: string; name: string; locationPath: string | null; hidden: boolean }[];
+  rows: { id: string; name: string; locationPath: string | null; houseSymbol: PlacementSymbol | null; hidden: boolean }[];
 }
 
 export interface SystemReceipt {
@@ -18,7 +19,7 @@ export interface SystemReceipt {
 }
 
 const messages = {
-  equipment_changed: "Some selected equipment is no longer available. Refresh the list and choose again.",
+  equipment_changed: "A selected unit or its House symbol changed. Refresh the list and choose again.",
   system_changed: "That system is no longer active. Choose another system or create one.",
   system_full: `A system can have up to ${SYSTEM_MEMBER_LIMIT} units. Choose another system or select fewer units.`,
 };
@@ -67,14 +68,16 @@ export function AddToSystemDialog({
 
   function submit() {
     if (call.pending || !ready) return;
+    const expectedSymbols = additions.map(row => ({ assetId: row.id, houseSymbol: row.houseSymbol }));
     if (creating) {
       create.run({
         name: name.trim(), kind,
+        expectedSymbols,
         members: rows.map(row => ({ assetId: row.id })),
         idempotencyKey: create.idempotencyKey,
       });
     } else {
-      add.run({ systemId, assetIds: additions.map(row => row.id), idempotencyKey: add.idempotencyKey });
+      add.run({ systemId, assetIds: additions.map(row => row.id), expectedSymbols, idempotencyKey: add.idempotencyKey });
     }
   }
 
@@ -166,7 +169,8 @@ export function AddToSystemDialog({
             <li key={row.id} className="px-3 py-2 [overflow-wrap:anywhere]">
               <span className="font-medium text-ink">{row.name}</span>
               <span className="block text-xs leading-5 text-ink-2">
-                {[row.locationPath, row.hidden && "Hidden by the filter", members.has(row.id) && "Already in system"]
+                {[row.locationPath, row.houseSymbol && SYMBOL_LABEL[row.houseSymbol],
+                  row.hidden && "Hidden by the filter", members.has(row.id) && "Already in system"]
                   .filter(Boolean).join(" · ")}
               </span>
             </li>

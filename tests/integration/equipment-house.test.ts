@@ -2,8 +2,9 @@ import { eq, inArray } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeTx, type DbHandle } from "@/db/client";
 import { asset, assetPlacement, householdSetting, location, modelNode, modelRevision } from "@/db/schema";
-import { equipmentHouseDestinations, legacyEquipmentHouseHref } from "@/server/queries/equipmentHouse";
+import { equipmentHouseDestinations, equipmentHouseSymbols, legacyEquipmentHouseHref } from "@/server/queries/equipmentHouse";
 import { listEquipment } from "@/server/queries/assets/list";
+import { listTrashEquipment } from "@/server/queries/assets/trash";
 import { searchRecords } from "@/server/queries/search";
 import { testDb } from "../helpers/db";
 vi.mock("server-only", () => ({}));
@@ -42,6 +43,59 @@ beforeEach(() => {
   });
 });
 afterEach(() => handle.close());
+
+describe("saved House symbols in the equipment directory", () => {
+  it("only identifies fully positioned current physical bodies within the requested set", () => {
+    const db = handle.db;
+    writeTx(db, tx => {
+      // Reusing the same node ID in another model or revision must not validate an old placement.
+      tx.insert(modelNode).values([
+        { id: "previous-room", revisionId: "previous", nodeId: "r-l-a", kind: "room", name: "Old workshop" },
+        { id: "other-room", revisionId: "other", nodeId: "r-l-a", kind: "room", name: "Other workshop" },
+        { id: "outside", revisionId: "rev", nodeId: "f-main", kind: "floor", name: "Main level" },
+      ]).run();
+      tx.update(assetPlacement).set({ symbol: "wifi_access_point" }).run();
+      tx.insert(assetPlacement).values({
+        id: "outside-light", assetId: "unlocated", modelRevisionId: "rev", modelNodeId: "f-main",
+        posX: 0, posY: 0, posZ: 0, symbol: "lamp_post", createdAtMs: 1, updatedAtMs: 1,
+      }).run();
+      tx.update(asset).set({ status: "planned", category: "appliance" }).where(eq(asset.id, "placed")).run();
+    });
+    expect(equipmentHouseSymbols(db, [])).toEqual(new Map());
+    expect(equipmentHouseSymbols(db, ["placed", "placed", "unknown"])).toEqual(new Map([["placed", "wifi_access_point"]]));
+    expect(equipmentHouseSymbols(db, ids)).toEqual(new Map([["placed", "wifi_access_point"], ["unlocated", "lamp_post"]]));
+    const options = { nowMs: 2000, batteryThresholdPct: 20, batteryStaleHours: 24 };
+    const rows = listEquipment(db, options).groups.flatMap(group => group.rows);
+    expect(rows.find(row => row.id === "placed")).toMatchObject({ houseSymbol: "wifi_access_point", category: "appliance" });
+    expect(rows.find(row => row.id === "unlocated")).toMatchObject({ houseSymbol: "lamp_post", locationId: null });
+    expect(rows.filter(row => row.houseSymbol !== null)).toHaveLength(2);
+    const hits = (query: string) => searchRecords(db, query, { kind: "equipment" }).flatMap(group => group.hits);
+    expect(hits("network Workshop")).toMatchObject([{ id: "placed", secondary: expect.stringContaining("House symbol · Wi-Fi access point") }]);
+    expect(hits("lighting")).toMatchObject([{ id: "unlocated", secondary: expect.stringContaining("Lantern post") }]);
+    expect(hits("access point").map(item => item.id)).toEqual(["placed"]);
+    const trash = listTrashEquipment(db, options).groups.flatMap(group => group.rows);
+    expect(trash).toMatchObject([{ id: "retired", houseSymbol: null }]);
+  });
+
+  it("ignores automatic and unknown symbols, stale models and replaced equipment", () => {
+    const db = handle.db;
+    const symbols = () => equipmentHouseSymbols(db, ["placed"]);
+    writeTx(db, tx => tx.update(asset).set({ category: "electrical" }).where(eq(asset.id, "placed")).run());
+    expect(symbols().size).toBe(0);
+    writeTx(db, tx => tx.update(assetPlacement).set({ symbol: "future-lamp" }).where(eq(assetPlacement.assetId, "placed")).run());
+    expect(symbols().size).toBe(0);
+    writeTx(db, tx => {
+      tx.update(assetPlacement).set({ symbol: "wall_lamp" }).where(eq(assetPlacement.assetId, "placed")).run();
+      tx.update(householdSetting).set({ currentModelId: "other-model" }).where(eq(householdSetting.id, "household")).run();
+    });
+    expect(symbols().size).toBe(0);
+    writeTx(db, tx => {
+      tx.update(householdSetting).set({ currentModelId: "fixture" }).where(eq(householdSetting.id, "household")).run();
+      tx.update(asset).set({ replacedByAssetId: "room-only" }).where(eq(asset.id, "placed")).run();
+    });
+    expect(symbols().size).toBe(0);
+  });
+});
 
 describe("equipment and compatible supply map destinations", () => {
   it("finds equipment by its recorded or mapped room without assigning a location", () => {

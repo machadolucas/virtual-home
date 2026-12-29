@@ -25,7 +25,9 @@ import { supplyLotHref } from "@/features/inventory/filter";
 import { documentHitHref } from "@/features/documents/libraryCategory";
 import { documentFormat, matchingDocumentEquipment, matchingPdfPages, serviceRecordIndex } from "./documents";
 import { locationRecordHref, mappedHouseLocations } from "./houseLocations";
-import { equipmentDirectoryLocationId } from "./equipmentHouse";
+import { equipmentDirectoryLocationId, equipmentHouseSymbols } from "./equipmentHouse";
+import { PLACEMENT_SYMBOLS, SYMBOL_LABEL } from "@/house/model/placementSymbols";
+import { symbolTerms } from "@/features/assets/houseSymbols";
 import { loadMembers } from "@/server/queries/maintenance/context";
 import { householdTimezone } from "@/server/queries/settings/household";
 import { recordedOutcome, recordedWhen, recordedWho } from "@/features/maintenance/recordedWork";
@@ -41,6 +43,7 @@ import { asset, location, maintenancePlan, maintenanceOccurrence, completion, pa
 /** Per-group cap. Eight is what the header surface can show without becoming a page of its own. */
 const PER_GROUP = 8;
 const MIN_QUERY = 2;
+const symbolIndex = PLACEMENT_SYMBOLS.map(symbol => symbolTerms(symbol).toLowerCase());
 
 export const SEARCH_GROUP_LABELS = {
   sections: "Go to section",
@@ -125,13 +128,23 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
       if (match) reasons.set(id, match);
     }
     const products = reportedProducts(db);
+    // Skip placement reads for searches unrelated to any saved marker label.
+    const symbols = words.some(word => symbolIndex.some(label => label.includes(word)))
+      ? equipmentHouseSymbols(db) : null;
     // Allow mixed searches such as "kitchen M123" without including a serial in the text index.
     const context = new Map<string, (string | null)[]>();
-    if (products.size && words.length > 1) {
+    if ((products.size || symbols?.size) && words.length > 1) {
       const equipment = db.select({ id: asset.id, name: asset.name, room: location.name, make: asset.manufacturer,
         model: asset.modelName, code: asset.productCode }).from(asset)
         .leftJoin(location, eq(location.id, equipmentDirectoryLocationId)).all();
       for (const row of equipment) context.set(row.id, [row.name, row.room, row.make, row.model, row.code]);
+    }
+    if (symbols) {
+      for (const [id, symbol] of symbols) {
+        if (matchesSearchTerms(words, [symbolTerms(symbol), ...(context.get(id) ?? [])])) {
+          reasons.set(id, `House symbol · ${SYMBOL_LABEL[symbol]}`);
+        }
+      }
     }
     for (const [id, product] of products) {
       // Only a complete serial can locate equipment. Keep the actual value out of result lists.

@@ -48,6 +48,7 @@ import {
   asset,
   assetConsumable,
   assetHaLink,
+  assetPlacement,
   assetReplacement,
   auditLog,
   conditionEpisode,
@@ -58,9 +59,12 @@ import {
   haEntityRename,
   haEntityState,
   haReview,
+  householdSetting,
   locationMapping,
   maintenanceOccurrence,
   maintenancePlan,
+  modelNode,
+  modelRevision,
   system,
   systemAsset,
   systemLocation,
@@ -633,6 +637,23 @@ describe("retireEquipment", () => {
   });
 });
 
+/** Editing a House marker does not bump the equipment record's timestamp. */
+function placeSensor(assetId: string) {
+  writeTx(world.handle.db, tx => {
+    tx.insert(modelRevision).values({
+      id: "rev", modelId: "fixture", contentHash: "fixture", status: "current", schemaVersion: "1.0",
+      generatedAtMs: 1, importedAtMs: 1, coordinateSystemJson: "{}", nodeCount: 1,
+    }).run();
+    tx.update(householdSetting).set({ currentModelRevisionId: "rev", currentModelId: "fixture" })
+      .where(eq(householdSetting.id, "household")).run();
+    tx.insert(modelNode).values({ id: "room-node", revisionId: "rev", nodeId: "room", kind: "room", name: "Workshop" }).run();
+    tx.insert(assetPlacement).values({
+      id: "marker", assetId, modelRevisionId: "rev", modelNodeId: "room", placementKind: "body",
+      posX: 1, posY: 1, posZ: 1, symbol: "sensor", createdAtMs: 1, updatedAtMs: 1,
+    }).run();
+  });
+}
+
 describe("bulkCategorizeEquipment", () => {
   function review(...ids: string[]) {
     const options = { nowMs: nowMs(), batteryThresholdPct: 20, batteryStaleHours: 24 };
@@ -644,6 +665,23 @@ describe("bulkCategorizeEquipment", () => {
   function readUnit(id: string) {
     return world.handle.db.select().from(asset).where(eq(asset.id, id)).get()!;
   }
+
+  it("rechecks explicit symbols and missing markers, including rows already in the target category", async () => {
+    const first = seedAsset(world);
+    const second = seedAsset(world, { category: "network" });
+    const selection = review(first, second);
+    const submit = (houseSymbol: string | null) => bulkCategorizeEquipment({
+      selection: selection.map(row => row.assetId === second ? { ...row, houseSymbol } : row),
+      category: "network", idempotencyKey: newId(),
+    });
+    expect(expectRefusal(await submit("sensor"))).toBe("equipment_changed");
+    placeSensor(second);
+    expect(expectRefusal(await submit(null))).toBe("equipment_changed");
+    expect(expectRefusal(await submit("fan"))).toBe("equipment_changed");
+    expect(expectRefusal(await submit("not-a-symbol"))).toBe("invalid_request");
+    expect(readUnit(first).category).toBe("hvac");
+    expect(unwrap(await submit("sensor"))).toEqual({ changedCount: 1 });
+  });
 
   it("updates only the category of reviewed units, skipping matches and replaying the original count", async () => {
     const db = world.handle.db;
@@ -1039,6 +1077,39 @@ describe("systems", () => {
   function readMembers(id: string) {
     return world.handle.db.select().from(systemAsset).where(eq(systemAsset.systemId, id)).all();
   }
+
+  it("checks the full symbol review before creating a system or adding any members", async () => {
+    const a = seedAsset(world);
+    const b = seedAsset(world);
+    const { systemId } = unwrap(await upsertSystem({ name: "Existing", kind: "heating" }));
+    const before = readSystem(systemId);
+    const create = { name: "New", kind: "heating", members: [{ assetId: a }, { assetId: b }], idempotencyKey: newId() };
+    const add = { systemId, assetIds: [a, b], idempotencyKey: newId() };
+    const first = { assetId: a, houseSymbol: null };
+    const second = { assetId: b, houseSymbol: "sensor" };
+    placeSensor(b);
+    for (const expectedSymbols of [
+      [first], [first, first], [first, { ...second, assetId: newId() }],
+      [first, { ...second, houseSymbol: null }], [first, { ...second, houseSymbol: "fan" }],
+    ]) {
+      expect(expectRefusal(await upsertSystem({ ...create, expectedSymbols }))).toBe("equipment_changed");
+      expect(expectRefusal(await addSystemMembers({ ...add, expectedSymbols }))).toBe("equipment_changed");
+    }
+    const expectedSymbols = [second, first];
+    expect(expectRefusal(await addSystemMembers({
+      ...add, expectedSymbols: [first, { ...second, houseSymbol: "unknown" }],
+    }))).toBe("invalid_request");
+    expect(readSystem(systemId)).toEqual(before);
+    expect(readMembers(systemId)).toEqual([]);
+    expect(world.handle.db.select().from(system).all()).toHaveLength(1);
+
+    const created = unwrap(await upsertSystem({ ...create, expectedSymbols }));
+    expect(unwrap(await addSystemMembers({ ...add, expectedSymbols })).addedCount).toBe(2);
+    writeTx(world.handle.db, tx => tx.update(assetPlacement).set({ symbol: null }).where(eq(assetPlacement.assetId, b)).run());
+    expect(unwrap(await upsertSystem({ ...create, expectedSymbols }))).toEqual(created);
+    expect(unwrap(await addSystemMembers({ ...add, expectedSymbols })).addedCount).toBe(2);
+    expect(expectRefusal(await addSystemMembers({ ...add, expectedSymbols, idempotencyKey: newId() }))).toBe("equipment_changed");
+  });
 
   it("replays creation without creating a second system", async () => {
     const input = { name: "Water", kind: "water", idempotencyKey: "create-water" };

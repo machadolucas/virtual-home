@@ -8,6 +8,7 @@ import { writeAudit } from "@/domain/inventory";
 import { localDateOf } from "@/domain/time";
 import { action, freshAction } from "@/server/api/action";
 import { conflict } from "@/server/api/handler";
+import { equipmentHouseSymbols } from "@/server/queries/equipmentHouse";
 import { userContext } from "@/server/queries/settings/household";
 import { bulkCategorizeAssetsInput, bulkRemoveAssetsInput } from "./schemas";
 
@@ -16,16 +17,20 @@ export const bulkCategorizeEquipment = action(bulkCategorizeAssetsInput, (input,
   const { db } = getDb();
   const changedCount = writeTx(db, tx => {
     const reviewed = new Map(input.selection.map(row => [row.assetId, row]));
+    const ids = [...reviewed.keys()];
     const rows = tx.select({
       id: asset.id, name: asset.name, category: asset.category, updatedAtMs: asset.updatedAtMs,
     }).from(asset).where(and(
-      inArray(asset.id, [...reviewed.keys()]),
+      inArray(asset.id, ids),
       isNull(asset.replacedByAssetId),
       inArray(asset.status, ["planned", "installed"]),
     )).all();
+    // House placements can change without altering the equipment timestamp. Null means no symbol was shown.
+    const symbols = input.selection.some(row => row.houseSymbol !== undefined) ? equipmentHouseSymbols(tx, ids) : null;
     if (rows.length !== reviewed.size || rows.some(row => {
       const expected = reviewed.get(row.id);
-      return !expected || row.category !== expected.category || row.updatedAtMs !== expected.updatedAtMs;
+      return !expected || row.category !== expected.category || row.updatedAtMs !== expected.updatedAtMs ||
+        (expected.houseSymbol !== undefined && expected.houseSymbol !== (symbols?.get(row.id) ?? null));
     })) throw conflict("equipment_changed");
 
     const changes = rows.filter(row => row.category !== input.category);

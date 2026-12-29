@@ -9,6 +9,8 @@ import type { SystemChoice } from "@/server/queries/assets/systemChoices";
 import { bulkRemoveEquipment } from "@/server/actions/assets/bulk";
 import { permanentlyDeleteEquipment } from "@/server/actions/assets/trash";
 import { equipmentMatchReason } from "@/features/assets/searchNames";
+import { SYMBOL_LABEL } from "@/house/model/placementSymbols";
+import { matchesSymbol, symbolOptions, symbolTerms } from "@/features/assets/houseSymbols";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 import { useAction } from "@/features/settings/actionClient";
@@ -33,6 +35,11 @@ interface EquipmentListProps {
 
 const SELECTION_LIMIT = 1000;
 
+type BatchReceipt = { ids: string[] } & (
+  | ({ kind: "system" } & SystemReceipt)
+  | { kind: "category"; summary: string }
+);
+
 export function EquipmentList({
   groups,
   systems,
@@ -44,7 +51,7 @@ export function EquipmentList({
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState(ALL_EQUIPMENT);
   const [categoryReview, setCategoryReview] = useState<CategoryReview[] | null>(null);
-  const filtered = Boolean(filters.category || filters.systemId);
+  const filtered = Boolean(filters.category || filters.systemId || filters.symbol);
   const systemMembers = useMemo(() => {
     if (!filters.systemId) return null;
     if (filters.systemId === UNGROUPED) return new Set(systems.flatMap((item) => item.memberAssetIds));
@@ -60,9 +67,9 @@ export function EquipmentList({
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [systemReview, setSystemReview] = useState<SystemReview | null>(null);
-  const [receipt, setReceipt] = useState<SystemReceipt | null>(null);
+  const [receipt, setReceipt] = useState<BatchReceipt | null>(null);
   const terms = useMemo(() => searchTerms(query), [query]);
-  const filteredGroups = useMemo(
+  const matchingGroups = useMemo(
     () =>
       groups.flatMap((group) => {
         const rows = group.rows.flatMap((row) => {
@@ -73,6 +80,7 @@ export function EquipmentList({
           }
           const direct = matchesSearchTerms(terms, [
             row.name, row.manufacturer, row.modelName, row.locationName, row.locationPath, CATEGORY_LABEL[row.category],
+            symbolTerms(row.houseSymbol),
           ]);
           const code = !direct && [row.modelCode, row.productCode].find(value => value && matchesSearchTerms(terms,
             [value, row.name, row.locationName, row.locationPath, row.manufacturer, row.modelName]));
@@ -82,8 +90,17 @@ export function EquipmentList({
         });
         return rows.length === 0 ? [] : [{ ...group, rows }];
       }),
-    [groups, terms, filters, systemMembers],
+    [groups, terms, filters.category, filters.systemId, systemMembers],
   );
+  const filteredGroups = useMemo(() => filters.symbol ? matchingGroups.flatMap(group => {
+    const rows = group.rows.filter(row => matchesSymbol(filters.symbol, row.houseSymbol));
+    return rows.length ? [{ ...group, rows }] : [];
+  }) : matchingGroups, [matchingGroups, filters.symbol]);
+  const symbols = useMemo(() => symbolOptions(
+    groups.flatMap(group => group.rows.map(row => row.houseSymbol)),
+    matchingGroups.flatMap(group => group.rows.map(row => row.houseSymbol)),
+    filters.symbol,
+  ), [groups, matchingGroups, filters.symbol]);
   const shownRows = filteredGroups.flatMap((group) => group.rows);
   const visibleRows = shownRows.filter((row) => mode === "active" || blockers[row.id] === undefined);
   const visibleSelected = visibleRows.filter((row) => selected.has(row.id)).length;
@@ -102,6 +119,25 @@ export function EquipmentList({
     .sort((a, b) => a.name.localeCompare(b.name));
   const hiddenSelected = selectedRows.length - visibleSelected;
   const exceedsLimit = hiddenSelected + visibleRows.length > SELECTION_LIMIT;
+  // Keep the IDs for a follow-up, separate from the active selection. A filter may now
+  // hide those rows, so re-read the details and visibility before opening either review.
+  const recent = receipt?.ids.map(id => rowsById.get(id)).filter(row => row !== undefined) ?? [];
+  const complete = receipt && recent.length === receipt.ids.length;
+
+  function reviewSystem(rows: EquipmentListRow[], opener: HTMLElement) {
+    confirmReturnFocus.current = opener;
+    setSystemReview({
+      systems,
+      rows: rows.map(({ id, name, locationPath, houseSymbol }) => ({
+        id, name, locationPath, houseSymbol, hidden: !visibleIds.has(id),
+      })),
+    });
+  }
+
+  function reviewCategory(rows: EquipmentListRow[], opener: HTMLElement) {
+    confirmReturnFocus.current = opener;
+    setCategoryReview(rows.map(row => ({ ...row, hidden: !visibleIds.has(row.id) })));
+  }
 
   function showFirstMatch() {
     // When filtering far down the directory, keep the toolbar in place and bring
@@ -191,13 +227,13 @@ export function EquipmentList({
               showFirstMatch();
             }}
             disabled={pending}
-            placeholder="Name, old name, room or entity ID"
+            placeholder={symbols.length ? "Name, room, symbol or entity ID" : "Name, old name, room or entity ID"}
             aria-label="Filter equipment"
             icon={<Search aria-hidden="true" />}
             className="min-h-11 w-full md:min-h-9"
           />
           {mode === "active" && (
-            <EquipmentFilterMenu filters={filters} systems={systems} shown={shownRows.length} onChange={changeFilters} />
+            <EquipmentFilterMenu filters={filters} systems={systems} symbols={symbols} shown={shownRows.length} onChange={changeFilters} />
           )}
           <Button
             ref={selectionToggle}
@@ -221,7 +257,14 @@ export function EquipmentList({
           </Button>
         </div>
         {filtered && (
-          <ActiveEquipmentFilters filters={filters} systems={systems} shown={shownRows.length} onChange={changeFilters} />
+          <ActiveEquipmentFilters filters={filters} systems={systems} shown={shownRows.length} onChange={changeFilters}
+            selectAll={selecting || !shownRows.length || exceedsLimit || pending ? undefined : () => {
+              setReceipt(null);
+              setSelected(visibleIds);
+              setSelecting(true);
+              selectionToggle.current?.focus({ preventScroll: true });
+            }}
+          />
         )}
         <div id={selectionControlsId} hidden={!selecting}>
           {selecting ? (
@@ -238,6 +281,15 @@ export function EquipmentList({
                 {exceedsLimit ? ` · Narrow the filter to select up to ${SELECTION_LIMIT.toLocaleString()} records` :
                   selected.size >= SELECTION_LIMIT ? ` · Limit of ${SELECTION_LIMIT.toLocaleString()} reached` : ""}
               </p>
+              {hiddenSelected > 0 && mode === "active" && (
+                <Button size="sm" variant="ghost" className="min-h-11 px-1 text-accent-text sm:min-h-9" disabled={pending}
+                  onClick={() => {
+                    setSelected(new Set(selectedRows.filter(row => visibleIds.has(row.id)).map(row => row.id)));
+                    searchInput.current?.focus({ preventScroll: true });
+                  }}>
+                  Deselect {hiddenSelected} hidden
+                </Button>
+              )}
               <div className={mode === "trash" ? "contents" : "flex w-full flex-wrap gap-2 sm:w-auto"}>
                 {mode === "active" && (
                   <Button
@@ -246,16 +298,7 @@ export function EquipmentList({
                     className="min-h-11 flex-1 md:min-h-9"
                     icon={<Network aria-hidden="true" className="hidden size-4 sm:block" />}
                     disabled={selectedRows.length === 0 || selectedRows.length > SYSTEM_MEMBER_LIMIT || pending}
-                    onClick={(event) => {
-                      confirmReturnFocus.current = event.currentTarget;
-                      // Keep the reviewed units stable through a background directory refresh.
-                      setSystemReview({
-                        systems,
-                        rows: selectedRows.map(({ id, name, locationPath }) => ({
-                          id, name, locationPath, hidden: !visibleIds.has(id),
-                        })),
-                      });
-                    }}
+                    onClick={(event) => reviewSystem(selectedRows, event.currentTarget)}
                   >
                     Add to system
                   </Button>
@@ -267,10 +310,7 @@ export function EquipmentList({
                     aria-label="Change category"
                     icon={<Tags aria-hidden="true" className="hidden size-4 sm:block" />}
                     disabled={selectedRows.length === 0 || pending}
-                    onClick={(event) => {
-                      confirmReturnFocus.current = event.currentTarget;
-                      setCategoryReview(selectedRows.map((row) => ({ ...row, hidden: !visibleIds.has(row.id) })));
-                    }}
+                    onClick={(event) => reviewCategory(selectedRows, event.currentTarget)}
                   >
                     <span className="sm:hidden">Category</span>
                     <span className="hidden sm:inline">Change category</span>
@@ -302,13 +342,24 @@ export function EquipmentList({
         </div>
         {receipt && (
           <div role="status" className="mt-2 flex flex-wrap items-center gap-x-3 text-sm text-ink-2">
-            <span className="[overflow-wrap:anywhere]">
-              {receipt.addedCount === 0 ? "Already in" : `Added ${receipt.addedCount} ${receipt.addedCount === 1 ? "unit" : "units"} to`} {receipt.name}.
-            </span>
-            <Link href={`/equipment/systems?system=${encodeURIComponent(receipt.systemId)}`}
-              className="inline-flex min-h-11 items-center text-accent-text underline underline-offset-4 md:min-h-8">
-              View system
-            </Link>
+            {receipt.kind === "system" ? <>
+              <span className="[overflow-wrap:anywhere]">
+                {receipt.addedCount === 0 ? "Already in" : `Added ${receipt.addedCount} ${receipt.addedCount === 1 ? "unit" : "units"} to`} {receipt.name}.
+              </span>
+              <Link href={`/equipment/systems?system=${encodeURIComponent(receipt.systemId)}`}
+                className="inline-flex min-h-11 items-center text-accent-text underline underline-offset-4 md:min-h-8">
+                View system
+              </Link>
+            </> : <span>{receipt.summary}</span>}
+            {complete && recent.length <= SYSTEM_MEMBER_LIMIT && (
+              <Button variant="ghost" size="sm" className="min-h-11 px-0 text-accent-text underline underline-offset-4 md:min-h-8"
+                onClick={event => receipt.kind === "system"
+                  ? reviewCategory(recent, event.currentTarget) : reviewSystem(recent, event.currentTarget)}>
+                {receipt.kind === "system"
+                  ? `Change category for ${recent.length} ${recent.length === 1 ? "unit" : "units"}`
+                  : `Add ${recent.length} ${recent.length === 1 ? "unit" : "units"} to a system`}
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -390,9 +441,10 @@ export function EquipmentList({
                         ) : null}
                       </span>
                       {row.reason && <span className="text-xs leading-5 text-ink-2 [overflow-wrap:anywhere]">{row.reason}</span>}
-                      {(row.manufacturer || row.modelName) && (
-                        <span className="text-xs leading-5 text-ink-3">
-                          {[row.manufacturer, row.modelName].filter(Boolean).join(" ")}
+                      {(row.manufacturer || row.modelName || row.houseSymbol) && (
+                        <span className="text-xs leading-5 text-ink-3 [overflow-wrap:anywhere]">
+                          {[[row.manufacturer, row.modelName].filter(Boolean).join(" "),
+                            row.houseSymbol && SYMBOL_LABEL[row.houseSymbol]].filter(Boolean).join(" · ")}
                         </span>
                       )}
                     </span>
@@ -443,7 +495,8 @@ export function EquipmentList({
           rows={categoryReview}
           returnFocusRef={confirmReturnFocus}
           onCancel={() => setCategoryReview(null)}
-          onSaved={() => {
+          onSaved={summary => {
+            setReceipt({ kind: "category", summary, ids: categoryReview.map(row => row.id) });
             setCategoryReview(null);
             finishSelection();
           }}
@@ -457,7 +510,7 @@ export function EquipmentList({
           onCancel={() => setSystemReview(null)}
           onSaved={(result) => {
             setSystemReview(null);
-            setReceipt(result);
+            setReceipt({ kind: "system", ...result, ids: systemReview.rows.map(row => row.id) });
             finishSelection();
           }}
         />

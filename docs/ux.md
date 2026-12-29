@@ -590,6 +590,19 @@ selections. The action skips units already in that category and refuses the whol
 reviewed record has changed. It leaves locations, software flags, links and placements alone.
 Saving unrelated edits in an older equipment form preserves the newer category.
 
+**House symbol** groups units by the symbol saved on their current physical marker. Choose
+**All lighting** to see lamps, spots and LED bars across rooms, or pick an exact symbol.
+Counts include the current search and other filters. **No saved symbol** includes automatic
+markers and records without a verified position. The filters never infer a device type from
+an entity name or change a category. **Deselect hidden** drops only the selections outside
+the current results. The category and system reviews show each saved symbol and recheck
+it on save. Header and directory searches also match saved symbols and their groups.
+
+On filtered results, choose **Select N shown** to start with every match selected. After changing
+categories, the result offers to group the same units. After grouping, it offers to change their
+categories. Each follow-up opens its own review with the original selection, even if a filter now
+hides some units. A new search or selection clears the shortcut.
+
 Search the header for **Systems** to open the section, or find a system by its name, kind or a
 member’s name. The preview identifies the member when it explains the match. Project and search
 links open the matching group directly.

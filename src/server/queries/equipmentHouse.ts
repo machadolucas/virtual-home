@@ -2,6 +2,7 @@ import "server-only";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset, assetPlacement, householdSetting, location, modelNode, modelRevision } from "@/db/schema";
+import { isPlacementSymbol, type PlacementSymbol } from "@/house/model/placementSymbols";
 import { mappedHouseLocations } from "./houseLocations";
 
 /** A mapped floor identifies the marker's reference level. It can also contain outdoor positions. */
@@ -29,31 +30,49 @@ export interface EquipmentHouseDestination {
   recordedRoomLocationId?: string;
 }
 
+function currentPhysicalEquipment(ids?: string[]) {
+  return and(ids ? inArray(asset.id, ids) : undefined, eq(asset.isVirtual, false),
+    inArray(asset.status, ["planned", "installed"]), isNull(asset.replacedByAssetId));
+}
+
+/** Imports stamp matching placements with the current revision. Old markers remain editable in House. */
+function currentBodies(db: Db, ids?: string[]) {
+  return db.select({
+    id: assetPlacement.id, assetId: asset.id, node: modelNode.nodeId, kind: modelNode.kind, name: modelNode.name,
+    x: assetPlacement.posX, y: assetPlacement.posY, z: assetPlacement.posZ, symbol: assetPlacement.symbol,
+  }).from(assetPlacement)
+    .innerJoin(asset, eq(asset.id, assetPlacement.assetId))
+    .innerJoin(householdSetting, and(eq(householdSetting.id, "household"),
+      eq(householdSetting.currentModelRevisionId, assetPlacement.modelRevisionId)))
+    .innerJoin(modelRevision, and(eq(modelRevision.id, assetPlacement.modelRevisionId),
+      eq(modelRevision.modelId, householdSetting.currentModelId), eq(modelRevision.status, "current")))
+    .innerJoin(modelNode, and(eq(modelNode.revisionId, modelRevision.id), eq(modelNode.nodeId, assetPlacement.modelNodeId)))
+    .where(and(currentPhysicalEquipment(ids), inArray(modelNode.kind, ["room", "floor"]),
+      eq(assetPlacement.placementKind, "body"), eq(assetPlacement.needsReconciliation, false))).all();
+}
+
+function positioned(body: { x: number | null; y: number | null; z: number | null }) {
+  return Number.isFinite(body.x) && Number.isFinite(body.y) && Number.isFinite(body.z);
+}
+
+/** Automatic symbols may depend on the very category being reviewed. Only use explicit choices. */
+export function equipmentHouseSymbols(db: Db, ids?: readonly string[]): Map<string, PlacementSymbol> {
+  const symbols = new Map<string, PlacementSymbol>();
+  if (ids?.length === 0) return symbols;
+  for (const body of currentBodies(db, ids && [...new Set(ids)])) {
+    if (positioned(body) && isPlacementSymbol(body.symbol)) symbols.set(body.assetId, body.symbol);
+  }
+  return symbols;
+}
+
 /** Physical body placements take precedence over a recorded room. Neither is inferred from a name. */
 export function equipmentHouseDestinations(db: Db, assetIds: readonly string[]): Map<string, EquipmentHouseDestination> {
   const destinations = new Map<string, EquipmentHouseDestination>();
   if (!assetIds.length) return destinations;
   const ids = [...new Set(assetIds)];
-  const eligible = and(inArray(asset.id, ids), eq(asset.isVirtual, false),
-    inArray(asset.status, ["planned", "installed"]), isNull(asset.replacedByAssetId));
-  const current = db.select({ id: modelRevision.id }).from(householdSetting)
-    .innerJoin(modelRevision, and(eq(modelRevision.id, householdSetting.currentModelRevisionId),
-      eq(modelRevision.modelId, householdSetting.currentModelId), eq(modelRevision.status, "current")))
-    .where(eq(householdSetting.id, "household")).get();
-  if (!current) return destinations;
-
-  // Imports stamp matching placements with the current revision. Old markers remain editable in House.
   const locationOnly = new Map<string, EquipmentHouseDestination>();
-  const bodies = db.select({
-    id: assetPlacement.id, assetId: asset.id, node: modelNode.nodeId, kind: modelNode.kind, name: modelNode.name,
-    x: assetPlacement.posX, y: assetPlacement.posY, z: assetPlacement.posZ,
-  }).from(assetPlacement)
-    .innerJoin(asset, eq(asset.id, assetPlacement.assetId))
-    .innerJoin(modelNode, and(eq(modelNode.revisionId, current.id), eq(modelNode.nodeId, assetPlacement.modelNodeId)))
-    .where(and(eligible, eq(assetPlacement.modelRevisionId, current.id), inArray(modelNode.kind, ["room", "floor"]),
-      eq(assetPlacement.placementKind, "body"), eq(assetPlacement.needsReconciliation, false))).all();
-  for (const body of bodies) {
-    if (body.x !== null && body.y !== null && body.z !== null) {
+  for (const body of currentBodies(db, ids)) {
+    if (positioned(body)) {
       destinations.set(body.assetId, {
         selection: { kind: "equipment", id: body.id }, href: `/house?sel=equipment:${encodeURIComponent(body.id)}`, label: "Locate equipment in House",
       });
@@ -66,7 +85,7 @@ export function equipmentHouseDestinations(db: Db, assetIds: readonly string[]):
   if (destinations.size === ids.length) return destinations;
 
   const rooms = db.select({ assetId: asset.id, locationId: location.id, name: location.name }).from(asset)
-    .innerJoin(location, eq(location.id, asset.locationId)).where(and(eligible, eq(location.kind, "room"))).all()
+    .innerJoin(location, eq(location.id, asset.locationId)).where(and(currentPhysicalEquipment(ids), eq(location.kind, "room"))).all()
     .filter(row => !destinations.has(row.assetId));
   const mapped = mappedHouseLocations(db, rooms.map(room => room.locationId));
   for (const room of rooms) {

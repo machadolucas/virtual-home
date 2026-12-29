@@ -2,6 +2,7 @@ import "server-only";
 import { z } from "zod";
 import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
 import { SYSTEM_LOCATION_LIMIT, SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
+import { PLACEMENT_SYMBOLS } from "@/house/model/placementSymbols";
 import {
   ASSET_CATEGORIES,
   ASSET_STATUSES,
@@ -152,11 +153,18 @@ export const bulkRemoveAssetsInput = z.object({
   idempotencyKey: z.string().min(8).max(200),
 });
 
+const houseSymbol = z.enum(PLACEMENT_SYMBOLS).nullable();
+const expectedSymbols = z.array(z.strictObject({
+  assetId: z.string().min(1).max(128),
+  houseSymbol,
+})).max(1000).optional();
+
 export const bulkCategorizeAssetsInput = z.strictObject({
   selection: z.array(z.strictObject({
     assetId: z.string().min(1).max(128),
     category: assetFields.shape.category,
     updatedAtMs: z.number().int().nonnegative(),
+    houseSymbol: houseSymbol.optional(),
   })).min(1).max(1000).refine(
     rows => new Set(rows.map(row => row.assetId)).size === rows.length,
     "equipment ids must be unique",
@@ -254,6 +262,7 @@ export const setLinkStateInput = z.object({
 export const upsertSystemInput = z.object({
   systemId: z.string().min(1).nullable().optional(),
   idempotencyKey: z.string().min(8).max(200).optional(),
+  expectedSymbols,
   expected: z.object({
     updatedAtMs: z.number().int().nonnegative(),
     memberAssetIds: z.array(z.string().min(1)).max(1000),
@@ -278,6 +287,7 @@ export const upsertSystemInput = z.object({
 export const addSystemMembersInput = z.object({
   systemId: z.string().min(1),
   assetIds: selectedEquipmentIds,
+  expectedSymbols,
   idempotencyKey: z.string().min(8).max(200),
 });
 

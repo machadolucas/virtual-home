@@ -9,9 +9,10 @@ import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { writeAudit } from "@/domain/inventory";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { action, freshAction } from "@/server/api/action";
+import { equipmentHouseSymbols } from "@/server/queries/equipmentHouse";
 import { userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
-import { addSystemMembersInput, deleteSystemInput, upsertSystemInput } from "./schemas";
+import { addSystemMembersInput, deleteSystemInput, upsertSystemInput, type UpsertSystemInput } from "./schemas";
 
 function memberRoles(tx: Db, systemId: string): Map<string, string | null> {
   const rows = tx.select().from(systemAsset).where(eq(systemAsset.systemId, systemId)).all();
@@ -26,6 +27,17 @@ function requireCurrentEquipment(tx: Db, ids: string[]): void {
     inArray(asset.status, ["planned", "installed"]),
   )).all();
   if (current.length !== ids.length) throw new ConflictError("equipment_changed");
+}
+
+/** A directory review must cover exactly the submitted units, in any order. */
+function requireReviewedSymbols(tx: Db, ids: string[], review: UpsertSystemInput["expectedSymbols"]): void {
+  if (!review) return;
+  const expected = new Map(review.map(row => [row.assetId, row.houseSymbol]));
+  if (review.length !== ids.length || expected.size !== ids.length || ids.some(id => !expected.has(id))) {
+    throw new ConflictError("equipment_changed");
+  }
+  const symbols = equipmentHouseSymbols(tx, ids);
+  if (ids.some(id => expected.get(id) !== (symbols.get(id) ?? null))) throw new ConflictError("equipment_changed");
 }
 
 function revalidateSystems(): void {
@@ -59,6 +71,7 @@ export const upsertSystem = action(upsertSystemInput, async (input, session) => 
       }
       // Existing out-of-service units remain editable until explicitly removed.
       requireCurrentEquipment(tx, ids.filter((assetId) => !roles.has(assetId)));
+      requireReviewedSymbols(tx, ids, input.expectedSymbols);
       const locations = [...new Set(input.locationIds)];
       if (locations.length > 0 && tx.select({ id: location.id }).from(location)
         .where(inArray(location.id, locations)).all().length !== locations.length) {
@@ -132,6 +145,7 @@ export const addSystemMembers = action(addSystemMembersInput, async (input, sess
       const row = tx.select().from(system).where(eq(system.id, systemId)).get();
       if (row?.status !== "active") throw new ConflictError("system_changed");
       requireCurrentEquipment(tx, assetIds);
+      requireReviewedSymbols(tx, assetIds, input.expectedSymbols);
       const roles = memberRoles(tx, systemId);
       const additions = assetIds.filter((assetId) => !roles.has(assetId));
       if (additions.length === 0) return 0;

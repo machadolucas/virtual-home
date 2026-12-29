@@ -1,13 +1,14 @@
 import { useState, type RefObject } from "react";
 import { ASSET_CATEGORIES, type AssetCategory } from "@/db/schema";
 import { CATEGORY_LABEL } from "@/features/assets/labels";
+import { SYMBOL_LABEL } from "@/house/model/placementSymbols";
 import { useAction } from "@/features/settings/actionClient";
 import { bulkCategorizeEquipment } from "@/server/actions/assets/bulk";
 import type { EquipmentListRow } from "@/server/queries/assets/list";
 import { Button, Dialog, Field, Select } from "@/ui";
 
 export type CategoryReview = Pick<EquipmentListRow,
-  "id" | "name" | "locationPath" | "manufacturer" | "modelName" | "category" | "updatedAtMs"
+  "id" | "name" | "locationPath" | "manufacturer" | "modelName" | "category" | "updatedAtMs" | "houseSymbol"
 > & { hidden: boolean };
 
 export function CategoryDialog({
@@ -16,7 +17,7 @@ export function CategoryDialog({
   rows: CategoryReview[];
   returnFocusRef: RefObject<HTMLElement | null>;
   onCancel: () => void;
-  onSaved: () => void;
+  onSaved: (summary: string) => void;
 }) {
   const [category, setCategory] = useState<AssetCategory | "">("");
   const count = category ? rows.filter((row) => row.category !== category).length : 0;
@@ -25,10 +26,8 @@ export function CategoryDialog({
     messages: {
       equipment_changed: "A selected record changed. Nothing was updated. Close and refresh the list before trying again.",
     },
-    successTitle: "Category updated",
-    successDescription: (result) => `${result.changedCount} ${result.changedCount === 1 ? "record" : "records"} moved to ${category && CATEGORY_LABEL[category]}.`,
     showErrorToast: false,
-    onSuccess: onSaved,
+    onSuccess: result => onSaved(`${result.changedCount} ${result.changedCount === 1 ? "record" : "records"} moved to ${category && CATEGORY_LABEL[category]}.`),
   });
 
   function cancel() {
@@ -55,7 +54,7 @@ export function CategoryDialog({
             loading={call.pending}
             disabled={!count}
             onClick={() => call.run({
-              selection: rows.map(({ id, category, updatedAtMs }) => ({ assetId: id, category, updatedAtMs })),
+              selection: rows.map(({ id, category, updatedAtMs, houseSymbol }) => ({ assetId: id, category, updatedAtMs, houseSymbol })),
               category,
               idempotencyKey: call.idempotencyKey,
             })}
@@ -88,6 +87,7 @@ export function CategoryDialog({
               <span className="block font-medium text-ink">{row.name}</span>
               <span className="block text-xs leading-5 text-ink-3">
                 {[row.locationPath, [row.manufacturer, row.modelName].filter(Boolean).join(" "),
+                  row.houseSymbol && SYMBOL_LABEL[row.houseSymbol],
                   row.hidden && "Hidden by the filter"].filter(Boolean).join(" · ")}
               </span>
               <span className="block text-sm">

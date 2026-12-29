@@ -1,15 +1,17 @@
 import { ListFilter, X } from "lucide-react";
 import { ASSET_CATEGORIES, type AssetCategory } from "@/db/schema";
 import { CATEGORY_LABEL, SYSTEM_KIND_LABEL } from "@/features/assets/labels";
+import { symbolFilterLabel } from "@/features/assets/houseSymbols";
 import type { SystemChoice } from "@/server/queries/assets/systemChoices";
 import { Button, Field, Popover, PopoverClose, Select } from "@/ui";
 
 export interface EquipmentFilters {
   category: AssetCategory | "";
   systemId: string;
+  symbol: string;
 }
 
-export const ALL_EQUIPMENT: EquipmentFilters = { category: "", systemId: "" };
+export const ALL_EQUIPMENT: EquipmentFilters = { category: "", systemId: "", symbol: "" };
 export const UNGROUPED = "__ungrouped";
 
 interface FilterProps {
@@ -19,8 +21,10 @@ interface FilterProps {
   onChange: (filters: EquipmentFilters) => void;
 }
 
-export function EquipmentFilterMenu({ filters, systems, shown, onChange }: FilterProps) {
-  const count = Number(Boolean(filters.category)) + Number(Boolean(filters.systemId));
+export function EquipmentFilterMenu({ filters, systems, symbols, shown, onChange }: FilterProps & {
+  symbols: { value: string; label: string }[];
+}) {
+  const count = Object.values(filters).filter(Boolean).length;
   return (
     <Popover
       ariaLabel="Equipment filters"
@@ -53,6 +57,14 @@ export function EquipmentFilterMenu({ filters, systems, shown, onChange }: Filte
           />
         )}
       </Field>
+      {symbols.length > 0 && (
+        <Field label="House symbol">
+          {({ id }) => (
+            <Select id={id} value={filters.symbol || "__all"} options={symbols}
+              onValueChange={value => onChange({ ...filters, symbol: value === "__all" ? "" : value })} />
+          )}
+        </Field>
+      )}
       {(systems.length > 0 || filters.systemId) && (
         <Field label="System">
           {({ id }) => (
@@ -81,7 +93,7 @@ export function EquipmentFilterMenu({ filters, systems, shown, onChange }: Filte
   );
 }
 
-export function ActiveEquipmentFilters({ filters, systems, onChange, shown }: FilterProps) {
+export function ActiveEquipmentFilters({ filters, systems, onChange, shown, selectAll }: FilterProps & { selectAll?: () => void }) {
   const systemName = filters.systemId === UNGROUPED ? "No active system"
     : systems.find((item) => item.id === filters.systemId)?.name ?? "Unavailable system";
   return (
@@ -93,6 +105,13 @@ export function ActiveEquipmentFilters({ filters, systems, onChange, shown }: Fi
           {CATEGORY_LABEL[filters.category]}
         </Button>
       )}
+      {filters.symbol && (
+        <Button size="sm" className="min-w-0 max-w-full" onClick={() => onChange({ ...filters, symbol: "" })}
+          aria-label={`Clear House symbol filter, ${symbolFilterLabel(filters.symbol)}`}
+          iconTrailing={<X aria-hidden="true" className="size-3.5 shrink-0" />}>
+          <span className="truncate">{symbolFilterLabel(filters.symbol)}</span>
+        </Button>
+      )}
       {filters.systemId && (
         <Button size="sm" className="min-w-0 max-w-full" onClick={() => onChange({ ...filters, systemId: "" })}
           aria-label={`Clear system filter, ${systemName}`}
@@ -100,7 +119,11 @@ export function ActiveEquipmentFilters({ filters, systems, onChange, shown }: Fi
           <span className="truncate">{systemName}</span>
         </Button>
       )}
-      <span className="text-xs text-ink-3">{shown} shown</span>
+      {selectAll ? (
+        <Button size="sm" variant="ghost" className="min-h-11 px-1 text-accent-text md:min-h-8" onClick={selectAll}>
+          Select {shown} shown
+        </Button>
+      ) : <span className="text-xs text-ink-3">{shown} shown</span>}
     </div>
   );
 }

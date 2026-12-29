@@ -19,128 +19,9 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { PHYSICAL_SYMBOL_SIZE } from "../model/equipmentDimensions";
+import type { PlacementSymbol } from "../model/placementSymbols";
 
-export const PLACEMENT_SYMBOLS = [
-  "generic",
-  "ceiling_lamp",
-  "wall_lamp",
-  "floor_lamp",
-  "lamp_post",
-  "wall_spot",
-  "floor_spot",
-  "ceiling_spot",
-  "spike_spot",
-  "downlight",
-  "vent",
-  "sensor",
-  "motion_sensor",
-  "wifi_access_point",
-  "robot_vacuum",
-  "heat_pump_indoor",
-  "heat_pump_outdoor",
-  "homepod",
-  "network_switch",
-  "security_camera",
-  "fan",
-  "humidifier",
-  "led_bar_vertical",
-  "led_bar_horizontal",
-  "socket",
-  "switch",
-  "remote_control",
-  "valve",
-  "radiator",
-  "floor_heating",
-  "dishwasher",
-  "fridge",
-  "freezer",
-  "washing_machine",
-  "dryer",
-  "water_tap",
-  "shower",
-  "toilet",
-  "sink",
-  "sauna_heater_electric",
-  "sauna_heater_wood",
-  "tv",
-  "server_rack",
-  "router",
-  "nvr",
-  "nas",
-  "media_player",
-  "solar_panel",
-  "tree",
-  "hot_water_tank",
-  "ventilation_machine",
-  "wall_speaker",
-  "tower_speaker",
-  "wood_stove_oven",
-  "electric_stove_oven",
-  "outdoor_barbecue",
-  "outdoor_wood_storage",
-] as const;
-
-export type PlacementSymbol = (typeof PLACEMENT_SYMBOLS)[number];
-
-export const SYMBOL_LABEL: { readonly [S in PlacementSymbol]: string } = {
-  generic: "Generic marker",
-  ceiling_lamp: "Ceiling lamp",
-  wall_lamp: "Wall lamp",
-  floor_lamp: "Floor lamp",
-  lamp_post: "Lantern post",
-  wall_spot: "Wall spot",
-  floor_spot: "Floor spot",
-  ceiling_spot: "Ceiling spot",
-  spike_spot: "Ground spike spot",
-  downlight: "Downlight / eave spot",
-  vent: "Air vent",
-  sensor: "Sensor",
-  motion_sensor: "Motion sensor",
-  wifi_access_point: "Wi-Fi access point",
-  robot_vacuum: "Robot vacuum",
-  heat_pump_indoor: "Heat pump (indoor)",
-  heat_pump_outdoor: "Heat pump (outdoor)",
-  homepod: "HomePod",
-  network_switch: "Network switch",
-  security_camera: "Security camera",
-  fan: "Fan",
-  humidifier: "Humidifier",
-  led_bar_vertical: "LED bar (vertical)",
-  led_bar_horizontal: "LED bar (horizontal)",
-  socket: "Socket / outlet",
-  switch: "Switch / Hue remote",
-  remote_control: "Remote control",
-  valve: "Valve / shutoff",
-  radiator: "Radiator",
-  floor_heating: "Floor heating",
-  dishwasher: "Dishwasher",
-  fridge: "Fridge",
-  freezer: "Freezer",
-  washing_machine: "Washing machine",
-  dryer: "Dryer",
-  water_tap: "Water tap",
-  shower: "Shower",
-  toilet: "Toilet",
-  sink: "Sink",
-  sauna_heater_electric: "Sauna heater — electric",
-  sauna_heater_wood: "Sauna heater — wood-fired",
-  tv: "TV",
-  server_rack: "Server rack",
-  router: "Router",
-  nvr: "NVR",
-  nas: "NAS",
-  media_player: "Media player",
-  solar_panel: "Solar panel",
-  tree: "Tree",
-  hot_water_tank: "Hot-water tank",
-  ventilation_machine: "Ventilation machine",
-  wall_speaker: "Wall speaker",
-  tower_speaker: "Tower speaker",
-  wood_stove_oven: "Wood stove with oven",
-  electric_stove_oven: "Electric stove with oven",
-  outdoor_barbecue: "Outdoor barbecue",
-  outdoor_wood_storage: "Outdoor wood storage",
-};
+export { PLACEMENT_SYMBOLS, SYMBOL_LABEL, isPlacementSymbol, type PlacementSymbol } from "../model/placementSymbols";
 
 /** Low segment counts on purpose: these are context geometry, not hero assets. */
 const RADIAL = 10;
@@ -772,10 +653,6 @@ export function symbolGeometry(symbol: PlacementSymbol): THREE.BufferGeometry {
 export function disposeSymbolGeometries(): void {
   for (const geometry of cache.values()) geometry.dispose();
   cache.clear();
-}
-
-export function isPlacementSymbol(value: unknown): value is PlacementSymbol {
-  return typeof value === "string" && (PLACEMENT_SYMBOLS as readonly string[]).includes(value);
 }
 
 /**
