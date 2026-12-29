@@ -29,6 +29,7 @@ import { useAction } from "@/features/settings/actionClient";
 import { rankImportTargets, type ImportTarget } from "./importTargets";
 import { ImportSelection } from "./ImportSelection";
 import { Adoption } from "./Adoption";
+import { PairEquipment } from "./PairEquipment";
 import { canPlaceTogether } from "./adoptionGroups";
 import type { AdoptionRoomOption } from "./AdoptionRoom";
 import { chooseReading, deviceReference, deviceTitle, duplicateNames, needsReview, suggestedCategory, type PickedDevice } from "./importBatch";
@@ -52,6 +53,7 @@ const NO_LOCATION = "__none";
 const NO_ROLE = "__skip";
 
 export interface BrowserDevice {
+  canPair?: boolean;
   adoption?: "ready" | "match" | "check" | "place";
   firstSeenMs?: number;
   ignored?: boolean;
@@ -391,6 +393,9 @@ export function RegistryBrowser({
             startReview.current();
           }} />
       )}
+      {!destination && !query && !filtering && !area && view === "all" && !includeHidden && !showIgnored &&
+        !selected.size && !locked && !receipt &&
+        <PairEquipment accountId={accountId} assets={assets} current={registry} entities={entitiesByDevice} />}
       <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(10rem,16rem)_auto]">
         <label className="col-span-2 min-w-0 sm:col-span-1">
           <span className="sr-only">Search devices</span>

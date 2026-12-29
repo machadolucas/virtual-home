@@ -1,7 +1,7 @@
 import "server-only";
 import { eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { assetHaLink, haEntity } from "@/db/schema";
+import { assetHaLink, haEntity, type haDevice } from "@/db/schema";
 import { productIdentifier, productKey } from "@/domain/productKey";
 import { normaliseSearchText } from "@/features/search/terms";
 import { importReadings, type importCatalog, type PossibleEquipment } from "./importReview";
@@ -32,6 +32,26 @@ const software = new Set([
   "mobile_app", "integration", "utility_meter", "statistics", "derivative", "min_max", "trend",
 ]);
 
+/** A missing reading can still identify its device. Leave those histories for the repair review. */
+export function missingImportDevices(tx: Db) {
+  return new Set(tx.select({ device: assetHaLink.haDeviceId, parent: haEntity.deviceId })
+    .from(assetHaLink).leftJoin(haEntity, eq(haEntity.registryId, assetHaLink.haEntityRegistryId))
+    .where(eq(assetHaLink.linkState, "missing")).all().map(row => row.device ?? row.parent));
+}
+
+/** Manual pairing also covers event controls and diagnostic-only remotes without
+ * a continuously reported primary measurement. Require a visible hardware entry. */
+export function canPairDevice(
+  device: typeof haDevice.$inferSelect, readings: Readings, owners: ReadonlyMap<string, unknown>,
+  ignored: ReadonlySet<string>, missing: ReadonlySet<string | null>,
+) {
+  const { deviceId } = device;
+  return device.removedAtMs === null && device.entryType === null && device.disabledBy === null &&
+    !owners.has(deviceId) && !ignored.has(deviceId) && !missing.has(deviceId) &&
+    !!readings.get(deviceId)?.some(row => row.disabledBy === null && row.hiddenBy === null &&
+      !row.ignored && !!row.platform && !software.has(row.platform));
+}
+
 export function primaryHardwareReading(row: Pick<Reading, "platform" | "domain" | "deviceClass" | "originalClass"
   | "disabledBy" | "hiddenBy" | "ignored" | "category" | "liveState" | "liveRestored" | "liveAtMs">) {
   if (row.disabledBy !== null || row.hiddenBy !== null || row.ignored || row.category !== null
@@ -57,7 +77,8 @@ function title(device: Device) {
 
 /** Build the same indexes before search and inside the write lock. Existing physical siblings of
  * the same model only clear a conflict with a current whole-device link in the same room. */
-export function adoptionIndex(tx: Db, catalog: Catalog, readings: Readings, reviewedIds?: string[]) {
+export function adoptionIndex(tx: Db, catalog: Catalog, readings: Readings, reviewedIds?: string[],
+  missing = missingImportDevices(tx)) {
   const devices = new Map(catalog.devices.map(device => [device.id, device]));
   const names = new Map<string, number>();
   const addName = (roomId: string | null, name: string) => {
@@ -93,11 +114,6 @@ export function adoptionIndex(tx: Db, catalog: Catalog, readings: Readings, revi
       && (readings.get(sibling.id) ?? extra?.get(sibling.id))?.some(primaryHardwareReading)) continue;
     conflicts.add(roomKey(unit.roomId, product));
   }
-
-  // Even a completely renamed unit with no local model can have a recoverable missing link.
-  const missing = new Set(tx.select({ device: assetHaLink.haDeviceId, parent: haEntity.deviceId })
-    .from(assetHaLink).leftJoin(haEntity, eq(haEntity.registryId, assetHaLink.haEntityRegistryId))
-    .where(eq(assetHaLink.linkState, "missing")).all().map(row => row.device ?? row.parent));
 
   return (deviceId: string, possible?: PossibleEquipment): Adoption | undefined => {
     const device = devices.get(deviceId);

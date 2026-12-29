@@ -3,7 +3,7 @@ import { addressSearch, addressLabel } from "./addressSearch";
 import { and, asc, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { normaliseSearchText, searchTerms } from "@/features/search/terms";
-import { adoptionIndex, type Adoption } from "./adoption";
+import { adoptionIndex, canPairDevice, missingImportDevices, type Adoption } from "./adoption";
 import { ignoredImportDevices, importCatalog, importOwners, importReadings, importReviewKey,
   isUnifiOnlyDevice, possibleEquipment, type PossibleEquipment } from "./importReview";
 import {
@@ -50,6 +50,7 @@ export interface RegistryDeviceRow {
   deviceId: string;
   firstSeenMs: number;
   adoption?: Adoption;
+  canPair: boolean;
   name: string | null;
   nameByUser: string | null;
   manufacturer: string | null;
@@ -227,7 +228,8 @@ export function browseRegistry(
   const linkedByDevice = importOwners(tx);
   const catalog = importCatalog(tx);
   const possibleByDevice = possibleEquipment(tx, catalog);
-  const adoptionFor = adoptionIndex(tx, catalog, reviewReadings);
+  const missingDevices = missingImportDevices(tx);
+  const adoptionFor = adoptionIndex(tx, catalog, reviewReadings, undefined, missingDevices);
   const typed = searchTerms(options.query);
   const exact = addressSearch(tx, typed);
   const terms = typed.map(term => exact?.typed === term ? exact.address : term);
@@ -306,6 +308,7 @@ export function browseRegistry(
     rows.push({
       deviceId: device.deviceId,
       firstSeenMs: device.firstSeenMs,
+      canPair: canPairDevice(device, reviewReadings, linkedByDevice, ignoredDevices, missingDevices),
       ...(adoption && { adoption }),
       name: device.name,
       nameByUser: device.nameByUser,

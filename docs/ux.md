@@ -1538,6 +1538,15 @@ eligible devices to that room and pick readings. The room applies only to
 this import. It does not update saved area matches or Home Assistant.
 Search and the full list still include devices outside these suggestions.
 
+**Connect existing equipment** starts from physical units without any Home Assistant
+links. Choose a unit and find its device by name, area, model or reading. Matches
+show the evidence and keep same-name devices separate. Check the reading address
+and any different confirmed room before saving. One review connects up to 50
+distinct pairs. A changed pair stops the save. The receipt links to each unit
+and offers **Add to system**. Equipment names, categories and rooms stay intact.
+Use individual setup for additional links or shared devices, and **Connections**
+for missing links.
+
 Narrow the list by Home Assistant area and link status. **Available** includes
 unlinked devices with a **Possible match**. **Linked** shows devices with one
 or more equipment links. With no pending selections, **Group equipment in Systems**

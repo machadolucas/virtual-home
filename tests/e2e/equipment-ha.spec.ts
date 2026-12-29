@@ -3889,6 +3889,65 @@ test("give unplaced devices one room, resolve conflicts and keep edits across th
   await expect(page.getByText(/Room A/).first()).toBeVisible();
 });
 
+test("pair remaining equipment to identical devices by address and recover the same two connections", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/home-assistant" });
+  const key = haFixtureKey(info.project.name);
+  const control = "Control " + key + "-kit ";
+  const reading = "light.twins_" + key;
+  const trigger = page.getByRole("button", { name: /^Connect existing equipment/ });
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: /Connect existing equipment|Choose a device|Review connections|Equipment connected/ });
+  const equipment = dialog.getByRole("searchbox", { name: "Find unlinked equipment" });
+  const devices = dialog.getByRole("searchbox", { name: "Find a Home Assistant device" });
+  const front = dialog.getByRole("button", { name: new RegExp("^" + control + "front") });
+  await equipment.fill(control);
+  await front.click();
+  await devices.fill("Twin " + key + "-kit");
+  const twins = dialog.getByRole("button", { name: new RegExp("^Twin " + key + "-kit") });
+  await expect(twins).toHaveCount(2);
+  await expect(dialog.getByRole("button", { pressed: true })).toHaveCount(0);
+  await expect(twins.first()).toContainText("Same room");
+  await info.attach("pair-options", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  await devices.fill(reading);
+  await expect(twins).toHaveCount(1);
+  await twins.click();
+  await equipment.fill(control);
+  await dialog.getByRole("button", { name: new RegExp("^" + control + "rear") }).click();
+  await devices.fill("Twin " + key + "-kit");
+  await expect(twins.filter({ hasText: "Chosen for " + control + "front" })).toBeDisabled();
+  await twins.filter({ hasText: reading + "_backup" }).click();
+  await dialog.getByRole("button", { name: "Review 2 connections" }).click();
+  const list = dialog.getByRole("list", { name: "Selected connections" });
+  await expect(list.getByRole("listitem")).toHaveCount(2);
+  await expect(list.getByRole("listitem").filter({ hasText: control + "rear" })).toContainText(reading + "_backup");
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await info.attach("pair-review", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  const posts: string[] = [];
+  await page.route("**/home-assistant*", async route => {
+    const req = route.request();
+    const body = req.postData();
+    if (!req.headers()["next-action"] || !body?.includes("remote-unit-" + key + "-rear")) return route.continue();
+    posts.push(body);
+    if (posts.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
+  await dialog.getByRole("button", { name: "Connect 2", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Change device for " + control + "front" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Confirm connections" }).click();
+  await expect(dialog).toContainText("2 connections saved");
+  expect(posts).toHaveLength(2);
+  expect(posts[0]).toBe(posts[1]);
+  await expect(dialog.getByRole("link", { name: control + "front" })).toHaveAttribute("href", "/equipment/remote-unit-" + key + "-front?tab=connections");
+  await expect(dialog.getByRole("button", { name: "Add 2 to system" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await page.getByRole("searchbox", { name: "Search devices" }).fill("Twin " + key + "-kit");
+  await expect(page.getByText("Already " + control + "front", { exact: true })).toBeVisible();
+  await expect(page.getByText("Already " + control + "rear", { exact: true })).toBeVisible();
+});
+
 test("choose a monitored battery reading, keep its identity and reopen the saved rule", async ({ page }, info) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });

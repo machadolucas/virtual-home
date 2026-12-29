@@ -149,7 +149,7 @@ export function importReviewKey(device: Device, owners: Owner[], readings: Retur
 }
 
 /** Offer only current equipment. Preserve the reviewed primary and check a renamed or moved target. */
-export function importTargets(tx: Db, assetId?: string) {
+export function importTargets(tx: Db, assetId?: string | string[]) {
   const rows = tx.select({
     id: asset.id, name: asset.name, locationId: location.id, room: location.name, status: asset.status,
     manufacturer: asset.manufacturer, model: asset.modelName,
@@ -157,22 +157,24 @@ export function importTargets(tx: Db, assetId?: string) {
     primaryKind: sql<string | null>`max(case when ${assetHaLink.role} = 'primary' then ${assetHaLink.linkKind} end)`,
     battery: sql<string | null>`max(case when ${assetHaLink.role} = 'battery_level' then ${assetHaLink.id} end)`,
     missingCount: sql<number>`count(case when ${assetHaLink.linkState} = 'missing' then 1 end)`,
+    linkCount: sql<number>`count(${assetHaLink.id})`, category: asset.category,
     isVirtual: asset.isVirtual, locationKind: location.kind, needsReconciliation: location.needsReconciliation,
   }).from(asset)
     .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
     .leftJoin(assetHaLink, eq(assetHaLink.assetId, asset.id))
     .where(and(inArray(asset.status, ["installed", "planned"]), isNull(asset.replacedByAssetId),
-      assetId ? eq(asset.id, assetId) : undefined))
+      Array.isArray(assetId) ? inArray(asset.id, assetId) : assetId ? eq(asset.id, assetId) : undefined))
     .groupBy(asset.id).orderBy(asc(asset.name), asc(asset.id)).all();
   const references = duplicateReferences(rows, row => normaliseSearchText(row.name).replace(/\s+/gu, " "));
-  return rows.map(({ isVirtual, locationKind, needsReconciliation, missingCount, ...row }) => {
-    // Keep repair counts, ranking hints and duplicate labels out of the review key.
+  return rows.map(({ isVirtual, locationKind, needsReconciliation, missingCount, linkCount, category, ...row }) => {
+    // Keep eligibility, repair counts, ranking hints and duplicate labels out of the review key.
     // The save reads just the chosen ID.
     const reference = references.get(row.id);
     const product = isVirtual ? null : productKey(row.manufacturer, row.model);
     const roomId = !isVirtual && locationKind === "room" && !needsReconciliation ? row.locationId : null;
     return {
       value: row.id, label: row.name, ...(missingCount > 0 && { missingCount }),
+      ...(!isVirtual && category !== "software" && linkCount === 0 && { canPair: true }),
       hint: [row.room, row.manufacturer, row.model, row.status === "planned" && "Planned", reference].filter(Boolean).join(" · "),
       ...(roomId && { roomId }), ...(product && { product }), ...(reference && { reference }),
       primaryKind: row.primaryKind, hasBattery: Boolean(row.battery), reviewKey: hash(row),

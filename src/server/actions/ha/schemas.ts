@@ -80,9 +80,15 @@ export const importDevicesInput = z.object({
   devices: z
     .array(
       reviewedDevice.extend({
-        guided: z.enum(["ready", "match", "place"]).optional(),
+        // A server from before explicit pairing must reject this mode even if it
+        // strips unknown fields. Silently dropping a target would create equipment.
+        guided: z.enum(["ready", "match", "place", "pair"]).optional(),
         placement: placement.optional(),
         matchChoice: z.enum(["existing", "separate"]).optional(),
+        target: z.strictObject({
+          assetId: z.string().min(1).max(128),
+          targetKey: z.string().regex(/^[a-f0-9]{64}$/),
+        }).optional(),
         mappedLocationId: z.string().min(1).nullable(),
         category: z.enum(ASSET_CATEGORIES).optional(),
         entities: entitySelections.default([]),
@@ -92,6 +98,8 @@ export const importDevicesInput = z.object({
     .max(50)
     .superRefine((devices, ctx) => {
       const deviceIds = new Set<string>();
+      const pairing = devices.some(device => device.target || device.guided === "pair");
+      const targetIds = new Set<string>();
       const room = devices.find(row => row.placement)?.placement;
       for (const [index, device] of devices.entries()) {
         if (device.guided === "place"
@@ -112,6 +120,15 @@ export const importDevicesInput = z.object({
           });
         }
         deviceIds.add(device.deviceId);
+        if (!pairing) continue;
+        if (!device.target || device.guided !== "pair" || device.matchChoice || device.entities.length ||
+            targetIds.has(device.target.assetId)) {
+          ctx.addIssue({
+            code: "custom",
+            message: "Pair each whole device with a different equipment record in a separate review.",
+            path: [index, "target"],
+          });
+        } else targetIds.add(device.target.assetId);
       }
     }),
   category: z.enum(ASSET_CATEGORIES),

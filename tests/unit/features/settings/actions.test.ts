@@ -1005,6 +1005,175 @@ describe("importHaDevice", () => {
       devices: ids.map(id => bulkChoice(id)) };
   }
 
+  function pair(deviceId: string, assetId: string) {
+    const targetKey = importTargets(world.handle.db, assetId)[0]!.reviewKey;
+    return { ...bulkChoice(deviceId), guided: "pair", target: { assetId, targetKey }, entities: [] };
+  }
+
+  it("pairs repeated hardware and event controls with the chosen equipment, preserving details and replaying once", async () => {
+    const { db, assetId, areaId, deviceId, current } = possibleUnit();
+    const twin = seedDevice({ areaId });
+    const control = seedDevice();
+    const second = seedAsset(world, { name: "Other unit", status: "planned" });
+    const remote = seedAsset(world, { name: "Bedside remote", locationId: null });
+    writeTx(db, tx => {
+      tx.update(haEntity).set({ domain: "event", entityId: "event.bedside_press", platform: "zha" })
+        .where(eq(haEntity.registryId, control.registryId)).run();
+    });
+    expect(current().possible).toBeUndefined();
+    const devices = browseRegistry(db, { query: "", includeHidden: false }).groups
+      .flatMap(floor => floor.areas.flatMap(area => area.devices));
+    expect(devices.every(row => row.canPair)).toBe(true);
+    expect(devices.find(row => row.deviceId === control.deviceId)?.adoption).toBeUndefined();
+    expect(importTargets(db).filter(row => row.canPair)).toHaveLength(3);
+    const input = {
+      ...batch(), devices: [pair(twin.deviceId, assetId), pair(deviceId, second), pair(control.deviceId, remote)],
+    };
+    const before = db.select().from(asset).all();
+    const result = unwrap(await importHaDevices(input));
+    expect(result).toEqual({ createdCount: 0, linkedCount: 3, skipped: [] });
+    expect(db.select().from(asset).all()).toEqual(before);
+    expect(current().canPair).toBe(false);
+    expect(importTargets(db).filter(row => row.canPair)).toEqual([]);
+    const links = db.select().from(assetHaLink).all();
+    expect(links).toHaveLength(3);
+    for (const row of input.devices) expect(links).toContainEqual(expect.objectContaining({
+      assetId: row.target.assetId, haDeviceId: row.deviceId, linkKind: "device", role: "primary",
+      importedDeviceName: null, linkState: "active",
+    }));
+    const review = unwrap(await reviewImportedEquipment({
+      accountId: world.user.id, requestIds: [input.idempotencyKey], expectedCount: 3,
+    }));
+    expect(review.rows.map(row => [row.id, row.deviceId])).toEqual(input.devices.map(row => [row.target.assetId, row.deviceId]));
+    // A lost response must never recreate a removed link or accept a changed pairing.
+    writeTx(db, tx => tx.delete(assetHaLink).where(eq(assetHaLink.assetId, second)).run());
+    const audit = db.select().from(auditLog).all();
+    mocks.userId.current = seedUser(world.handle, { username: "other", name: "Other" }).id;
+    expect(expectRefusal(await importHaDevices(input))).toBe("ha_link_account_changed");
+    mocks.userId.current = null;
+    expect(expectRefusal(await importHaDevices(input))).toBe("unauthorized");
+    mocks.userId.current = world.user.id;
+    expect(unwrap(await importHaDevices(input))).toEqual(result);
+    expect(expectRefusal(await importHaDevices({ ...input, devices: input.devices.slice(1) }))).toBe("ha_import_request_conflict");
+    expect(db.select().from(assetHaLink).all()).toHaveLength(2);
+    expect(db.select().from(auditLog).all()).toEqual(audit);
+    expect(db.select().from(idempotencyKey).all()).toHaveLength(1);
+  });
+
+  it("rejects mixed batches, duplicate devices or targets and unreviewed changes without creating equipment", async () => {
+    const { db, deviceId, registryId, assetId, current } = possibleUnit();
+    const other = seedDevice();
+    const alternate = seedAsset(world, { name: "My chosen unit" });
+    const first = pair(other.deviceId, assetId);
+    const last = pair(deviceId, alternate);
+    expect(current().possible?.id).toBe(assetId);
+    const input = { ...batch(), devices: [first, last] };
+    const refuse = async (changed: unknown) =>
+      expectRefusal(await importHaDevices({ ...input, devices: [first, changed] }));
+    for (const changed of [
+      bulkChoice(deviceId), { ...last, guided: "match" }, { ...last, matchChoice: "separate" },
+      { ...last, guided: undefined }, { ...last, target: undefined },
+      { ...last, entities: [{ registryId, role: "status" }] }, { ...last, deviceId: first.deviceId },
+      { ...last, target: first.target }, { ...last, target: { assetId: alternate } },
+    ]) expect(await refuse(changed)).toBe("invalid_request");
+    for (const changed of [
+      { ...last, deviceKey: "0".repeat(64) }, { ...last, mappedLocationId: null },
+      { ...last, target: { ...last.target, targetKey: "0".repeat(64) } },
+    ]) expect(await refuse(changed)).toBe("ha_import_changed");
+    writeTx(db, tx => tx.update(asset).set({ name: "New local name" }).where(eq(asset.id, alternate)).run());
+    expect(await refuse(last)).toBe("ha_import_changed");
+    expect(db.select().from(assetHaLink).all()).toEqual([]);
+    expect(db.select().from(asset).all()).toHaveLength(2);
+    expect(db.select().from(idempotencyKey).all()).toEqual([]);
+    expect(db.select().from(auditLog).all()).toEqual([]);
+    // An explicit choice can differ from the product hint without overwriting either record.
+    expect(unwrap(await importHaDevices({ ...input, devices: [pair(deviceId, alternate)] }))).toEqual({
+      createdCount: 0, linkedCount: 1, skipped: [],
+    });
+    expect(db.select().from(assetHaLink).get()?.assetId).toBe(alternate);
+  });
+
+  it("rechecks a confirmed room even when a mapping change leaves both review keys intact", async () => {
+    const { db, deviceId, assetId } = possibleUnit();
+    writeTx(db, tx => tx.update(asset).set({ modelName: null }).run());
+    const original = pair(deviceId, assetId);
+    writeTx(db, tx => tx.update(locationMapping).set({ source: "suggested" }).run());
+    expect(pair(deviceId, assetId)).toEqual({ ...original, mappedLocationId: null });
+    expect(expectRefusal(await importHaDevices({ ...batch(), devices: [original] }))).toBe("ha_import_changed");
+    expect(db.select().from(assetHaLink).all()).toEqual([]);
+  });
+
+  it("keeps all previous target links and missing device owners out of manual pairing", async () => {
+    const { db } = world.handle;
+    const targetId = seedAsset(world);
+    const alternative = seedAsset(world);
+    const source = seedDevice();
+    const unowned = seedDevice();
+    const target = pair(unowned.deviceId, targetId);
+    const device = pair(source.deviceId, alternative);
+    const input = batch();
+    const refused = async (row: typeof target) =>
+      expect(expectRefusal(await importHaDevices({ ...input, devices: [row] }))).toBe("ha_import_changed");
+    writeTx(db, tx => tx.insert(assetHaLink).values({
+      id: newId(), assetId: targetId, linkKind: "entity", haEntityRegistryId: source.registryId,
+      role: "status", linkState: "active", createdAtMs: 1, updatedAtMs: 1,
+    }).run());
+    await refused(device);
+    writeTx(db, tx => tx.update(assetHaLink).set({ linkState: "missing" }).run());
+    const row = browseRegistry(db, { query: "", includeHidden: false }).groups
+      .flatMap(floor => floor.areas.flatMap(area => area.devices)).find(row => row.deviceId === source.deviceId)!;
+    expect(row.canPair).toBe(false);
+    expect(row.reviewKey).toBe(device.deviceKey);
+    await refused(device);
+    for (const linkState of ["missing", "retired", "replaced", "renamed", "active"] as const) {
+      writeTx(db, tx => tx.update(assetHaLink).set({ linkState }).run());
+      const current = importTargets(db, targetId)[0]!;
+      expect(current.canPair).toBeFalsy();
+      expect(current.reviewKey).toBe(target.target.targetKey);
+      await refused(target);
+    }
+    expect(db.select().from(assetHaLink).all()).toHaveLength(1);
+    expect(db.select().from(idempotencyKey).all()).toEqual([]);
+  });
+
+  it("requires a physical target and visible, non-ignored hardware even with visibility filters open", async () => {
+    const { db } = world.handle;
+    const id = seedAsset(world);
+    const { deviceId, registryId } = seedDevice();
+    const input = { ...batch(), devices: [pair(deviceId, id)] };
+    const row = () => browseRegistry(db, { query: "", includeHidden: true, hideDead: false, includeIgnored: true }).groups
+      .flatMap(floor => floor.areas.flatMap(area => area.devices)).find(row => row.deviceId === deviceId);
+    for (const patch of [{ category: "software" as const }, { isVirtual: true, category: "other" as const }]) {
+      writeTx(db, tx => tx.update(asset).set(patch).run());
+      expect(importTargets(db, id)[0]?.canPair).toBeFalsy();
+      expect(expectRefusal(await importHaDevices(input))).toBe("ha_import_changed");
+    }
+    writeTx(db, tx => tx.update(asset).set({ category: "hvac", isVirtual: false }).run());
+    for (const patch of [{ entryType: "service" }, { entryType: null, disabledBy: "user" }]) {
+      writeTx(db, tx => tx.update(haDevice).set(patch).run());
+      expect(row()?.canPair).toBe(false);
+      expect(expectRefusal(await importHaDevices({ ...input, devices: [pair(deviceId, id)] }))).toBe("ha_import_changed");
+    }
+    writeTx(db, tx => tx.update(haDevice).set({ disabledBy: null }).run());
+    for (const patch of [{ hiddenBy: "user" }, { disabledBy: "user" }, { platform: "template" }, { platform: "mobile_app" }]) {
+      writeTx(db, tx => tx.update(haEntity).set({ hiddenBy: null, disabledBy: null, ...patch }).run());
+      expect(row()?.canPair).toBe(false);
+      expect(expectRefusal(await importHaDevices({ ...input, devices: [pair(deviceId, id)] }))).toBe("ha_import_changed");
+    }
+    writeTx(db, tx => tx.update(haEntity).set({ platform: "unifi" }).run());
+    expect(row()).toBeUndefined();
+    expect(expectRefusal(await importHaDevices(input))).toBe("ha_import_changed");
+    writeTx(db, tx => tx.update(haEntity).set({ platform: "modbus" }).run());
+    for (const item of [{ kind: "entity", registryId }, { kind: "device", registryId: deviceId }] as const) {
+      writeTx(db, tx => changeHaReview(tx, world.user.id, [item], true));
+      expect(row()?.canPair).toBe(false);
+      expect(expectRefusal(await importHaDevices(input))).toBe("ha_import_changed");
+      writeTx(db, tx => changeHaReview(tx, world.user.id, [item], false));
+    }
+    expect(db.select().from(assetHaLink).all()).toEqual([]);
+    expect(db.select().from(idempotencyKey).all()).toEqual([]);
+  });
+
   it("hides new UniFi-only devices by registry identity even with import filters open", () => {
     const db = world.handle.db;
     const tracker = seedDevice(), accessPoint = seedDevice(), protect = seedDevice();

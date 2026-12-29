@@ -452,6 +452,11 @@ async function seedHaImportDevices(handle: DbHandle): Promise<void> {
           domain: "light", platform: "demo", liveState: "off", liveRestored: false, liveAtMs: at,
           firstSeenMs: at, lastSeenMs: at }).run();
       }
+      for (const side of ["front", "rear"]) {
+        const id = `remote-unit-${viewport}-${side}`;
+        tx.insert(asset).values({ id, name: `Control ${viewport}-kit ${side}`, locationId: room?.id ?? null,
+          status: "installed", category: "other", createdAtMs: at, updatedAtMs: at }).run();
+      }
       for (const suffix of ["", "_backup"]) {
         const id = `paired-${viewport}${suffix}`;
         const entityId = `light.twins_${viewport}${suffix}`;

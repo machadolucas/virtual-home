@@ -25,7 +25,7 @@ import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import { userContext } from "@/server/queries/settings/household";
 import { readAreaMappings } from "@/server/queries/ha/registry";
 import { importReceiptKey, importSystemReview, importSystemReviewInput, type ImportedUnit } from "@/server/queries/ha/importSystemReview";
-import { adoptionIndex } from "@/server/queries/ha/adoption";
+import { adoptionIndex, canPairDevice, missingImportDevices } from "@/server/queries/ha/adoption";
 import { checkAdoptionRoom, readImportBatch } from "@/server/queries/ha/adoptionRooms";
 import { importOwners, importReadings, importReviewKey,
   importTargets, isUnifiOnlyDevice, possibleEquipment } from "@/server/queries/ha/importReview";
@@ -238,11 +238,50 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
       const destination = placed[0]?.placement;
       const room = destination ? checkAdoptionRoom(tx, destination, placed, batch) : undefined;
       const blocked = new Map(room?.blocked.map(row => [row.deviceId, row.reason]));
-      const guidedIds = selection.devices.filter(row => row.guided && row.guided !== "place").map(row => row.deviceId);
+      const guidedIds = selection.devices.filter(row => row.guided === "ready" || row.guided === "match").map(row => row.deviceId);
       const adoptionFor = guidedIds.length ? adoptionIndex(tx, catalog, readings, guidedIds) : undefined;
       const saved: ImportResult = { createdCount: 0, skipped: [] };
       const units: ImportedUnit[] = [];
       const { skipped } = saved;
+      const recordReceipt = () => {
+        tx.insert(idempotencyKey).values({
+          key, userId, createdAtMs: at, responseJson: JSON.stringify({ payload, result: saved, units }),
+        }).run();
+        return saved;
+      };
+
+      // Pairing is one complete, explicit one-to-one review. Verify both sides
+      // before writing the first link. A stale choice can never create a new unit.
+      const targetIds = selection.devices.flatMap(row => row.target ? [row.target.assetId] : []);
+      if (targetIds.length) {
+        const targets = new Map(importTargets(tx, targetIds).map(row => [row.value, row]));
+        const missing = missingImportDevices(tx);
+        const pairs = selection.devices.map(({ deviceId, deviceKey, mappedLocationId, target }) => {
+          const device = devices.get(deviceId);
+          const unit = target && targets.get(target.assetId);
+          if (!device || !canPairDevice(device, readings, owners, ignoredDevices, missing) ||
+              !unit?.canPair || unit.reviewKey !== target?.targetKey ||
+              deviceKey !== importReviewKey(device, [], readings, possibleByDevice.get(deviceId))) {
+            throw new HttpError(409, "ha_import_changed");
+          }
+          const mapping = device.areaId === null ? undefined : mappings.get(device.areaId);
+          if (mappedLocationId !== (mapping?.source === "confirmed" ? mapping.locationId : null)) {
+            throw new HttpError(409, "ha_import_changed");
+          }
+          return { device, assetId: unit.value };
+        });
+        for (const { device, assetId } of pairs) {
+          const { deviceId } = device;
+          const linkId = insertDeviceLink(tx, ctx, { assetId, deviceId, role: "primary", atMs: at });
+          writeAudit(tx, ctx, {
+            entityTable: "asset", entityId: assetId, action: "updated", requestId,
+            summary: `Linked to Home Assistant device ${device.nameByUser ?? device.name ?? deviceId}`,
+          });
+          units.push({ assetId, deviceId, linkId });
+        }
+        saved.linkedCount = units.length;
+        return recordReceipt();
+      }
 
       for (const selectedDevice of selection.devices) {
         const { deviceId } = selectedDevice;
@@ -353,10 +392,7 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
         else saved.createdCount += 1;
       }
 
-      tx.insert(idempotencyKey).values({
-        key, userId, createdAtMs: at, responseJson: JSON.stringify({ payload, result: saved, units }),
-      }).run();
-      return saved;
+      return recordReceipt();
     }),
   );
 
