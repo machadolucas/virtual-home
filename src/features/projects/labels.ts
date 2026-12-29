@@ -142,17 +142,3 @@ export function projectCostSummary(project: {
   }
   return costs.join(" · ");
 }
-
-/**
- * The "Show in house" target.
- *
- * `?project=<id>` is the intended filter (routes and placements linked to this project); the
- * workspace does not read it yet, so a `?sel=route:<id>` is appended when the project has a route
- * to select, which makes the link do something real today rather than just open the workspace.
- * Recorded as a follow-up in `docs/model-contract.md`.
- */
-export function showInHouseHref(projectId: string, routeIds: readonly string[]): string {
-  const base = `/house?project=${encodeURIComponent(projectId)}`;
-  const first = routeIds[0];
-  return first ? `${base}&sel=route:${encodeURIComponent(first)}` : base;
-}

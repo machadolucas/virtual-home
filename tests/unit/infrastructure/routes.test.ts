@@ -29,6 +29,7 @@ import { GET as poll } from "@/app/api/house-model/workspace/route";
 import { GET as infrastructure } from "@/app/api/house-model/[modelId]/infrastructure/route";
 import { PUT as saveEndpoint } from "@/app/api/house-model/[modelId]/endpoints/route";
 import { getCurrentPackage } from "@/server/house-model/package";
+import { readProject } from "@/server/queries/infrastructure/projects";
 import { infrastructureSnapshot } from "@/server/queries/infrastructure/snapshot";
 import { writeTx } from "@/db/client";
 import { newId } from "@/db/ids";
@@ -150,6 +151,56 @@ describe("native infrastructure", () => {
     expect(infrastructureSnapshot(h.handle.db, { ...pkg, fingerprint: "new" }, SESSION_USER_ID).infrastructureRevision).not.toBe(moved.infrastructureRevision);
     expect((await put(routeBody({ ...flow, id: route.id, points, flowState: "inactive" }))).status).toBe(200);
     expect((await read()).routes).toEqual([]);
+  });
+});
+
+describe("Project route links", () => {
+  it("locates each verified linked route by ID and retains unavailable names without map links", async () => {
+    const { db } = h.handle;
+    const projectId = seedProject(h.handle);
+    const systemId = seedSystem();
+    const create = async (values: Record<string, unknown>) => {
+      const response = await put(routeBody(values));
+      expect(response.status).toBe(200);
+      return (await bodyOf<{ route: RouteDto }>(response)).route;
+    };
+    const installed = await create({ systemId });
+    const planned = await create({ lifecycle: "planned", installedOn: null });
+    const removed = await create({ name: "Old pipe", lifecycle: "removed" });
+    const stale = await create({ name: "Changed room", systemId });
+    const missing = newId();
+    // A renovation assignment alone does not create a project_link.
+    await create({ projectId });
+    expect(readProject(db, projectId)?.routeIds).toEqual([]);
+
+    writeTx(db, tx => {
+      tx.insert(projectLink).values([installed.id, planned.id, removed.id, stale.id, missing].map(entityId => ({
+        id: newId(), projectId, entityKind: "infra_route" as const, entityId,
+      }))).run();
+      tx.update(infraRoutePoint).set({ needsReconciliation: true })
+        .where(eq(infraRoutePoint.routeId, stale.id)).run();
+    });
+
+    const detail = readProject(db, projectId)!;
+    expect([...detail.routeIds].sort()).toEqual([installed.id, planned.id].sort());
+    const links = new Map(detail.links.map(link => [link.entityId, link]));
+    expect(links.get(installed.id)?.routeHint).toContain("Installed · Cold water");
+    expect(links.get(planned.id)?.routeHint).toContain("Planned · Cold water");
+    for (const route of [installed, planned]) {
+      expect(links.get(route.id)).toMatchObject({
+        label: "Kitchen cold water", href: `/house?sel=route%3A${route.id}`,
+      });
+    }
+    expect(links.get(removed.id)).toMatchObject({ label: removed.name, href: null });
+    expect(links.get(stale.id)).toMatchObject({ label: stale.name, href: null });
+    expect(links.get(missing)).toMatchObject({ label: null, href: null });
+
+    writeTx(db, tx => tx.update(householdSetting).set({ currentModelRevisionId: null })
+      .where(eq(householdSetting.id, "household")).run());
+    const withoutMap = readProject(db, projectId)!;
+    expect(withoutMap.routeIds).toEqual([]);
+    expect(withoutMap.links.every(link => link.href === null)).toBe(true);
+    expect(withoutMap.links.find(link => link.entityId === planned.id)?.label).toBe(planned.name);
   });
 });
 

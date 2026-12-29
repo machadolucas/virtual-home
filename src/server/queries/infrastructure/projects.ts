@@ -1,9 +1,12 @@
 import "server-only";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { houseRouteHref } from "@/house/store/urlSync";
+import { MEDIUM_LABELS } from "@/features/projects/infraMedium";
+import { systemRoutesInTransaction } from "@/server/queries/assets/systemRoutes";
 import { householdTimezone } from "@/server/queries/settings/household";
 import { locationRecordLinks } from "@/server/queries/houseLocations";
 import { completionLinkFields, describeCompletionLink } from "@/server/queries/maintenance/completionLinks";
-import type { Db } from "@/db/client";
+import { readTx, type Db } from "@/db/client";
 import {
   asset,
   attachment,
@@ -40,6 +43,8 @@ export interface ProjectLinkView {
   label: string | null;
   /** Where the app can show it, when there is somewhere to go. */
   href: string | null;
+  /** Distinguish same-name runs without requiring a map visit. */
+  routeHint?: string;
 }
 
 export interface ProjectAttachmentView {
@@ -70,7 +75,7 @@ export interface ProjectDetail {
   links: ProjectLinkView[];
   attachments: ProjectAttachmentView[];
   timeline: ProjectTimelineEntry[];
-  /** Route ids linked to this project, for the "Show in house" filter. */
+  /** Distinct linked routes that can be located on the current house map. */
   routeIds: string[];
 }
 
@@ -114,14 +119,35 @@ export function listProjects(db: Db): ProjectSummary[] {
 }
 
 export function readProject(db: Db, projectId: string): ProjectDetail | null {
+  return readTx(db, tx => readProjectInTransaction(tx, projectId));
+}
+
+function readProjectInTransaction(db: Db, projectId: string): ProjectDetail | null {
   const row = db.select().from(project).where(eq(project.id, projectId)).get();
   if (!row) return null;
 
+  // Keep the recorded name even when the Systems checks exclude a historical or stale route.
   const linkRows = db
-    .select()
+    .select({
+      id: projectLink.id, entityKind: projectLink.entityKind, entityId: projectLink.entityId,
+      role: projectLink.role, routeName: infraRoute.name,
+    })
     .from(projectLink)
+    .leftJoin(infraRoute, and(eq(projectLink.entityKind, "infra_route"), eq(projectLink.entityId, infraRoute.id)))
     .where(eq(projectLink.projectId, projectId))
     .all();
+
+  const linkedRoutes = linkRows.filter(link => link.entityKind === "infra_route").map(link => link.entityId);
+  const routeHrefs = new Map<string, { href: string; hint: string }>();
+  if (linkedRoutes.length) {
+    for (const route of systemRoutesInTransaction(db, linkedRoutes)) {
+      const href = route.available && houseRouteHref(route.id);
+      if (href) routeHrefs.set(route.id, { href, hint: [
+        route.lifecycle === "planned" ? "Planned" : "Installed", MEDIUM_LABELS[route.medium],
+        route.nominalSize, route.places.join(" → "), route.endpoints.join(" / "),
+      ].filter(Boolean).join(" · ") });
+    }
+  }
 
   const attachments = db
     .select({
@@ -178,7 +204,9 @@ export function readProject(db: Db, projectId: string): ProjectDetail | null {
   const completions = new Map(timeline.map((entry) => [entry.completionId, entry]));
   const places = locationRecordLinks(db, linkRows.filter(row => row.entityKind === "location").map(row => row.entityId));
   const links = linkRows.map((link): ProjectLinkView => {
+    const route = link.entityKind === "infra_route" ? routeHrefs.get(link.entityId) : undefined;
     const resolved = link.entityKind === "location" ? places.get(link.entityId) ?? { label: null, href: null }
+      : link.entityKind === "infra_route" ? { label: link.routeName, href: route?.href ?? null }
       : resolveLink(db, link.entityKind, link.entityId, completions);
     return {
       id: link.id,
@@ -187,6 +215,7 @@ export function readProject(db: Db, projectId: string): ProjectDetail | null {
       role: link.role,
       label: resolved.label,
       href: resolved.href,
+      ...(route && { routeHint: route.hint }),
     };
   });
 
@@ -195,7 +224,7 @@ export function readProject(db: Db, projectId: string): ProjectDetail | null {
     links,
     attachments,
     timeline,
-    routeIds: links.filter((link) => link.entityKind === "infra_route" && link.href).map((link) => link.entityId),
+    routeIds: [...routeHrefs.keys()],
   };
 }
 
@@ -206,7 +235,7 @@ export function readProject(db: Db, projectId: string): ProjectDetail | null {
  */
 function resolveLink(
   db: Db,
-  kind: Exclude<ProjectLinkEntityKind, "location">,
+  kind: Exclude<ProjectLinkEntityKind, "location" | "infra_route">,
   id: string,
   completions: ReadonlyMap<string, ProjectTimelineEntry>,
 ): { label: string | null; href: string | null } {
@@ -242,14 +271,6 @@ function resolveLink(
     case "part": {
       const row = db.select({ name: part.name }).from(part).where(eq(part.id, id)).get();
       return { label: row?.name ?? null, href: row ? `/supplies/${id}` : null };
-    }
-    case "infra_route": {
-      const row = db
-        .select({ name: infraRoute.name })
-        .from(infraRoute)
-        .where(eq(infraRoute.id, id))
-        .get();
-      return { label: row?.name ?? null, href: row ? `/house?route=${id}` : null };
     }
   }
 }

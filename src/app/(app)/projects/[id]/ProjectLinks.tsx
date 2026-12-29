@@ -95,7 +95,8 @@ export function ProjectLinks({
                       <code className="text-xs">{link.entityId}</code>
                     </span>
                   ) : link.href ? (
-                    <Link href={(link.href) as Route} className="hover:underline">
+                    <Link href={(link.href) as Route} prefetch={link.entityKind === "infra_route" ? false : null}
+                      className="text-accent-text hover:underline">
                       {link.label}
                     </Link>
                   ) : (
@@ -104,6 +105,8 @@ export function ProjectLinks({
                 </p>
                 <p className="text-xs text-ink-3">
                   {PROJECT_LINK_LABEL[link.entityKind]}
+                  {link.entityKind === "infra_route" && link.label !== null &&
+                    ` · ${link.routeHint ?? "Unavailable on this map"}`}
                   {link.role ? ` · ${link.role}` : ""}
                 </p>
               </div>

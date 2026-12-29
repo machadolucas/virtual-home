@@ -486,17 +486,14 @@ and a theme must never move them.
 Each of these is a small, known change in a file outside the persistence slice, recorded here so it
 is a decision rather than an oversight:
 
-- **`useSceneSync.ts` still filters only `removed` routes by date.** `isRunVisibleOn`
-  (`src/features/projects/renovationDate.ts`) is the tested predicate that also handles `planned`
-  and out-of-range install dates; swapping the inline expression in the routes effect for it is one
-  line, in a file this change does not own. The inspector already reports the predicate's answer
-  ("Drawn now"), so the two cannot disagree silently.
 - **`Inspector.tsx` does not route `selection.kind === "annotation"` yet.**
   `inspector/AnnotationInspector.tsx` exists and is complete; wiring it is one `case`.
-- **`/house?project=<id>` is not read by `HouseWorkspace`.** The projects page emits it and appends
-  `&sel=route:<id>` for the project's first linked route, so the "Show in house" link does
-  something real today. Filtering routes and placements by project needs a store field and a
-  `urlSync` key.
+- **Whole-project filtering** remains separate from locating a single route. Projects and
+  Systems link to a verified `?sel=route:<id>`. Projects offer a choice when several linked
+  routes are current. Old `?route=<id>` links redirect to the same selection. House waits for
+  the matching catalogue, respects edit prompts and enables the visibility settings needed
+  to frame the route. It reports any change to the date or active-only filter. The recorded
+  lifecycle, flow state, coordinates and saved views stay unchanged.
 - **CSV export serves one dataset per request.** One HTTP response cannot be six files;
   `?format=csv` answers a `_manifest.csv` index and `?format=context` the envelope to file beside
   them. A single zip is the follow-up.

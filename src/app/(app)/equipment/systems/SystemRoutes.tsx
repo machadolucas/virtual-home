@@ -1,6 +1,9 @@
 import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronRight } from "lucide-react";
+import Link from "next/link";
+import type { Route } from "next";
+import { ChevronRight, MapPin } from "lucide-react";
+import { houseRouteHref } from "@/house/store/urlSync";
 import { SYSTEM_KIND_LABEL } from "@/features/assets/labels";
 import { useAction } from "@/features/settings/actionClient";
 import { MEDIUM_LABELS, systemOfMedium } from "@/features/projects/infraMedium";
@@ -278,10 +281,20 @@ export function SystemRoutes({ system, linked, available }: {
       {linked.length > 0 && <details>
         <summary className="cursor-pointer py-2 text-accent-text">{counts}</summary>
         <ul className="grid gap-x-4 sm:grid-cols-2">
-          {linked.map(route => <li className="min-w-0 py-2" key={route.id}>
-            <span className="font-medium">{route.name}</span>
-            <span className="block text-xs leading-5 text-ink-2">{routeDetails(route)}</span>
-          </li>)}
+          {linked.map(route => {
+            const href = route.available && houseRouteHref(route.id);
+            return <li className="flex min-w-0 items-center gap-1 py-2" key={route.id}>
+              <div className="min-w-0 flex-1">
+                <span className="font-medium">{route.name}</span>
+                <span className="block text-xs leading-5 text-ink-2">{routeDetails(route)}</span>
+              </div>
+              {href && <Link href={href as Route} prefetch={false}
+                aria-label={`Locate ${route.name} in House`}
+                className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-accent-text hover:bg-surface-2">
+                <MapPin aria-hidden="true" className="size-4" /> Locate
+              </Link>}
+            </li>;
+          })}
         </ul>
       </details>}
       {draft && <RouteDialog draft={draft} opener={opener} onClose={() => setDraft(null)} />}

@@ -26,6 +26,7 @@ import { createHouseStore } from "@/house/store/createHouseStore";
 import {
   decodeSelection,
   encodeSelection,
+  houseRouteHref,
   readUrlState,
   writeUrlState,
 } from "@/house/store/urlSync";
@@ -338,6 +339,13 @@ describe("undo stack", () => {
 });
 
 describe("URL state", () => {
+  it("only generates route destinations that round-trip exactly", () => {
+    const url = houseRouteHref("old:inlet.1-a");
+    expect(url).toBe("/house?sel=route%3Aold%3Ainlet.1-a");
+    expect(readUrlState(url!.slice("/house".length)).selection).toEqual({ kind: "route", id: "old:inlet.1-a" });
+    for (const id of ["", "a&view=plan", "../route", "#other", "a b"]) expect(houseRouteHref(id)).toBeNull();
+  });
+
   it("round-trips a selection", () => {
     expect(encodeSelection({ kind: "room", id: "r-l-a" })).toBe("room:r-l-a");
     expect(decodeSelection("room:r-l-a")).toEqual({ kind: "room", id: "r-l-a" });

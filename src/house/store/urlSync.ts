@@ -54,6 +54,12 @@ export function readUrlState(search: string): UrlState {
   };
 }
 
+/** Only emit route links the workspace can read back without losing part of the id. */
+export function houseRouteHref(id: string): string | null {
+  const selection = decodeSelection(`route:${id}`);
+  return selection ? `/house${writeUrlState("", { selection })}` : null;
+}
+
 /** The query string this state should produce, given the current one. */
 export function writeUrlState(search: string, state: Partial<UrlState>): string {
   const params = new URLSearchParams(search);

@@ -1,17 +1,18 @@
 import type { Route } from "next";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
+import { project } from "@/db/schema/infrastructure";
 import {
   PROJECT_KIND_LABEL,
   PROJECT_STATUS_LABEL,
   PROJECT_STATUS_TONE,
   projectCostSummary,
-  showInHouseHref,
 } from "@/features/projects/labels";
 import { requireSessionPage } from "@/server/auth/session";
 import { readProject } from "@/server/queries/infrastructure/projects";
-import { Badge, Panel, buttonClasses } from "@/ui";
+import { Badge, Button, Panel, Popover, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import type { ProjectFormValues } from "../ProjectForm";
 import { ProjectDetails } from "./ProjectDetails";
@@ -21,8 +22,8 @@ export async function generateMetadata({
 }: PageProps<"/projects/[id]">): Promise<Metadata> {
   const { id } = await params;
   await requireSessionPage(`/projects/${id}`);
-  const detail = readProject(getDb().db, id);
-  return { title: detail?.project.name ?? "Project" };
+  const row = getDb().db.select({ name: project.name }).from(project).where(eq(project.id, id)).get();
+  return { title: row?.name ?? "Project" };
 }
 
 /**
@@ -43,6 +44,9 @@ export default async function ProjectPage({ params }: PageProps<"/projects/[id]"
   if (!detail) return <p role="status">This record is unavailable. It may have been removed. Close this view to continue.</p>;
 
   const p = detail.project;
+  const routes = [...new Map(detail.links.flatMap(link =>
+    link.entityKind === "infra_route" && link.href ? [[link.entityId, { ...link, href: link.href }] as const] : [],
+  )).values()];
   const costs = projectCostSummary(p);
   const initial: ProjectFormValues & { id: string } = {
     id: p.id,
@@ -68,9 +72,22 @@ export default async function ProjectPage({ params }: PageProps<"/projects/[id]"
         }
         title={p.name}
         description={p.summary ?? undefined}
-        actions={detail.routeIds.length > 0 && (
-          <Link href={showInHouseHref(p.id, detail.routeIds) as Route}
-            className={buttonClasses({ variant: "secondary", size: "sm" })}>
+        actions={routes.length > 1 ? (
+          <Popover ariaLabel="Choose a route" align="end" padded={false}
+            trigger={<Button size="sm" className="min-h-11 sm:min-h-9">Show in house ({routes.length})</Button>}>
+            <ul className="divide-y divide-line">
+              {routes.map(route => <li key={route.entityId}>
+                <Link href={route.href as Route} prefetch={false}
+                  className="block min-h-11 px-3 py-2 [overflow-wrap:anywhere] hover:bg-surface-2">
+                  <span className="font-medium text-accent-text">{route.label}</span>
+                  <span className="block text-xs leading-5 text-ink-2">{route.routeHint}</span>
+                </Link>
+              </li>)}
+            </ul>
+          </Popover>
+        ) : routes[0] && (
+          <Link href={routes[0].href as Route} prefetch={false}
+            className={`${buttonClasses({ variant: "secondary", size: "sm" })} min-h-11 sm:min-h-9`}>
             Show in house
           </Link>
         )}

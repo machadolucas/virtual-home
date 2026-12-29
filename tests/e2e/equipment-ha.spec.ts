@@ -780,6 +780,10 @@ test("link installed and planned routes to a system without changing their drawi
   await expect(region.getByRole("listitem")).toHaveCount(3);
   await expect(region).toContainText("Room A");
   await expect(region).toContainText("Path inferred");
+  for (const route of [intake, outlet, future]) {
+    await expect(region.getByRole("link", { name: `Locate ${route.name} in House`, exact: true }))
+      .toHaveAttribute("href", `/house?sel=route%3A${route.id}`);
+  }
   const fetchRoutes = async () => {
     const result = await (await page.request.get(`${base}/routes`)).json();
     return result.routes as { id: string; systemId: string | null; pointIds: string[]; lifecycle: string }[];

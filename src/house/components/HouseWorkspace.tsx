@@ -547,15 +547,20 @@ function useUrlSync(runtime: HouseRuntime, placementLoad: "loading" | "ready" | 
   const pathname = usePathname();
   const search = useSearchParams().toString();
   const phase = useHouseStore(s => s.phase);
+  const routeCatalogLoad = useHouseStore(s => s.routeCatalogLoad);
   const hasIndex = useHouseStore(s => s.index !== null);
   const canvasUnavailable = useHouseStore(s => s.canvasUnavailable);
   const navigation = useMemo(() => houseUrlNavigation(runtime, {
     read: () => window.location.pathname === "/house" ? window.location.search : null,
     replace: search => window.history.replaceState(window.history.state, "", `/house${search}${window.location.hash}`),
-    notify: title => toast({ title, tone: "warning" }),
+    notify: (title, options) => toast({
+      title, tone: options?.tone ?? "warning",
+      action: options?.retry ? { label: "Retry", onClick: options.retry } : undefined,
+    }),
   }), [runtime]);
   useEffect(() => runtime.store.subscribe(navigation.changed), [runtime, navigation]);
-  useEffect(() => { void navigation.visit(placementLoad); }, [navigation, pathname, search, phase, placementLoad, hasIndex, canvasUnavailable]);
+  useEffect(() => { void navigation.visit(placementLoad); },
+    [navigation, pathname, search, phase, placementLoad, routeCatalogLoad, hasIndex, canvasUnavailable]);
 }
 
 /** Selection is never announced by colour alone; the polite live region says what happened. */

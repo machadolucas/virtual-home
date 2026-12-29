@@ -4,12 +4,14 @@ import type CameraControls from "camera-controls";
 import { registerEditorActions, registerEditSwitchPrompt } from "@/house/components/edit/confirmSwitch";
 import { makeCameraApi } from "@/house/hooks/useCameraApi";
 import { buildManifestIndex } from "@/house/model/manifestIndex";
-import type { Placement } from "@/house/model/types";
+import { isRouteVisible } from "@/house/model/routeVisibility";
+import type { Placement, Route } from "@/house/model/types";
 import { createRuntime } from "@/house/runtime";
 import { createSceneIndex } from "@/house/scene/SceneIndex";
-import { equipmentBox3, roomBox3 } from "@/house/scene/framing";
+import { equipmentBox3, roomBox3, routeBox3 } from "@/house/scene/framing";
 import { createHouseStore } from "@/house/store/createHouseStore";
 import { createMemoryDataApi } from "@/house/store/dataApi";
+import { loadHouseRoutes } from "@/house/store/infraCatalog";
 import { houseUrlNavigation } from "@/house/store/locateUrl";
 import { readUrlState } from "@/house/store/urlSync";
 import { FIXTURE_DIR, loadManifest } from "./glb";
@@ -22,6 +24,14 @@ const pin: Placement = {
   entityId: null, symbol: null, category: null,
 };
 const equipment = "?sel=equipment:fixture-pin";
+const cable: Route = {
+  id: "fixture-cable", modelId: index.modelId, name: "Planned cable", kind: "cable", system: "network",
+  points: [[1, 0.3, 1], [3, 0.3, 1]], segments: [{ floorId: "f-lower", roomId: "r-l-a" }],
+  certainty: "inferred", lifecycle: "planned", endpoints: [], photoIds: [],
+};
+const routeLink = "?sel=route:fixture-cable";
+const catalog = { modelId: index.modelId, fingerprint: "fixture", status: "ready" } as const;
+
 function fixture(initial = equipment) {
   let search = initial;
   const store = createHouseStore();
@@ -31,7 +41,7 @@ function fixture(initial = equipment) {
   runtime.camera = makeCameraApi({ current: controls as unknown as CameraControls }, runtime, true);
   runtime.index = createSceneIndex(index);
   runtime.manifest = index;
-  const notify = vi.fn();
+  const notify = vi.fn<Parameters<typeof houseUrlNavigation>[1]["notify"]>();
   const setSearch = (s: string) => { search = s; };
   const nav = houseUrlNavigation(runtime, { read: () => search, replace: setSearch, notify });
   store.subscribe(nav.changed);
@@ -41,6 +51,169 @@ function fixture(initial = equipment) {
 }
 
 describe("incoming House links", () => {
+  it("waits for the matching route catalog and reveals just the switches needed for a planned run", async () => {
+    const { nav, store, fit, notify, search } = fixture(routeLink);
+    const state = store.getState();
+    state.isolateFloor("f-upper");
+    state.setCut({ enabled: true });
+    state.setExplode({ enabled: true });
+    state.setInfrastructureVisible(false);
+    state.toggleSystem("network");
+    state.toggleSystem("water");
+    state.setLayer("equipment", false);
+    state.setActiveRoutesOnly(true);
+    state.setRenovationDate("2025-01-01");
+    state.setPhase("interactive");
+    state.setRoutes([cable]);
+    for (const load of [null, { ...catalog, modelId: "other" }, { ...catalog, fingerprint: "old" },
+      { ...catalog, status: "loading" }] as const) {
+      store.setState({ routeCatalogLoad: load });
+      await nav.visit("ready");
+      expect(search()).toBe(routeLink);
+      expect(fit).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+    }
+    const before = store.getState();
+    store.setState({ routeCatalogLoad: catalog });
+    await nav.visit("loading");
+    await nav.visit("ready");
+    const after = store.getState();
+    expect(isRouteVisible(cable, after)).toBe(true);
+    expect(after).toMatchObject({
+      focusSelection: { kind: "route", id: cable.id }, activeFloorId: null, wallMode: "contextual",
+      cut: { enabled: false }, explode: { enabled: false }, activeRoutesOnly: false, renovationDate: null,
+    });
+    expect(after.layers).toEqual({ ...before.layers, routes: true });
+    expect(after.visibleRouteKinds).toEqual({ ...before.visibleRouteKinds, cable: true });
+    expect(after.visibleSystems).toEqual({ ...before.visibleSystems, network: true });
+    expect(after.routes).toBe(before.routes);
+    expect(notify).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/Active pipes and ducts only.*renovation date/), { tone: "info" });
+    expect(fit).toHaveBeenCalledTimes(1);
+    expect(fit.mock.calls[0]?.[0].equals(routeBox3(cable))).toBe(true);
+  });
+
+  it("keeps compatible filters and the requested view, then frames once when the canvas returns", async () => {
+    const { nav, store, controls, fit, notify } = fixture(routeLink + "&floor=f-lower&view=plan&proj=ortho");
+    const pipe: Route = { ...cable, lifecycle: "installed", kind: "pipe", system: "water", flowState: "active" };
+    store.setState({ phase: "loading", canvasUnavailable: true, routes: [pipe], routeCatalogLoad: catalog,
+      activeRoutesOnly: true, renovationDate: "2025-01-01" });
+    await nav.visit("loading");
+    expect(store.getState()).toMatchObject({
+      selection: { kind: "route", id: pipe.id }, activeFloorId: "f-lower", viewMode: "plan", projection: "ortho",
+      activeRoutesOnly: true, renovationDate: "2025-01-01",
+    });
+    expect(fit).not.toHaveBeenCalled();
+    controls.camera = new THREE.OrthographicCamera();
+    store.setState({ phase: "ready", canvasUnavailable: false });
+    await nav.visit("ready");
+    await nav.visit("ready");
+    expect(fit).toHaveBeenCalledTimes(1);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("offers one retry per failed lookup and opens the pending link after recovery", async () => {
+    const { nav, store, runtime, notify, fit } = fixture(routeLink);
+    store.getState().setPhase("ready");
+    const list = vi.spyOn(runtime.dataApi, "listRoutes").mockRejectedValueOnce(new Error("Timeout")).mockResolvedValue([cable]);
+    await loadHouseRoutes(runtime);
+    await nav.visit("ready");
+    await nav.visit("ready");
+    expect(fit).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledExactlyOnceWith("Infrastructure routes could not be loaded.", { retry: expect.any(Function) });
+    notify.mock.calls[0]?.[1]?.retry?.();
+    await vi.waitFor(() => expect(store.getState().routeCatalogLoad?.status).toBe("ready"));
+    await nav.visit("ready");
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(fit).toHaveBeenCalledTimes(1);
+    expect(store.getState().selection).toEqual({ kind: "route", id: cable.id });
+  });
+
+  it("never overwrites a newer local pick when the route catalog arrives", async () => {
+    const { nav, store, runtime, fit, search } = fixture(routeLink);
+    store.setState({ phase: "ready", routeCatalogLoad: { ...catalog, status: "loading" } });
+    await nav.visit("ready");
+    runtime.select({ kind: "room", id: "r-l-a" });
+    store.setState({ routes: [cable], routeCatalogLoad: catalog });
+    await nav.visit("ready");
+    expect(readUrlState(search()).selection).toEqual({ kind: "room", id: "r-l-a" });
+    expect(store.getState().selection).toEqual({ kind: "room", id: "r-l-a" });
+    expect(fit).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the model after an edit prompt and waits for the replacement catalog", async () => {
+    const { nav, store, runtime, pkg, fit, notify } = fixture(routeLink);
+    store.setState({ phase: "ready", routes: [cable], routeCatalogLoad: catalog, furnishingsEditing: true });
+    registerEditorActions(runtime, "furniture", {
+      save: async () => true, discard: () => store.getState().setFurnishingsEditing(false),
+    });
+    registerEditSwitchPrompt(runtime, async () => {
+      store.getState().setPackage({ ...pkg, fingerprint: "replacement" });
+      await nav.visit("ready");
+      return "discard" as const;
+    });
+    await nav.visit("ready");
+    expect(fit).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    const replacement: Route = { ...cable, points: [[2, 1, 1], [4, 1, 1]] };
+    store.setState({ routes: [replacement], routeCatalogLoad: { ...catalog, fingerprint: "replacement" } });
+    await nav.visit("ready");
+    expect(fit.mock.calls[0]?.[0].equals(routeBox3(replacement))).toBe(true);
+  });
+
+  it("reports missing, invalid, stale or removed runs without changing visibility or framing", async () => {
+    const cases: Route[][] = [[], [{ ...cable, modelId: "other" }], [{ ...cable, needsReconciliation: true }],
+      [{ ...cable, lifecycle: "removed" }], [{ ...cable, removedAt: "2025-01-01" }],
+      [{ ...cable, points: [[1, 1, 1]] }], [{ ...cable, points: [[1, 1, 1], [NaN, 1, 1]] }]];
+    for (const routes of cases) {
+      const { nav, store, fit, notify } = fixture(routeLink);
+      store.getState().setInfrastructureVisible(false);
+      store.setState({ phase: "ready", routes, routeCatalogLoad: catalog, activeRoutesOnly: true });
+      await nav.visit("ready");
+      await nav.visit("ready");
+      expect(store.getState()).toMatchObject({ selection: null, layers: { routes: false }, activeRoutesOnly: true });
+      expect(notify).toHaveBeenCalledExactlyOnceWith("This route is unavailable on the current house map.");
+      expect(fit).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not ask to discard work to visit a missing route", async () => {
+    const { nav, store, runtime, notify, fit, search } = fixture("?sel=route:missing");
+    const prompt = vi.fn(async () => "discard" as const);
+    const discard = vi.fn();
+    registerEditSwitchPrompt(runtime, prompt);
+    registerEditorActions(runtime, "furniture", { save: async () => true, discard });
+    store.setState({ phase: "ready", routeCatalogLoad: catalog, routes: [cable], furnishingsEditing: true,
+      selection: { kind: "room", id: "r-l-a" } });
+    await nav.visit("ready");
+    expect(prompt).not.toHaveBeenCalled();
+    expect(discard).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledOnce();
+    expect(fit).not.toHaveBeenCalled();
+    expect(readUrlState(search()).selection).toEqual({ kind: "room", id: "r-l-a" });
+  });
+
+  it("leaves a kept draft and its filters intact and rechecks the saved route after discard", async () => {
+    const { nav, store, runtime, setSearch, search, fit, notify } = fixture(routeLink);
+    store.setState({ phase: "ready", routes: [cable], routeCatalogLoad: catalog, activeRoutesOnly: true,
+      selection: { kind: "room", id: "r-l-a" }, renovationDate: "2025-01-01" });
+    store.getState().beginRouteDraft(cable);
+    store.getState().setRoutePoint(0, [0, 0, 0]);
+    const discard = vi.fn(store.getState().cancelRouteDraft);
+    registerEditorActions(runtime, "route", { save: async () => true, discard });
+    registerEditSwitchPrompt(runtime, async () => "keep" as const);
+    await nav.visit("ready");
+    expect(discard).not.toHaveBeenCalled();
+    expect(readUrlState(search()).selection).toEqual({ kind: "room", id: "r-l-a" });
+    expect(store.getState()).toMatchObject({ routeDraft: { id: cable.id }, activeRoutesOnly: true, renovationDate: "2025-01-01" });
+    expect(notify).not.toHaveBeenCalled();
+    expect(fit).not.toHaveBeenCalled();
+    setSearch(routeLink);
+    registerEditSwitchPrompt(runtime, async () => "discard" as const);
+    await nav.visit("ready");
+    expect(discard).toHaveBeenCalledOnce();
+    expect(fit.mock.calls[0]?.[0].equals(routeBox3(cable))).toBe(true);
+  });
+
   it("opens directly on the house, keeps subsequent overview moves animated and switches floors atomically", async () => {
     const { runtime, store, controls } = fixture("");
     const setup = { ...controls, setLookAt: vi.fn(), saveState: vi.fn() };
