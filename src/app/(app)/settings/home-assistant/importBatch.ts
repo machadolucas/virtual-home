@@ -7,7 +7,9 @@ export type PickedDevice = {
   readings: { registryId: string; address: string; role: HaLinkRole }[];
   changed?: boolean;
   matchChoice?: "existing" | "separate";
-  guided?: "ready" | "match";
+  guided?: "ready" | "match" | "place";
+  placement?: { value: string; reviewKey: string };
+  roomConflict?: boolean;
   reference?: string;
 };
 
@@ -68,8 +70,9 @@ export function importChunks(accountId: string, picks: PickedDevice[], key: stri
   const chunks = [];
   for (let i = 0; i < picks.length; i += 50) {
     const rows = picks.slice(i, i + 50);
-    const devices = rows.map(({ device, category, readings, matchChoice, guided }) => ({
+    const devices = rows.map(({ device, category, readings, matchChoice, guided, placement }) => ({
       ...(guided && { guided }),
+      ...(guided === "place" && placement && { placement }),
       ...(matchChoice && { matchChoice }),
       deviceId: device.deviceId, deviceKey: device.reviewKey, mappedLocationId: confirmedRoom(device),
       category, entities: readings.map(({ registryId, role }) => ({ registryId, role })),
@@ -108,7 +111,7 @@ export async function saveChunks(
     ...(previous?.confirmed && { confirmed: [...previous.confirmed] }),
     skipped: [...(previous?.skipped ?? [])],
     // Only an exact replay omits changed rows from its input. An edited retry supplies a fresh selection.
-    remaining: previous?.uncertain ? previous.remaining.filter(row => row.changed) : [],
+    remaining: previous?.uncertain ? previous.remaining.filter(row => row.changed || row.roomConflict) : [],
   };
   for (const [index, chunk] of chunks.entries()) {
     let reply: Receipt;
@@ -133,6 +136,7 @@ export async function saveChunks(
     for (const row of chunk.rows) {
       const reason = skipped.get(row.device.deviceId);
       if (reason === "ha_import_changed") result.remaining.push({ ...row, changed: true });
+      else if (reason === "ha_import_room_conflict") result.remaining.push({ ...row, roomConflict: true });
       else if (reason !== undefined) result.skipped.push({ device: row.device, reason });
       else devices.push({ deviceId: row.device.deviceId, reference: row.reference ?? deviceReference(row.device, []) });
     }

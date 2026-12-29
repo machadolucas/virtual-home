@@ -83,6 +83,8 @@ import {
   refreshMappingSuggestions,
 } from "@/server/actions/ha/mappings";
 import { importHaDevice, importHaDevices, reviewImportedEquipment } from "@/server/actions/ha/import";
+import { previewAdoptionRoom } from "@/server/actions/ha/adoptionRooms";
+import { adoptionRooms } from "@/server/queries/ha/adoptionRooms";
 import { addSystemMembers, upsertSystem } from "@/server/actions/assets/systems";
 import { changeHaReview, ignoredHaItems } from "@/server/services/haReview";
 import {
@@ -1091,6 +1093,141 @@ describe("importHaDevice", () => {
     const changed = { createdCount: 0, skipped: [{ deviceId: unit.deviceId, reason: "ha_import_changed" }] };
     return { ...unit, choose, changed };
   }
+
+  function unplacedFans() {
+    const first = guidedUnit();
+    const { db } = first;
+    const second = seedDevice();
+    writeTx(db, tx => {
+      tx.update(locationMapping).set({ source: "suggested" }).run();
+      tx.update(asset).set({ modelName: null }).run();
+      tx.update(haDevice).set({ nameByUser: "Ceiling fan" }).where(eq(haDevice.deviceId, second.deviceId)).run();
+      tx.update(haEntity).set({ domain: "fan", entityId: "fan.ceiling", liveState: "off", liveAtMs: 42 })
+        .where(eq(haEntity.registryId, second.registryId)).run();
+    });
+    const placement = adoptionRooms(db)[0]!;
+    const devices = [first, second].map(({ deviceId }) => ({
+      ...bulkChoice(deviceId), guided: "place", placement, category: "hvac",
+    }));
+    const preview = { accountId: world.user.id, placement, devices };
+    const input = { ...batch(), devices };
+    return { db, first, second, placement, input, preview };
+  }
+
+  it("files selected devices with no area or only a suggestion in one local room and replays the original receipt", async () => {
+    const { db, first, second, preview, placement, input } = unplacedFans();
+    expect(placement).toMatchObject({ value: world.locationId, label: "Autotalli", hint: "Example House" });
+    const mapping = db.select().from(locationMapping).all();
+    const registry = db.select().from(haDevice).all();
+    expect(unwrap(await previewAdoptionRoom(preview))).toEqual({ blocked: [] });
+    expect(db.select().from(asset).all()).toHaveLength(1);
+    expect(db.select().from(idempotencyKey).all()).toHaveLength(0);
+    const manual = seedDevice({ entryType: "service" });
+    const request = { ...input, devices: [
+      { ...input.devices[0]!, category: "electrical", entities: [{ registryId: first.registryId, role: "status" }] },
+      input.devices[1]!, bulkChoice(manual.deviceId),
+    ] };
+    const saved = unwrap(await importHaDevices(request));
+    expect(saved).toEqual({ createdCount: 3, skipped: [] });
+    expect(db.select().from(asset).all()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "Bench fan", category: "electrical", locationId: world.locationId }),
+      expect.objectContaining({ name: "Ceiling fan", category: "hvac", locationId: world.locationId }),
+      expect.objectContaining({ isVirtual: true, locationId: null }),
+    ]));
+    expect(db.select().from(assetHaLink).where(eq(assetHaLink.linkKind, "entity")).all())
+      .toMatchObject([{ haEntityRegistryId: first.registryId, role: "status" }]);
+    expect(db.select().from(locationMapping).all()).toEqual(mapping);
+    expect(db.select().from(haDevice).all()).toEqual(expect.arrayContaining(registry));
+    expect(db.select().from(haDevice).where(eq(haDevice.deviceId, second.deviceId)).get()?.areaId).toBeNull();
+    writeTx(db, tx => tx.update(location).set({ name: "New room name" }).where(eq(location.id, world.locationId)).run());
+    expect(unwrap(await importHaDevices(request))).toEqual(saved);
+    const fresh = adoptionRooms(db)[0]!;
+    expect(expectRefusal(await importHaDevices({ ...request, devices: request.devices.map(row =>
+      "placement" in row ? { ...row, placement: fresh } : row) }))).toBe("ha_import_request_conflict");
+  });
+
+  it("uses only one reviewed room for place rows and keeps account checks on the preview", async () => {
+    const { input, placement, preview } = unplacedFans();
+    const first = input.devices[0]!, second = input.devices[1]!;
+    for (const patch of [
+      { guided: undefined }, { guided: "ready" }, { placement: undefined }, { mappedLocationId: placement.value },
+      { matchChoice: "separate" }, { placement: { ...placement, value: newId() } },
+      { placement: { ...placement, reviewKey: "0".repeat(64) } },
+    ]) {
+      expect(expectRefusal(await importHaDevices({ ...input, devices: [first, { ...second, ...patch }] }))).toBe("invalid_request");
+    }
+    expect(expectRefusal(await previewAdoptionRoom({ ...preview, devices: [first, first] }))).toBe("invalid_request");
+    expect(expectRefusal(await previewAdoptionRoom({ ...preview, accountId: newId() }))).toBe("ha_link_account_changed");
+  });
+
+  it("rejects a stale, renamed or ambiguous room and offers a fresh choice on save", async () => {
+    const { db, preview, input } = unplacedFans();
+    writeTx(db, tx => tx.update(location).set({ name: "Renamed" }).where(eq(location.id, world.propertyId)).run());
+    expect(expectRefusal(await previewAdoptionRoom(preview))).toBe("ha_import_changed");
+    expect(unwrap(await importHaDevices(input))).toEqual({ createdCount: 0,
+      skipped: input.devices.map(({ deviceId }) => ({ deviceId, reason: "ha_import_room_conflict" })) });
+    writeTx(db, tx => tx.insert(location).values({ id: newId(), kind: "room", parentId: world.propertyId,
+      name: " AUTOTALLI ", slug: "ambiguous", createdAtMs: 1, updatedAtMs: 1 }).run());
+    expect(adoptionRooms(db)).toEqual([]);
+    writeTx(db, tx => tx.update(location).set({ needsReconciliation: true }).where(eq(location.slug, "ambiguous")).run());
+    expect(adoptionRooms(db)).toHaveLength(1);
+    writeTx(db, tx => tx.update(location).set({ needsReconciliation: true }).where(eq(location.id, world.propertyId)).run());
+    expect(adoptionRooms(db)).toEqual([]);
+  });
+
+  it("catches duplicate names and product conflicts in the chosen room without inventing match choices", async () => {
+    const { db, preview, input, first } = unplacedFans();
+    writeTx(db, tx => tx.update(asset).set({ modelName: "mac 120" }).run());
+    expect(unwrap(await previewAdoptionRoom(preview)).blocked).toEqual(
+      input.devices.map(({ deviceId }) => ({ deviceId, reason: "check" })));
+    writeTx(db, tx => tx.update(asset).set({ modelName: null }).run());
+    expect(unwrap(await previewAdoptionRoom(preview))).toEqual({ blocked: [] });
+    writeTx(db, tx => tx.update(asset).set({ name: "BÉNCH  FAN" }).run());
+    expect(unwrap(await previewAdoptionRoom(preview)).blocked).toEqual([{ deviceId: first.deviceId, reason: "check" }]);
+    expect(unwrap(await importHaDevices(input))).toEqual({ createdCount: 1,
+      skipped: [{ deviceId: first.deviceId, reason: "ha_import_room_conflict" }] });
+    expect(db.select().from(assetHaLink).where(eq(assetHaLink.assetId, first.assetId)).all()).toHaveLength(0);
+  });
+
+  it("rechecks current sibling links in the destination and treats a new missing link as a room conflict", async () => {
+    const { db, preview, input, first } = unplacedFans();
+    const sibling = seedDevice({ areaId: first.areaId });
+    writeTx(db, tx => {
+      tx.update(haDevice).set({ areaId: null }).where(eq(haDevice.deviceId, first.deviceId)).run();
+      tx.update(locationMapping).set({ source: "confirmed" }).run();
+      tx.update(asset).set({ modelName: "mac 120" }).run();
+      tx.update(haEntity).set({ domain: "fan", entityId: "fan.wall", liveAtMs: 42, liveState: "on" })
+        .where(eq(haEntity.registryId, sibling.registryId)).run();
+    });
+    unwrap(await importHaDevice({ deviceId: sibling.deviceId, existingAssetId: first.assetId, category: "hvac", name: "Wall" }));
+    const devices = [input.devices[1]!];
+    expect(unwrap(await previewAdoptionRoom({ ...preview, devices }))).toEqual({ blocked: [] });
+    writeTx(db, tx => tx.update(assetHaLink).set({ linkState: "missing" }).run());
+    expect(unwrap(await importHaDevices({ ...input, devices }))).toEqual({ createdCount: 0,
+      skipped: [{ deviceId: devices[0]!.deviceId, reason: "ha_import_room_conflict" }] });
+  });
+
+  it("refuses a new confirmed mapping or lost device liveness even when the room choice still exists", async () => {
+    const { db, preview, input, second } = unplacedFans();
+    expect(unwrap(await previewAdoptionRoom(preview))).toEqual({ blocked: [] });
+    writeTx(db, tx => {
+      tx.update(locationMapping).set({ source: "confirmed" }).run();
+      tx.update(haEntity).set({ liveRestored: true }).where(eq(haEntity.registryId, second.registryId)).run();
+    });
+    expect(unwrap(await previewAdoptionRoom(preview)).blocked).toEqual(
+      input.devices.map(({ deviceId }) => ({ deviceId, reason: "changed" })));
+    expect(unwrap(await importHaDevices(input))).toEqual({ createdCount: 0,
+      skipped: input.devices.map(({ deviceId }) => ({ deviceId, reason: "ha_import_changed" })) });
+  });
+
+  it("never uses a proposed room on an intervening owner to clear another device's model conflict", async () => {
+    const { db, preview, first, second } = unplacedFans();
+    writeTx(db, tx => tx.update(asset).set({ modelName: "mac 120" }).run());
+    unwrap(await importHaDevice({ deviceId: first.deviceId, existingAssetId: first.assetId, category: "hvac", name: "Bench" }));
+    expect(unwrap(await previewAdoptionRoom(preview)).blocked).toEqual([
+      { deviceId: first.deviceId, reason: "changed" }, { deviceId: second.deviceId, reason: "check" },
+    ]);
+  });
 
   it("only guides a real device with measured primary hardware and a current confirmed room", () => {
     const { db, current, registryId, deviceId } = guidedUnit();

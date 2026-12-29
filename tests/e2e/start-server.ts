@@ -432,6 +432,16 @@ async function seedHaImportDevices(handle: DbHandle): Promise<void> {
             domain: "switch", name: "Probe switch", liveState: "on", liveAtMs: at, firstSeenMs: at, lastSeenMs: at }).run();
         }
       }
+      for (const side of ["left", "right", "centre"]) {
+        const id = `unsorted-${viewport}-${side}`;
+        const name = `Dock ${viewport}-kit ${side}`;
+        tx.insert(haDevice).values({ deviceId: id, name, firstSeenMs: at, lastSeenMs: at }).run();
+        tx.insert(haEntity).values({ deviceId: id, registryId: id + "-entity", entityId: `light.dock_${viewport}_${side}`,
+          domain: "light", platform: "demo", liveState: "on", liveRestored: false, liveAtMs: at,
+          firstSeenMs: at, lastSeenMs: at }).run();
+        if (room && side === "left") tx.insert(asset).values({ id: id + "-unit", name, locationId: room.id,
+          status: "installed", category: "other", createdAtMs: at, updatedAtMs: at }).run();
+      }
       for (const side of ["north", "south", "spare"]) {
         const id = `guide-${viewport}-${side}`;
         tx.insert(haDevice).values({

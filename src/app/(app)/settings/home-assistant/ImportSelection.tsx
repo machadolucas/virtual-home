@@ -8,6 +8,8 @@ import { CATEGORY_LABEL, HA_LINK_ROLE_LABEL } from "@/features/assets/labels";
 import { IgnoreButton } from "@/features/ha/ReviewControls";
 import { importHaDevices } from "@/server/actions/ha/import";
 import { ImportedSystem } from "./ImportedSystem";
+import { AdoptionRoom, useRoomReview, type AdoptionRoomOption } from "./AdoptionRoom";
+import { canPlaceTogether } from "./adoptionGroups";
 import { Button, IconButton, Sheet } from "@/ui";
 import type { BrowserDevice, BrowserEntity } from "./RegistryBrowser";
 import {
@@ -56,9 +58,10 @@ function Summary({ result }: { result: ImportProgress }) {
 }
 
 export const ImportSelection = memo(function ImportSelection({
-  accountId, selected, current, registry, entities, busy, filtering, onBusy, onChange, onUnconfirmed, startReview, onReceipt,
+  accountId, selected, current, registry, rooms, entities, busy, filtering, onBusy, onChange, onUnconfirmed, startReview, onReceipt,
 }: {
   accountId: string;
+  rooms: readonly AdoptionRoomOption[];
   startReview: RefObject<(() => void) | null>;
   onReceipt: (active: boolean) => void;
   selected: Map<string, PickedDevice>;
@@ -74,6 +77,13 @@ export const ImportSelection = memo(function ImportSelection({
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [last, setLast] = useState<{ picks: typeof selected; outcome: ImportProgress } | null>(null);
+  // Edits in the device list after a partial import stay in the same review.
+  // Starting from an empty selection always starts a new receipt.
+  if (last && last.picks !== selected) {
+    setLast(last.picks.size && selected.size && last.outcome.confirmed?.length && !last.outcome.uncertain
+      ? { picks: selected, outcome: { ...last.outcome, failure: undefined, remaining: [...selected.values()] } }
+      : null);
+  }
   const result = last?.picks === selected ? last.outcome : null;
   const [done, setDone] = useState(0);
   const running = useRef(false);
@@ -82,13 +92,18 @@ export const ImportSelection = memo(function ImportSelection({
   const lastFocusedDevice = useRef<string | null>(null);
   const picks = [...selected.values()];
   const uncertain = result?.uncertain;
+  const placement = useRoomReview(accountId, picks, rooms, open && !uncertain);
+  const roomFieldId = reviewId + "-room";
   const needsReference = duplicateNames(picks.map(row => row.device));
   // A changed device can also have a pending match. Count and visit it only once.
-  const changed = new Set(picks.filter(row => needsReview(row, registry.get(row.device.deviceId))));
+  const changed = new Set(picks.filter(row => needsReview(row, registry.get(row.device.deviceId)) ||
+    placement.blocked.get(row.device.deviceId) === "changed"));
+  const roomConflict = (row: PickedDevice) => row.guided === "place" &&
+    (placement.required || placement.blocked.has(row.device.deviceId));
   const decisions = picks.flatMap((row, index) =>
-    changed.has(row) || (row.device.possible && !row.matchChoice) ? [index] : []);
+    changed.has(row) || roomConflict(row) || (row.device.possible && !row.matchChoice) ? [index] : []);
   const creating = new Set(picks.filter(row =>
-    !changed.has(row) && (!row.device.possible || row.matchChoice === "separate")));
+    !changed.has(row) && !roomConflict(row) && (!row.device.possible || row.matchChoice === "separate")));
   const links = picks.length - decisions.length - creating.size;
   const outside = picks.filter(row => !current.has(row.device.deviceId)).length;
   const locked = busy || !!uncertain;
@@ -103,7 +118,7 @@ export const ImportSelection = memo(function ImportSelection({
     const previous = picks.findIndex(row => row.device.deviceId === lastFocusedDevice.current);
     const index = decisions.find(candidate => candidate > previous) ?? decisions[0];
     if (index === undefined) return;
-    const button = document.getElementById(`${reviewId}-action-${index}`);
+    const button = document.getElementById(placement.required ? roomFieldId : `${reviewId}-action-${index}`);
     if (!button) return;
     button.focus({ preventScroll: true });
     button.scrollIntoView({ block: "center" });
@@ -160,10 +175,14 @@ export const ImportSelection = memo(function ImportSelection({
         <div className="min-w-0 flex-1 text-sm">
           <p className="font-semibold">{busy ? `Importing ${done}…` : uncertain ? "Check import" : `${picks.length} selected`}</p>
           {outside > 0 && <p className="text-xs text-ink-2">{outside} outside this view</p>}
+          {placement.placing.length > 0 && !uncertain && <p className="text-xs text-ink-2">
+            {placement.room ? `${placement.room.label} · ${placement.room.hint}` : "Choose room in review"} · Up to 50 unplaced devices
+          </p>}
         </div>
         {!uncertain && <Button variant="ghost" size="sm" disabled={busy} onClick={() => edit(new Map())}>Clear</Button>}
         <Button variant="primary" ref={returnTo} disabled={busy || filtering} onClick={() => {
           lastFocusedDevice.current = null;
+          if (placement.placing.length) placement.retry();
           setOpen(true);
         }} iconTrailing={<ChevronRight aria-hidden="true" />}>
           Review {picks.length}
@@ -197,7 +216,14 @@ export const ImportSelection = memo(function ImportSelection({
       </>}>
       <p className="mb-3 text-xs leading-5">{picks.some(row => row.guided) &&
         "Each new unit gets a record for manuals, supplies and maintenance. "}
-        Whole devices include supported readings and controls. Only confirmed rooms are filled in.</p>
+        Whole devices include supported readings and controls. {!placement.placing.length && "Only confirmed rooms are filled in."}</p>
+      {placement.placing.length > 0 && !uncertain && <AdoptionRoom id={roomFieldId} review={placement} rooms={rooms}
+        disabled={locked} choose={room => {
+          edit(new Map(picks.map(row => [row.device.deviceId, row.guided === "place"
+            ? { ...row, placement: room, roomConflict: false } : row])));
+          placement.retry();
+        }} refresh={() => { router.refresh(); placement.retry(); }}
+        omit={() => edit(new Map([...selected].filter(([id]) => !placement.blocked.has(id))))} />}
       {outside > 0 && <div className="mb-3 flex flex-wrap items-center justify-between gap-1 rounded-md bg-surface-2 p-2">
         <p>{outside} outside this view</p>
         {!locked && <Button size="sm" className="max-md:min-h-11"
@@ -215,9 +241,12 @@ export const ImportSelection = memo(function ImportSelection({
           const id = device.deviceId;
           const latest = registry.get(id);
           const title = deviceTitle(device);
-          const room = confirmedRoom(device) ? device.suggestedLocationName : null;
+          const room = row.guided === "place" ? placement.room?.label ?? "Choose a room above"
+            : confirmedRoom(device) ? device.suggestedLocationName : null;
           const stale = !uncertain && changed.has(row);
+          const duplicate = !uncertain && !stale && placement.blocked.get(id) === "check";
           const reload = stale && latest && !latest.linkedAssetId && !latest.ignored && (!row.guided || latest.adoption === row.guided) &&
+            (row.guided !== "place" || canPlaceTogether(latest)) &&
             needsReview({ ...row, changed: false }, latest) ? latest : undefined;
           const actionId = `${reviewId}-action-${index}`;
           const infoId = `${reviewId}-info-${index}`;
@@ -235,10 +264,13 @@ export const ImportSelection = memo(function ImportSelection({
                 {!current.has(id) && <p className="text-xs text-due">Outside this view</p>}
               </div>
               <IconButton icon={<X />} label={`Remove ${title} from selection`} disabled={locked}
-                id={stale && !reload ? actionId : undefined}
-                aria-describedby={stale ? reasonId : needsReference(device) ? infoId : undefined}
+                id={(stale && !reload) || duplicate ? actionId : undefined}
+                aria-describedby={stale || duplicate ? reasonId : needsReference(device) ? infoId : undefined}
                 onClick={() => changeOne(id)} />
             </div>
+            {duplicate && <p id={reasonId} className="rounded-md bg-surface-2 p-2 text-sm text-overdue">
+              Possible duplicate or conflicting link. Check this device separately before adding it here.
+            </p>}
             {stale && <div className="space-y-2 rounded-md bg-surface-2 p-3 text-sm text-overdue">
               <p id={reasonId}>This device changed in Home Assistant. {reload
                 ? "Reload to reset its category, readings and match."
@@ -247,6 +279,7 @@ export const ImportSelection = memo(function ImportSelection({
                 disabled={busy} onClick={() => changeOne(id, {
                   device: reload, reference: deviceReference(reload, entities[id] ?? []),
                   ...(row.guided && { guided: row.guided }),
+                  ...(row.placement && { placement: row.placement }),
                   category: suggestedCategory(reload, entities[id] ?? []), readings: [],
                 })}>Reload device</Button>}
             </div>}

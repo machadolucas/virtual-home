@@ -10,6 +10,13 @@ export type AdoptionBatch = {
   latest: number;
 };
 
+// A confirmed zone or other non-room mapping belongs in the individual editor.
+export function canPlaceTogether(device: BrowserDevice) {
+  return device.adoption === "place" && device.suggestedLocationSource !== "confirmed"
+    && !device.possible && !device.ignored && !device.linkedAssetId && !device.owners.length
+    && device.entryType !== "service";
+}
+
 function deviceType(entities: readonly BrowserEntity[]) {
   const active = new Set(entities.filter(row =>
     row.liveness === "live" && !row.disabledBy && !row.hiddenBy && !row.ignored && !row.entityCategory,
@@ -34,7 +41,11 @@ export function adoptionGroups(groups: readonly BrowserFloor[], entities: Record
       const status = device.adoption;
       if (!status || device.ignored || device.linkedAssetId || device.owners.length || device.entryType === "service") continue;
       if (status === "check") { check.push(device); continue; }
-      if (status === "place") { place.push(device); continue; }
+      if (status === "place") {
+        if (canPlaceTogether(device)) place.push(device);
+        else check.push(device);
+        continue;
+      }
       const room = confirmedRoom(device);
       if (!room || !device.suggestedLocationName || Boolean(device.possible) !== (status === "match")) continue;
       const type = status === "match" ? "Possible matches" : deviceType(entities[device.deviceId] ?? []);
@@ -61,9 +72,11 @@ export function adoptionGroups(groups: readonly BrowserFloor[], entities: Record
   return { batches, check: check.sort(recent), place: place.sort(recent) };
 }
 
-export function adoptionPicks(batch: AdoptionBatch, entities: Record<string, BrowserEntity[]>) {
+export function adoptionPicks(batch: Pick<AdoptionBatch, "devices"> & { status: AdoptionBatch["status"] | "place" },
+  entities: Record<string, BrowserEntity[]>) {
   const picks = new Map<string, PickedDevice>();
   for (const device of batch.devices) {
+    if (batch.status === "place" && !canPlaceTogether(device)) continue;
     const readings = entities[device.deviceId] ?? [];
     picks.set(device.deviceId, { device, reference: deviceReference(device, readings),
       category: suggestedCategory(device, readings), readings: [], guided: batch.status });

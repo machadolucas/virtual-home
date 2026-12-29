@@ -51,13 +51,26 @@ const entitySelections = z
     }
   });
 
+const placement = z.object({ value: z.string().min(1), reviewKey: mappingKey });
+const reviewedDevice = z.object({
+  deviceId: z.string().min(1),
+  deviceKey: mappingKey,
+});
+
+export const previewAdoptionRoomInput = z.object({
+  accountId: z.string().min(1).max(240),
+  placement,
+  devices: z.array(reviewedDevice).min(1).max(50)
+    .refine(rows => new Set(rows.map(row => row.deviceId)).size === rows.length),
+});
+
 /**
  * Bulk "import & link", for the case the single-device dialog cannot serve: a registry with
  * hundreds of devices.
  *
  * The role per entity is explicit rather than guessed: `battery_level` decides what the
  * low-battery rule watches, and guessing that from a device class would quietly point a rule at
- * the wrong sensor. The location comes from the device's own confirmed area mapping, or nothing.
+ * the wrong sensor. Only an explicit one-time room can place a unit without a confirmed mapping.
  *
  * Capped at 50 per call because AGENTS.md rule 3 asks for short transactions and chunked bulk
  * work; the caller sends chunks and reports progress.
@@ -66,10 +79,9 @@ export const importDevicesInput = z.object({
   accountId: z.string().min(1).max(240),
   devices: z
     .array(
-      z.object({
-        deviceId: z.string().min(1),
-        deviceKey: z.string().regex(/^[a-f0-9]{64}$/),
-        guided: z.enum(["ready", "match"]).optional(),
+      reviewedDevice.extend({
+        guided: z.enum(["ready", "match", "place"]).optional(),
+        placement: placement.optional(),
         matchChoice: z.enum(["existing", "separate"]).optional(),
         mappedLocationId: z.string().min(1).nullable(),
         category: z.enum(ASSET_CATEGORIES).optional(),
@@ -80,7 +92,18 @@ export const importDevicesInput = z.object({
     .max(50)
     .superRefine((devices, ctx) => {
       const deviceIds = new Set<string>();
+      const room = devices.find(row => row.placement)?.placement;
       for (const [index, device] of devices.entries()) {
+        if (device.guided === "place"
+          ? !device.placement || device.mappedLocationId !== null || device.matchChoice !== undefined
+            || device.placement.value !== room?.value || device.placement.reviewKey !== room?.reviewKey
+          : device.placement !== undefined) {
+          ctx.addIssue({
+            code: "custom",
+            message: "Choose one room only for devices without a confirmed mapping.",
+            path: [index, "placement"],
+          });
+        }
         if (deviceIds.has(device.deviceId)) {
           ctx.addIssue({
             code: "custom",

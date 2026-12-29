@@ -535,6 +535,8 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
   const disabledSignal = `sensor.e2e_${viewport}_signal`;
   const occupancy = `binary_sensor.e2e_${viewport}_occupancy`;
   await login(page, "lucas", { next: "/home-assistant" });
+  // The unplaced fixtures push this device beyond the first 64 rows.
+  await page.getByRole("button", { name: /^Show \d+ more$/ }).click();
   await page.getByRole("checkbox", { name: `Select ${name} for bulk import`, exact: true }).check();
   const search = page.getByRole("searchbox", { name: "Search devices" });
   await search.fill(temperature);
@@ -684,6 +686,7 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
   await expect(dialog).toBeHidden();
   await expect(page.getByRole("link", { name: new RegExp(name) })).toHaveCount(0);
   await page.getByRole("link", { name: "Import from Home Assistant", exact: true }).click();
+  await page.getByRole("searchbox", { name: "Search devices" }).fill(name);
   await expect(page.getByRole("checkbox", { name: `Select ${name} for bulk import`, exact: true })).toBeVisible();
   await expect(page.getByText(`Already ${name}`, { exact: true })).toHaveCount(0);
   // Archived equipment is preserved in history but must not reappear in the viewer's placeable list.
@@ -804,6 +807,7 @@ test("link a late registry reading by friendly name, with optional details and a
 
   // Hold the new search while the previous area's choices are still on screen.
   const previous = page.getByRole("group", { name: "Device results", exact: true });
+  await previous.getByRole("button", { name: /^Show \d+ more$/ }).click();
   const previousOwner = previous.getByRole("link").filter({ hasText: `Already ${name}` });
   await expect(previousOwner).toBeVisible();
   const controls = await previous.locator("button:enabled").count();
@@ -865,7 +869,7 @@ test("link a late registry reading by friendly name, with optional details and a
   await more.getByRole("textbox", { name: /^Name/ }).fill(customName);
   const other = await page.context().newPage();
   try {
-    await other.goto("/home-assistant");
+    await other.goto("/home-assistant?q=" + encodeURIComponent(device));
     await other.getByRole("button", { name: `Link more to ${device}`, exact: true }).click();
     const sharing = other.getByRole("dialog", { name: device, exact: true });
     await sharing.getByRole("checkbox", { name: "Link the whole device" }).click();
@@ -3836,6 +3840,53 @@ test("adopt devices by room after checking duplicates and unplaced units, then g
   await expect(suggestions).toHaveCount(0);
   await expect(page.getByText("Already Porch " + key + " north", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("give unplaced devices one room, resolve conflicts and keep edits across the review", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/home-assistant" });
+  const key = haFixtureKey(info.project.name);
+  const dock = `Dock ${key}-kit`;
+  const guide = page.getByRole("region", { name: "Suggested imports" });
+  await guide.getByRole("button", { name: /^See all / }).click();
+  await guide.getByRole("button", { name: /^Choose room \d+/ }).click();
+  const search = guide.getByRole("searchbox", { name: "Find a suggested device" });
+  await search.fill(dock + " left");
+  await guide.getByRole("checkbox", { name: new RegExp("^Place " + dock + " left · light") }).check();
+  await search.fill(dock + " right");
+  await guide.getByRole("button", { name: "Select 1 shown" }).click();
+  await expect(guide).toContainText("1 outside this search");
+  await guide.getByRole("button", { name: "Choose room for 2" }).click();
+  const sheet = page.getByRole("dialog", { name: "Review equipment" });
+  const save = sheet.getByRole("button", { name: "Import 2", exact: true });
+  const room = sheet.getByRole("combobox", { name: "Room for 2 devices" });
+  await expect(save).toBeDisabled();
+  await sheet.getByLabel("Category for " + dock + " right").selectOption("hvac");
+  await room.click();
+  await page.getByRole("option", { name: /^Room B/ }).click();
+  await expect(sheet).toContainText("Possible duplicate or conflicting link");
+  await expect(sheet.getByRole("button", { name: "Leave out 1" })).toBeVisible();
+  await expect(save).toBeDisabled();
+  await room.click();
+  await page.getByRole("option", { name: /^Room A/ }).click();
+  await expect(sheet).toContainText("No conflicts found in Room A");
+  await expect(save).toBeEnabled();
+  await sheet.getByRole("button", { name: "Keep choosing" }).click();
+  await page.getByRole("searchbox", { name: "Search devices" }).fill(dock);
+  await page.getByRole("checkbox", { name: "Select " + dock + " centre for bulk import" }).check();
+  await page.getByRole("button", { name: "Review 3", exact: true }).click();
+  await expect(sheet.getByRole("combobox", { name: "Room for 3 devices" })).toContainText("Room A");
+  await expect(sheet.getByLabel("Category for " + dock + " right")).toHaveValue("hvac");
+  await expect(sheet).toContainText("No conflicts found in Room A");
+  await info.attach("guided-room", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  await sheet.getByRole("button", { name: "Import 3", exact: true }).click();
+  await expect(sheet).toBeHidden();
+  await expect(page.getByText("3 added to Equipment", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: new RegExp("^Already " + dock + " left · Ref") })).toBeVisible();
+  await page.getByRole("link").filter({ hasText: "Already " + dock + " centre" }).click();
+  await expect(page.getByRole("heading", { name: dock + " centre", exact: true })).toBeVisible();
+  await expect(page.getByText(/Room A/).first()).toBeVisible();
 });
 
 test("choose a monitored battery reading, keep its identity and reopen the saved rule", async ({ page }, info) => {

@@ -29,6 +29,8 @@ import { useAction } from "@/features/settings/actionClient";
 import { rankImportTargets, type ImportTarget } from "./importTargets";
 import { ImportSelection } from "./ImportSelection";
 import { Adoption } from "./Adoption";
+import { canPlaceTogether } from "./adoptionGroups";
+import type { AdoptionRoomOption } from "./AdoptionRoom";
 import { chooseReading, deviceReference, deviceTitle, duplicateNames, needsReview, suggestedCategory, type PickedDevice } from "./importBatch";
 import { importHaDevice } from "@/server/actions/ha/import";
 
@@ -134,6 +136,7 @@ export function RegistryBrowser({
   showDead,
   query,
   locations,
+  rooms,
   assets,
   entitiesByDevice,
 }: {
@@ -151,6 +154,7 @@ export function RegistryBrowser({
   showDead: boolean;
   query: string;
   locations: readonly Choice[];
+  rooms: readonly AdoptionRoomOption[];
   assets: readonly ImportTarget[];
   /** Entities per device, pre-loaded for the devices on this page. */
   entitiesByDevice: Record<string, BrowserEntity[]>;
@@ -158,6 +162,7 @@ export function RegistryBrowser({
   const router = useRouter();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [selected, setSelected] = useState<Map<string, PickedDevice>>(() => new Map());
+  const placing = selected.values().next().value?.guided === "place";
   const [bulkBusy, setBulkBusy] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [view, setView] = useState<DeviceView>(destination ? "available" : "all");
@@ -214,9 +219,12 @@ export function RegistryBrowser({
   const select = useCallback((devices: BrowserDevice[], checked: boolean) => {
     setSelected(previous => {
       const next = new Map(previous);
+      const first = previous.values().next().value;
       for (const device of devices) {
         if (!checked) next.delete(device.deviceId);
+        else if (first?.guided === "place" && (!canPlaceTogether(device) || next.size >= 50)) continue;
         else if (!next.has(device.deviceId)) next.set(device.deviceId, {
+          ...(first?.guided === "place" && { guided: "place", placement: first.placement }),
           device, reference: deviceReference(device, entitiesByDevice[device.deviceId] ?? []), category: suggestedCategory(device, entitiesByDevice[device.deviceId] ?? []), readings: [],
         });
       }
@@ -337,16 +345,17 @@ export function RegistryBrowser({
                 <h4 className="text-sm font-medium text-ink-2">{area.areaName}</h4>
                 {area.devices.length < area.total && <span className="text-xs text-ink-2">
                   {area.devices.length} of {area.total} shown
-                  {!destination && area.available.length > 1 && " · Area selection includes all available matches"}
+                  {!destination && !placing && area.available.length > 1 && " · Area selection includes all available matches"}
                 </span>}
               </div>
-              {!destination && <SelectAvailable name={area.areaName} devices={area.available} disabled={locked}
+              {!destination && !placing && <SelectAvailable name={area.areaName} devices={area.available} disabled={locked}
                 selected={selected} select={select} />}
             </div>
             <ul className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
               {area.devices.map((device) => (
                 <DeviceRow key={device.deviceId} device={device} accountId={accountId}
                   destination={destination} targetIds={targetIds} references={references}
+                  cannotPick={placing && !selected.has(device.deviceId) && (selected.size >= 50 || !canPlaceTogether(device))}
                   entities={entitiesByDevice[device.deviceId] ?? EMPTY_ENTITIES}
                   showReference={needsReference(device) && !device.matchedReading}
                   openDevice={openDevice} locked={locked} picked={selected.get(device.deviceId)} select={select} updateRole={updateRole} />
@@ -356,7 +365,7 @@ export function RegistryBrowser({
         ))}
       </div>
     )),
-    [shownGroups, accountId, destination, selected, locked, select, openDevice, updateRole, needsReference, entitiesByDevice, targetIds, references],
+    [shownGroups, accountId, destination, selected, locked, select, openDevice, updateRole, needsReference, entitiesByDevice, targetIds, references, placing],
   );
 
   if (cacheEmpty && !selected.size && !visit) {
@@ -371,6 +380,17 @@ export function RegistryBrowser({
 
   return (
     <div className="flex flex-col gap-4">
+      {!destination && !query && !filtering && !area && view === "all" && !extraFilters &&
+        !selected.size && !locked && !receipt && (
+        <Adoption groups={groups} entities={entitiesByDevice} openDevice={openDevice}
+          canPlace={rooms.length > 0}
+          canLink={targetIds.size > 0}
+          review={picks => {
+            if (!picks.size || !startReview.current) return;
+            setSelected(picks);
+            startReview.current();
+          }} />
+      )}
       <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(10rem,16rem)_auto]">
         <label className="col-span-2 min-w-0 sm:col-span-1">
           <span className="sr-only">Search devices</span>
@@ -449,16 +469,6 @@ export function RegistryBrowser({
           {filtering ? "Updating…" : remaining ? `Showing ${shown} of ${visibleDeviceCount} devices` : `${visibleDeviceCount} shown`}
         </span>
       </div>
-      {!destination && !query && !filtering && !area && view === "all" && !extraFilters &&
-        !selected.size && !locked && !receipt && (
-        <Adoption groups={groups} entities={entitiesByDevice} openDevice={openDevice}
-          canLink={targetIds.size > 0}
-          review={picks => {
-            if (!picks.size || !startReview.current) return;
-            setSelected(picks);
-            startReview.current();
-          }} />
-      )}
       {view === "possible" && visibleDeviceCount > 0 && <p className="text-sm text-ink-2">
         Same make and model in a confirmed room. Review each match before linking.
       </p>}
@@ -482,7 +492,7 @@ export function RegistryBrowser({
           entities: entitiesByDevice[visit.device.deviceId] ?? EMPTY_ENTITIES, locations, assets }}
         inResults={visible.has(visit.device.deviceId)}
         onClose={resume => setVisit({ ...visit, open: false, resume })} />}
-      {matchingAreas.length > 1 && <SelectAvailable devices={matchingAreas.flatMap(area => area.available)}
+      {!placing && matchingAreas.length > 1 && <SelectAvailable devices={matchingAreas.flatMap(area => area.available)}
         disabled={locked || filtering} selected={selected} select={select} />}
       {visibleDeviceCount === 0 ? (
         <div className="flex flex-wrap items-center gap-x-4 text-sm text-ink-2">
@@ -518,7 +528,7 @@ export function RegistryBrowser({
         </FilteringContext.Provider>
       )}
       {!destination && <ImportSelection accountId={accountId} selected={selected} current={visible} registry={registry}
-        startReview={startReview} onReceipt={setReceipt}
+        startReview={startReview} onReceipt={setReceipt} rooms={rooms}
         entities={entitiesByDevice} onChange={setSelected} busy={bulkBusy} filtering={filtering || !!visit?.resume} onUnconfirmed={setUnconfirmed}
         onBusy={handleBulkBusy} />}
     </div>
@@ -544,8 +554,9 @@ function OwnerLink({ id, label, locked }: { id: string; label: string; locked: b
 // Selecting a reading changes only that device's entry. New registry data and
 // filter locks still propagate to every affected row.
 const DeviceRow = memo(function DeviceRow({
-  device, accountId, destination, targetIds, references, entities, showReference, locked, picked, select, openDevice, updateRole,
+  device, accountId, destination, targetIds, references, entities, showReference, locked, picked, select, openDevice, updateRole, cannotPick,
 }: Omit<ImportDialogProps, "locations" | "assets"> & {
+  cannotPick: boolean;
   targetIds: ReadonlySet<string>;
   references: ReadonlyMap<string, string>;
   openDevice: OpenDevice;
@@ -578,7 +589,7 @@ const DeviceRow = memo(function DeviceRow({
             className="after:absolute after:inset-y-0 after:-left-3 after:w-11 after:content-['']"
             describedBy={referenceId}
             checked={!!picked}
-            disabled={locked}
+            disabled={locked || cannotPick}
             onCheckedChange={(checked) =>
               select([device], checked === true)
             }

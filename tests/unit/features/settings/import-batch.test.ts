@@ -46,17 +46,35 @@ describe("suggested imports", () => {
     const possible = { id: "unit", name: "Fixture", room: "Room" };
     const { batches, check, place } = adoptionGroups(floor([ready(1),
       { ...ready(2), adoption: "match", possible }, { ...ready(3), adoption: "check" },
-      { ...ready(4), adoption: "place", suggestedLocationId: null }, { ...ready(5), ignored: true },
+      { ...ready(4), adoption: "place", suggestedLocationId: null, suggestedLocationSource: null }, { ...ready(5), ignored: true },
       { ...ready(6), linkedAssetId: "old" }, { ...ready(7), entryType: "service" },
       { ...ready(8), possible }, { ...ready(9), suggestedLocationSource: "suggested" },
+      { ...ready(10), adoption: "place", suggestedLocationId: "zone" },
     ]), {});
     expect(batches.map(b => b.status)).toEqual(["match", "ready"]);
     expect(batches.flatMap(b => b.devices.map(row => row.deviceId))).toEqual(["device2", "device1"]);
-    expect(check.map(row => row.deviceId)).toEqual(["device3"]);
+    expect(check.map(row => row.deviceId)).toEqual(["device10", "device3"]);
     expect(place.map(row => row.deviceId)).toEqual(["device4"]);
     const suggested = [...adoptionPicks(batches[0]!, {}).values()][0]!;
     expect(suggested.guided).toBe("match");
     expect(suggested.matchChoice).toBeUndefined();
+  });
+  it("keeps a failed room check separate from changes to the device and retries only unresolved devices", async () => {
+    const devices = [1, 2].map(n => ({ ...ready(n), adoption: "place" as const, suggestedLocationSource: null, suggestedLocationId: null }));
+    const first = adoptionPicks({ devices, status: "place" }, {});
+    const placement = { value: "new-room", reviewKey: "r1" };
+    const rows = [...first.values()].map(item => ({ ...item, category: "hvac" as const, placement }));
+    const chunks = importChunks("owner", rows, "first");
+    const action = async () => ({ ok: true as const, data: { createdCount: 1,
+      skipped: [{ deviceId: "device1", reason: "ha_import_room_conflict" }] } });
+    const summary = await saveChunks(chunks, action, () => {});
+    expect(chunks[0]?.input.devices[0]).toMatchObject({ guided: "place", placement, mappedLocationId: null });
+    expect(summary.remaining).toEqual([{ ...rows[0], roomConflict: true }]);
+    const retry = importChunks("owner", summary.remaining.map(row => ({ ...row, roomConflict: false,
+      placement: { value: "another", reviewKey: "r2" } })), "second");
+    const saved = await saveChunks(retry, async () => ({ ok: true, data: { createdCount: 1, skipped: [] } }), () => {}, summary);
+    expect(saved.confirmed?.map(item => item.devices.map(d => d.deviceId))).toEqual([["device2"], ["device1"]]);
+    expect(saved.created).toBe(2);
   });
 });
 

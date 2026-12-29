@@ -4,6 +4,7 @@ import { loadEnv } from "@/env";
 import { requireSessionPage } from "@/server/auth/session";
 import { readIntegrationStatus, workerAlive } from "@/server/ha/status";
 import { importTargets } from "@/server/queries/ha/importReview";
+import { adoptionRooms } from "@/server/queries/ha/adoptionRooms";
 import { listMappingLocations } from "@/server/queries/ha/mappings";
 import { browseRegistry, readEntitiesByDevice } from "@/server/queries/ha/registry";
 import { pageContext } from "@/server/queries/settings/household";
@@ -143,6 +144,7 @@ export default async function HomeAssistantDevicesPage({
       showDead={showDead}
       query={query}
       locations={locations}
+      rooms={destination ? [] : adoptionRooms(db)}
       assets={assets}
       entitiesByDevice={entitiesByDevice}
     />

@@ -26,7 +26,8 @@ import { userContext } from "@/server/queries/settings/household";
 import { readAreaMappings } from "@/server/queries/ha/registry";
 import { importReceiptKey, importSystemReview, importSystemReviewInput, type ImportedUnit } from "@/server/queries/ha/importSystemReview";
 import { adoptionIndex } from "@/server/queries/ha/adoption";
-import { ignoredImportDevices, importCatalog, importOwners, importReadings, importReviewKey,
+import { checkAdoptionRoom, readImportBatch } from "@/server/queries/ha/adoptionRooms";
+import { importOwners, importReadings, importReviewKey,
   importTargets, isUnifiOnlyDevice, possibleEquipment } from "@/server/queries/ha/importReview";
 import { importDeviceInput, importDevicesInput } from "./schemas";
 
@@ -231,17 +232,14 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
 
       const ctx = userContext(session, tx);
       const at = nowMs();
-      const mappings = readAreaMappings(tx);
-      const ids = selection.devices.map(device => device.deviceId);
-      const owners = importOwners(tx, ids);
-      const ignoredDevices = ignoredImportDevices(tx);
-      const catalog = importCatalog(tx);
-      const possibleByDevice = possibleEquipment(tx, catalog);
-      const readings = importReadings(tx, ids);
-      const guidedIds = selection.devices.filter(row => row.guided).map(row => row.deviceId);
+      const batch = readImportBatch(tx, selection.devices.map(device => device.deviceId));
+      const { mappings, owners, ignoredDevices, catalog, possibleByDevice, readings, devices } = batch;
+      const placed = selection.devices.filter(row => row.guided === "place");
+      const destination = placed[0]?.placement;
+      const room = destination ? checkAdoptionRoom(tx, destination, placed, batch) : undefined;
+      const blocked = new Map(room?.blocked.map(row => [row.deviceId, row.reason]));
+      const guidedIds = selection.devices.filter(row => row.guided && row.guided !== "place").map(row => row.deviceId);
       const adoptionFor = guidedIds.length ? adoptionIndex(tx, catalog, readings, guidedIds) : undefined;
-      const devices = new Map(tx.select().from(haDevice).where(inArray(haDevice.deviceId, ids)).all()
-        .map(row => [row.deviceId, row]));
       const saved: ImportResult = { createdCount: 0, skipped: [] };
       const units: ImportedUnit[] = [];
       const { skipped } = saved;
@@ -251,7 +249,13 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
         const device = devices.get(deviceId);
         const possible = possibleByDevice.get(deviceId);
         const ignored = ignoredDevices.has(deviceId);
-        if (selectedDevice.guided && (ignored || owners.has(deviceId)
+        if (selectedDevice.guided === "place") {
+          const reason = blocked.get(deviceId);
+          if (!room || reason) {
+            skipped.push({ deviceId, reason: reason === "changed" ? "ha_import_changed" : "ha_import_room_conflict" });
+            continue;
+          }
+        } else if (selectedDevice.guided && (ignored || owners.has(deviceId)
           || selectedDevice.guided !== adoptionFor?.(deviceId, possible))) {
           skipped.push({ deviceId, reason: "ha_import_changed" });
           continue;
@@ -280,8 +284,8 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
         }
 
         const isVirtual = device.entryType === "service";
-        // Only a *confirmed* mapping sets a location in bulk. A suggestion is the name matcher's
-        // guess, and applying it to a batch would turn a guess into recorded fact.
+        // Check the actual mapping independently of any one-time room. A suggested mapping
+        // must never become a placement by itself.
         const mapping = device.areaId === null ? undefined : mappings.get(device.areaId);
         const mappedLocationId = !isVirtual && mapping?.source === "confirmed" ? mapping.locationId : null;
         if (selectedDevice.deviceKey !== importReviewKey(device, [], readings, possible)
@@ -307,7 +311,7 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
             modelName: device.model,
             serialNumber: null,
             productCode: null,
-            locationId: selection.useMappedLocation ? mappedLocationId : null,
+            locationId: selectedDevice.placement?.value ?? (selection.useMappedLocation ? mappedLocationId : null),
             parentAssetId: null,
             isVirtual,
             status: "installed",

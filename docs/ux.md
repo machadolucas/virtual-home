@@ -1530,7 +1530,12 @@ once. Review only selects the devices. **Import** saves them. Matches need an
 explicit link or separate-unit choice. No individual reading role is assumed.
 After saving, **Add to system** can group those units. Dismiss the receipt for
 the next suggestion. In **See all**, check similar records under **Check links**
-and use **Choose room** to place a device without a confirmed area mapping.
+and use **Choose room** to place up to 50 devices without a confirmed area mapping.
+Select devices for one room, then choose the room once. The review checks for
+similar equipment, changed devices and conflicting links. Choose another room
+or leave exceptions for individual review. **Keep choosing** lets you add
+eligible devices to that room and pick readings. The room applies only to
+this import. It does not update saved area matches or Home Assistant.
 Search and the full list still include devices outside these suggestions.
 
 Narrow the list by Home Assistant area and link status. **Available** includes
