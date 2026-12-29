@@ -199,6 +199,8 @@ test("equipment and its linked supply count deliveries on the household arrival 
   await edit.getByRole("button", { name: "Add a line", exact: true }).press("Enter");
   await edit.getByRole("combobox", { name: "Item this unit consumes", exact: true }).press("Enter");
   await page.getByRole("option").filter({ has: page.getByText(name, { exact: true }) }).click();
+  await edit.getByRole("combobox", { name: "What role it plays", exact: true }).click();
+  await page.getByRole("option", { name: "Battery", exact: true }).click();
   await edit.getByRole("textbox", { name: "How many it takes", exact: true }).fill("2");
   await edit.getByRole("button", { name: "Save", exact: true }).press("Enter");
   const item = unit.getByRole("link", { name, exact: true });

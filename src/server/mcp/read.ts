@@ -103,7 +103,7 @@ export function getRecord(handle: DbHandle, raw: unknown) {
       record.plans = select("SELECT id,title,status,schedule_kind FROM maintenance_plan WHERE asset_id=? ORDER BY id LIMIT 100", input.id);
       record.tasks = select("SELECT id,title,status,due_date FROM maintenance_occurrence WHERE asset_id=? AND status IN ('pending','due') ORDER BY due_date,id LIMIT 100", input.id);
     }
-    if (input.include.includes("consumables")) record.consumables = select("SELECT ac.*,p.name,p.unit,ps.on_hand_milli FROM asset_consumable ac JOIN part p ON p.id=ac.part_id LEFT JOIN part_stock ps ON ps.part_id=p.id WHERE ac.asset_id=? LIMIT 100", input.id);
+    if (input.include.includes("consumables")) record.consumables = select("SELECT ac.*,p.name,p.unit,p.tracking_mode,p.is_kit,p.archived_at_ms,ps.on_hand_milli FROM asset_consumable ac JOIN part p ON p.id=ac.part_id LEFT JOIN part_stock ps ON ps.part_id=p.id WHERE ac.asset_id=? LIMIT 100", input.id);
     if (input.include.includes("controls")) record.controls = readEquipmentHaControls(handle.db, input.id);
   }
   if (input.kind === "supplies") record.stock = select("SELECT * FROM part_stock WHERE part_id=?", input.id)[0] ?? null;
@@ -124,7 +124,7 @@ const relationships:Record<string,string>={
   "equipment.plans":"SELECT id,title,status,schedule_kind,updated_at_ms FROM maintenance_plan WHERE asset_id=?",
   "equipment.tasks":"SELECT id,title,status,due_date,updated_at_ms FROM maintenance_occurrence WHERE asset_id=?",
   "equipment.history":"SELECT id,completed_local_date,outcome,notes,updated_at_ms FROM completion WHERE asset_id=?",
-  "equipment.consumables":"SELECT ac.id,ac.part_id,p.name,ac.role,ac.qty_milli,p.unit FROM asset_consumable ac JOIN part p ON p.id=ac.part_id WHERE ac.asset_id=?",
+  "equipment.consumables":"SELECT ac.id,ac.part_id,p.name,ac.role,ac.qty_milli,ac.notes,p.unit,p.tracking_mode,p.is_kit,p.archived_at_ms FROM asset_consumable ac JOIN part p ON p.id=ac.part_id WHERE ac.asset_id=?",
   "equipment.placements":"SELECT * FROM asset_placement WHERE asset_id=?",
   "equipment.systems":"SELECT s.id,s.name,s.kind,s.status FROM system_asset sa JOIN system s ON s.id=sa.system_id WHERE sa.asset_id=?",
   "supplies.stock_movements":"SELECT id,kind,qty_milli,occurred_at_ms,notes,storage_place_id,lot_id FROM stock_transaction WHERE part_id=?",
@@ -159,5 +159,7 @@ export function listRelated(handle:DbHandle,raw:unknown){
   args.push(input.id);
   const rows=handle.sqlite.prepare(`SELECT * FROM (${query}) WHERE id>? ORDER BY id LIMIT ?`).all(...args,after,input.limit+1) as Record<string,unknown>[];
   const more=rows.length>input.limit;rows.length=Math.min(rows.length,input.limit);
-  return {kind:input.kind,id:input.id,relation:input.relation,items:rows.map(compact),nextCursor:more?Buffer.from(JSON.stringify({after:rows.at(-1)!.id,fingerprint})).toString("base64url"):null};
+  // These rows round-trip through a full-list write. Keep null and the full 500-character note.
+  const items = rows.map(key === "equipment.consumables" ? camel : compact);
+  return {kind:input.kind,id:input.id,relation:input.relation,items,nextCursor:more?Buffer.from(JSON.stringify({after:rows.at(-1)!.id,fingerprint})).toString("base64url"):null};
 }

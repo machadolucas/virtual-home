@@ -65,6 +65,9 @@ export default async function NewEquipmentRecord({ searchParams, intercepted = f
         value: part.id,
         label: part.name,
         hint: part.spec ?? part.unit,
+        unit: part.unit,
+        trackingMode: part.trackingMode,
+        isKit: part.isKit,
       }))}
       systems={listSystemChoices(db).filter((choice) => choice.memberAssetIds.length < SYSTEM_MEMBER_LIMIT).map((system) => ({
         value: system.id,

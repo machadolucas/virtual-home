@@ -17,6 +17,8 @@ import { mutate,decideRequest,requestStatus } from "@/server/mcp/mutations";
 import { entityKinds,searchRecords,getRecord,listRelated,recordHref } from "@/server/mcp/read";
 import { readUrlState } from "@/house/store/urlSync";
 import { describeOperations } from "@/server/mcp/operations";
+import { runOperation } from "@/server/operations/core";
+import { setConsumables } from "@/server/operations/assets/equipment";
 import { POST,GET,PUT } from "@/app/mcp/route";
 
 let handle:DbHandle,actor:string,identity:McpIdentity,token:string;
@@ -143,6 +145,25 @@ describe("MCP authoring and bounded reads",()=>{
     write("equipment.patch",{assetId:id,patch:{notes:null}},{expectedRevision:revision(id)});
     expect(getRecord(handle,{kind:"equipment",id}).record.notes).toBeNull();
     expect(searchRecords(handle,{kind:"equipment",query:"Fixture"}).items).toHaveLength(1);
+  });
+  it("detects an intervening browser supply edit and returns complete notes for replacement lists", () => {
+    const id = equipment(), old = revision(id);
+    const supply = write("supplies.create", { name: "Fixture filter", trackingMode: "discrete", unit: "pcs" });
+    const partId = (supply.result as { partId: string }).partId;
+    const line = { partId, role: "filter", qtyMilli: 1000, notes: "Filter orientation. ".repeat(20).trim() };
+    runOperation(setConsumables, { assetId: id, expectedConsumables: [], consumables: [line] }, { user: { id: actor } });
+    expect(() => write("equipment.consumables", { assetId: id, consumables: [] }, { expectedRevision: old }))
+      .toThrow("revision_conflict");
+    const items = () => listRelated(handle, { kind: "equipment", id, relation: "consumables" }).items;
+    expect(items()).toMatchObject([{ ...line, unit: "pcs", trackingMode: "discrete" }]);
+    write("equipment.consumables", {
+      assetId: id, consumables: [{ partId, role: "filter", qtyMilli: 2000 }],
+    }, { expectedRevision: revision(id) });
+    expect(getRecord(handle, { kind: "equipment", id, include: ["consumables"] }).record.consumables)
+      .toMatchObject([{ ...line, qtyMilli: 2000 }]);
+    write("equipment.consumables", { assetId: id, consumables: [{ ...line, notes: null }] },
+      { expectedRevision: revision(id) });
+    expect(items()).toMatchObject([{ ...line, notes: null }]);
   });
   it("rejects stale/mismatched revisions and unrecognized patch fields",()=>{
     const id=equipment(),old=revision(id);

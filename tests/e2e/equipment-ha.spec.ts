@@ -772,6 +772,82 @@ test("review a category change across filters and distinguish a matching name fr
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("edit the supplies for a unit without losing notes or a newer edit", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/supplies/new" });
+  const suffix = `${info.project.name} ${Date.now()}`;
+  const unitName = `Test fan ${suffix}`;
+  const partName = `Pocket filter ${suffix}`;
+  const note = "Replace the pair together";
+  await page.getByLabel(/^Name/).fill(partName);
+  await page.getByRole("button", { name: "Add the item", exact: true }).press("Enter");
+  await expect(page.getByRole("heading", { name: partName, exact: true })).toBeVisible();
+  await page.goto("/equipment/new");
+  const form = page.getByRole("dialog", { name: "New equipment", exact: true });
+  await form.getByRole("textbox", { name: /^Name/ }).first().fill(unitName);
+  await form.getByRole("button", { name: "Add the equipment", exact: true }).press("Enter");
+  const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await unit.getByRole("tab", { name: "Maintenance", exact: true }).press("Enter");
+  const open = unit.getByRole("button", { name: "Edit consumables", exact: true });
+  await open.press("Enter");
+  const edit = page.getByRole("dialog", { name: "What this unit consumes", exact: true });
+  const save = edit.getByRole("button", { name: "Save", exact: true });
+  const qty = edit.getByRole("textbox", { name: "How many it takes" });
+  const notes = edit.getByRole("textbox", { name: "Consumable notes" });
+  const addLine = async () => {
+    await edit.getByRole("button", { name: "Add a line", exact: true }).press("Enter");
+    await edit.getByRole("combobox", { name: "Item this unit consumes" }).last().click();
+    const search = page.getByRole("searchbox", { name: "Search options" });
+    if (await search.isVisible()) await search.fill(partName);
+    await page.getByRole("option").filter({ has: page.getByText(partName, { exact: true }) }).click();
+    await expect(save).toBeDisabled();
+    await edit.getByRole("combobox", { name: "What role it plays" }).last().click();
+    await page.getByRole("option", { name: "Filter", exact: true }).click();
+  };
+  await addLine();
+  await qty.fill("1.5");
+  await expect(edit.getByText("Use a whole number.", { exact: true })).toBeVisible();
+  await expect(save).toBeDisabled();
+  await qty.fill("2");
+  await notes.fill(note);
+  await addLine();
+  await expect(edit.getByText("This item already has this role.", { exact: true })).toBeVisible();
+  await expect(save).toBeDisabled();
+  await edit.getByRole("button", { name: "Remove this line" }).last().click();
+  await expect(save).toBeEnabled();
+  await info.attach("consumable-editor", { body: await page.screenshot(), contentType: "image/png" });
+  await save.click();
+  await expect(unit.getByText(note, { exact: true })).toBeVisible();
+  await open.click();
+  await notes.fill("Discard this change");
+  await edit.getByRole("button", { name: "Cancel" }).click();
+  await open.click();
+  await expect(notes).toHaveValue(note);
+  await qty.fill("4");
+  const other = await page.context().newPage();
+  try {
+    await other.goto(page.url());
+    await other.getByRole("tab", { name: "Maintenance", exact: true }).press("Enter");
+    await other.getByRole("button", { name: "Edit consumables", exact: true }).click();
+    await other.getByRole("textbox", { name: "How many it takes" }).fill("3");
+    await other.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(other.getByText("3 pcs", { exact: true })).toBeVisible();
+    await expect(other.getByText(note, { exact: true })).toBeVisible();
+  } finally { await other.close(); }
+  await save.click();
+  await expect(edit.getByText(/The saved supplies changed/)).toBeVisible();
+  await expect(qty).toHaveValue("4");
+  await edit.getByRole("button", { name: "Load saved list" }).click();
+  await expect(qty).toHaveValue("3");
+  await expect(notes).toHaveValue(note);
+  await notes.clear();
+  await save.click();
+  await expect(edit).toBeHidden();
+  await expect(unit.getByText(note, { exact: true })).toHaveCount(0);
+  await expect(unit.getByText("3 pcs", { exact: true })).toBeVisible();
+});
+
 test("compare assigned and marked rooms and preserve the choice across an older edit", async ({ page }, info) => {
   page.setDefaultTimeout(10_000);
   await disableServiceWorkerRegistration(page);

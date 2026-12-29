@@ -57,6 +57,8 @@ export interface ConsumableEntry {
   qtyMilli: number;
   unit: (typeof part.$inferSelect)["unit"];
   isKit: boolean;
+  stockMode: (typeof part.$inferSelect)["stockMode"];
+  archivedAtMs: number | null;
   onHandMilli: number;
   notes: string | null;
 }
@@ -217,6 +219,8 @@ export function readAssetDetail(
       qtyMilli: assetConsumable.qtyMilli,
       unit: part.unit,
       isKit: part.isKit,
+      stockMode: part.stockMode,
+      archivedAtMs: part.archivedAtMs,
       onHandMilli: sql<number>`coalesce(sum(${stockTransaction.qtyMilli}), 0)`,
       notes: assetConsumable.notes,
     })

@@ -237,7 +237,7 @@ export function listStoragePlaces(
 export function listPartOptions(
   tx: Db,
   options: { excludeKits?: boolean } = {},
-): { id: string; name: string; unit: PartUnit; isKit: boolean; spec: string | null }[] {
+): { id: string; name: string; unit: PartUnit; trackingMode: PartTrackingMode; isKit: boolean; spec: string | null }[] {
   const where = options.excludeKits
     ? and(isNull(part.archivedAtMs), eq(part.isKit, false))
     : isNull(part.archivedAtMs);
@@ -246,6 +246,7 @@ export function listPartOptions(
       id: part.id,
       name: part.name,
       unit: part.unit,
+      trackingMode: part.trackingMode,
       isKit: part.isKit,
       spec: part.spec,
     })

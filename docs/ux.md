@@ -136,6 +136,13 @@ Supply compatibility, replacement choices, parent equipment and reminder rules u
 same location hints. Maintenance reminders use a verified room if a unit has no assigned
 location. A map level alone is omitted because it can also refer to the yard.
 
+In **Maintenance → What it consumes**, choose a supply, its role and the amount for one
+change. A battery role can set the supplies for a battery task. The editor asks for the role
+explicitly and shows the stock unit. Whole items need whole quantities. Notes stay with the
+supply and role when its amount changes. Cancel discards the draft, and saving checks for
+changes made elsewhere before replacing the list. An archived item can stay on the list
+or be removed. Parts-list kits do not show a shortage for the kit itself.
+
 Adding equipment from a location opens the form with that location selected. The member can
 choose another location and return to the original directory. A planned unit can be recorded
 before installation and put into service from its details when ready. That change makes it

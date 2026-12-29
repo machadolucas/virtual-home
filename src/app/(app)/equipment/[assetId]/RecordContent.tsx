@@ -178,6 +178,9 @@ export default async function EquipmentDetailPage({
       value: part.id,
       label: part.name,
       hint: part.spec ?? part.unit,
+      unit: part.unit,
+      trackingMode: part.trackingMode,
+      isKit: part.isKit,
     })),
     systems: [], // The edit form manages the record. Systems owns its membership.
   };
@@ -488,10 +491,15 @@ export default async function EquipmentDetailPage({
             actions={
               <ConsumablesEditor
                 assetId={asset.id}
+                accountId={session.user.id}
                 initial={detail.consumables.map((line) => ({
                   partId: line.partId,
+                  partName: line.partName,
                   role: line.role,
-                  qty: String(line.qtyMilli / 1000),
+                  qtyMilli: line.qtyMilli,
+                  notes: line.notes,
+                  unit: line.unit,
+                  isKit: line.isKit,
                 }))}
                 partOptions={editForm.parts}
               />
@@ -517,14 +525,17 @@ export default async function EquipmentDetailPage({
                     >
                       {line.partName}
                     </Link>
-                    <span className="vh-tnum text-xs text-ink-3">
-                      {formatQuantity(line.onHandMilli, line.unit, line.isKit)} on hand
-                    </span>
-                    {line.onHandMilli < line.qtyMilli ? (
+                    {line.archivedAtMs !== null ? <Badge tone="neutral" size="sm">Archived</Badge>
+                      : line.stockMode === "not_stocked" ? <span className="text-xs text-ink-3">Parts list only</span>
+                      : <span className="vh-tnum text-xs text-ink-3">
+                        {formatQuantity(line.onHandMilli, line.unit, line.isKit)} on hand
+                      </span>}
+                    {line.archivedAtMs === null && line.stockMode === "stocked" && line.onHandMilli < line.qtyMilli ? (
                       <Badge tone="due" size="sm">
                         Not enough for one change
                       </Badge>
                     ) : null}
+                    {line.notes && <p className="w-full whitespace-pre-wrap text-sm text-ink-2 [overflow-wrap:anywhere]">{line.notes}</p>}
                   </li>
                 ))}
               </ul>

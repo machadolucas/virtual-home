@@ -11,6 +11,7 @@ import {
   DATE_PRECISIONS,
   HA_LINK_ROLES,
   HA_LINK_STATES,
+  PART_UNITS,
   REPLACEMENT_REASONS,
   SYSTEM_KINDS,
   SYSTEM_STATUSES,
@@ -63,7 +64,8 @@ export const consumableLine = z.object({
   partId: z.string().min(1),
   role: z.enum(CONSUMABLE_ROLES),
   qtyMilli: z.number().int().positive(),
-  notes: optionalText,
+  notes: optionalText.describe("Omit to keep the note for this item and role. Use null to clear it."),
+  expectedUnit: z.enum(PART_UNITS).optional(),
 });
 
 export const createAssetInput = assetFields.extend({
@@ -136,6 +138,11 @@ export const updateAssetInput = assetFields.extend({
 
 export const setConsumablesInput = z.object({
   assetId: z.string().min(1),
+  accountId: z.string().min(1).max(128).optional(),
+  // Compare the exact text that was opened, without trimming or normalizing legacy notes.
+  expectedConsumables: z.array(consumableLine.omit({ expectedUnit: true }).extend({
+    notes: z.string().nullable(),
+  })).max(30).optional(),
   consumables: z.array(consumableLine).max(30),
 });
 

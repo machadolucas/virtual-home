@@ -5,9 +5,11 @@ import { revalidatePath, type OperationActor } from "@/server/operations/core";
 import { and, count, eq, inArray, isNotNull } from "drizzle-orm";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
-import { asset, assetConsumable, assetHaLink, attachment, EQUIPMENT_CREATE_RECEIPT_PREFIX, EQUIPMENT_FROM_FILE_RECEIPT_PREFIX, idempotencyKey, location, maintenancePlan, system, systemAsset } from "@/db/schema";
+import { asset, assetConsumable, assetHaLink, attachment, EQUIPMENT_CREATE_RECEIPT_PREFIX, EQUIPMENT_FROM_FILE_RECEIPT_PREFIX, idempotencyKey, location, maintenancePlan, part, system, systemAsset } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
+import { isWholeUnit } from "@/features/inventory/units";
+import { maintenanceOccurrence } from "@/db/schema";
 import { isActiveMember } from "@/domain/memberAccess";
 import { replaceAsset as replaceAssetDomain } from "@/domain/assets";
 import { writeAudit } from "@/domain/inventory";
@@ -70,6 +72,64 @@ function checkEquipmentLocation(tx: Db, input: { locationId?: string | null; isV
   }
 }
 
+type Consumable = CreateAssetInput["consumables"][number];
+type SavedConsumable = typeof assetConsumable.$inferSelect;
+
+/** Match the database's unique key. One supply can serve different roles on a unit. */
+function byItemAndRole<T extends Consumable>(lines: readonly T[]) {
+  const pairs = new Map<string, T>();
+  for (const line of lines) {
+    const key = `${line.role}:${line.partId}`;
+    if (pairs.has(key)) {
+      throw new ValidationError("duplicate_consumable", "Use one line per item and role.", {
+        partId: line.partId, role: line.role,
+      });
+    }
+    pairs.set(key, line);
+  }
+  return pairs;
+}
+
+function sameLine(saved: SavedConsumable | undefined, line: Consumable) {
+  return saved !== undefined && saved.qtyMilli === line.qtyMilli &&
+    (line.notes === undefined || saved.notes === line.notes);
+}
+
+function sameSet(saved: ReadonlyMap<string, SavedConsumable>, lines: ReadonlyMap<string, Consumable>) {
+  if (saved.size !== lines.size) return false;
+  for (const [key, line] of lines) {
+    if (!sameLine(saved.get(key), line)) return false;
+  }
+  return true;
+}
+
+function checkConsumables(tx: Db, lines: ReadonlyMap<string, Consumable>, saved?: ReadonlyMap<string, SavedConsumable>) {
+  if (!lines.size) return;
+  const ids = [...lines.values()].map(line => line.partId);
+  const parts = tx.select({
+    id: part.id, unit: part.unit, trackingMode: part.trackingMode, archivedAtMs: part.archivedAtMs,
+  }).from(part).where(inArray(part.id, ids)).all();
+  const choices = new Map(parts.map(item => [item.id, item]));
+  for (const [key, line] of lines) {
+    const item = choices.get(line.partId);
+    if (item && line.expectedUnit !== undefined && item.unit !== line.expectedUnit) {
+      throw new ConflictError("consumable_unit_changed", "Check the amount in the supply’s new unit.", {
+        partId: item.id, unit: item.unit,
+      });
+    }
+    // Keep an untouched archived link or historical fraction when editing another supply.
+    if (sameLine(saved?.get(key), line)) continue;
+    if (!item || item.archivedAtMs !== null) {
+      throw new ConflictError("consumable_unavailable", "Choose an available supply or remove this line.", {
+        partId: line.partId,
+      });
+    }
+    if (item.trackingMode === "discrete" && !isWholeUnit(line.qtyMilli)) {
+      throw new ValidationError("qty_not_whole_unit", "Enter a whole number for this supply.", { partId: item.id });
+    }
+  }
+}
+
 function insertEquipment(tx: Db, session: OperationActor, input: CreateAssetInput): string {
   const ctx = userContext(session, tx);
   const at = nowMs();
@@ -77,6 +137,7 @@ function insertEquipment(tx: Db, session: OperationActor, input: CreateAssetInpu
 
   checkEquipmentLocation(tx, input);
   assertCreatableStatus(input.status);
+  checkConsumables(tx, byItemAndRole(input.consumables));
 
   tx.insert(asset)
     .values({
@@ -411,34 +472,66 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
 });
 
 export const setConsumables = action(setConsumablesInput, (input, session) => {
+  if (input.accountId !== undefined && input.accountId !== session.user.id) {
+    throw new HttpError(403, "equipment_account_changed");
+  }
   const { db } = getDb();
-  mapDomainErrors(() =>
+  const updatedAtMs = mapDomainErrors(() =>
     writeTx(db, (tx) => {
       const ctx = userContext(session, tx);
-      tx.delete(assetConsumable).where(eq(assetConsumable.assetId, input.assetId)).run();
-      for (const line of input.consumables) {
-        tx.insert(assetConsumable)
-          .values({
-            id: newId(),
-            assetId: input.assetId,
-            partId: line.partId,
-            role: line.role,
-            qtyMilli: line.qtyMilli,
-            notes: line.notes ?? null,
-          })
-          .run();
+      const unit = tx.select({ updatedAtMs: asset.updatedAtMs }).from(asset).where(eq(asset.id, input.assetId)).get();
+      if (!unit) throw new NotFoundError("asset", input.assetId);
+      const current = tx.select().from(assetConsumable).where(eq(assetConsumable.assetId, input.assetId)).all();
+      const saved = byItemAndRole(current);
+      const requested = byItemAndRole(input.consumables);
+      // A retry after a lost response can already be fully applied. Neither reorder the
+      // lines nor write a second audit entry. Other edits to the equipment are independent.
+      const unchanged = sameSet(saved, requested);
+      if (!unchanged && input.expectedConsumables && !sameSet(saved, byItemAndRole(input.expectedConsumables))) {
+        throw new ConflictError("equipment_consumables_changed", "Review the latest supplies before saving.", {
+          current: current.map(({ partId, role, qtyMilli, notes }) => ({ partId, role, qtyMilli, notes })),
+        });
       }
+      checkConsumables(tx, requested, saved);
+      if (unchanged) return unit.updatedAtMs;
+
+      for (const [key, row] of saved) {
+        if (!requested.has(key)) tx.delete(assetConsumable).where(eq(assetConsumable.id, row.id)).run();
+      }
+      for (const [key, line] of requested) {
+        const row = saved.get(key);
+        if (sameLine(row, line)) continue;
+        const notes = line.notes === undefined ? row?.notes ?? null : line.notes;
+        if (row) {
+          tx.update(assetConsumable).set({ qtyMilli: line.qtyMilli, notes }).where(eq(assetConsumable.id, row.id)).run();
+        } else {
+          tx.insert(assetConsumable).values({
+            id: newId(), assetId: input.assetId, partId: line.partId, role: line.role, qtyMilli: line.qtyMilli, notes,
+          }).run();
+        }
+      }
+      // MCP checks the equipment revision before replacing the list, including after a browser edit.
+      const stamp = Math.max(nowMs(), unit.updatedAtMs + 1);
+      tx.update(asset).set({ updatedAtMs: stamp, updatedBy: ctx.actorUserId }).where(eq(asset.id, input.assetId)).run();
       writeAudit(tx, ctx, {
         entityTable: "asset",
         entityId: input.assetId,
         action: "updated",
         summary: `consumables set to ${input.consumables.length} line(s)`,
       });
+      return stamp;
     }),
   );
   revalidateEquipment(input.assetId);
   revalidatePath("/supplies");
-  return { assetId: input.assetId };
+  revalidatePath("/supplies/shopping");
+  revalidatePath("/today");
+  for (const task of db.select({ id: maintenanceOccurrence.id }).from(maintenanceOccurrence)
+    .where(and(eq(maintenanceOccurrence.assetId, input.assetId), eq(maintenanceOccurrence.source, "condition"),
+      inArray(maintenanceOccurrence.status, ["pending", "due"]))).all()) {
+    revalidatePath(`/tasks/${task.id}`);
+  }
+  return { assetId: input.assetId, updatedAtMs };
 });
 
 /**

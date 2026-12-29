@@ -3,19 +3,17 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Plus, Radio, Trash2 } from "lucide-react";
+import { Radio } from "lucide-react";
 import {
   ASSET_CATEGORIES,
   ASSET_STATUSES,
-  CONSUMABLE_ROLES,
   DATE_PRECISIONS,
   type AssetCategory,
   type AssetStatus,
-  type ConsumableRole,
   type DatePrecision,
 } from "@/db/schema";
-import { Button, Checkbox, Field, IconButton, Input, Panel, Select, Textarea } from "@/ui";
-import { ASSET_STATUS_LABEL, CATEGORY_LABEL, CONSUMABLE_ROLE_LABEL } from "@/features/assets/labels";
+import { Button, Checkbox, Field, Input, Panel, Select, Textarea } from "@/ui";
+import { ASSET_STATUS_LABEL, CATEGORY_LABEL } from "@/features/assets/labels";
 import {
   INSTALLATION_MONTHS,
   installationDateLabel,
@@ -24,7 +22,10 @@ import {
   switchInstallationDate,
   type StoredInstallationDate,
 } from "@/features/assets/installationDate";
-import { readPrice, readRowQuantity } from "@/features/inventory/units";
+import { readPrice } from "@/features/inventory/units";
+import {
+  ConsumableRows, consumableMessages, readConsumableRows, type ConsumableOption, type ConsumableRowDraft,
+} from "./ConsumableRows";
 import { useAction } from "@/features/settings/actionClient";
 import { confirmDiscardEdits, markEditorDirty } from "@/features/forms/unsaved";
 import { createdEquipmentHubHref, equipmentDirectoryHref, equipmentImportHref } from "./new/links";
@@ -60,7 +61,7 @@ export interface EquipmentFormInitial {
   warrantyUntil: string;
   expectedLifeYears: string;
   notes: string;
-  consumables: { partId: string; role: ConsumableRole; qty: string }[];
+  consumables: ConsumableRowDraft[];
   systemIds: string[];
 }
 
@@ -155,7 +156,7 @@ export function EquipmentForm({
   initial: EquipmentFormInitial;
   locations: readonly Option[];
   parents: readonly Option[];
-  parts: readonly Option[];
+  parts: readonly ConsumableOption[];
   systems: readonly Option[];
   reported?: ReportedProduct;
   mappedLocation?: { name: string; levelOnly: boolean } | null;
@@ -245,6 +246,10 @@ export function EquipmentForm({
       const result = await submitNewEquipment(input);
       if (!result.ok && result.error === "equipment_draft_changed" && result.details && typeof result.details === "object"
           && "assetId" in result.details && typeof result.details.assetId === "string") setConflictingSave(result.details.assetId);
+      if (!result.ok && Object.hasOwn(consumableMessages, result.error)) {
+        if (additionalDetails.current) additionalDetails.current.open = true;
+        router.refresh();
+      }
       if (!result.ok && result.error === "internal") setConfirming(true);
       else if (result.ok || !["unauthorized", "equipment_account_changed"].includes(result.error)) setConfirming(false);
       return result;
@@ -252,11 +257,12 @@ export function EquipmentForm({
       setConfirming(true);
       throw error;
     } finally { inFlight.current = false; }
-  }, []);
+  }, [router]);
   const create = useAction(sendDraft, {
     backgroundRequest: attachment !== null,
     showErrorToast: false,
     messages: {
+      ...consumableMessages,
       equipment_account_changed: "Sign back into the account that started this equipment record.",
       equipment_location_unavailable: "This location is no longer available. Choose where to keep the equipment.",
       equipment_details_unavailable: "One of the selected equipment, supplies or systems is no longer available. Review Additional details before saving.",
@@ -315,15 +321,8 @@ export function EquipmentForm({
 
   const price = readPrice(form.purchasePrice);
 
-  // Consumables are saved with the unit, as one list. A row that cannot be read blocks the save
-  // rather than being filtered out of it — dropping it created the unit without that consumable
-  // and reported success.
-  const consumableErrors = form.consumables.map((line) => ({
-    part: line.partId === "" ? "Choose an item." : null,
-    qty: readRowQuantity(line.qty).error,
-  }));
-  const consumablesIncomplete =
-    !editing && consumableErrors.some((entry) => entry.part !== null || entry.qty !== null);
+  const consumables = readConsumableRows(form.consumables, parts);
+  const consumablesIncomplete = !editing && consumables.values === null;
 
   const invalidAdditionalInput = price.error !== null || consumablesIncomplete ||
     installationDate.error !== null || installationConflict !== null || statusConflict?.accepted === false || notesConflict !== null ||
@@ -387,7 +386,7 @@ export function EquipmentForm({
       });
       return;
     }
-    if (!createAccountId) return;
+    if (!createAccountId || consumables.values === null) return;
     const equipment = {
       ...base,
       manufacturer: form.manufacturer,
@@ -397,11 +396,7 @@ export function EquipmentForm({
       status: form.status,
       notes: form.notes,
       requestId: create.idempotencyKey, expectedAccountId: createAccountId,
-      consumables: form.consumables.flatMap((line) => {
-        const { qtyMilli } = readRowQuantity(line.qty);
-        if (line.partId === "" || qtyMilli === null) return [];
-        return [{ partId: line.partId, role: line.role, qtyMilli }];
-      }),
+      consumables: consumables.values,
       systemIds: form.systemIds,
       haEntityLinks: [],
     };
@@ -552,7 +547,7 @@ export function EquipmentForm({
 
   const actions = (
     <>
-      <Button type="submit" variant="primary" loading={call.pending} disabled={invalidAdditionalInput || newName !== null || categoryConflict !== null || locationConflict !== null || Boolean(conflictingSave)}>
+      <Button type="submit" variant="primary" loading={call.pending} disabled={(!confirming && invalidAdditionalInput) || newName !== null || categoryConflict !== null || locationConflict !== null || Boolean(conflictingSave)}>
         {editing ? "Save changes" : confirming ? "Confirm equipment save" : "Add the equipment"}
       </Button>
       <Button
@@ -910,125 +905,14 @@ export function EquipmentForm({
       {editing ? null : (
         <Panel
           title="What it consumes"
-          subtitle="Batteries, filters, bags, belts, lamps, fluid. This is what pre-fills a task's materials and feeds the shopping list."
+          subtitle="Save the amounts needed for one change. You can reuse them when adding supplies to work on this unit."
         >
-          <div className="flex flex-col gap-3">
-            {parts.length === 0 ? (
-              <p className="text-sm text-ink-3">
-                No supplies are tracked yet. Add the item under Supplies first, then come back — or
-                add it here later.
-              </p>
-            ) : null}
-            {form.consumables.map((line, index) => (
-              <div key={index} className="flex flex-wrap items-end gap-2">
-                <Field
-                  label="Item"
-                  className="min-w-44 flex-1"
-                  hideLabel={index > 0}
-                  error={consumableErrors[index]?.part ?? undefined}
-                >
-                  {({ id, describedBy, invalid }) => (
-                    <Select
-                      id={id}
-                      describedBy={describedBy}
-                      invalid={invalid}
-                      ariaLabel="Item this equipment consumes"
-                      value={line.partId}
-                      onValueChange={(value) =>
-                        setForm((current) => ({
-                          ...current,
-                          consumables: current.consumables.map((entry, i) =>
-                            i === index ? { ...entry, partId: value } : entry,
-                          ),
-                        }))
-                      }
-                      placeholder="Choose an item…"
-                      options={parts}
-                    />
-                  )}
-                </Field>
-                <Field label="As" className="w-40" hideLabel={index > 0}>
-                  {({ id }) => (
-                    <Select
-                      id={id}
-                      ariaLabel="What role it plays"
-                      value={line.role}
-                      onValueChange={(value) =>
-                        setForm((current) => ({
-                          ...current,
-                          consumables: current.consumables.map((entry, i) =>
-                            i === index ? { ...entry, role: value as ConsumableRole } : entry,
-                          ),
-                        }))
-                      }
-                      options={CONSUMABLE_ROLES.map((role) => ({
-                        value: role,
-                        label: CONSUMABLE_ROLE_LABEL[role],
-                      }))}
-                    />
-                  )}
-                </Field>
-                <Field
-                  label="How many"
-                  className="w-24"
-                  hideLabel={index > 0}
-                  error={consumableErrors[index]?.qty ?? undefined}
-                >
-                  {({ id, describedBy, invalid, errorId }) => (
-                    <Input
-                      id={id}
-                      aria-describedby={describedBy}
-                      aria-invalid={invalid || undefined}
-                      aria-errormessage={errorId}
-                      aria-label="How many it takes"
-                      inputMode="decimal"
-                      value={line.qty}
-                      onChange={(event) =>
-                        setForm((current) => ({
-                          ...current,
-                          consumables: current.consumables.map((entry, i) =>
-                            i === index ? { ...entry, qty: event.target.value } : entry,
-                          ),
-                        }))
-                      }
-                    />
-                  )}
-                </Field>
-                <IconButton
-                  label="Remove this line"
-                  variant="ghost"
-                  icon={<Trash2 aria-hidden="true" />}
-                  onClick={() => {
-                    setForm((current) => ({
-                      ...current,
-                      consumables: current.consumables.filter((_, i) => i !== index),
-                    }));
-                    if (formRef.current) markEditorDirty(formRef.current);
-                  }}
-                />
-              </div>
-            ))}
-            {parts.length === 0 ? null : (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                icon={<Plus aria-hidden="true" />}
-                onClick={() => {
-                  setForm((current) => ({
-                    ...current,
-                    consumables: [
-                      ...current.consumables,
-                      { partId: "", role: "battery", qty: "1" },
-                    ],
-                  }));
-                  if (formRef.current) markEditorDirty(formRef.current);
-                }}
-              >
-                Add a consumable
-              </Button>
-            )}
-          </div>
+          <ConsumableRows creating rows={form.consumables} parts={parts} reading={consumables}
+            disabled={create.pending || confirming} onChange={rows => {
+              set("consumables", rows);
+              if (formRef.current) markEditorDirty(formRef.current);
+              if (create.error && Object.values(consumableMessages).includes(create.error)) create.reset();
+            }} />
         </Panel>
       )}
 

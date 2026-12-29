@@ -67,6 +67,7 @@ import {
   maintenancePlan,
   modelNode,
   modelRevision,
+  part,
   project,
   projectLink,
   system,
@@ -241,6 +242,88 @@ describe("createEquipment", () => {
     const entityLink = links.find((link) => link.linkKind === "entity");
     expect(entityLink?.uniqueIdSnapshot).toMatch(/^00:12:4b:00:1c:aa-\d+-1$/);
     expect(entityLink?.platformSnapshot).toBe("zha");
+  });
+});
+
+describe("equipment supplies", () => {
+  it("preserves each pair’s ID and omitted note, clears explicit null and never transfers a note by position", async () => {
+    const assetId = seedAsset(world);
+    const partId = seedPart(world);
+    const filter = { partId, role: "filter", qtyMilli: 1000 };
+    const other = { partId, role: "other", qtyMilli: 1000 };
+    const read = () => world.handle.db.select().from(assetConsumable).where(eq(assetConsumable.assetId, assetId)).all();
+    unwrap(await setConsumables({ assetId, consumables: [
+      { ...filter, notes: "Intake" }, { ...other, notes: "Exhaust" },
+    ] }));
+    const initial = read();
+    unwrap(await setConsumables({ assetId, consumables: [
+      { ...other, notes: null }, { ...filter, qtyMilli: 2000 },
+    ] }));
+    expect(read()).toEqual(expect.arrayContaining([
+      { ...initial.find(row => row.role === "filter"), notes: "Intake", qtyMilli: 2000 },
+      { ...initial.find(row => row.role === "other"), notes: null },
+    ]));
+    unwrap(await setConsumables({ assetId, consumables: [{ ...filter, role: "seal" }] }));
+    expect(read()).toMatchObject([{ partId, role: "seal", notes: null }]);
+  });
+
+  it("guards stale changes and account switches while accepting identical retries without a second write", async () => {
+    const { db } = world.handle;
+    const assetId = seedAsset(world);
+    const line = { partId: seedPart(world), role: "filter", qtyMilli: 1000, notes: "Original" };
+    const first = { assetId, accountId: world.user.id, expectedConsumables: [], consumables: [line] };
+    const result = unwrap(await setConsumables(first));
+    expect(unwrap(await setConsumables(first))).toEqual(result);
+    expect(db.select().from(auditLog).where(eq(auditLog.entityId, assetId)).all()).toHaveLength(1);
+    expect(expectRefusal(await setConsumables({ ...first, accountId: newId() }))).toBe("equipment_account_changed");
+    const changed = { ...line, notes: "Updated" };
+    const next = unwrap(await setConsumables({ assetId, consumables: [changed] }));
+    expect(next.updatedAtMs).toBeGreaterThan(result.updatedAtMs);
+    expect(await setConsumables({ assetId, expectedConsumables: [line], consumables: [] })).toMatchObject({
+      ok: false, error: "equipment_consumables_changed", details: { current: [changed] },
+    });
+    expect(expectRefusal(await setConsumables(first))).toBe("equipment_consumables_changed");
+    expect(db.select().from(assetConsumable).where(eq(assetConsumable.assetId, assetId)).all()).toMatchObject([changed]);
+    expect(expectRefusal(await setConsumables({ assetId: newId(), consumables: [] }))).toBe("not_found");
+  });
+
+  it("validates the whole list on both creation and edit using tracking mode and the reviewed unit", async () => {
+    const assetId = seedAsset(world);
+    const line = { partId: seedPart(world, { trackingMode: "discrete", unit: "m" }), role: "belt", qtyMilli: 1000 };
+    const measured = { partId: seedPart(world, { trackingMode: "measured", unit: "pcs" }), role: "other", qtyMilli: 250 };
+    unwrap(await setConsumables({ assetId, consumables: [measured] }));
+    for (const [consumables, code] of [
+      [[line, line], "duplicate_consumable"],
+      [[{ ...line, qtyMilli: 500 }], "qty_not_whole_unit"],
+      [[{ ...line, expectedUnit: "pcs" }], "consumable_unit_changed"],
+      [[{ ...line, partId: newId() }], "consumable_unavailable"],
+    ] as const) {
+      expect(expectRefusal(await createEquipment({ name: "Fixture", category: "appliance", consumables }))).toBe(code);
+      expect(expectRefusal(await setConsumables({ assetId, consumables }))).toBe(code);
+    }
+    expect(world.handle.db.select().from(asset).all()).toHaveLength(1);
+    expect(world.handle.db.select().from(assetConsumable).all()).toMatchObject([measured]);
+  });
+
+  it("keeps historical fractions and archived supplies while editing another line, and permits removal", async () => {
+    const { db } = world.handle;
+    const assetId = seedAsset(world);
+    const archived = { partId: seedPart(world), role: "filter", qtyMilli: 1000, notes: "  Legacy note  " } as const;
+    const fraction = { partId: seedPart(world), role: "other", qtyMilli: 500, notes: null } as const;
+    const expectedConsumables = [fraction, archived];
+    writeTx(db, tx => {
+      tx.insert(assetConsumable).values(expectedConsumables.map(line => ({ ...line, id: newId(), assetId }))).run();
+      tx.update(part).set({ archivedAtMs: nowMs() }).where(eq(part.id, archived.partId)).run();
+    });
+    const extra = { partId: seedPart(world), role: "bag", qtyMilli: 1000 };
+    const kept = { partId: archived.partId, role: archived.role, qtyMilli: archived.qtyMilli };
+    unwrap(await setConsumables({ assetId, expectedConsumables, consumables: [kept, fraction, extra] }));
+    expect(db.select().from(assetConsumable).where(eq(assetConsumable.partId, archived.partId)).get()).toMatchObject(archived);
+    expect(expectRefusal(await setConsumables({ assetId, consumables: [{ ...kept, qtyMilli: 2000 }] })))
+      .toBe("consumable_unavailable");
+    unwrap(await setConsumables({ assetId, consumables: [extra] }));
+    expect(db.select().from(assetConsumable).all()).toMatchObject([extra]);
+    expect(expectRefusal(await setConsumables({ assetId, consumables: [kept] }))).toBe("consumable_unavailable");
   });
 });
 
