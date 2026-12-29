@@ -13,6 +13,7 @@ import { formatDate, formatInstant, formatMinutes } from "@/features/maintenance
 import { formatQty } from "@/features/maintenance/materials";
 import { recordedOutcome, recordedWhen, recordedWho } from "@/features/maintenance/recordedWork";
 import { HistoryFilters } from "@/features/maintenance/HistoryFilters";
+import { TargetName } from "@/features/maintenance/TargetName";
 import { loadMembers, maintenanceContext } from "@/server/queries/maintenance/context";
 import {
   loadHistory,
@@ -69,6 +70,7 @@ export default async function HistoryPage(props: {
     };
   });
 
+  const receipt = filters.completionId && rows[0]?.id === filters.completionId ? rows[0] : null;
   return (
     <PageScroll>
       <PageHeader
@@ -103,6 +105,55 @@ export default async function HistoryPage(props: {
           description={listQuery ? "Change or clear the filters to see other entries."
             : "Completed work, skipped tasks and bookings appear here. Filters also show cancelled plans and voided completions."}
         />
+      ) : receipt ? (
+        <Panel title="Recorded" footer="1 entry" actions={<AddToProject entityKind="completion" entityId={receipt.id} />}>
+          <div className="space-y-3 text-sm [overflow-wrap:anywhere]">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <Badge tone={receipt.tone} size="sm">{receipt.label}</Badge>
+              <span className="vh-tnum">{receipt.when}</span>
+              {receipt.isReplacement && <span className="text-ink-2">Unit replaced</span>}
+            </div>
+            {receipt.voidedAtMs !== null && <p className="text-overdue">
+              Voided {formatInstant(receipt.voidedAtMs, tz)}{receipt.voidReason && ` · ${receipt.voidReason}`}
+            </p>}
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1 [&>dt]:text-ink-2">
+              {receipt.target && <>
+                <dt>{receipt.target.kind === "asset" ? "Equipment" : receipt.target.kind === "system" ? "System" : "Place"}</dt>
+                <dd><TargetName target={receipt.target} inList />
+                  {receipt.target.context && <span className="block text-xs text-ink-2">{receipt.target.context}</span>}
+                </dd>
+              </>}
+              <dt>Who</dt><dd>{receipt.who ?? "—"}</dd>
+              {receipt.effortMinutes !== null && <><dt>Time spent</dt><dd>{formatMinutes(receipt.effortMinutes)}</dd></>}
+            </dl>
+            {receipt.reason && <p>{receipt.reason}</p>}
+            {receipt.notes && <p className="whitespace-pre-wrap">{receipt.notes}</p>}
+            {receipt.materials.length > 0 && <div className="border-t border-line pt-3">
+              <h3 className="font-medium">Supplies</h3>
+              <ul aria-label="Recorded supplies" className="divide-y divide-line">
+                {receipt.materials.map((line, index) => (
+                  <li key={`${line.partId}:${index}`} className="flex flex-wrap items-center justify-between gap-x-3">
+                    <Link href={`/supplies/${encodeURIComponent(line.partId)}`} prefetch={false}
+                      className="inline-flex min-h-11 items-center text-accent-text underline decoration-line-strong underline-offset-2 md:min-h-9">
+                      {line.partName}
+                    </Link>
+                    <span className="vh-tnum">{formatQty(line.actualQtyMilli, line.unit)}</span>
+                    {line.shortfallMilli > 0 && <p className="w-full pb-1 text-xs text-ink-2">
+                      {formatQty(line.shortfallMilli, line.unit)} short · {line.resolution.replace(/_/g, " ")}
+                    </p>}
+                  </li>
+                ))}
+              </ul>
+            </div>}
+            {!!receipt.photoIds.length && <div className="flex flex-wrap gap-2">
+              {receipt.photoIds.map((id, index) => <DocumentLink key={id} document={{ id }}
+                className="block overflow-hidden rounded-md border border-line focus-visible:outline-2 focus-visible:outline-ring">
+                <Image src={`/api/attachments/${id}`} alt={`Photo ${index + 1} attached to this entry`} width={72} height={72}
+                  unoptimized className="size-[72px] object-cover" />
+              </DocumentLink>)}
+            </div>}
+          </div>
+        </Panel>
       ) : (
         <Panel
           title="Recorded"
@@ -247,8 +298,8 @@ export default async function HistoryPage(props: {
         </Panel>
       )}
 
-      {filters.completionId && rows[0]?.id === filters.completionId && (
-        <VisitPaperwork db={db} accountId={session.user.id} visit={{ type: "completion", id: filters.completionId }} readOnly={rows[0].voidedAtMs !== null} />
+      {receipt && (
+        <VisitPaperwork db={db} accountId={session.user.id} visit={{ type: "completion", id: receipt.id }} readOnly={receipt.voidedAtMs !== null} />
       )}
       {filters.completionId && <HistoryExports />}
     </PageScroll>

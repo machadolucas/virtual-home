@@ -198,6 +198,27 @@ describe("postponeTask", () => {
 });
 
 describe("snoozeTask", () => {
+  it.each(["tomorrow", "three_days"] as const)("keeps a %s snooze when a stale Today tab asks for tomorrow", async preset => {
+    const occurrenceId = makeOccurrence(world, { dueDate: "2026-09-08", status: "due" });
+    const saved = expectOk(await snoozeTask({ occurrenceId, preset }));
+    const snapshot = () => ({
+      states: world.handle.db.select().from(notificationRecipientState).all(),
+      slots: world.handle.db.select().from(reminderSlot).all(),
+      events: world.handle.db.select().from(occurrenceEvent).all(),
+    });
+    const before = snapshot();
+    expect(expectFail(await snoozeUntilTomorrow({ occurrenceId })).error).toBe("snooze_already_set");
+    expect(snapshot()).toEqual(before);
+    if (preset === "three_days") {
+      const deliberate = expectOk(await snoozeTask({ occurrenceId, preset: "tomorrow" }));
+      expect(deliberate.untilMs).toBeLessThan(saved.untilMs);
+      const after = snapshot();
+      expect(after.slots.find(slot => slot.isSnooze && slot.state === "pending")?.scheduledAtMs).toBe(deliberate.untilMs);
+      expect(after.states.find(state => state.recipientUserId === world.marja.id))
+        .toEqual(before.states.find(state => state.recipientUserId === world.marja.id));
+    }
+  });
+
   it("moves only the reminder: no due date, no completion, no plan change", async () => {
     const planId = makePlan(world, {
       rule: { v: 1, kind: "interval_from_completion", every: 6, unit: "month" },

@@ -29,21 +29,29 @@ const MIN_QUERY = 2;
 
 /** Keep both buttons for a result on one row. The keyboard walks the same destinations
  * in visual order, including when restoring a previously inspected record. */
-function previewOptions(groups: SearchGroup[]) {
-  const previews: string[] = [];
-  const visibleGroups = groups.map(group => ({
-    ...group,
-    hits: group.hits.map(hit => {
-      const index = previews.length;
-      previews.push(hit.href);
-      if (hit.alternate) previews.push(hit.alternate.href);
+function previewOptions(groups: SearchGroup[], query: string) {
+  const previews: { href: string; key: string }[] = [];
+  const visibleGroups = groups.map(group => {
+    // Two units can share one Room link. Match the row and its action as well
+    // as the destination, even if a refresh has changed the order of the list.
+    function add(href: string, id: string | null, alternate = false) {
+      const key = JSON.stringify([group.kind, id, alternate, href]);
+      return previews.push({ href, key }) - 1;
+    }
+    const hits = group.hits.map(hit => {
+      const index = add(hit.href, hit.id);
+      if (hit.alternate) add(hit.alternate.href, hit.id, true);
       return { hit, index };
-    }),
-  }));
+    });
+    const more = group.hasMore
+      ? add(`/search?${new URLSearchParams({ q: query, kind: group.kind })}`, null)
+      : null;
+    return { ...group, hits, more };
+  });
   return { previews, visibleGroups };
 }
 
-const EMPTY_PREVIEW = previewOptions([]);
+const EMPTY_PREVIEW = previewOptions([], "");
 
 /**
  * The global search shows grouped results with a destination for each hit.
@@ -74,7 +82,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
    * Kept separate from `query` so tabbing away does not silently erase what was typed.
    */
   const [dismissed, setDismissed] = useState(false);
-  const inspectedHref = useRef<string | null>(null);
+  const inspectedOption = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
@@ -128,8 +136,8 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
           if (!res.ok) throw new Error(`search failed: ${res.status}`);
           const body = (await res.json()) as { groups?: SearchGroup[] };
           if (controller.signal.aborted) return;
-          const matches = previewOptions(body.groups ?? []);
-          const position = matches.previews.findIndex(href => href === inspectedHref.current);
+          const matches = previewOptions(body.groups ?? [], trimmed);
+          const position = matches.previews.findIndex(option => option.key === inspectedOption.current);
           setPreview(matches);
           setResultQuery(trimmed);
           setFailedQuery(null);
@@ -149,7 +157,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
   }, [trimmed, dismissed]);
 
   const close = useCallback(() => {
-    inspectedHref.current = null;
+    inspectedOption.current = null;
     setQuery("");
     setPreview(EMPTY_PREVIEW);
     setResultQuery("");
@@ -179,17 +187,22 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
   }, [open, dismissPreview]);
 
   const go = useCallback(
-    (href: string) => {
+    (index: number) => {
+      const option = previews[index];
+      const href = option?.href ?? allResultsHref;
+      if (href === null) return;
       const destination = new URL(href, window.location.href);
       if (!confirmEditorNavigation(destination)) return;
       const record = isRecordPath(destination.pathname);
       const systemResult = destination.pathname === "/equipment/systems" &&
         (destination.searchParams.has("system") || destination.searchParams.has("route"));
-      if (record || systemResult) {
+      const placeResult = (destination.pathname === "/house" && destination.searchParams.has("sel")) ||
+        (destination.pathname === "/equipment" && destination.searchParams.has("location"));
+      if (record || systemResult || placeResult) {
         // The member may want to inspect a second match. Refocusing fetches fresh records and
         // selects the one just visited if it still matches.
         if (record && inputRef.current) rememberOpener?.(destination.pathname, inputRef.current);
-        inspectedHref.current = href;
+        inspectedOption.current = option?.key ?? null;
         dismissPreview();
       } else {
         close();
@@ -197,7 +210,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
       inputRef.current?.blur();
       router.push(href as Route);
     },
-    [close, dismissPreview, rememberOpener, router],
+    [allResultsHref, close, dismissPreview, previews, rememberOpener, router],
   );
 
   const onKeyDown = useCallback(
@@ -220,14 +233,11 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
         return;
       }
       if (event.key === "Enter") {
-        const href = previews[activeIndex] ?? allResultsHref;
-        if (href !== null) {
-          event.preventDefault();
-          go(href);
-        }
+        event.preventDefault();
+        go(activeIndex);
       }
     },
-    [activeIndex, allResultsHref, close, go, open, optionCount, previews],
+    [activeIndex, close, go, open, optionCount],
   );
 
   return (
@@ -259,7 +269,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
         value={query}
         maxLength={200}
         onChange={(event) => {
-          inspectedHref.current = null;
+          inspectedOption.current = null;
           setQuery(event.target.value);
           setActive(0);
           setDismissed(false);
@@ -316,7 +326,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
           >
             {previews.length > 0 && (
               <div ref={previewRef} role="presentation" className="min-h-0 overflow-y-auto">
-                {visibleGroups.map((group) => (
+                {visibleGroups.map(({ more, ...group }) => (
                   /*
                     A listbox may contain options and groups, nothing else — so the wrappers between
                     this element and each option are marked presentational and the visible headings are
@@ -354,7 +364,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
                               aria-selected={isActive}
                               onMouseDown={(event) => event.preventDefault()}
                               tabIndex={-1}
-                              onClick={() => go(hit.href)}
+                              onClick={() => go(index)}
                               className={cn(
                                 // 44 px on a phone, where this is a finger target; the compact 32 px
                                 // row is for pointer-sized screens only.
@@ -371,7 +381,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
                             {alternate && (
                               <button type="button" role="option" tabIndex={-1}
                                 id={optionId(index + 1)} aria-label={alternate.label} aria-selected={activeIndex === index + 1}
-                                onMouseDown={event => event.preventDefault()} onClick={() => go(alternate.href)}
+                                onMouseDown={event => event.preventDefault()} onClick={() => go(index + 1)}
                                 className="min-h-11 rounded px-2 text-xs font-medium text-accent-text hover:bg-surface-3 aria-selected:bg-surface-3 md:min-h-8">
                                 {alternate.text}
                               </button>
@@ -380,10 +390,13 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
                         );
                       })}
                     </ul>
-                    {group.hasMore ? (
-                      <p aria-hidden="true" className="px-1.5 text-[10px] text-ink-3">
-                        More in full results.
-                      </p>
+                    {more !== null ? (
+                      <button type="button" role="option" tabIndex={-1}
+                        id={optionId(more)} aria-selected={activeIndex === more}
+                        onMouseDown={event => event.preventDefault()} onClick={() => go(more)}
+                        className="min-h-11 w-full rounded px-1.5 text-left text-xs font-medium text-accent-text hover:bg-surface-3 aria-selected:bg-surface-3 md:min-h-8">
+                        View all {group.label.toLowerCase()}
+                      </button>
                     ) : null}
                   </div>
                 ))}
@@ -397,7 +410,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
                 id={optionId(previews.length)}
                 tabIndex={-1}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => go(allResultsHref)}
+                onClick={() => go(previews.length)}
                 className={cn(
                   "mt-1 min-h-11 w-full shrink-0 rounded px-2 text-left font-medium text-accent-text md:min-h-8",
                   activeIndex === previews.length && "bg-surface-3",

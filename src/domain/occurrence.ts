@@ -1070,6 +1070,7 @@ export function snooze(
   occurrenceId: string,
   recipientUserId: string,
   untilMs: number,
+  options?: { onlyExtend?: boolean },
 ): boolean {
   const occ = loadOccurrence(tx, occurrenceId);
   assertOpen(occ);
@@ -1093,6 +1094,10 @@ export function snooze(
   }
   if (state.state === "cleared" || state.state === "suppressed") {
     throw new ConflictError("recipient_not_active", `recipient state is ${state.state}`);
+  }
+  // Today can be stale. An earlier explicit date in the task dialog is still allowed.
+  if (options?.onlyExtend && state.state === "snoozed" && state.snoozedUntilMs !== null && state.snoozedUntilMs >= untilMs) {
+    throw new ConflictError("snooze_already_set", "The reminder is already snoozed until then or later.");
   }
 
   const open = tx

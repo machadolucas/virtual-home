@@ -623,6 +623,38 @@ test("task action failures preserve the procedure reading, completion draft and 
   await expect(notes).toBeEmpty();
 });
 
+test("keep a longer personal snooze off the Today shortcut", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/tasks/new" });
+  const title = `Clean the screen ${info.project.name} ${Date.now()}`;
+  const form = page.getByRole("dialog", { name: "Add work", exact: true });
+  await form.getByLabel(/^What needs doing/).fill(title);
+  await form.getByRole("combobox", { name: /^What it is attached to/ }).click();
+  await page.getByRole("option", { name: /^Whole property\b/ }).click();
+  await form.getByRole("button", { name: "Create task", exact: true }).click();
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  await expect(task.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  const path = new URL(page.url()).pathname;
+  await page.goto("/today");
+  const quick = page.getByRole("button", { name: `Snooze the reminder for ${title} by one day`, exact: true });
+  await expect(quick).toBeVisible();
+  await page.goto(path);
+  const open = task.getByRole("button", { name: "Snooze", exact: true });
+  await open.click();
+  const snooze = page.getByRole("dialog", { name: "Snooze the reminder", exact: true });
+  await snooze.getByRole("radio", { name: "For three days" }).click();
+  await snooze.getByRole("button", { name: "Snooze", exact: true }).click();
+  await expect(snooze).toBeHidden();
+  await page.goto("/today");
+  const row = page.getByRole("listitem").filter({ has: page.getByRole("link", { name: title, exact: true }) });
+  await expect(row).toContainText("Your reminder is snoozed until");
+  await expect(quick).toHaveCount(0);
+  await row.getByRole("link", { name: title, exact: true }).click();
+  await open.click();
+  await expect(snooze.getByRole("radio", { name: "Until tomorrow" })).toBeEnabled();
+});
+
 test("a completion-only draft survives record eviction and keeps its retry ID", async ({ page, isMobile }) => {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/plans/new" });
@@ -936,4 +968,20 @@ test("record a spare used during a procedure without editing the plan", async ({
   await expect(page).toHaveURL(supply);
   await page.getByRole("button", { name: "Count stock", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Count stock", exact: true })).toHaveAccessibleDescription(/1 pcs recorded on the shelf/);
+  await page.goto("/today");
+  const search = page.getByRole("combobox", { name: "Search the house" });
+  await search.fill("Yard " + title);
+  const matching = page.getByRole("group", { name: "Completed work", exact: true }).getByRole("option");
+  await expect(matching).toHaveCount(1);
+  await expect(matching).toContainText("Yard lamp");
+  await matching.click();
+  await expect(page).toHaveURL(/\/history\/completions\/[^/?]+$/);
+  const receiptView = page.getByRole("dialog", { name: "Recorded completion", exact: true });
+  const supplies = receiptView.getByRole("list", { name: "Recorded supplies" });
+  await expect(supplies).toContainText("2 pcs");
+  await expect(supplies.getByRole("link", { name: spare, exact: true })).toHaveAttribute("href", supply);
+  await expect(receiptView.getByRole("link", { name: "Yard lamp", exact: true })).toHaveAttribute("href", /\?tab=maintenance$/);
+  await info.attach("searched-receipt", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await supplies.getByRole("link", { name: spare, exact: true }).click();
+  await expect(page).toHaveURL(supply);
 });

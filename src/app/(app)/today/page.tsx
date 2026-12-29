@@ -1,4 +1,5 @@
 import { Relationships } from "./Relationships";
+import { addDaysLocal, instantOf } from "@/domain/time";
 import { TODAY_QUEUES, type TodayQueue } from "@/features/maintenance/todayFilters";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -59,6 +60,7 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
 
   const rowProps = {
     today,
+    tomorrowReminderMs: instantOf(addDaysLocal(today, 1), settings.deliveryTime, tz),
     tz,
     members,
     viewerId,

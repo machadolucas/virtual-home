@@ -2027,6 +2027,40 @@ test("edit the supplies for a unit without losing notes or a newer edit", async 
   await expect(unit.getByText("3 pcs", { exact: true })).toBeVisible();
 });
 
+test("reach a full group directly from a capped search preview", async ({ page }) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/today" });
+  const query = "Socket & lamp";
+  await page.route(/\/api\/search\?/, async route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("q") !== query) return route.continue();
+    await route.fulfill({ json: { query, groups: [
+      { kind: "equipment", label: "Equipment", hasMore: true, hits: Array.from({ length: 8 }, (_, i) => ({
+        id: "lamp-" + i, label: "Lamp " + i, secondary: "Room A", href: "/equipment/lamp-" + i,
+        alternate: { text: "Room", href: "/house?sel=room:r-l-a", label: "Room A for lamp " + i },
+      })) },
+      { kind: "supplies", label: "Supplies", hasMore: false, hits: [
+        { id: "spare", label: "Socket", secondary: "in stock", href: "/supplies/spare" },
+      ] },
+    ] } });
+  });
+  const input = page.getByRole("combobox", { name: "Search the house" });
+  await input.fill(query);
+  const more = page.getByRole("option", { name: "View all equipment", exact: true });
+  await expect(more).toBeAttached();
+  await input.press("ArrowUp");
+  await expect(page.getByRole("option", { name: "View all results", exact: true })).toHaveAttribute("aria-selected", "true");
+  await input.press("ArrowUp");
+  await expect(page.getByRole("option", { name: /^Socket/ })).toHaveAttribute("aria-selected", "true");
+  await input.press("ArrowUp");
+  await expect(more).toHaveAttribute("aria-selected", "true");
+  await expect(more).toBeInViewport();
+  await input.press("Enter");
+  await expect(page).toHaveURL(url => url.pathname === "/search" &&
+    url.searchParams.get("q") === query && url.searchParams.get("kind") === "equipment");
+});
+
 test("open the equipment list of a mapped room directly from search", async ({ page }, info) => {
   page.setDefaultTimeout(10_000);
   await disableServiceWorkerRegistration(page);
@@ -2050,6 +2084,11 @@ test("open the equipment list of a mapped room directly from search", async ({ p
   await info.attach("room-equipment", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
   await search.press("Enter");
   await expect(page.getByRole("heading", { name: "Equipment in Room B", exact: true })).toBeVisible();
+  await expect(search).toHaveValue("Room B");
+  await search.focus();
+  await expect(action).toHaveAttribute("aria-selected", "true");
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
   const id = new URL(page.url()).searchParams.get("location");
   expect(id).toBeTruthy();
   const place = encodeURIComponent(id!);

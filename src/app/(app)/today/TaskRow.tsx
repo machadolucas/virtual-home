@@ -28,6 +28,7 @@ const PRIORITY_LABEL = {
 
 export interface TaskRowProps {
   task: TaskRowData;
+  tomorrowReminderMs: number;
   today: LocalDate;
   tz: string;
   members: readonly HouseholdMember[];
@@ -49,6 +50,7 @@ export interface TaskRowProps {
 export function TaskRow({
   task,
   today,
+  tomorrowReminderMs,
   tz,
   members,
   viewerId,
@@ -67,7 +69,8 @@ export function TaskRow({
   const window = describeWindow(task.windowStartDate, task.windowEndDate, today);
   const priority = PRIORITY_LABEL[task.priority];
   const canSnooze =
-    task.assignmentMode === "shared" || task.assigneeUserId === viewerId || task.assigneeUserId === null;
+    (task.assignmentMode === "shared" || task.assigneeUserId === viewerId || task.assigneeUserId === null) &&
+    (task.viewerSnoozedUntilMs === null || task.viewerSnoozedUntilMs < tomorrowReminderMs);
 
   const bookingDate = task.booking === null ? null : bookingDateText(task.booking.status, task.booking.scheduledLocalDate);
 

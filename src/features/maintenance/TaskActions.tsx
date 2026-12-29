@@ -7,9 +7,10 @@
  * plan's interval, a skip closes the task without ever writing a completion.
  */
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { AlarmClock, CalendarClock, RotateCcw, Undo2 } from "lucide-react";
-import { Button, Dialog, Field, Input, RadioGroup, Select, Textarea, buttonClasses } from "@/ui";
+import { Button, Dialog, Field, Input, RadioGroup, Select, Textarea, buttonClasses, toast } from "@/ui";
 import { addDaysLocal, compareLocalDate, isValidLocalDate } from "@/domain/time";
 import {
   blockTask,
@@ -459,7 +460,16 @@ export function TaskQuickActions({
   canSnooze,
 }: TaskQuickActionsProps) {
   const [postponeOpen, setPostponeOpen] = useState(false);
-  const snooze = useAction(snoozeUntilTomorrow, { success: "Reminder snoozed until tomorrow." });
+  const router = useRouter();
+  const snooze = useAction(snoozeUntilTomorrow, {
+    success: "Reminder snoozed until tomorrow.",
+    reviewFailure: failure => {
+      if (failure.error !== "snooze_already_set") return false;
+      toast({ tone: "info", title: "Kept your existing snooze. Open the task to change it." });
+      router.refresh();
+      return true;
+    },
+  });
   const canSnoozeTomorrow = canSnooze && compareLocalDate(addDaysLocal(today, 1), dueDate) > 0;
 
   return (

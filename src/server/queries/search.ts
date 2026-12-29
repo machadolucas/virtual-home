@@ -481,15 +481,26 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
   );
 
   collect("history", () => {
+    // History uses the unit serviced, including on replacement. The schedule can
+    // move to a new unit later. System and place targets belong to the occurrence.
+    const receiptPlace = sql`case
+      when ${completion.assetId} is not null then ${equipmentDirectoryLocationId}
+      when ${maintenanceOccurrence.systemId} is null then ${maintenanceOccurrence.locationId}
+    end`;
     const completedWork = db.select({
       id: completion.id, title: maintenanceOccurrence.title,
       date: completion.completedLocalDate, atMs: completion.completedAtMs, precision: completion.completedAtPrecision,
       outcome: completion.outcome, voidedAtMs: completion.voidedAtMs,
       performerId: completion.performedByUserId, providerName: serviceProvider.name, recorderId: completion.recordedBy,
+      ...workTarget,
     }).from(completion)
       .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, completion.occurrenceId))
+      .leftJoin(asset, eq(asset.id, completion.assetId))
+      .leftJoin(system, and(isNull(completion.assetId), eq(system.id, maintenanceOccurrence.systemId)))
+      .leftJoin(location, eq(location.id, receiptPlace))
       .leftJoin(serviceProvider, eq(serviceProvider.id, completion.performedByProviderId))
-      .where(or(contains(maintenanceOccurrence.title, query), contains(completion.notes, query)))
+      .where(matchesFields(maintenanceOccurrence.title, completion.notes, serviceProvider.name,
+        workTarget.equipment, workTarget.system, workTarget.place))
       .orderBy(desc(completion.completedAtMs), asc(completion.id)).limit(limit + 1).offset(offset).all();
     if (!completedWork.length) return [];
     const tz = householdTimezone(db);
@@ -499,7 +510,8 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
       secondary: [
         recordedOutcome(row.outcome, row.voidedAtMs), recordedWhen(row.precision, row.date, row.atMs, tz),
         recordedWho(members, row.performerId, row.providerName, row.recorderId),
-      ].join(" · "),
+        row.equipment, row.system, row.place,
+      ].filter(Boolean).join(" · "),
     }));
   });
   collect("providers", () => db

@@ -57,6 +57,11 @@ alone does not add a quantity or count toward shopping needs. Work can be found
 by its task or plan title together with the equipment or place it concerns. Open occurrences
 come first when a recurring task has several copies. Closing a record opened from the header returns focus to the search field. The preview fetches
 current matches and reselects the inspected record when it still matches.
+Opening a map or a room’s equipment also keeps the query and the exact action you chose.
+For long result groups, **View all** opens the full list for that group.
+Search completed work by combining the task title, notes, provider, serviced equipment,
+system or place. Results show the serviced unit even if the plan has moved to a replacement.
+Room names refer to the current recorded or mapped room.
 
 Project links use one search. Choose a result directly and check the selection before
 pressing **Add link**. The chosen record stays visible across searches and pages.
@@ -529,6 +534,9 @@ one, because every convenient shortcut is a way to write a lie. So, concretely:
   or open kits. Later deliveries cannot cover earlier work, and later recorded uses still
   count against the available quantity. Changing the date or amount clears the stock
   adjustment choice. The receipt links back to each supply.
+  Opening an individual completion from History or search shows the recorded amounts,
+  notes, photos and any shortfall directly, including on phones. Open the equipment,
+  system or supply from this entry to check its current details.
 - **A schedule anchor is not a completion.** Plan setup and the plan page say so in words; History
   shows no row for it, and the task header spells out where the next date came from
   (`anchorWording`).
@@ -564,7 +572,9 @@ Condition work gets its own section at any due date, because the row needs the b
 beside it. Sort is `(priority DESC, due_date ASC)`, exactly as §3.3 specifies.
 
 Row actions are **Open**, **Snooze 1 day** and **Postpone…** — the two that need no decision, plus
-the one that needs a small one. Snooze is hidden when the viewer is not a recipient.
+the one that needs a small one. Snooze is hidden if you are not a recipient or your
+reminder is already snoozed to tomorrow’s delivery time or later. A stale shortcut
+also preserves that reminder. Open the task to choose an earlier date if needed.
 
 Phone reminders also offer **Done** for simple due work. The reminder names any supplies
 that tapping Done will deduct. **Complete…** opens the work form when more detail is

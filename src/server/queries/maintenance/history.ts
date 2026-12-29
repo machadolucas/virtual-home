@@ -105,6 +105,7 @@ export interface HistoryRow {
 }
 
 export interface HistoryMaterial {
+  partId: string;
   partName: string;
   unit: "pcs" | "l" | "ml" | "m" | "kg" | "g";
   actualQtyMilli: number;
@@ -367,6 +368,7 @@ function loadMaterials(db: Db, completionIds: readonly string[]): Map<string, Hi
   const rows = db
     .select({
       completionId: completionMaterial.completionId,
+      partId: completionMaterial.partId,
       actualQtyMilli: completionMaterial.actualQtyMilli,
       expectedQtyMilli: completionMaterial.expectedQtyMilli,
       shortfallMilli: completionMaterial.shortfallMilli,
@@ -383,6 +385,7 @@ function loadMaterials(db: Db, completionIds: readonly string[]): Map<string, Hi
   for (const row of rows) {
     const list = out.get(row.completionId) ?? [];
     list.push({
+      partId: row.partId,
       partName: row.partName,
       unit: row.unit,
       actualQtyMilli: row.actualQtyMilli,

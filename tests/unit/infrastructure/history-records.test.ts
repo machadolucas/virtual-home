@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
-import { attachment, attachmentLink, completion, householdSetting, maintenanceOccurrence, projectLink, serviceProvider, user } from "@/db/schema";
+import {
+  asset, attachment, attachmentLink, completion, householdSetting, location, maintenanceOccurrence,
+  maintenancePlan, projectLink, serviceProvider, system, user,
+} from "@/db/schema";
 import { searchRecords } from "@/server/queries/search";
 import { readProject } from "@/server/queries/infrastructure/projects";
 import { readAssetDetail } from "@/server/queries/assets/detail";
@@ -98,13 +101,83 @@ it("reports recorded precision, outcome and performer across History and newest-
   const first = search(0);
   expect(first?.hasMore).toBe(true);
   expect(first?.hits.map((hit) => [hit.href, hit.secondary])).toEqual([
-    ["/history/completions/void", "Voided · Partly done · Sep 2026 · Test User"],
-    ["/history/completions/exact", "Done, with something to watch · 19 Sep 2026, 21:15 · Test User"],
+    ["/history/completions/void", "Voided · Partly done · Sep 2026 · Test User · Test unit"],
+    ["/history/completions/exact", "Done, with something to watch · 19 Sep 2026, 21:15 · Test User · Test unit"],
   ]);
   const second = search(2);
   expect(second?.hasMore).toBe(false);
   expect(second?.hits.map((hit) => [hit.href, hit.secondary])).toEqual([
-    ["/history/completions/day", "Done · 12 Sep 2026 · Fixture member · logged by Test User"],
-    ["/history/completions/month", "Partly done · Sep 2026 · Fixture service · logged by Test User"],
+    ["/history/completions/day", "Done · 12 Sep 2026 · Fixture member · logged by Test User · Test unit"],
+    ["/history/completions/month", "Partly done · Sep 2026 · Fixture service · logged by Test User · Test unit"],
   ]);
+  expect(searchRecords(h.handle.db, "service inspection", { kind: "history" })[0]?.hits.map(hit => hit.id)).toEqual(["month"]);
+  expect(searchRecords(h.handle.db, "unit inspection", { kind: "history", limit: 1 })[0]).toMatchObject({
+    hasMore: true, hits: [{ id: "void", secondary: expect.stringContaining("Voided") }],
+  });
+});
+
+it("filters by the serviced unit or recorded system or place before paging, even after a plan moves", () => {
+  const { db } = h.handle;
+  const audit = { createdAtMs: 42, updatedAtMs: 42, createdBy: SESSION_USER, updatedBy: SESSION_USER };
+  const old = seedAsset(h.handle, "Original sensor");
+  const next = seedAsset(h.handle, "Replacement sensor");
+  const title = "Replace battery";
+  writeTx(db, tx => {
+    tx.insert(location).values([
+      { id: "property", slug: "property", kind: "property", name: "Home", ...audit },
+      { id: "house", slug: "house", parentId: "property", kind: "building", name: "House", ...audit },
+      { id: "floor", slug: "floor", parentId: "house", kind: "floor", name: "Main", ...audit },
+      { id: "kitchen", slug: "kitchen", parentId: "floor", kind: "room", name: "Kitchen", ...audit },
+      { id: "shed", slug: "shed", parentId: "floor", kind: "room", name: "Workshop", ...audit },
+    ]).run();
+    tx.update(asset).set({ locationId: "kitchen" }).where(eq(asset.id, old)).run();
+    tx.update(asset).set({ locationId: "shed" }).where(eq(asset.id, next)).run();
+    tx.insert(system).values({ id: "entry", name: "Door alarm", kind: "security", ...audit }).run();
+    tx.insert(maintenancePlan).values({
+      id: "routine", title, assetId: old, assignmentMode: "shared",
+      scheduleKind: "one_off", recurrenceJson: '{"v":1,"kind":"one_off"}', ...audit,
+    }).run();
+    for (const [index, target] of [
+      { id: "original", planId: "routine", assetId: old, systemId: null, locationId: null },
+      { id: "another", planId: null, assetId: next, systemId: null, locationId: null },
+      { id: "alarm", planId: null, assetId: null, systemId: "entry", locationId: null },
+      { id: "room", planId: null, assetId: null, systemId: null, locationId: "shed" },
+    ].entries()) {
+      const { id, planId, assetId } = target;
+      const at = Date.parse("2026-10-12T10:00Z") + index;
+      tx.insert(maintenanceOccurrence).values({
+        ...target, title, source: planId ? "plan" : "manual", status: "due", dueDate: "2026-10-12",
+        originalDueDate: "2026-10-12", assignmentMode: "shared", ...audit,
+      }).run();
+      tx.insert(completion).values({
+        id, planId, assetId, occurrenceId: id, requestId: id, completedLocalDate: "2026-10-12",
+        completedAtMs: at, performedByUserId: SESSION_USER, notes: id === "original" ? "Read 50% · AA_1" : "Read 500 · AAA1",
+        ...audit,
+      }).run();
+      tx.update(maintenanceOccurrence).set({ status: "completed", closedAtMs: at, completionId: id })
+        .where(eq(maintenanceOccurrence.id, id)).run();
+    }
+    tx.update(maintenancePlan).set({ assetId: next }).where(eq(maintenancePlan.id, "routine")).run();
+    // Older rows can also contain other target references. History takes the receipt's unit first.
+    tx.update(maintenanceOccurrence).set({ assetId: next, locationId: "shed", systemId: "entry" })
+      .where(eq(maintenanceOccurrence.id, "original")).run();
+  });
+
+  const hits = (query: string, offset = 0) => searchRecords(db, query, { kind: "history", limit: 1, offset })[0];
+  expect(hits("kitchen battery")).toMatchObject({
+    hasMore: false, hits: [{ id: "original", secondary: expect.stringContaining("Original sensor · Kitchen") }],
+  });
+  expect(hits("replacement battery")?.hits[0]?.id).toBe("another");
+  expect(hits("alarm battery")).toMatchObject({
+    hasMore: false, hits: [{ id: "alarm", secondary: expect.stringContaining("Door alarm") }],
+  });
+  expect(hits("Workshop battery")).toMatchObject({
+    hasMore: true, hits: [{ id: "room", secondary: expect.stringContaining("Workshop") }],
+  });
+  expect(hits("Workshop battery", 1)).toMatchObject({
+    hasMore: false, hits: [{ id: "another", secondary: expect.stringContaining("Replacement sensor · Workshop") }],
+  });
+  expect(hits("Battery 50%")).toMatchObject({ hasMore: false, hits: [{ id: "original" }] });
+  expect(hits("AA_1")).toMatchObject({ hasMore: false, hits: [{ id: "original" }] });
+  expect(hits("kitchen alarm")).toBeUndefined();
 });

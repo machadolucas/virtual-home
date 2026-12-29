@@ -51,14 +51,14 @@ export const postponeTask = action(
   },
 );
 
-function snoozeForUser(tx: Db, ctx: DomainCtx, occurrenceId: string, userId: string, untilMs: number): void {
+function snoozeForUser(tx: Db, ctx: DomainCtx, occurrenceId: string, userId: string, untilMs: number, options?: { onlyExtend?: boolean }): void {
   const occurrence = loadOccurrence(tx, occurrenceId);
   if (!recipientsFor(tx, occurrence).includes(userId)) {
     throw new ConflictError("not_a_recipient", "You have no reminder for this task.");
   }
   // The worker can create recipient states later. An advance snooze can create them now.
   ensureRecipientStates(tx, ctx, occurrence);
-  if (!snooze(tx, ctx, occurrenceId, userId, untilMs)) {
+  if (!snooze(tx, ctx, occurrenceId, userId, untilMs, options)) {
     throw new ValidationError("snooze_before_due", "Choose a date after the first scheduled reminder.");
   }
 }
@@ -237,7 +237,7 @@ export const snoozeUntilTomorrow = action(
     const untilDate = addDaysLocal(today, 1);
     const untilMs = instantOf(untilDate, settings.deliveryTime, settings.timezone);
     domainCall("snooze", () =>
-      writeTx(handle.db, (tx) => snoozeForUser(tx, ctx, input.occurrenceId, session.user.id, untilMs)),
+      writeTx(handle.db, (tx) => snoozeForUser(tx, ctx, input.occurrenceId, session.user.id, untilMs, { onlyExtend: true })),
     );
     revalidateMaintenance(input.occurrenceId);
     return { occurrenceId: input.occurrenceId, untilDate };
