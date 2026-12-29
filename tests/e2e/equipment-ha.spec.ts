@@ -355,6 +355,21 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
   await testInfo.attach("ha-import-aligned-rows.png", { body: await page.screenshot(), contentType: "image/png" });
   await page.goto("/equipment");
   await expect(page.getByRole("link", { name: "Import from Home Assistant", exact: true })).toBeVisible();
+  const filter = page.getByRole("searchbox", { name: "Filter equipment", exact: true });
+  const hit = page.getByRole("link", { name: new RegExp(name) });
+  await filter.fill(disabledSignal);
+  await expect(hit).toHaveCount(0);
+  await filter.fill(temperature);
+  await expect(hit).toContainText("Home Assistant · " + temperature);
+  await filter.fill(occupancy.toUpperCase());
+  await expect(hit).toContainText("Device reading · " + occupancy);
+  await expect(hit).toHaveAttribute("href", /\?tab=connections$/);
+  await testInfo.attach("whole-device-reading", { body: await page.screenshot(), contentType: "image/png" });
+  await hit.click();
+  await expect(page.getByRole("tab", { name: "Connections", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("region", { name: "Device readings" }).getByTitle(occupancy)).toBeVisible();
+  await page.goto("/equipment");
+  await filter.fill("");
   await page.getByRole("link", { name: new RegExp(name) }).click();
   await expect(page).toHaveURL(/\/equipment\/[^/?]+$/);
   // Home Assistant links live on the record's Connections tab; the record opens on Overview.
@@ -1788,6 +1803,41 @@ test("edit the supplies for a unit without losing notes or a newer edit", async 
   await expect(unit.getByText("3 pcs", { exact: true })).toBeVisible();
 });
 
+test("open the equipment list of a mapped room directly from search", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment" });
+  const search = page.getByRole("combobox", { name: "Search the house" });
+  await search.fill("Room B");
+  const group = page.getByRole("group", { name: /^Places/ });
+  const action = group.getByRole("option", { name: /^Equipment in Room B\b/ });
+  await expect(action).toBeVisible();
+  const map = group.getByRole("option", { name: /^Room B\b/ });
+  await expect(map).toContainText("Show in House");
+  const options = page.getByRole("listbox", { name: "Search results" }).getByRole("option");
+  for (let i = 0, n = await options.count(); i < n && await map.getAttribute("aria-selected") !== "true"; i++) {
+    await search.press("ArrowDown");
+  }
+  await expect(map).toHaveAttribute("aria-selected", "true");
+  await search.press("ArrowDown");
+  await expect(action).toHaveAttribute("aria-selected", "true");
+  await expect(action).toBeInViewport();
+  await info.attach("room-equipment", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await search.press("Enter");
+  await expect(page.getByRole("heading", { name: "Equipment in Room B", exact: true })).toBeVisible();
+  const id = new URL(page.url()).searchParams.get("location");
+  expect(id).toBeTruthy();
+  const place = encodeURIComponent(id!);
+  await expect(page.getByRole("link", { name: "Add equipment in Room B" })).toHaveAttribute("href", `/equipment/new?location=${place}`);
+  await expect(page.getByRole("link", { name: "Import from Home Assistant" })).toHaveAttribute("href", `/settings/home-assistant?importLocation=${place}`);
+  await page.getByRole("link", { name: "All equipment", exact: true }).click();
+  await expect(page).toHaveURL(/\/equipment$/);
+  await page.goto("/search?q=Room+B&kind=rooms");
+  await expect(page.getByRole("link", { name: /^Equipment in Room B\b/ })).toHaveAttribute("href", `/equipment?location=${place}`);
+  await expect(page.getByRole("link", { name: /^Room B\b/ })).toHaveAttribute("href", /^\/house\?sel=room:/);
+});
+
 test("compare assigned and marked rooms and preserve the choice across an older edit", async ({ page }, info) => {
   page.setDefaultTimeout(10_000);
   await disableServiceWorkerRegistration(page);
@@ -2195,11 +2245,20 @@ test("open a specific House route in Systems and follow its current assignment",
     ids.push((await saved.json()).route.id);
   }
   const target = `/equipment/systems?route=${encodeURIComponent(ids[1]!)}`;
+  await page.goto(`/search?q=${encodeURIComponent(title)}`);
+  const locateName = new RegExp(`^Locate ${title} in House`);
+  const locateLinks = page.getByRole("link", { name: locateName });
+  await expect(locateLinks).toHaveCount(2);
+  for (const [index, stage] of ["Installed", "Planned"].entries()) {
+    const locator = page.getByRole("link", { name: new RegExp(`^Locate ${title} in House.*${stage}`) });
+    await expect(locator).toHaveAttribute("href", "/house?" + new URLSearchParams({ sel: `route:${ids[index]}` }));
+  }
   await page.goto("/equipment/systems");
   const search = page.getByRole("combobox", { name: "Search the house" });
   await search.fill(title);
   const routes = page.getByRole("group", { name: "Routes", exact: true });
-  await expect(routes.getByRole("option")).toHaveCount(2);
+  await expect(routes.getByRole("option")).toHaveCount(4);
+  await expect(routes.getByRole("option", { name: locateName })).toHaveCount(2);
   const planned = routes.getByRole("option").filter({ hasText: "Planned" });
   await expect(planned).toContainText("Room A");
   await info.attach("route-search", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
@@ -2214,6 +2273,20 @@ test("open a specific House route in Systems and follow its current assignment",
   await expect(picker.getByRole("checkbox", { name: new RegExp(title), checked: true })).toBeVisible();
   await picker.getByRole("button", { name: "Cancel" }).click();
   const focus = page.getByRole("region", { name: "Route from House" });
+  // Wait for the closing dialog to finish restoring focus before reopening search.
+  await expect(focus.getByRole("button", { name: "Organize this route" })).toBeFocused();
+  await expect(search).toHaveValue(title);
+  const fresh = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === "/api/search" && url.searchParams.get("q") === title;
+  }, { timeout: 10_000 });
+  await search.click();
+  await fresh;
+  await expect(planned).toHaveAttribute("aria-selected", "true");
+  await search.press("ArrowDown");
+  await expect(routes.getByRole("option", { name: /Locate .*Planned/ })).toHaveAttribute("aria-selected", "true");
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
   await focus.getByRole("button", { name: "Organize this route" }).click();
   const create = review.getByText("New system", { exact: true });
   if (await create.isVisible()) await create.click();

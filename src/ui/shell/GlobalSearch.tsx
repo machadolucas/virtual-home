@@ -1,8 +1,9 @@
 "use client";
 import type { Route } from "next";
 
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import type { SearchGroup } from "@/server/queries/search";
 import { useIsPhone } from "@/house/hooks/useReducedMotion";
 import { Search, X } from "lucide-react";
 import { useRecordOpener } from "@/features/records/RecordSurface";
@@ -22,26 +23,27 @@ export interface GlobalSearchProps {
   className?: string;
 }
 
-interface SearchHit {
-  id: string;
-  label: string;
-  secondary: string | null;
-  href: string;
-}
-
-interface SearchGroup {
-  kind: string;
-  label: string;
-  hits: SearchHit[];
-  hasMore: boolean;
-}
-
 /** Typing pause before a request goes out. Long enough that a fast typist causes one query. */
 const DEBOUNCE_MS = 180;
 const MIN_QUERY = 2;
 
-/** One stable empty array, so "no results yet" is not a new identity every render. */
-const EMPTY_GROUPS: SearchGroup[] = [];
+/** Keep both buttons for a result on one row. The keyboard walks the same destinations
+ * in visual order, including when restoring a previously inspected record. */
+function previewOptions(groups: SearchGroup[]) {
+  const previews: string[] = [];
+  const visibleGroups = groups.map(group => ({
+    ...group,
+    hits: group.hits.map(hit => {
+      const index = previews.length;
+      previews.push(hit.href);
+      if (hit.alternate) previews.push(hit.alternate.href);
+      return { hit, index };
+    }),
+  }));
+  return { previews, visibleGroups };
+}
+
+const EMPTY_PREVIEW = previewOptions([]);
 
 /**
  * The global search shows grouped results with a destination for each hit.
@@ -62,8 +64,8 @@ const EMPTY_GROUPS: SearchGroup[] = [];
 export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
   const phone = useIsPhone();
   const [query, setQuery] = useState("");
-  const [groups, setGroups] = useState<SearchGroup[]>([]);
-  /** The query `groups` belongs to, so a stale list is never shown as this query's answer. */
+  const [preview, setPreview] = useState(EMPTY_PREVIEW);
+  /** The query the preview belongs to, so a stale list is never shown as this query's answer. */
   const [resultQuery, setResultQuery] = useState("");
   const [failedQuery, setFailedQuery] = useState<string | null>(null);
   const [active, setActive] = useState(0);
@@ -95,16 +97,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
       : failed ? "Search preview unavailable."
         : "Searching…";
 
-  // The keyboard walks one sequence, while the list presents the hits in labelled groups.
-  const { visibleGroups, previews } = useMemo(() => {
-    const previews: SearchHit[] = [];
-    const visibleGroups = (fresh ? groups : EMPTY_GROUPS).map(group => {
-      const start = previews.length;
-      previews.push(...group.hits);
-      return { ...group, start };
-    });
-    return { visibleGroups, previews };
-  }, [fresh, groups]);
+  const { visibleGroups, previews } = fresh ? preview : EMPTY_PREVIEW;
   const allResultsHref = tooShort ? null : `/search?q=${encodeURIComponent(trimmed)}`;
   const optionCount = previews.length + (allResultsHref === null ? 0 : 1);
   // Stable per-position ids for the rows announced by the combobox.
@@ -135,9 +128,9 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
           if (!res.ok) throw new Error(`search failed: ${res.status}`);
           const body = (await res.json()) as { groups?: SearchGroup[] };
           if (controller.signal.aborted) return;
-          const matches = body.groups ?? [];
-          const position = matches.flatMap(group => group.hits).findIndex(hit => hit.href === inspectedHref.current);
-          setGroups(matches);
+          const matches = previewOptions(body.groups ?? []);
+          const position = matches.previews.findIndex(href => href === inspectedHref.current);
+          setPreview(matches);
           setResultQuery(trimmed);
           setFailedQuery(null);
           setActive(Math.max(0, position));
@@ -158,7 +151,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
   const close = useCallback(() => {
     inspectedHref.current = null;
     setQuery("");
-    setGroups([]);
+    setPreview(EMPTY_PREVIEW);
     setResultQuery("");
     setFailedQuery(null);
     setActive(0);
@@ -189,10 +182,13 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
     (href: string) => {
       const destination = new URL(href, window.location.href);
       if (!confirmEditorNavigation(destination)) return;
-      if (isRecordPath(destination.pathname)) {
+      const record = isRecordPath(destination.pathname);
+      const systemResult = destination.pathname === "/equipment/systems" &&
+        (destination.searchParams.has("system") || destination.searchParams.has("route"));
+      if (record || systemResult) {
         // The member may want to inspect a second match. Refocusing fetches fresh records and
         // selects the one just visited if it still matches.
-        if (inputRef.current) rememberOpener?.(destination.pathname, inputRef.current);
+        if (record && inputRef.current) rememberOpener?.(destination.pathname, inputRef.current);
         inspectedHref.current = href;
         dismissPreview();
       } else {
@@ -224,7 +220,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
         return;
       }
       if (event.key === "Enter") {
-        const href = previews[activeIndex]?.href ?? allResultsHref;
+        const href = previews[activeIndex] ?? allResultsHref;
         if (href !== null) {
           event.preventDefault();
           go(href);
@@ -343,13 +339,14 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
                       {group.label}
                     </p>
                     <ul role="presentation">
-                      {group.hits.map((hit, position) => {
-                        const index = group.start + position;
+                      {group.hits.map(({ hit, index }) => {
                         const isActive = index === activeIndex;
+                        const alternate = hit.alternate;
                         const showContext = Boolean(hit.secondary) &&
-                          ["equipment", "systems", "routes", "supplies", "plans", "tasks", "history"].includes(group.kind);
+                          ["equipment", "systems", "routes", "rooms", "supplies", "plans", "tasks", "history"].includes(group.kind);
                         return (
-                          <li key={`${group.kind}:${hit.id}`} role="presentation">
+                          <li key={`${group.kind}:${hit.id}`} role="presentation"
+                            className={alternate ? "grid grid-cols-[minmax(0,1fr)_auto] gap-1" : undefined}>
                             <button
                               type="button"
                               id={optionId(index)}
@@ -371,6 +368,14 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
                                 <span className={cn("text-xs text-ink-3", showContext ? "w-full whitespace-normal [overflow-wrap:anywhere]" : "max-w-[45%] truncate")}>{hit.secondary}</span>
                               ) : null}
                             </button>
+                            {alternate && (
+                              <button type="button" role="option" tabIndex={-1}
+                                id={optionId(index + 1)} aria-label={alternate.label} aria-selected={activeIndex === index + 1}
+                                onMouseDown={event => event.preventDefault()} onClick={() => go(alternate.href)}
+                                className="min-h-11 rounded px-2 text-xs font-medium text-accent-text hover:bg-surface-3 aria-selected:bg-surface-3 md:min-h-8">
+                                {alternate.text}
+                              </button>
+                            )}
                           </li>
                         );
                       })}

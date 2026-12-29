@@ -18,7 +18,7 @@ import { reportedProducts } from "./assets/haProduct";
 import { matchesSearchTerms, normaliseSearchText, searchTerms } from "@/features/search/terms";
 import { kindOfMedium, MEDIUM_LABELS, systemOfMedium } from "@/features/projects/infraMedium";
 import { ROUTE_KIND_LABEL, ROUTE_SYSTEM_LABEL } from "@/house/model/propertyTree";
-import { decodeSelection } from "@/house/store/urlSync";
+import { houseRouteHref } from "@/house/store/urlSync";
 import { listSystemRoutes } from "./assets/systemRoutes";
 import { and, asc, desc, eq, inArray, isNull, like, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
@@ -28,7 +28,7 @@ import { supplyLotHref, supplyMatcher } from "@/features/inventory/filter";
 import { supplyEquipment } from "./inventory/usage";
 import { documentHitHref } from "@/features/documents/libraryCategory";
 import { documentFormat, matchingDocumentEquipment, matchingPdfPages, serviceRecordIndex } from "./documents";
-import { locationRecordHref, mappedHouseLocations } from "./houseLocations";
+import { equipmentAtLocationHref, locationRecordHref, mappedHouseLocations } from "./houseLocations";
 import { equipmentDirectoryLocationId, equipmentHouseSymbols } from "./equipmentHouse";
 import { PLACEMENT_SYMBOLS, SYMBOL_LABEL } from "@/house/model/placementSymbols";
 import { symbolTerms } from "@/features/assets/houseSymbols";
@@ -74,6 +74,8 @@ export interface SearchHit {
   label: string;
   secondary: string | null;
   href: string;
+  /** A second destination shares one result and never counts toward the page limit. */
+  alternate?: { text: "Equipment" | "Locate"; href: string; label: string };
 }
 
 export interface SearchGroup {
@@ -167,10 +169,13 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
     const matches = rows.flatMap(row => {
       const saved = [row.name, row.locationName, row.floor, row.manufacturer, row.modelName, row.productCode];
       let reason: string | null = null;
+      let connections = false;
       if (!row.literalMatch && !matchesSearchTerms(words, saved)) {
         const symbol = symbols?.get(row.id);
         const product = products.get(row.id);
-        reason = equipmentMatchReason(names.get(row.id), words);
+        const match = equipmentMatchReason(names.get(row.id), words);
+        reason = match?.label ?? null;
+        connections = match?.connections ?? false;
         if (!reason && symbol && matchesSearchTerms(words, [...saved, symbolTerms(symbol)])) {
           reason = `House symbol · ${SYMBOL_LABEL[symbol]}`;
         }
@@ -186,10 +191,10 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
         }
         if (!reason) return [];
       }
-      return [{ row, reason, rank: nameRank(row.name) }];
+      return [{ row, reason, connections, rank: nameRank(row.name) }];
     });
     return matches.sort((a, b) => a.rank - b.rank).slice(offset, offset + limit + 1)
-      .map(({ row, reason }) => ({
+      .map(({ row, reason, connections }) => ({
         id: row.id,
         label: row.name,
         secondary: [
@@ -200,7 +205,7 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
           row.floor,
           [row.manufacturer || products.get(row.id)?.manufacturer, row.modelName || products.get(row.id)?.modelName].filter(Boolean).join(" "),
         ].filter(Boolean).join(" · "),
-        href: `/equipment/${row.id}`,
+        href: connections ? `/equipment/${row.id}?tab=connections` : `/equipment/${row.id}`,
       }));
   });
 
@@ -243,14 +248,15 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
     // The Systems catalogue verifies the current model, points and endpoints in batches.
     // Historical links remain in that catalogue but cannot be opened in House.
     const matches = listSystemRoutes(db).flatMap(route => {
-      if (!route.available || route.lifecycle === "removed" || route.id.length > 64 ||
-          !decodeSelection(`route:${route.id}`)) return [];
+      if (!route.available || route.lifecycle === "removed" || route.id.length > 64) return [];
       const medium = MEDIUM_LABELS[route.medium];
       const stage = route.lifecycle === "planned" ? "Planned" : "Installed";
       const places = route.places.filter(place => place !== "Location not recorded");
       const fields = [route.name, medium, stage, route.nominalSize, ROUTE_SYSTEM_LABEL[systemOfMedium(route.medium)],
         ROUTE_KIND_LABEL[kindOfMedium(route.medium)]];
       if (!matchesSearchTerms(words, [...fields, ...places, ...route.endpoints])) return [];
+      const houseHref = houseRouteHref(route.id);
+      if (!houseHref) return [];
 
       const name = normaliseSearchText(route.name).replace(/\s+/gu, " ");
       const rank = name === fullName ? 0 : words.every(word => name.includes(word)) ? 1 : 2;
@@ -270,18 +276,21 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
         return contextWords.some(word => text.includes(word));
       });
       const secondary = [medium, route.nominalSize, stage, endpoint, path].filter(Boolean).join(" · ");
-      return [{ id: route.id, label: route.name, secondary, key: JSON.stringify([name, secondary]), rank }];
+      return [{ id: route.id, label: route.name, secondary, houseHref, key: JSON.stringify([name, secondary]), rank }];
     });
     // Preserve the catalogue's name and ID order within each rank. Count twins before paging.
     const twins = Map.groupBy(matches, hit => hit.key);
     return matches.sort((a, b) => a.rank - b.rank).slice(offset, offset + limit + 1)
-      .map(({ id, label, secondary, key }) => {
+      .map(({ id, label, secondary, houseHref, key }) => {
         const same = twins.get(key)!;
         if (same.length > 1) {
           const short = id.length > 8 && !same.some(row => row.id !== id && row.id.endsWith(id.slice(-8)));
           secondary += ` · Ref ${short ? "…" + id.slice(-8) : id}`;
         }
-        return { id, label, secondary, href: `/equipment/systems?route=${encodeURIComponent(id)}` };
+        return {
+          id, label, secondary, href: `/equipment/systems?route=${encodeURIComponent(id)}`,
+          alternate: { text: "Locate" as const, href: houseHref, label: `Locate ${label} in House · ${secondary}` },
+        };
       });
   });
 
@@ -349,12 +358,21 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
       .sort((a, b) => a.rank - b.rank)
       .slice(offset, offset + limit + 1);
     const mapped = mappedHouseLocations(db, rows.map(row => row.id));
-    return rows.map(row => ({
-      id: row.id,
-      label: row.name,
-      secondary: [row.parentName, !mapped.has(row.id) && row.kind !== "property" ? "Equipment list" : null].filter(Boolean).join(" · ") || null,
-      href: locationRecordHref(row, mapped),
-    }));
+    return rows.map(row => {
+      const onMap = mapped.has(row.id);
+      const destination = onMap ? "Show in House" : row.kind !== "property" ? "Equipment list" : null;
+      return {
+        id: row.id,
+        label: row.name,
+        secondary: [row.parentName, destination].filter(Boolean).join(" · ") || null,
+        href: locationRecordHref(row, mapped),
+        ...(onMap && { alternate: {
+          text: "Equipment" as const,
+          href: equipmentAtLocationHref(row.id),
+          label: `Equipment in ${[row.name, row.parentName].filter(Boolean).join(" · ")}`,
+        } }),
+      };
+    });
   });
 
   collect("projects", () =>

@@ -7,8 +7,9 @@
  */
 import { searchRecords } from "@/server/queries/search";
 import { equipmentSearchNames } from "@/server/queries/assets/searchNames";
+import { equipmentMatchReason } from "@/features/assets/searchNames";
 import { readFileSync } from "node:fs";
-import { asset, auditLog, appAlert, location } from "@/db/schema";
+import { asset, assetHaLink, auditLog, appAlert, haReview, location } from "@/db/schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -24,7 +25,7 @@ import {
 } from "@/server/ha/registryCache";
 import { applyStates } from "@/server/ha/stateCache";
 import { buildSampleRegistry, type FakeRegistry } from "../../helpers/fakeHa";
-import { testDb } from "../../helpers/db";
+import { seedUser, testDb } from "../../helpers/db";
 import {
   T0,
   linkDevice,
@@ -231,7 +232,9 @@ describe("registry cache", () => {
     expect(results.find(hit => hit.id === "one")).toMatchObject({
       label: "Window", secondary: expect.stringContaining("Previously “East”"), href: "/equipment/one",
     });
-    expect(equipmentSearchNames(handle.db, true).get("one")?.previous).toEqual(["West", "East"]);
+    const names = equipmentSearchNames(handle.db, true).get("one");
+    expect(names?.previous).toEqual(["West", "East"]);
+    expect(equipmentMatchReason(names, ["east"])).toEqual({ label: "Previously “East”", connections: false });
   });
 
   it("finds linked equipment by a prior address but never points a reused address at the old unit", () => {
@@ -264,6 +267,89 @@ describe("registry cache", () => {
     applyRegistryList(handle, "entity", [next], T0 + 4);
     expect(search(current)).toEqual([]);
     expect(rows(handle, "SELECT id FROM app_alert WHERE kind='ha_entity_renamed'")).toEqual([]);
+  });
+
+  it("opens Connections for exact device readings, once per unit, preferring explicit links", () => {
+    const address = "binary_sensor.shared_motion";
+    applyRegistryList(handle, "device", [{ id: "shared" }], T0);
+    applyRegistryList(handle, "entity", [{ ...fixtureEntity("motion", address), device_id: "shared" }], T0);
+    const first = seedAsset(handle, { name: "First" });
+    const second = seedAsset(handle, { name: "Second" });
+    linkDevice(handle, { assetId: first, deviceId: "shared" });
+    linkDevice(handle, { assetId: second, deviceId: "shared" });
+    linkEntity(handle, { assetId: second, registryId: "motion", entityIdSnapshot: address, role: "status" });
+
+    expect(equipmentSearchNames(handle.db, false).size).toBe(0);
+    const names = equipmentSearchNames(handle.db, true);
+    expect(names.get(first)).toMatchObject({ addresses: [], deviceReadings: [address] });
+    expect(names.get(second)).toMatchObject({ addresses: [address], deviceReadings: [] });
+    expect(equipmentMatchReason(names.get(first), [address])).toEqual({
+      label: "Device reading · " + address, connections: true,
+    });
+    const results = searchRecords(handle.db, address.toUpperCase(), { kind: "equipment" })[0]!.hits;
+    expect(results).toMatchObject([
+      { id: first, href: `/equipment/${first}?tab=connections`, secondary: expect.stringContaining("Device reading · " + address) },
+      { id: second, href: `/equipment/${second}?tab=connections`, secondary: expect.stringContaining("Home Assistant · " + address) },
+    ]);
+    expect(searchRecords(handle.db, "binary_sensor.shared", { kind: "equipment" })).toEqual([]);
+    expect(searchRecords(handle.db, address + " First", { kind: "equipment" })).toEqual([]);
+  });
+
+  it("follows a renamed reading to its current device but drops ambiguous and retired addresses", () => {
+    const old = "sensor.shared_address";
+    const current = "sensor.renamed_reading";
+    const reading = { ...fixtureEntity("reading", old), device_id: "one" };
+    applyRegistryList(handle, "device", [{ id: "one" }, { id: "two" }], T0);
+    applyRegistryList(handle, "entity", [reading], T0);
+    const first = seedAsset(handle, { name: "First" });
+    const second = seedAsset(handle, { name: "Second" });
+    linkDevice(handle, { assetId: first, deviceId: "one" });
+    linkDevice(handle, { assetId: second, deviceId: "two" });
+    const hits = (query: string) => searchRecords(handle.db, query, { kind: "equipment" })[0]?.hits ?? [];
+    reading.entity_id = current;
+    applyRegistryList(handle, "entity", [reading], T0 + 1);
+    expect(hits(old)).toMatchObject([{ id: first, href: `/equipment/${first}?tab=connections`,
+      secondary: expect.stringContaining("Previous device reading · " + old) }]);
+    reading.device_id = "two";
+    applyRegistryList(handle, "entity", [reading], T0 + 2);
+    expect(hits(current).map(hit => hit.id)).toEqual([second]);
+    expect(hits(old).map(hit => hit.id)).toEqual([second]);
+    const other = { ...fixtureEntity("other", old), device_id: "one" };
+    applyRegistryList(handle, "entity", [reading, other], T0 + 3);
+    expect(hits(old).map(hit => hit.id)).toEqual([first]);
+    applyRegistryList(handle, "entity", [reading], T0 + 4);
+    expect(hits(old)).toEqual([]);
+    applyRegistryList(handle, "entity", [reading, other], T0 + 5);
+    other.entity_id = "sensor.different_address";
+    applyRegistryList(handle, "entity", [reading, other], T0 + 6);
+    expect(hits(old)).toEqual([]);
+    applyRegistryList(handle, "entity", [other], T0 + 7);
+    expect(hits(current)).toEqual([]);
+  });
+
+  it("indexes only supported visible readings of enabled devices with active links", () => {
+    const reading = (id: string, domain = "sensor") => ({ ...fixtureEntity(id, domain + "." + id), device_id: "device" });
+    applyRegistryList(handle, "device", [{ id: "device" }], T0);
+    applyRegistryList(handle, "entity", [
+      { ...reading("visible"), entity_category: "diagnostic" },
+      { ...reading("hidden"), hidden_by: "user" }, { ...reading("disabled"), disabled_by: "user" },
+      { ...reading("setting"), entity_category: "config" }, reading("ignored"), reading("command", "button"),
+      reading("control", "switch"),
+    ], T0);
+    const owner = seedUser(handle, { username: "reviewer", name: "Fixture reviewer" });
+    const assetId = seedAsset(handle, { name: "Monitor" });
+    const link = linkDevice(handle, { assetId, deviceId: "device" });
+    writeTx(handle.db, tx => tx.insert(haReview).values({
+      kind: "entity", registryId: "ignored", ignored: true, updatedBy: owner.id, updatedAtMs: T0,
+    }).run());
+    const readings = () => equipmentSearchNames(handle.db, true).get(assetId)?.deviceReadings ?? [];
+    expect(readings()).toEqual(["sensor.visible"]);
+    applyRegistryList(handle, "device", [{ id: "device", disabled_by: "user" }], T0 + 1);
+    expect(readings()).toEqual([]);
+    applyRegistryList(handle, "device", [{ id: "device" }], T0 + 2);
+    expect(readings()).toEqual(["sensor.visible"]);
+    writeTx(handle.db, tx => tx.update(assetHaLink).set({ linkState: "retired" }).where(eq(assetHaLink.id, link)).run());
+    expect(readings()).toEqual([]);
   });
 
   it("resolves only historic informational notices covered by registry history", () => {

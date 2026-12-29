@@ -70,10 +70,43 @@ it("opens the addressable kind and exact semantic ID from search, linked records
   ] as const) {
     const href = `/house?sel=${selection}`;
     expect(locationRecordLinks(db, [id]).get(id)).toEqual({ label: name, href });
-    expect(searchRecords(db, name, { kind: "rooms" })[0]?.hits.find(hit => hit.id === id)?.href).toBe(href);
+    expect(searchRecords(db, name, { kind: "rooms" })[0]?.hits.find(hit => hit.id === id))
+      .toMatchObject({ href, alternate: { text: "Equipment", href: `/equipment?location=${id}` } });
     expect(resolveTargets(db, [{ assetId: null, systemId: null, locationId: id }]).get(`location:${id}`))
       .toMatchObject({ name, locatable: true, locateHref: href });
   }
+});
+
+it("keeps the House and equipment destinations together when paging places with the same name", () => {
+  const { db, sqlite } = h.handle;
+  const id = "studio/2 & loft";
+  const stamps = { createdAtMs: 1, updatedAtMs: 1 };
+  writeTx(db, tx => {
+    tx.insert(modelNode).values({ id: "studio-up", revisionId: h.revisionId, nodeId: "studio-up", kind: "room", name: "Studio" }).run();
+    tx.insert(location).values({ id: "upper", kind: "floor", name: "Upper level", parentId: "house", slug: "upper", ...stamps }).run();
+    tx.insert(location).values({
+      id, kind: "room", name: "Studio", parentId: "upper", slug: "upper-studio",
+      modelNodeId: "studio-up", modelRevisionId: h.revisionId, ...stamps,
+    }).run();
+  });
+  const page = (offset: number) => searchRecords(db, "Studio", { kind: "rooms", limit: 1, offset })[0];
+  const queries = vi.spyOn(sqlite, "prepare");
+  try {
+    expect(page(0)).toMatchObject({ hasMore: true, hits: [{
+      id: "studio", href: "/house?sel=room:r-test", secondary: "Lower level · Show in House",
+      alternate: { text: "Equipment", label: "Equipment in Studio · Lower level", href: "/equipment?location=studio" },
+    }] });
+    expect(queries).toHaveBeenCalledTimes(2);
+  } finally {
+    queries.mockRestore();
+  }
+  expect(page(1)).toMatchObject({ hasMore: true, hits: [{
+    id, href: "/house?sel=room:studio-up", secondary: "Upper level · Show in House",
+    alternate: { text: "Equipment", label: "Equipment in Studio · Upper level", href: "/equipment?location=studio%2F2%20%26%20loft" },
+  }] });
+  expect(page(2)).toMatchObject({ hasMore: false, hits: [{ id: "former", href: "/equipment?location=former" }] });
+  expect(page(2)?.hits[0]).not.toHaveProperty("alternate");
+  expect(page(3)).toBeUndefined();
 });
 
 it("opens a scoped equipment directory for places without a trustworthy position", () => {
@@ -84,12 +117,18 @@ it("opens a scoped equipment directory for places without a trustworthy position
   expect(installedMapMatches(db, { modelId: h.modelId, fingerprint: "other-package" })).toBe(false);
   expect(mappedHouseLocations(db, ids).size).toBe(0);
   expect(links.get("home")?.href).toBe("/house");
+  const property = searchRecords(db, "Fixture property", { kind: "rooms" })[0]?.hits[0];
+  expect(property).toMatchObject({ id: "home", href: "/house" });
+  expect(property).not.toHaveProperty("alternate");
   expect(links.has("gone")).toBe(false);
   for (const id of ids.slice(0, 4)) expect(links.get(id)?.href).toBe(`/equipment?location=${id}`);
   expect(equipmentLocationScope(db, "house")?.ids).toEqual(new Set(["house","lower","studio","former","flagged","wrong"]));
   expect(equipmentLocationScope(db, "gone")).toBeNull();
   writeTx(db, tx => tx.update(householdSetting).set({ currentModelId: "different-model" }).where(eq(householdSetting.id,"household")).run());
   expect(mappedHouseLocations(db).size).toBe(0);
+  const stale = searchRecords(db, "Studio", { kind: "rooms" })[0]?.hits[0];
+  expect(stale).toMatchObject({ href: "/equipment?location=studio", secondary: "Lower level · Equipment list" });
+  expect(stale).not.toHaveProperty("alternate");
 });
 
 it("distinguishes a mapped room from a reference level in system members and choices", () => {

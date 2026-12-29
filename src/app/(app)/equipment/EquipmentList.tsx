@@ -142,9 +142,9 @@ export function EquipmentList({
           ]);
           const code = !direct && [row.modelCode, row.productCode].find(value => value && matchesSearchTerms(terms,
             [value, row.name, row.locationName, row.locationPath, row.manufacturer, row.modelName]));
-          const reason = direct ? null : code ? `${code === row.modelCode ? "Home Assistant model" : "Product code"} · ${code}`
-            : equipmentMatchReason(row.searchNames, terms);
-          return direct || reason ? [{ ...row, reason }] : [];
+          const match = !direct && !code ? equipmentMatchReason(row.searchNames, terms) : null;
+          const reason = code ? `${code === row.modelCode ? "Home Assistant model" : "Product code"} · ${code}` : match?.label;
+          return direct || reason ? [{ ...row, reason, connections: match?.connections }] : [];
         });
         return rows.length === 0 ? [] : [{ ...group, rows }];
       }),
@@ -553,7 +553,7 @@ export function EquipmentList({
                     </div>
                   ) : null}
                   <Link
-                    href={targetTab ? `/equipment/${row.id}?tab=${targetTab}` : `/equipment/${row.id}`}
+                    href={targetTab || row.connections ? `/equipment/${row.id}?tab=${targetTab ?? "connections"}` : `/equipment/${row.id}`}
                     prefetch={false}
                     scroll={false}
                     aria-disabled={pending || undefined}

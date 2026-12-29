@@ -47,6 +47,9 @@ focused or hovered. The header and full search page also offer **Go to section**
 Searching for “manuals” opens the filtered document library from that group. “Instructions” and
 “maintenance schedules” lead to Procedures and Maintenance plans.
 
+In **Places**, a mapped room, floor, building or zone has two destinations. Select the name
+to open it in House, or **Equipment** to see its list and add or import units there.
+
 Search accepts recorded batch codes and opens the matching lot on the supply. Find supplies
 by equipment name, model, room or recorded role. Equipment clues must belong to the same unit.
 The header and Supplies results distinguish **Used by**, **Planned for** and **Fit record**. A possible fit
@@ -767,7 +770,10 @@ helped find the match.
 
 The header also finds installed and planned **Routes** in the current House model. Combine a
 route name or type with a room, floor, endpoint or size. Open a result to review its assignment
-in Systems. The result shows the status and location so you can tell similar runs apart.
+in Systems or choose **Locate** to show the run directly in House. The result shows
+the status and location so you can tell similar runs apart. After opening a system
+or a route in Systems, refocus the header to compare the next match without retyping.
+The list refreshes and highlights the last result if it still matches.
 
 Choose **View active equipment** on an active system to open Equipment with the group already selected.
 Search within that group, open a record and return to the same selection. An unavailable or
@@ -963,7 +969,9 @@ resolve the difference or leave the option off. Past work and open tasks stay wi
 their original unit.
 
 Search and the equipment directory also recognize previous equipment names from the change
-history. Paste a full Home Assistant entity ID to find the connected equipment. A previous ID
+history. Paste a full Home Assistant entity ID to open **Connections** on matching equipment.
+Results distinguish an explicit link from a visible reading on a linked device. If a
+device belongs to multiple units, each appears once. A previous ID
 is a search clue only while it has a single recorded owner and no current owner. Search shows
 the current equipment title and explains historical matches. It never changes links.
 

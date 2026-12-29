@@ -91,11 +91,17 @@ export default async function SearchPage({ searchParams }: {
             >
               <ul className="divide-y divide-line">
                 {group.hits.map(hit => (
-                  <li key={hit.id}>
+                  <li key={hit.id} className={hit.alternate ? "grid grid-cols-[minmax(0,1fr)_auto]" : undefined}>
                     <Link href={hit.href as Route} prefetch={false} className="block min-h-11 [overflow-wrap:anywhere] px-4 py-2.5 hover:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
                       <span className="text-sm font-semibold text-ink">{hit.label}</span>
                       {hit.secondary && <span className="mt-0.5 block text-xs leading-5 text-ink-2">{hit.secondary}</span>}
                     </Link>
+                    {hit.alternate && (
+                      <Link href={hit.alternate.href as Route} prefetch={false} aria-label={hit.alternate.label}
+                        className="inline-flex min-h-11 items-center px-4 text-sm font-medium text-accent-text underline-offset-4 hover:bg-surface-2 hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+                        {hit.alternate.text}
+                      </Link>
+                    )}
                   </li>
                 ))}
               </ul>

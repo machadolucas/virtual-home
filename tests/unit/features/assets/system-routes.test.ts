@@ -231,12 +231,15 @@ it("finds linked and unassigned routes across rooms, levels, media and endpoints
   expect(routes("matare lower KAYTAVA DN20 lampo pump water pipes")).toMatchObject([{
     label: "Routes", kind: "routes", hasMore: false,
     hits: [{ id: "loop:a", label: "Lämpöpiiri", href: "/equipment/systems?route=loop%3Aa",
-      secondary: expect.stringContaining("Käytävä") }],
+      secondary: expect.stringContaining("Käytävä"),
+      alternate: { text: "Locate", href: "/house?sel=route%3Aloop%3Aa", label: expect.stringContaining("Käytävä") } }],
   }]);
   expect(routes("matare lampo installed")[0]?.hits[0]?.secondary).toContain("Mätare");
   expect(routes("hall ventilation planned lampo")[0]?.hits).toEqual([{
     id: "future", label: "Lämpöpiiri", href: "/equipment/systems?route=future",
     secondary: expect.stringContaining("Extract air · DN20 · Planned"),
+    alternate: { text: "Locate", href: "/house?sel=route%3Afuture",
+      label: expect.stringContaining("Locate Lämpöpiiri in House · Extract air · DN20 · Planned") },
   }]);
   expect(routes("hall original")).toEqual([]);
   expect(routes("extract heating")).toEqual([]);
@@ -270,12 +273,18 @@ it("ranks exact names first, distinguishes twins across pages and batches route 
   const page = (offset: number, limit = 1) => searchRecords(db, " SIDE   loop ", { kind: "routes", offset, limit })[0];
   const prepare = vi.spyOn(sqlite, "prepare");
   try {
-    expect(page(0)).toMatchObject({ hasMore: true, hits: [{ id: "twin-a-00000000", secondary: expect.stringContaining("twin-a") }] });
+    expect(page(0)).toMatchObject({ hasMore: true, hits: [{
+      id: "twin-a-00000000", secondary: expect.stringContaining("twin-a"),
+      alternate: { href: "/house?sel=route%3Atwin-a-00000000", label: expect.stringContaining("Ref twin-a-00000000") },
+    }] });
     expect(prepare.mock.calls.filter(([statement]) => /^select/i.test(statement)).length).toBeLessThanOrEqual(5);
   } finally {
     prepare.mockRestore();
   }
-  expect(page(1)).toMatchObject({ hasMore: true, hits: [{ id: "twin-b-00000000", secondary: expect.stringContaining("twin-b") }] });
+  expect(page(1)).toMatchObject({ hasMore: true, hits: [{
+    id: "twin-b-00000000", secondary: expect.stringContaining("twin-b"),
+    alternate: { href: "/house?sel=route%3Atwin-b-00000000", label: expect.stringContaining("Ref twin-b-00000000") },
+  }] });
   const last = page(2, 24);
   expect(last?.hasMore).toBe(false);
   expect(new Set(last?.hits.map(hit => hit.id)).size).toBe(24);
