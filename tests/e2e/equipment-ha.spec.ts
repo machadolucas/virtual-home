@@ -874,6 +874,81 @@ test("review a category change across filters and distinguish a matching name fr
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("find exact matching models from equipment and select them together in a system", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/new" });
+  const series = `R-205 ${info.project.name}`;
+  const form = page.getByRole("dialog", { name: "New equipment", exact: true });
+  const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
+  const names = ["Rear", "Side", "Front"].map(position => `${position} detector ${info.project.name}`);
+  for (const [index, name] of names.entries()) {
+    if (index) await page.goto("/equipment/new");
+    await form.getByRole("textbox", { name: /^Name/ }).first().fill(name);
+    await form.locator("summary").filter({ hasText: "Additional details" }).press("Enter");
+    await form.getByRole("textbox", { name: "Manufacturer", exact: true }).fill("Fixture Metrics");
+    await form.getByRole("textbox", { name: "Model", exact: true }).fill(index ? series : series + "-V2");
+    await form.getByRole("button", { name: "Add the equipment", exact: true }).press("Enter");
+    await expect(unit.getByRole("heading", { name, exact: true })).toBeVisible();
+  }
+  await unit.getByRole("link", { name: "View 2 matching units" }).click();
+  await expect(page).toHaveURL(/\/equipment\?model=[a-f0-9]{64}$/);
+  const modelUrl = page.url();
+  const modelChip = page.getByRole("button", { name: `Clear model filter, Fixture Metrics ${series}`, exact: true });
+  await expect(modelChip).toBeVisible();
+  await expect(page.getByRole("link", { name: new RegExp("^" + names[0]) })).toHaveCount(0);
+  await page.getByRole("button", { name: "Select 2 shown" }).click();
+  const selected = page.getByRole("checkbox", { name: "Select " + names[1], exact: true });
+  await expect(selected).toBeChecked();
+  await page.getByRole("link", { name: new RegExp("^" + names[1]) }).click();
+  await unit.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page).toHaveURL(modelUrl);
+  await expect(selected).toBeChecked();
+  await expect(modelChip).toBeVisible();
+  await page.evaluate(() => {
+    const url = new URL(location.href);
+    url.searchParams.append("model", url.searchParams.get("model")!);
+    history.pushState(null, "", url);
+  });
+  const unavailable = page.getByRole("button", { name: "Clear model filter, Unavailable model" });
+  await expect(unavailable).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Select all filtered" })).toBeDisabled();
+  await unavailable.click();
+  await expect(page).toHaveURL(/\/equipment$/);
+  await page.getByRole("button", { name: /^Equipment filters/ }).click();
+  const filters = page.getByRole("dialog", { name: "Equipment filters" });
+  await filters.getByRole("combobox", { name: "Matching model" }).click();
+  const option = page.getByRole("option").filter({ hasText: "Fixture Metrics " + series });
+  await option.click();
+  await filters.getByRole("button", { name: "Show 2 records" }).click();
+  await expect(modelChip).toBeVisible();
+  await expect(page).toHaveURL(modelUrl);
+  await page.goto("/equipment/systems");
+  await page.getByRole("button", { name: "New system" }).click();
+  const create = page.getByRole("dialog", { name: "New system" });
+  await create.getByRole("tab", { name: /Equipment/ }).click();
+  const models = create.getByRole("combobox", { name: "Matching model" });
+  await models.click();
+  await option.click();
+  await create.getByRole("button", { name: "Select 2 shown" }).click();
+  await expect(create.getByRole("checkbox", { name: new RegExp("^" + names[0]) })).toHaveCount(0);
+  await info.attach("matching-model-selection", { body: await page.screenshot(), contentType: "image/png" });
+  await create.getByRole("button", { name: "Selected only" }).click();
+  await expect(models).toHaveCount(0);
+  await expect(create.getByRole("checkbox", { checked: true })).toHaveCount(2);
+  await create.getByRole("button", { name: "Name system" }).click();
+  await expect(create.getByRole("textbox", { name: /^Name/ })).toBeFocused();
+  await create.getByRole("textbox", { name: /^Name/ }).fill("Selected detectors");
+  await create.getByRole("tab", { name: /Equipment/ }).click();
+  await expect(create.getByRole("checkbox", { checked: true })).toHaveCount(2);
+  await expect(create.getByRole("button", { name: "Create system" })).toBeEnabled();
+  await create.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: "New system" }).click();
+  await create.getByRole("tab", { name: /Equipment/ }).click();
+  await expect(models).toContainText("All models");
+  await expect(create.getByRole("checkbox", { checked: true })).toHaveCount(0);
+});
+
 test("reuse a supply amount on selected matching units without copying notes", async ({ page }, info) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });

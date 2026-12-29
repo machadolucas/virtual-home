@@ -20,6 +20,7 @@ import { EquipmentWork, SystemMaintenance } from "./SystemMaintenance";
 import { FocusedRoute, SystemRoutes, UnassignedRoutes } from "./SystemRoutes";
 import { HouseGroups } from "./HouseGroups";
 import type { HouseGroupCandidate } from "@/server/queries/assets/houseGroups";
+import type { ModelGroup } from "@/server/queries/assets/modelGroups";
 
 function memberDetails(member: SystemMember) {
   return [
@@ -29,7 +30,8 @@ function memberDetails(member: SystemMember) {
   ].filter(Boolean).join(" · ");
 }
 
-export function SystemsView({ systems, assets, locations, units, places, work, memberWork, routes, accountId, candidates }: {
+export function SystemsView({ systems, assets, locations, units, places, work, memberWork, routes, accountId, candidates, models }: {
+  models: ModelGroup[];
   accountId: string;
   candidates: HouseGroupCandidate[];
   systems: SystemRow[];
@@ -67,7 +69,7 @@ export function SystemsView({ systems, assets, locations, units, places, work, m
               All equipment
             </Link>
             {overview ? (
-              <SystemDialog assets={assets} locations={locations} />
+              <SystemDialog assets={assets} locations={locations} models={models} />
             ) : (
               <Link href="/equipment/systems" className={`${buttonClasses({ variant: "secondary" })} min-h-11 sm:min-h-9`}>
                 All systems
@@ -118,6 +120,7 @@ export function SystemsView({ systems, assets, locations, units, places, work, m
             actions={
               <>
                 <SystemDialog
+                  models={models}
                   assets={historical.length ? [...historical, ...assets] : assets}
                   locations={locations}
                   initial={{

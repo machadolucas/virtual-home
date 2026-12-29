@@ -7,7 +7,7 @@ import { houseSymbolGroups, matchesSymbol } from "@/features/assets/houseSymbols
 import type { PlacementSymbol } from "@/house/model/placementSymbols";
 import { equipmentDirectoryLocationId, equipmentHouseSymbols } from "@/server/queries/equipmentHouse";
 import { equipmentPlaceFields, equipmentPlaceHint, equipmentPlaceParent } from "./equipmentChoices";
-import { equipmentModels } from "./haProduct";
+import { equipmentModels, type EquipmentModel } from "./haProduct";
 
 export interface HouseGroupCandidate {
   id: string;
@@ -19,7 +19,9 @@ export interface HouseGroupCandidate {
 }
 
 /** Reuse the directory's positioned, current physical markers. Never infer a group from a name or category. */
-export function houseGroupCandidates(db: Db, ids?: string[]): HouseGroupCandidate[] {
+export function houseGroupCandidates(
+  db: Db, ids?: string[], sharedModels?: ReadonlyMap<string, EquipmentModel>,
+): HouseGroupCandidate[] {
   const symbols = equipmentHouseSymbols(db, ids);
   const grouped = [...symbols].filter(([, symbol]) => houseSymbolGroups.some(group => matchesSymbol(group.value, symbol)));
   if (!grouped.length) return [];
@@ -39,7 +41,7 @@ export function houseGroupCandidates(db: Db, ids?: string[]): HouseGroupCandidat
     .where(and(inArray(asset.id, grouped.map(([id]) => id)), ne(asset.category, "software"), notInArray(asset.id, assigned)))
     .orderBy(asc(asset.name), asc(location.name), asc(asset.id)).all();
   if (!rows.length) return [];
-  const models = equipmentModels(db, rows.map(row => row.id));
+  const models = sharedModels ?? equipmentModels(db, rows.map(row => row.id));
   return rows.map(row => {
     const { id, name, status, version, placeId, assignedLocationId } = row;
     const houseSymbol = symbols.get(id)!;

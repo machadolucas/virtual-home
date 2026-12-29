@@ -5,26 +5,52 @@ import { CATEGORY_LABEL, SYSTEM_KIND_LABEL } from "@/features/assets/labels";
 import { symbolFilterLabel } from "@/features/assets/houseSymbols";
 import { ISSUE_LABEL, type EquipmentIssue } from "@/features/assets/equipmentIssues";
 import type { SystemChoice } from "@/server/queries/assets/systemChoices";
+import type { ModelGroup } from "@/server/queries/assets/modelGroups";
 import { Button, Field, Popover, PopoverClose, Select } from "@/ui";
 
 export interface EquipmentFilters {
   category: AssetCategory | "";
   systemId: string;
+  model: string;
   symbol: string;
   issue: EquipmentIssue | "";
 }
 
-export const ALL_EQUIPMENT: EquipmentFilters = { category: "", systemId: "", symbol: "", issue: "" };
+export const ALL_EQUIPMENT: EquipmentFilters = { category: "", systemId: "", model: "", symbol: "", issue: "" };
 export const UNGROUPED = "__ungrouped";
 
 interface FilterProps {
   filters: EquipmentFilters;
   systems: SystemChoice[];
+  models: ModelGroup[];
   shown: number;
   onChange: (filters: EquipmentFilters) => void;
 }
 
-export function EquipmentFilterMenu({ filters, systems, symbols, issues, shown, onChange }: FilterProps & {
+export function ModelFilter({ models, value, onChange }: {
+  models: ModelGroup[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  if (!models.length && !value) return null;
+  return (
+    <Field label="Matching model" help={models.find(model => model.value === value)?.hint}>
+      {({ id, describedBy }) => <Select id={id} describedBy={describedBy} value={value || "__all"} placeholder="Unavailable model"
+        onValueChange={choice => onChange(choice === "__all" ? "" : choice)}
+        options={[
+          { value: "__all", label: "All models" },
+          ...models.map(model => ({
+            value: model.value,
+            label: model.label,
+            hint: [model.hint, `${model.assetIds.length} installed`].filter(Boolean).join(" · "),
+          })),
+        ]}
+      />}
+    </Field>
+  );
+}
+
+export function EquipmentFilterMenu({ filters, systems, models, symbols, issues, shown, onChange }: FilterProps & {
   symbols: { value: string; label: string }[];
   issues: { value: EquipmentIssue; count: number }[];
 }) {
@@ -83,6 +109,7 @@ export function EquipmentFilterMenu({ filters, systems, symbols, issues, shown, 
           )}
         </Field>
       )}
+      <ModelFilter models={models} value={filters.model} onChange={model => onChange({ ...filters, model })} />
       {(systems.length > 0 || filters.systemId) && (
         <Field label="System">
           {({ id }) => (
@@ -112,7 +139,9 @@ export function EquipmentFilterMenu({ filters, systems, symbols, issues, shown, 
   );
 }
 
-export function ActiveEquipmentFilters({ filters, systems, onChange, shown, selectAll }: FilterProps & { selectAll?: () => void }) {
+export function ActiveEquipmentFilters({ filters, systems, models, onChange, shown, selectAll }: FilterProps & { selectAll?: () => void }) {
+  const model = models.find(item => item.value === filters.model);
+  const modelName = model ? [model.label, model.hint].filter(Boolean).join(" · ") : "Unavailable model";
   const system = systems.find(item => item.id === filters.systemId);
   const systemName = filters.systemId === UNGROUPED ? "No active system" : system?.name ?? "Unavailable system";
   return (
@@ -136,6 +165,13 @@ export function ActiveEquipmentFilters({ filters, systems, onChange, shown, sele
           aria-label={`Clear House symbol filter, ${symbolFilterLabel(filters.symbol)}`}
           iconTrailing={<X aria-hidden="true" className="size-3.5 shrink-0" />}>
           <span className="truncate">{symbolFilterLabel(filters.symbol)}</span>
+        </Button>
+      )}
+      {filters.model && (
+        <Button size="sm" className="min-w-0 max-w-full" onClick={() => onChange({ ...filters, model: "" })}
+          aria-label={`Clear model filter, ${modelName}`} title={modelName}
+          iconTrailing={<X aria-hidden="true" className="size-3.5 shrink-0" />}>
+          <span className="truncate">{modelName}</span>
         </Button>
       )}
       {filters.systemId && (

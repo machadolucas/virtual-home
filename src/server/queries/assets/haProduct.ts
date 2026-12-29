@@ -1,7 +1,7 @@
 import "server-only";
 import { inArray, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { asset } from "@/db/schema";
+import { asset, type AssetCategory } from "@/db/schema";
 import { productIdentifier, productKey } from "@/domain/productKey";
 
 export interface ReportedProduct {
@@ -87,6 +87,8 @@ export interface EquipmentModel {
   manufacturer: string | null;
   modelName: string | null;
   modelCode: string | null;
+  productCode: string | null;
+  category: AssetCategory;
   key: string | null;
   /** Set only for a current, unambiguous linked device with compatible product details. */
   haDeviceId: string | null;
@@ -98,6 +100,7 @@ export interface EquipmentModel {
 export function equipmentModels(db: Db, ids?: string[]): Map<string, EquipmentModel> {
   const units = db.select({
     id: asset.id, make: asset.manufacturer, model: asset.modelName, status: asset.status,
+    productCode: asset.productCode, category: asset.category,
     replacedBy: asset.replacedByAssetId, virtual: asset.isVirtual,
   }).from(asset).where(ids && inArray(asset.id, ids)).all();
   const devices = new Map(deviceRows(db, ids, false).map(row => [row.id, row]));
@@ -111,7 +114,10 @@ export function equipmentModels(db: Db, ids?: string[]): Map<string, EquipmentMo
     const product = unit.status === "installed" && !unit.replacedBy && !unit.virtual && device !== null
       ? productKey(manufacturer, modelName) : null;
     const key = product && JSON.stringify([product, productIdentifier(modelCode)]);
-    result.set(unit.id, { manufacturer, modelName, modelCode, key, haDeviceId: device && row ? row.deviceId : null });
+    result.set(unit.id, {
+      manufacturer, modelName, modelCode, productCode: unit.productCode, category: unit.category,
+      key, haDeviceId: device && row ? row.deviceId : null,
+    });
   }
   return result;
 }

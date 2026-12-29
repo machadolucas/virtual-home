@@ -37,7 +37,8 @@ import { manualsForModel } from "@/server/documents/manualSharing";
 import { NewProcedureButton } from "@/features/maintenance/NewProcedureButton";
 import { AssetDocuments } from "@/features/assets/AssetDocuments";
 import { ServiceRecordCreator } from "@/features/documents/ServiceRecordCreator";
-import { reportedProducts } from "@/server/queries/assets/haProduct";
+import { equipmentModels, reportedProducts } from "@/server/queries/assets/haProduct";
+import { readModelGroups } from "@/server/queries/assets/modelGroups";
 import type { EquipmentFormInitial } from "../EquipmentForm";
 import { EquipmentEditButton, EquipmentEditContent, EquipmentEditMode } from "../EquipmentEditMode";
 import { EquipmentTabs, EquipmentTabShortcut } from "../EquipmentTabs";
@@ -96,6 +97,10 @@ export default async function EquipmentDetailPage({
 
   const { asset } = detail;
   const reported = reportedProducts(db, asset.id).get(asset.id);
+  const models = asset.status === "installed" && !asset.isVirtual && !asset.replacedByAssetId
+    ? equipmentModels(db) : undefined;
+  const matchingModel = models?.get(asset.id)?.key
+    ? readModelGroups(db, models).find(group => group.assetIds.includes(asset.id)) : null;
   const { symbols, destinations } = equipmentHouseData(db, [asset.id]);
   const mapDestination = destinations.get(asset.id);
   const differentRoom = asset.locationId && mapDestination?.selection.kind === "equipment"
@@ -130,7 +135,7 @@ export default async function EquipmentDetailPage({
   const isActiveUnit = asset.status === "installed" || asset.status === "planned";
   const canReplace = asset.replacedByAssetId === null;
   const matches = asset.status === "installed" && canReplace && !asset.isVirtual && detail.consumables.length
-    ? supplyMatchCounts(db, asset.id) : new Map<string, number>();
+    ? supplyMatchCounts(db, asset.id, models) : new Map<string, number>();
   const missingConnections = isActiveUnit && canReplace
     ? detail.haLinks.filter(link => link.linkState === "missing").length : 0;
   const hasHomeAssistant = missingConnections > 0 ||
@@ -153,7 +158,7 @@ export default async function EquipmentDetailPage({
     }],
   } : null;
   const savedManuals = asset.status === "installed" && canReplace && asset.manufacturer && asset.modelName
-    ? manualsForModel(db, asset.id) : [];
+    ? manualsForModel(db, asset.id, models) : [];
   const hasKnownDetails = asset.installedOn !== null || asset.installedOnPrecision === "unknown" ||
     asset.removedOn !== null || asset.warrantyUntil !== null || asset.expectedLifeYears !== null ||
     asset.purchasePriceCents !== null || asset.serialNumber !== null || !!asset.productCode || !!reported;
@@ -223,6 +228,13 @@ export default async function EquipmentDetailPage({
               className="inline-flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-md border border-line px-2.5 text-xs font-medium text-accent-text hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ring md:min-h-8">
               <MapPin aria-hidden="true" className="size-3.5 shrink-0" />
               <span className="min-w-0 [overflow-wrap:anywhere]">{mapLabel}</span>
+            </Link>
+          )}
+          {matchingModel && (
+            <Link href={{ pathname: "/equipment", query: { model: matchingModel.value } }}
+              title={[matchingModel.label, matchingModel.hint].filter(Boolean).join(" · ")}
+              className="inline-flex min-h-11 items-center text-xs font-medium text-accent-text underline underline-offset-4 md:min-h-8">
+              View {matchingModel.assetIds.length} matching units
             </Link>
           )}
           {detail.battery === null ? null : (

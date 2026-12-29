@@ -672,6 +672,13 @@ selections. The action skips units already in that category and refuses the whol
 reviewed record has changed. It leaves locations, software flags, links and placements alone.
 Saving unrelated edits in an older equipment form preserves the newer category.
 
+**Matching model** lists models used by at least two installed physical units. Counts cover
+the whole home. The current search, location and other filters narrow the results further.
+The manufacturer, model, model suffix, device model code and saved product code must match.
+**View N matching units** opens this list from a record and includes that unit. An unavailable
+model link shows no matches until you clear it. In Systems, choose **Equipment → Matching
+model** to select a set of members together. **Selected only** still shows the entire selection.
+
 **Missing links**, **Low battery** and **Due now** show the number of affected units.
 Missing links opens each record at Connections with missing links above live controls.
 An alert still goes to its exact connection. Due now opens Maintenance. **Filters → Needs

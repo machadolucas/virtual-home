@@ -4,6 +4,8 @@ import { pageContext } from "@/server/queries/settings/household";
 import { listLocationOptions } from "@/server/queries/assets/list";
 import { listSystems, systemEquipmentOptions } from "@/server/queries/assets/systems";
 import { houseGroupCandidates } from "@/server/queries/assets/houseGroups";
+import { equipmentModels } from "@/server/queries/assets/haProduct";
+import { readModelGroups } from "@/server/queries/assets/modelGroups";
 import { equipmentHouseDestinations } from "@/server/queries/equipmentHouse";
 import { mappedHouseLocations } from "@/server/queries/houseLocations";
 import { readMemberWork, readSystemWork } from "@/server/queries/maintenance/systemWork";
@@ -18,6 +20,7 @@ export default async function SystemsPage() {
   const session = await requireSessionPage("/equipment/systems");
   const { db, today } = pageContext();
   const systems = listSystems(db);
+  const models = equipmentModels(db);
   const units = equipmentHouseDestinations(db, systems.flatMap(system => system.members.map(member => member.assetId)));
   const places = mappedHouseLocations(db, [...new Set(systems.flatMap(system => system.declaredLocations.map(place => place.id)))]);
   const assets = systemEquipmentOptions(db).map((unit) => ({
@@ -38,7 +41,8 @@ export default async function SystemsPage() {
   }));
 
   return <SystemsView systems={systems} assets={assets} locations={locations}
-    accountId={session.user.id} candidates={houseGroupCandidates(db)}
+    accountId={session.user.id} candidates={houseGroupCandidates(db, undefined, models)}
+    models={readModelGroups(db, models)}
     routes={Map.groupBy(listSystemRoutes(db), route => route.systemId)}
     units={units} places={places} work={readSystemWork(db, systems, today)}
     memberWork={readMemberWork(db, systems, today)} />;

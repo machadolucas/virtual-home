@@ -7,6 +7,7 @@ import { PageHeader, PageScroll } from "@/ui/shell";
 import { pageContext } from "@/server/queries/settings/household";
 import { listEquipment } from "@/server/queries/assets/list";
 import { listSystemChoices } from "@/server/queries/assets/systemChoices";
+import { readModelGroups } from "@/server/queries/assets/modelGroups";
 import { listTrashEquipment } from "@/server/queries/assets/trash";
 import { equipmentLocationScope } from "@/server/queries/houseLocations";
 import { OpenCreatedEquipment } from "./OpenCreatedEquipment";
@@ -110,9 +111,10 @@ export default async function EquipmentPage({
         }
       />
 
-      {trash && params.system !== undefined ? (
-        <EmptyState icon={<Trash2 />} title="System filters are for active equipment"
-          description="Open Trash without the system filter to see out-of-service records."
+      {trash && (params.system !== undefined || params.model !== undefined) ? (
+        <EmptyState icon={<Trash2 />} title={params.model !== undefined
+          ? "Model filters are for active equipment" : "System filters are for active equipment"}
+          description="Open Trash without filters to see out-of-service records."
           actions={<Link href="/equipment?view=trash" className={buttonClasses({ variant: "secondary" })}>Show all trash</Link>} />
       ) : placeId !== undefined && total === 0 ? (
         <EmptyState icon={<Wrench />} title={scope ? "No equipment here" : "Location unavailable"}
@@ -137,6 +139,7 @@ export default async function EquipmentPage({
           accountId={session.user.id}
           groups={groups}
           systems={trash ? [] : listSystemChoices(db)}
+          models={trash ? [] : readModelGroups(db)}
           total={total}
           mode={trash ? "trash" : "active"}
           blockers={trashResult?.blockers}

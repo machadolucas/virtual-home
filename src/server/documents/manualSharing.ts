@@ -73,7 +73,7 @@ export function manualFileHints(file: ManualFile, models: Map<string, EquipmentM
 
 /** Look from an installed unit back to manuals already filed on this model. Fetch all
  * source labels together, and keep the first eligible source per file just like manualMatches. */
-export function manualsForModel(db: Db, unitId: string) {
+export function manualsForModel(db: Db, unitId: string, models?: Map<string, EquipmentModel>) {
   const active = and(eq(asset.status, "installed"), isNull(asset.replacedByAssetId));
   const filed = db.select({ id: attachmentLink.attachmentId }).from(attachmentLink)
     .where(and(eq(attachmentLink.entityKind, "asset"), eq(attachmentLink.entityId, unitId)));
@@ -84,7 +84,7 @@ export function manualsForModel(db: Db, unitId: string) {
       notInArray(attachment.id, filed)))
     .orderBy(asc(attachmentLink.id)).all();
   if (!rows.length) return [];
-  const products = equipmentModels(db, [...new Set([unitId, ...rows.map(row => row.sourceId)])]);
+  const products = models ?? equipmentModels(db, [...new Set([unitId, ...rows.map(row => row.sourceId)])]);
   const product = products.get(unitId)?.key;
   if (!product) return [];
   const manuals = new Map<string, typeof rows[number]>();

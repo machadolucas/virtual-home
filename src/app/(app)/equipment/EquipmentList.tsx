@@ -7,6 +7,7 @@ import { useId, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { EquipmentGroup, EquipmentListRow } from "@/server/queries/assets/list";
 import type { SystemChoice } from "@/server/queries/assets/systemChoices";
+import type { ModelGroup } from "@/server/queries/assets/modelGroups";
 import { bulkRemoveEquipment } from "@/server/actions/assets/bulk";
 import { permanentlyDeleteEquipment } from "@/server/actions/assets/trash";
 import { equipmentMatchReason } from "@/features/assets/searchNames";
@@ -33,6 +34,7 @@ interface EquipmentListProps {
   accountId: string;
   groups: EquipmentGroup[];
   systems: SystemChoice[];
+  models: ModelGroup[];
   total: number;
   mode?: "active" | "trash";
   blockers?: Record<string, string>;
@@ -40,12 +42,18 @@ interface EquipmentListProps {
 
 const SELECTION_LIMIT = 1000;
 
-function replaceSystemFilter(systemId: string) {
+function replaceDirectoryFilters(previous: EquipmentFilters, next: EquipmentFilters) {
   const url = new URL(window.location.href);
   if (url.pathname !== "/equipment") return;
   // The local “No active system” option is not a system ID.
-  if (!systemId || systemId === UNGROUPED) url.searchParams.delete("system");
-  else url.searchParams.set("system", systemId);
+  if (next.systemId !== previous.systemId) {
+    if (!next.systemId || next.systemId === UNGROUPED) url.searchParams.delete("system");
+    else url.searchParams.set("system", next.systemId);
+  }
+  if (next.model !== previous.model) {
+    if (next.model) url.searchParams.set("model", next.model);
+    else url.searchParams.delete("model");
+  }
   if (url.href === window.location.href) return;
   const { vhRecord, vhEditorGuard } = window.history.state ?? {};
   window.history.replaceState({ vhRecord, vhEditorGuard }, "", url);
@@ -60,6 +68,7 @@ export function EquipmentList({
   accountId,
   groups,
   systems,
+  models,
   total,
   mode = "active",
   blockers = {},
@@ -67,24 +76,33 @@ export function EquipmentList({
   const router = useRouter();
   const [query, setQuery] = useState("");
   const pathname = usePathname();
-  const ids = useSearchParams().getAll("system");
+  const search = useSearchParams();
+  const ids = search.getAll("system");
+  const modelIds = search.getAll("model");
   const active = pathname === "/equipment" && mode === "active";
   // Only an absent parameter means all equipment. Even a pasted local filter
   // value or two identical IDs must not expose unrelated rows to Select all.
   const systemId = ids.length === 1 ? ids[0] : undefined;
   const requested = !active || !ids.length ? ""
     : systemId && systems.some(item => item.id === systemId) ? systemId : "__unavailable";
-  const [lastSystem, setLastSystem] = useState(requested);
-  const [filters, setFilters] = useState({ ...ALL_EQUIPMENT, systemId: requested });
+  const model = modelIds.length === 1 ? modelIds[0] : undefined;
+  const requestedModel = !active || !modelIds.length ? ""
+    : model && models.some(item => item.value === model) ? model : "__unavailable";
+  const [last, setLast] = useState({ systemId: requested, model: requestedModel });
+  const [filters, setFilters] = useState({ ...ALL_EQUIPMENT, ...last });
   // A record sheet parks the directory under another URL. Reconcile only the
-  // system on return or query-only navigation, preserving search and selection.
-  if (active && requested !== lastSystem) {
-    setLastSystem(requested);
-    if (requested || filters.systemId !== UNGROUPED) setFilters({ ...filters, systemId: requested });
+  // URL filters on return or query-only navigation, preserving search and selection.
+  if (active && (requested !== last.systemId || requestedModel !== last.model)) {
+    setLast({ systemId: requested, model: requestedModel });
+    setFilters({ ...filters, model: requestedModel,
+      systemId: !requested && filters.systemId === UNGROUPED ? UNGROUPED : requested });
   }
   const [categoryReview, setCategoryReview] = useState<CategoryReview[] | null>(null);
   const [rooms, setRooms] = useState<RoomDifference[] | null>(null);
-  const filtered = Boolean(filters.category || filters.systemId || filters.symbol || filters.issue);
+  const filtered = Object.values(filters).some(Boolean);
+  const modelMembers = useMemo(() => filters.model
+    ? new Set(models.find(item => item.value === filters.model)?.assetIds ?? []) : null,
+    [models, filters.model]);
   const systemMembers = useMemo(() => {
     if (!filters.systemId) return null;
     if (filters.systemId === UNGROUPED) return new Set(systems.flatMap((item) => item.memberAssetIds));
@@ -107,6 +125,7 @@ export function EquipmentList({
       groups.flatMap((group) => {
         const rows = group.rows.flatMap((row) => {
           if (filters.category && row.category !== filters.category) return [];
+          if (modelMembers && !modelMembers.has(row.id)) return [];
           if (systemMembers) {
             const member = systemMembers.has(row.id);
             if (filters.systemId === UNGROUPED ? member : !member) return [];
@@ -123,7 +142,7 @@ export function EquipmentList({
         });
         return rows.length === 0 ? [] : [{ ...group, rows }];
       }),
-    [groups, terms, filters.category, filters.systemId, systemMembers],
+    [groups, terms, filters.category, filters.systemId, systemMembers, modelMembers],
   );
   const bySymbol = useMemo(() => filters.symbol ? matchingGroups.flatMap(group => {
     const rows = group.rows.filter(row => matchesSymbol(filters.symbol, row.houseSymbol));
@@ -195,7 +214,7 @@ export function EquipmentList({
   }
 
   function changeFilters(next: EquipmentFilters) {
-    if (next.systemId !== filters.systemId) replaceSystemFilter(next.systemId);
+    replaceDirectoryFilters(filters, next);
     setFilters(next);
     setReceipt(null);
     showFirstMatch();
@@ -293,7 +312,7 @@ export function EquipmentList({
             className="min-h-11 w-full md:min-h-9"
           />
           {mode === "active" && (
-            <EquipmentFilterMenu filters={filters} systems={systems} symbols={symbols} issues={issues}
+            <EquipmentFilterMenu filters={filters} systems={systems} models={models} symbols={symbols} issues={issues}
               shown={shownRows.length} onChange={changeFilters} />
           )}
           <Button
@@ -318,7 +337,7 @@ export function EquipmentList({
           </Button>
         </div>
         {mode === "active" && (filtered || (!selecting && terms.length > 0)) && (
-          <ActiveEquipmentFilters filters={filters} systems={systems} shown={shownRows.length} onChange={changeFilters}
+          <ActiveEquipmentFilters filters={filters} systems={systems} models={models} shown={shownRows.length} onChange={changeFilters}
             selectAll={selecting || !shownRows.length || exceedsLimit || pending ? undefined : () => {
               setReceipt(null);
               setSelected(visibleIds);

@@ -14,7 +14,7 @@ import { SYMBOL_LABEL } from "@/house/model/placementSymbols";
 import { conflict } from "@/server/api/handler";
 import { equipmentHouseSymbols } from "../equipmentHouse";
 import { equipmentPlaceFields, equipmentPlaceHint, equipmentPlaceParent } from "./equipmentChoices";
-import { equipmentModels } from "./haProduct";
+import { equipmentModels, type EquipmentModel } from "./haProduct";
 
 const id = z.string().min(1).max(240);
 export const supplyMatchesInput = z.strictObject({ accountId: id, sourceAssetId: id, consumableId: id });
@@ -117,9 +117,9 @@ function exclusion(line: Line, current: Existing[], batteryReason?: string): str
 
 /** One set of model, supply and condition queries serves all lines. A save restricts reads to
  * the reviewed units. A new matching unit must never be added by a rescan. */
-function matches(db: Db, sourceAssetId: string, lines: Line[], targets?: string[]) {
+function matches(db: Db, sourceAssetId: string, lines: Line[], targets?: string[], products?: Map<string, EquipmentModel>) {
   if (!lines.length) return null;
-  const models = equipmentModels(db, targets ? [sourceAssetId, ...targets] : undefined);
+  const models = products ?? equipmentModels(db, targets ? [sourceAssetId, ...targets] : undefined);
   const model = models.get(sourceAssetId);
   if (!model?.key) return null;
   const ids = [...models].filter(([, other]) => other.key === model.key).map(([id]) => id);
@@ -164,9 +164,9 @@ function matches(db: Db, sourceAssetId: string, lines: Line[], targets?: string[
 }
 
 /** For the equipment card. Skip model matching entirely when there is no shareable supply. */
-export function supplyMatchCounts(db: Db, sourceAssetId: string): Map<string, number> {
+export function supplyMatchCounts(db: Db, sourceAssetId: string, products?: Map<string, EquipmentModel>): Map<string, number> {
   const lines = sourceLines(db, sourceAssetId);
-  const group = matches(db, sourceAssetId, lines);
+  const group = matches(db, sourceAssetId, lines, undefined, products);
   const counts = new Map<string, number>();
   if (group) {
     for (const line of lines) counts.set(line.id, group.candidates.filter(row => !row.reason(line)).length);

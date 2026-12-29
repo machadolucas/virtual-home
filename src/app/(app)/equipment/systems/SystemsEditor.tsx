@@ -11,6 +11,8 @@ import { equipmentRooms, keepEquipmentRooms } from "@/features/assets/coverageRo
 import { useAction } from "@/features/settings/actionClient";
 import { deleteSystem, upsertSystem } from "@/server/actions/assets/systems";
 import { SystemPicker, type PickerOption } from "./SystemPicker";
+import type { ModelGroup } from "@/server/queries/assets/modelGroups";
+import { ModelFilter } from "../EquipmentFilters";
 
 interface SystemDraft {
   systemId?: string;
@@ -30,17 +32,20 @@ const emptySystem: SystemDraft = {
 };
 
 export function SystemDialog({
-  initial = emptySystem, assets, locations,
+  initial = emptySystem, assets, locations, models,
 }: {
   initial?: SystemDraft;
+  models: ModelGroup[];
   assets: readonly PickerOption[];
   locations: readonly PickerOption[];
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(initial);
+  const [model, setModel] = useState("");
   const rooms = open ? equipmentRooms(draft, assets, locations) : null;
   const editing = initial.systemId !== undefined;
+  const [tab, setTab] = useState(editing ? "members" : "details");
   const call = useAction(upsertSystem, {
     successTitle: editing ? "System saved" : undefined,
     messages: {
@@ -63,6 +68,8 @@ export function SystemDialog({
     if (next) {
       // Snapshot both the selection and its expected version for this editing session.
       setDraft(initial);
+      setTab(editing ? "members" : "details");
+      setModel("");
       call.reset();
     }
     setOpen(next);
@@ -88,12 +95,15 @@ export function SystemDialog({
       description={<span className="max-sm:sr-only">Group equipment and choose the places it serves.</span>}
       footer={
         <>
-          {!draft.name.trim() && <p className="mr-auto text-xs text-ink-3">Enter a name in Details.</p>}
           {call.error && <p role="alert" className="w-full text-sm text-overdue">{call.error}</p>}
           <Button variant="ghost" className="min-h-11 md:min-h-9" onClick={() => changeOpen(false)} disabled={call.pending}>
             Cancel
           </Button>
-          <Button
+          {!draft.name.trim() && tab !== "details" ? (
+            <Button variant="primary" className="min-h-11 md:min-h-9" onClick={() => setTab("details")}>
+              Name system
+            </Button>
+          ) : <Button
             variant="primary"
             className="min-h-11 md:min-h-9"
             loading={call.pending}
@@ -113,7 +123,7 @@ export function SystemDialog({
             })}
           >
             {call.unconfirmed ? "Confirm save" : editing ? "Save" : "Create system"}
-          </Button>
+          </Button>}
         </>
       }
     >
@@ -121,7 +131,8 @@ export function SystemDialog({
         <Tabs
           key={`selection-${open}`}
           ariaLabel="System settings"
-          defaultValue={editing ? "members" : "details"}
+          value={tab}
+          onValueChange={setTab}
           className="max-sm:[&_[role=tab]]:gap-1 max-sm:[&_[role=tab]]:px-1.5"
           items={[
             { value: "details", label: "Details" },
@@ -133,7 +144,7 @@ export function SystemDialog({
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="Name" required className="sm:col-span-2">
                 {({ id }) => (
-                  <Input id={id} value={draft.name} maxLength={200} autoFocus={!editing}
+                  <Input id={id} value={draft.name} maxLength={200} autoFocus={!draft.name.trim()}
                     onChange={(event) => set("name", event.target.value)}
                     placeholder="Whole-house ventilation" />
                 )}
@@ -168,6 +179,10 @@ export function SystemDialog({
             {assets.length ? (
               <SystemPicker label="Find equipment" placeholder="Name, room, model or category"
                 options={assets} selected={draft.memberAssetIds} limit={SYSTEM_MEMBER_LIMIT}
+                scope={open && (models.length || model) ? {
+                  controls: <ModelFilter models={models} value={model} onChange={setModel} />,
+                  ids: new Set(model ? models.find(row => row.value === model)?.assetIds ?? [] : assets.map(item => item.value)),
+                } : undefined}
                 onChange={ids => setDraft({ ...draft, ...keepEquipmentRooms(draft, ids) })} />
             ) : <p>Add equipment to the directory to choose members.</p>}
           </TabsPanel>
