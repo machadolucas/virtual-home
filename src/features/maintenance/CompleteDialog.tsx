@@ -29,6 +29,7 @@ import {
 import type { ReplacementReason } from "@/db/schema/assets";
 import { canSuggestPerformer, matchesBookedVisit, type BookedVisit } from "@/domain/booking";
 import { isValidLocalDate, isValidLocalTime } from "@/domain/time";
+import { COMPLETION_MATERIAL_LIMIT } from "@/domain/materialLimits";
 import { clearEditorDirty, markEditorDirty, recordHasUnsavedEdits } from "@/features/forms/unsaved";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import type { ButtonProps } from "@/ui/Button";
@@ -365,11 +366,12 @@ function CompletionDraft({
   const locked = pending || unconfirmed;
 
   function addSupply(item: CompletionSupply) {
-    if (locked || drafts.length >= 50 || drafts.some(line => line.item.partId === item.partId)) return;
+    if (locked || drafts.length >= COMPLETION_MATERIAL_LIMIT || drafts.some(line => line.item.partId === item.partId)) return;
     const draft = addedSupplyDraft(item);
     onEdit();
     newlyAdded.current = item.partId;
-    setDrafts(current => current.some(line => line.item.partId === item.partId) ? current : [...current, draft]);
+    setDrafts(current => current.length >= COMPLETION_MATERIAL_LIMIT || current.some(line => line.item.partId === item.partId)
+      ? current : [...current, draft]);
   }
 
   function removeSupply(partId: string) {

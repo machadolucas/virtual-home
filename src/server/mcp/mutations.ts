@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { mcpMutation, mcpRequest } from "@/db/schema/mcp";
-import { writeAudit,expectedMaterialsFor } from "@/domain/inventory";
+import { writeAudit,expectedMaterialsFor,defaultCompletionMaterials } from "@/domain/inventory";
 import { completion, maintenanceOccurrence } from "@/db/schema/maintenance";
 import { openOccurrenceOfPlan, reopenReview, successorBlockers } from "@/domain/occurrence";
 import { userContext } from "@/server/queries/settings/household";
@@ -161,7 +161,7 @@ export function mutate(identity:McpIdentity,raw:unknown,pending=false) {
     if(pending&&input.operation==="maintenance.complete"&&args.materials===undefined){
       const occurrence=tx.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.id,String(args.occurrenceId))).get();
       if(!occurrence)throw new HttpError(404,"target_not_found");
-      args.materials=expectedMaterialsFor(tx,occurrence).map(line=>({partId:line.partId,expectedQtyMilli:line.qtyMilli,actualQtyMilli:line.qtyMilli}));
+      args.materials=defaultCompletionMaterials(tx,occurrence);
     }
     const id=randomUUID(); let result:Record<string,unknown>;
     if(pending) {

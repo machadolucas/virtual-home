@@ -277,6 +277,47 @@ describe("consequential action approval",()=>{
     expect(rows().find(row => row.id === child.id)?.closeReason).toBe("superseded_by_void");
   });
 
+  it("prepares zero for unreported optional supplies and preserves explicit quantities", () => {
+    const assetId = equipment();
+    const supply = (name: string) => String((write("supplies.create", {
+      name, trackingMode: "discrete", unit: "pcs",
+    }).result as { partId: string }).partId);
+    const required = supply("Main filter");
+    const optional = supply("Spare clip");
+    const created = write("plans.create", { plan: {
+      target: `asset:${assetId}`, title: "Replace filter", scheduleFormKind: "interval_from_completion",
+      rule: { v: 1, kind: "interval_from_completion", every: 6, unit: "month" },
+      assignmentMode: "shared", priority: "normal", requiresProfessional: false, status: "active",
+      materials: [{ partId: required, qtyMilli: 1000, isRequired: true }, { partId: optional, qtyMilli: 2000, isRequired: false }],
+    }, seed: { kind: "start_now" } });
+    const task = handle.db.select().from(maintenanceOccurrence)
+      .where(eq(maintenanceOccurrence.planId, (created.result as { planId: string }).planId)).get()!;
+    const purchase = mutate(identity, { operation: "stock.purchase", arguments: { partId: required, qtyMilli: 2000 },
+      requestKey: randomUUID() }, true).data;
+    decideRequest(String(purchase.requestId), actor, "approve");
+    function prepare(materials?: { partId: string; actualQtyMilli: number }[]) {
+      const request = mutate(identity, { operation: "maintenance.complete", arguments: {
+        occurrenceId: task.id, requestId: randomUUID(), completedAt: { mode: "now" }, materials,
+      }, requestKey: randomUUID() }, true).data;
+      const id = String(request.requestId);
+      const row = handle.db.select().from(mcpRequest).where(eq(mcpRequest.id, id)).get()!;
+      return { id, lines: JSON.parse(row.payloadJson).arguments.materials };
+    }
+    const explicit = [{ partId: optional, actualQtyMilli: 1000 }];
+    expect(prepare(explicit).lines).toEqual(explicit);
+    const implicit = prepare();
+    expect(implicit.lines).toHaveLength(2);
+    expect(implicit.lines).toEqual(expect.arrayContaining([
+      { partId: required, expectedQtyMilli: 1000, actualQtyMilli: 1000 },
+      { partId: optional, expectedQtyMilli: 2000, actualQtyMilli: 0 },
+    ]));
+    expect(handle.db.select().from(stockTransaction).all()).toHaveLength(1);
+    expect(decideRequest(implicit.id, actor, "approve").data.state).toBe("approved");
+    expect(handle.db.select().from(stockTransaction).all().map(row => row.partId)).toEqual([required, required]);
+    expect(handle.sqlite.prepare("SELECT expected_qty_milli, actual_qty_milli FROM completion_material WHERE part_id=?")
+      .get(optional)).toEqual({ expected_qty_milli: 2000, actual_qty_milli: 0 });
+  });
+
   it("invalidates completion approval when plan materials or nested material stock change",()=>{
     const assetId=equipment();
     const supply=write("supplies.create",{name:"Fixture material",trackingMode:"discrete",unit:"pcs"});const partId=String((supply.result as {partId:string}).partId);

@@ -844,6 +844,15 @@ export interface ExpectedMaterialsOptions {
   consumableRoles?: readonly ConsumableRole[];
 }
 
+/** Unreported optional items remain on the receipt with zero actual usage. */
+export function defaultCompletionMaterials(tx: Db, occurrence: OccurrenceLike) {
+  return expectedMaterialsFor(tx, occurrence).map(line => ({
+    partId: line.partId,
+    expectedQtyMilli: line.qtyMilli,
+    actualQtyMilli: line.isRequired ? line.qtyMilli : 0,
+  }));
+}
+
 /**
  * `plan_material` ∪ `procedure_material` (plan wins on a conflicting `part_id`) ∪
  * `asset_consumable` for the declared roles — the resolution order of §1.7 and §6.6.

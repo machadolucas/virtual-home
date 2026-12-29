@@ -20,6 +20,7 @@ import {
   type CompletionInput,
 } from "@/domain/completion";
 import { instantOf } from "@/domain/time";
+import { COMPLETION_MATERIAL_LIMIT } from "@/domain/materialLimits";
 import { HttpError } from "@/server/api/handler";
 import { defineOperation as action, revalidatePath } from "@/server/operations/core";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
@@ -112,7 +113,7 @@ export const completeTask = action(
     notes: optionalNote,
     effortMinutes: minutes.nullish(),
     outcome: z.enum(COMPLETION_OUTCOMES).optional(),
-    materials: z.array(materialLine).max(50).optional(),
+    materials: z.array(materialLine).max(COMPLETION_MATERIAL_LIMIT).optional(),
     readings: z.array(checklistReading).max(2440).optional(),
     replacement: replacement.optional(),
   }),
@@ -256,7 +257,7 @@ export const correctTaskCompletion = action(
     completedTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
     materials: z
       .array(z.object({ partId: id, lotId: id.nullish(), actualQtyMilli: qtyMilli }))
-      .max(50)
+      .max(COMPLETION_MATERIAL_LIMIT)
       .optional(),
     idempotencyKey: idempotencyKey.optional(),
   }),

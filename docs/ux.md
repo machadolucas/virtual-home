@@ -466,7 +466,10 @@ one, because every convenient shortcut is a way to write a lie. So, concretely:
 - **Add supply** opens a search inside Record work. Supplies saved for the equipment appear
   first, with their saved amount when it is unambiguous. Edit or remove an added supply
   without changing the plan. Required supplies start with the planned quantity. Optional
-  supplies start at zero and have a shortcut for the suggested amount.
+  supplies start at zero and have a shortcut for the suggested amount. Browse additional
+  matches with Next and Previous. The list excludes supplies already on the form. A work
+  record and its corrections can include up to 120 supplies across the plan, instructions
+  and equipment.
 - For a tracked supply, the app looks for a single lot with enough stock on the work date.
   It prefers an open lot, then earlier expiry and purchase dates. It does not combine lots
   or open kits. Later deliveries cannot cover earlier work, and later recorded uses still

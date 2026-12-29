@@ -45,6 +45,8 @@ import {
   serviceProvider,
 } from "@/db/schema/maintenance";
 import { availableMilli } from "@/domain/inventory";
+import { prefillMaterials } from "@/features/maintenance/materials";
+import { headsetTaskWrite } from "@/house/xr/headsetTasksTypes";
 import { listCompletionSupplies } from "@/server/actions/maintenance/supplies";
 import { loadMaterialLines } from "@/server/queries/maintenance/task";
 import { linkTaskPhoto, unlinkTaskPhoto } from "@/server/actions/maintenance/attachments";
@@ -113,6 +115,60 @@ function filterPlan(stockMilli: number): Fixture {
 }
 
 describe("supplies used on an open task", () => {
+  it.each([0, 30])("records and corrects 50 plan and 40 procedure supplies with %i equipment extras", async (extraCount) => {
+    const assetId = makeAsset(world);
+    const planned = Array.from({ length: 90 }, (_, i) => ({
+      partId: makePart(world, { name: `Supply ${i}` }), qtyMilli: 1000, isRequired: i === 89,
+    }));
+    const used = planned[89]!.partId;
+    addStock(world, used, 2000);
+    const { procedureId, versionId } = makeProcedure(world, { materials: planned.slice(50) });
+    const planId = makePlan(world, {
+      assetId, procedureId, rule: { v: 1, kind: "one_off" }, anchorDate: "2026-09-08", materials: planned.slice(0, 50),
+    });
+    const occurrenceId = makeOccurrence(world, { assetId, planId, procedureVersionId: versionId, dueDate: "2026-09-08" });
+    const db = world.handle.db;
+    const expected = prefillMaterials(loadMaterialLines(db, occurrenceId, "2026-09-08"));
+    expect(expected).toHaveLength(90);
+    const extras = Array.from({ length: extraCount }, (_, i) => {
+      const partId = makePart(world, { name: `Spare ${i}` });
+      addConsumable(world, assetId, partId, 1000);
+      addStock(world, partId, 1000);
+      return { partId, actualQtyMilli: 1000 };
+    });
+    const materials = [...expected, ...extras];
+    const requestId = newId();
+    expect(headsetTaskWrite.safeParse({
+      kind: "complete", occurrenceId, requestId, confirmed: true, outcome: "done", materials,
+    }).success).toBe(true);
+
+    const request = { occurrenceId, requestId, completedAt: { mode: "now" }, materials };
+    const recorded = expectOk(await completeTask(request));
+    expect(recorded.lines).toHaveLength(90 + extraCount);
+    expect(expectOk(await completeTask(request)).idempotentReplay).toBe(true);
+    expect(db.select().from(completionMaterial).all()).toHaveLength(90 + extraCount);
+    expect(availableMilli(db, used)).toBe(1000);
+    const corrected = materials.map(line => line.partId === used ? { ...line, actualQtyMilli: 0 } : line);
+    expect(expectOk(await correctTaskCompletion({
+      occurrenceId, completionId: recorded.completionId, materials: corrected,
+    })).corrections).toBe(1);
+    expect(availableMilli(db, used)).toBe(2000);
+  });
+
+  it("rejects 121 supply rows before recording or correcting work", async () => {
+    const occurrenceId = makeOccurrence(world, { dueDate: "2026-09-08" });
+    const materials = Array.from({ length: 121 }, () => ({ partId: newId(), actualQtyMilli: 0 }));
+    const requestId = newId();
+    expect(headsetTaskWrite.safeParse({
+      kind: "complete", occurrenceId, requestId, confirmed: true, outcome: "done", materials,
+    }).success).toBe(false);
+    const request = { occurrenceId, requestId, completedAt: { mode: "now" }, materials };
+    expect(expectFail(await completeTask(request)).error).toBe("invalid_request");
+    expect(world.handle.db.select().from(completion).all()).toHaveLength(0);
+    const { completionId } = expectOk(await completeTask({ ...request, materials: [] }));
+    expect(expectFail(await correctTaskCompletion({ occurrenceId, completionId, materials })).error).toBe("invalid_request");
+  });
+
   it("offers saved equipment amounts first, excludes planned or unavailable parts, and searches the rest", async () => {
     const assetId = makeAsset(world);
     const gasket = makePart(world, { name: "Z gasket" });
@@ -144,6 +200,21 @@ describe("supplies used on an open task", () => {
     expect(expectOk(await listCompletionSupplies(input)).choices[0]?.suggestedQtyMilli).toBeNull();
     signIn(world.marja.id);
     expect(expectFail(await listCompletionSupplies(input)).error).toBe("completion_account_changed");
+  });
+
+  it("pages available extras after excluding the open draft, even with repeated names", async () => {
+    const occurrenceId = makeOccurrence(world, { dueDate: "2026-09-08" });
+    const lookup = { occurrenceId, expectedAccountId: world.lucas.id, query: "clip" };
+    const ids = Array.from({ length: 42 }, () => makePart(world, { name: "Cover clip" })).sort();
+    const first = expectOk(await listCompletionSupplies(lookup));
+    expect(first.more).toBe(true);
+    expect(first.choices.map(row => row.partId)).toEqual(ids.slice(0, 20));
+    const added = ids.slice(0, 20);
+    const next = expectOk(await listCompletionSupplies({ ...lookup, added }));
+    expect(next.choices.map(row => row.partId)).toEqual(ids.slice(20, 40));
+    const last = expectOk(await listCompletionSupplies({ ...lookup, added, page: 1 }));
+    expect(last.more).toBe(false);
+    expect(last.choices.map(row => row.partId)).toEqual(ids.slice(40));
   });
 
   it("records an unplanned spare once, rejects changed units, and restores stock on void", async () => {

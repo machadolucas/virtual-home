@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { COMPLETION_MATERIAL_LIMIT } from "@/domain/materialLimits";
 import type { Vec3 } from "../model/types";
 import type { FrozenChecklistItem, FrozenProcedure, ProgressRow } from "@/server/queries/maintenance/task";
 import type { MaterialLine } from "@/features/maintenance/materials";
@@ -116,7 +117,8 @@ export const headsetTaskWrite = z.discriminatedUnion("kind", [
     providerId: headsetId.optional(),
     outcome: z.enum(["done", "done_with_issues", "partial"]),
     materials: z.array(z.strictObject({ partId: headsetId, actualQtyMilli: z.number().int().min(0).max(1_000_000_000),
-      resolutionIfShort: z.enum(["adjust_up", "consume_available", "note_discrepancy"]).optional() })).max(50),
+      resolutionIfShort: z.enum(["adjust_up", "consume_available", "note_discrepancy"]).optional() }))
+      .max(COMPLETION_MATERIAL_LIMIT),
   }),
 ]);
 export type HeadsetTaskWrite = z.infer<typeof headsetTaskWrite>;

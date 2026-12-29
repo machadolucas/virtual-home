@@ -57,7 +57,7 @@ import { computeNextDue, parseRecurrenceRule } from "@/domain/recurrence";
 import { rearmRecipientStates } from "@/domain/notify/recipients";
 import {
   completionStock,
-  expectedMaterialsFor,
+  defaultCompletionMaterials,
   getPart,
   raiseNegativeStockAlert,
   recordTransaction,
@@ -331,14 +331,9 @@ export function completeOccurrenceInTx(
     );
   }
 
-  // 4. A phone's Done action cannot confirm that any optional supplies were actually used.
+  // 4. Keep omitted material defaults identical across the phone and approval flows.
   const materialInputs: CompletionMaterialInput[] =
-    input.materials ??
-    expectedMaterialsFor(tx, occurrence).map((line) => ({
-      partId: line.partId,
-      expectedQtyMilli: line.qtyMilli,
-      actualQtyMilli: line.isRequired ? line.qtyMilli : 0,
-    }));
+    input.materials ?? defaultCompletionMaterials(tx, occurrence);
 
   // 5a. Resolve each line's lot and availability *before* writing anything, so an unresolved
   // shortfall throws with every short line enumerated and the transaction rolls back whole.

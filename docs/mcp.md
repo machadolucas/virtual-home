@@ -163,6 +163,10 @@ work, document unlink/report deletion, provider archive, plan cancellation, draf
 immutable validated payload, target snapshots and a 30-minute expiry. Their approval links open
 Settings → AI connections; the global alert button also surfaces pending requests.
 
+For `maintenance.complete`, omitting `materials` prepares the task’s required amounts
+and zero actual use of optional items. Enter explicit amounts for supplies actually
+used differently. The review shows the proposed quantities before any stock changes.
+
 For `maintenance.void` and `maintenance.correct`, supply the occurrence ID belonging to the
 receipt. A void request identifies the follow-up that would be cancelled, if any. Void requests
 and date corrections include the current open follow-up in the approval checks. Prepare a new
