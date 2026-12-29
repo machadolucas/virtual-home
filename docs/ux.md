@@ -579,7 +579,12 @@ one, because every convenient shortcut is a way to write a lie. So, concretely:
 **How records connect** shows how work on equipment moves from a plan to a task
 and then to history. Select a step to see related records and where to go next.
 Equipment opens an installed unit's manual or, if none is linked, a unit's Home
-Assistant connections. Plans opens a new plan with that unit selected, or its
+Assistant connections. Under **Equipment**, **Systems** highlights the largest
+group of two or more units with matching House symbols and no active system.
+Follow the link to see that group, then choose which units to include. If there
+is no such group, the link opens the Systems overview.
+
+Plans opens a new plan with that unit selected, or its
 maintenance tab if it already has an active or paused recurring plan. Examples
 create no records. **View tasks** moves focus to the work queue and keeps its
 filters. The map remembers whether you left it expanded on this browser.
@@ -1510,8 +1515,14 @@ has disappeared from Home Assistant. Room-specific imports omit this shortcut.
 
 Narrow the list by Home Assistant area and link status. **Available** includes
 unlinked devices with a **Possible match**. **Linked** shows devices with one
-or more equipment links. A selection survives changes to the area, search and
+or more equipment links. With no pending selections, **Group equipment in Systems**
+opens the household overview to choose units for shared maintenance.
+A selection survives changes to the area, search and
 status. Open **Device filters** to include ignored, disabled or offline devices.
+Large lists show the first 64 devices in floor and area order. **Show more** moves
+focus to the first newly shown device. **Show all** appears when more than one
+batch remains. Search, counts and bulk selection cover every matching device,
+including those farther down the list. Expanding the list uses the existing results.
 
 Choose **New equipment** or **Link existing** beside a device. **Review link** opens a
 specific possible match for confirmation. To add readings to a linked unit, choose **Link more**.
@@ -1523,7 +1534,7 @@ Ignored devices show **Restore**. Home Assistant rows keep their selection, deta
 Search by the name you gave a unit in Equipment, including a unit linked by just one reading.
 Each **Already** link opens that record's Connections tab. Closing it returns to the search and
 selection. While the search updates, actions on earlier results pause until the new list arrives.
-**Hide already imported** filters linked devices from the registry list. Selected-device entity choices
+**Available** filters linked devices out of the registry list. Selected-device entity choices
 show explicit Disabled, Hidden and availability badges, so diagnostic readings remain distinguishable
 from entities HA cannot currently provide. Dropdowns with explanatory hints open wider than a compact
 trigger when space allows, and remain constrained to the phone viewport.

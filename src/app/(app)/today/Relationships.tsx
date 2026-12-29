@@ -8,6 +8,8 @@ import {
   Trees, Wrench, type LucideIcon,
 } from "lucide-react";
 import type { HomeEquipmentExample } from "@/server/queries/maintenance/homeConnections";
+import type { HomeSystemExample } from "@/server/queries/assets/houseGroups";
+import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { equipmentImportHref } from "../equipment/new/links";
 
 const key = "vh-home-map-collapsed";
@@ -53,6 +55,7 @@ interface Connection {
   detail: string;
   icon: LucideIcon;
   href: Route;
+  scroll?: boolean;
 }
 
 interface Step {
@@ -117,6 +120,20 @@ const steps: Step[] = [
   },
 ];
 
+const groupUnits: Record<string, string> = {
+  lights: "lights", sensors: "sensors", controls: "controls", network: "network devices",
+  water: "water fixtures", heat: "heating units", ventilation: "ventilation units",
+};
+
+function relatedLink(link: Connection, group: HomeSystemExample | null): Connection {
+  if (!group || link.href !== "/equipment/systems") return link;
+  const units = `${group.count} ${groupUnits[group.value] ?? "units"}`;
+  return {
+    ...link, href: `/equipment/systems#house-group-${group.value}` as Route, scroll: false,
+    detail: group.count > SYSTEM_MEMBER_LIMIT ? `Choose from ${units}` : `Group ${units} for shared care`,
+  };
+}
+
 function exampleLink(step: Step, unit: HomeEquipmentExample) {
   const id = encodeURIComponent(unit.id);
   if (step.title === "Equipment") {
@@ -141,10 +158,11 @@ function StepAction({ action }: { action: Step["action"] }) {
     : <Link href={action.href} prefetch={false} className={className}>{content}</Link>;
 }
 
-export function Relationships({ example }: { example: HomeEquipmentExample | null }) {
+export function Relationships({ example, group }: { example: HomeEquipmentExample | null; group: HomeSystemExample | null }) {
   const open = useSyncExternalStore(subscribe, guideIsOpen, () => false);
   const [selected, select] = useState(0);
   const step = steps[selected]!;
+  const links = step.links.map(link => relatedLink(link, group));
   const next = example && exampleLink(step, example);
   return (
     <section aria-labelledby="home-records-guide-title" className="@container rounded-xl border border-line bg-surface">
@@ -180,13 +198,13 @@ export function Relationships({ example }: { example: HomeEquipmentExample | nul
         <div className="mx-auto mt-1 hidden h-3 w-px bg-line-strong @xl:block" aria-hidden="true" />
         <div className="mx-auto hidden h-px w-3/4 bg-line-strong @xl:block" aria-hidden="true" />
         <div className="mt-2 grid grid-cols-2 gap-2 @xl:mt-0 @xl:grid-cols-4 @xl:gap-0">
-          {step.links.map(({ title, detail, href, icon: Icon }) => (
+          {links.map(({ title, detail, href, scroll, icon: Icon }) => (
             <div key={href} className="flex flex-col @xl:px-1">
               <div aria-hidden="true" className="mx-auto hidden h-3 w-px bg-line-strong @xl:block" />
-              <Link href={href} prefetch={false}
+              <Link href={href} scroll={scroll} prefetch={false}
                 className="flex flex-1 items-center gap-2 rounded-lg border border-line bg-paper p-2 text-xs hover:border-accent @xl:px-3">
                 <Icon aria-hidden="true" className="size-4 shrink-0 text-accent-text" />
-                <span><span className="block font-medium text-accent-text @md:text-sm">{title}</span>
+                <span className="min-w-0 wrap-anywhere"><span className="block font-medium text-accent-text @md:text-sm">{title}</span>
                   <span className="block text-ink-3">{detail}</span></span>
               </Link>
             </div>

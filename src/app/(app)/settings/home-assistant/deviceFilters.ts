@@ -5,6 +5,23 @@ export const deviceViews = [
   ["all", "All"], ["available", "Available"], ["possible", "Possible matches"], ["linked", "Linked"],
 ] as const;
 
+export const DEVICE_LIST_STEP = 64;
+
+/** Limit only the mounted rows. Each area's available list still covers the full match set. */
+export function shownDeviceGroups(groups: ReturnType<typeof filterDevices>["results"], limit: number) {
+  let remaining = limit;
+  return groups.flatMap(floor => {
+    if (remaining <= 0) return [];
+    const areas = floor.areas.flatMap(area => {
+      if (remaining <= 0) return [];
+      const devices = area.devices.slice(0, remaining);
+      remaining -= devices.length;
+      return [{ ...area, devices, total: area.devices.length }];
+    });
+    return [{ ...floor, areas }];
+  });
+}
+
 export function availableForImport(device: BrowserDevice) {
   return !device.ignored && device.linkedAssetId === null;
 }

@@ -2,7 +2,9 @@
 
 import { IgnoreButton, IgnoredItems } from "@/features/ha/ReviewControls";
 import type { ReviewTarget } from "@/server/services/haReview";
-import { availableForImport, deviceViews, filterDevices, suggestedTarget, type DeviceView } from "./deviceFilters";
+import {
+  availableForImport, DEVICE_LIST_STEP, deviceViews, filterDevices, shownDeviceGroups, suggestedTarget, type DeviceView,
+} from "./deviceFilters";
 import { createdEquipmentHubHref } from "../../equipment/new/links";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -231,6 +233,30 @@ export function RegistryBrowser({
     floor.areas.flatMap(area => area.devices.map(device => [device.deviceId, device] as const)))), [visibleGroups]);
   const visibleDeviceCount = visible.size;
   const needsReference = useMemo(() => duplicateNames(visible.values()), [visible]);
+  // Reset the display limit on a different search, but keep the same keyed rows
+  // mounted across a refresh or when a matching reading changes.
+  const scope = JSON.stringify([query, includeHidden, showDead, showIgnored, view, area?.value]);
+  const [expanded, setExpanded] = useState<{ scope: string; limit: number }>();
+  if (expanded && expanded.scope !== scope) setExpanded(undefined);
+  const shown = Math.min(visibleDeviceCount, expanded?.scope === scope ? expanded.limit : DEVICE_LIST_STEP);
+  const remaining = visibleDeviceCount - shown;
+  const shownGroups = useMemo(() => shownDeviceGroups(visibleGroups, shown), [visibleGroups, shown]);
+  const results = useRef<HTMLFieldSetElement>(null);
+  const nextRow = useRef<number | null>(null);
+  function showMore(limit: number) {
+    nextRow.current = shown;
+    setExpanded({ scope, limit });
+  }
+  useEffect(() => {
+    const index = nextRow.current;
+    if (index === null) return;
+    nextRow.current = null;
+    if (filtering || !expanded) return;
+    // Keep keyboard and touch users at the first new device as the button moves down.
+    const row = results.current?.querySelectorAll<HTMLLIElement>("[data-device-row]")[index];
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "start" });
+  }, [expanded, filtering]);
   // During a debounced search the rows can still belong to the previous query.
   const matchingAreas = !destination && query.trim() && !filtering
     ? visibleGroups.flatMap(floor => floor.areas.filter(area => area.available.length > 0))
@@ -294,7 +320,7 @@ export function RegistryBrowser({
   }, []);
 
   const deviceRows = useMemo(() =>
-    visibleGroups.map((floor) => (
+    shownGroups.map((floor) => (
       <div key={floor.floorId ?? "__none"} className="flex flex-col gap-2">
         <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-ink-3">
           {floor.floorName}
@@ -302,7 +328,13 @@ export function RegistryBrowser({
         {floor.areas.map((area) => (
           <div key={area.areaId ?? "__none"} className="flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center justify-between gap-1">
-              <h4 className="text-sm font-medium text-ink-2">{area.areaName}</h4>
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 [overflow-wrap:anywhere]">
+                <h4 className="text-sm font-medium text-ink-2">{area.areaName}</h4>
+                {area.devices.length < area.total && <span className="text-xs text-ink-2">
+                  {area.devices.length} of {area.total} shown
+                  {!destination && area.available.length > 1 && " · Area selection includes all available matches"}
+                </span>}
+              </div>
               {!destination && <SelectAvailable name={area.areaName} devices={area.available} disabled={locked}
                 selected={selected} select={select} />}
             </div>
@@ -319,7 +351,7 @@ export function RegistryBrowser({
         ))}
       </div>
     )),
-    [visibleGroups, accountId, destination, selected, locked, select, openDevice, updateRole, needsReference, entitiesByDevice, targetIds, references],
+    [shownGroups, accountId, destination, selected, locked, select, openDevice, updateRole, needsReference, entitiesByDevice, targetIds, references],
   );
 
   if (cacheEmpty && !selected.size && !visit) {
@@ -408,13 +440,22 @@ export function RegistryBrowser({
             </button>
           ))}
         </div>
-        <span role="status" className="text-xs text-ink-2 max-sm:sr-only">
-          {filtering ? "Updating…" : `${visibleDeviceCount} shown`}
+        <span role="status" className={`text-xs text-ink-2 ${remaining ? "" : "max-sm:sr-only"}`}>
+          {filtering ? "Updating…" : remaining ? `Showing ${shown} of ${visibleDeviceCount} devices` : `${visibleDeviceCount} shown`}
         </span>
       </div>
       {view === "possible" && visibleDeviceCount > 0 && <p className="text-sm text-ink-2">
         Same make and model in a confirmed room. Review each match before linking.
       </p>}
+      {view === "linked" && visibleDeviceCount > 0 && !destination && !selected.size && !locked && !filtering && (
+        <p className="flex flex-wrap items-center gap-x-2 text-sm text-ink-2">
+          Plan maintenance for several units together.
+          <Link href="/equipment/systems" prefetch={false}
+            className="inline-flex min-h-11 items-center font-medium text-accent-text underline underline-offset-4 sm:min-h-8">
+            Group equipment in Systems
+          </Link>
+        </p>
+      )}
 
       {visit?.resume && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-accent-soft p-3 text-sm">
         <p className="min-w-0 wrap-anywhere">No confirmation came back for {deviceTitle(visit.device)}.</p>
@@ -445,8 +486,19 @@ export function RegistryBrowser({
         </div>
       ) : (
         <FilteringContext.Provider value={filtering}>
-          <fieldset aria-label="Device results" disabled={filtering} aria-busy={filtering} className="flex min-w-0 flex-col gap-4">
+          <fieldset ref={results} aria-label="Device results" disabled={filtering} aria-busy={filtering} className="flex min-w-0 flex-col gap-4">
             {deviceRows}
+            {remaining > 0 && <div className="flex flex-wrap items-center justify-center gap-2 text-sm text-ink-2">
+              <span className="vh-tnum">{remaining} {remaining === 1 ? "device" : "devices"} remaining</span>
+              <Button type="button" className="min-h-11 scroll-mb-24" disabled={bulkBusy}
+                onClick={() => showMore(shown + DEVICE_LIST_STEP)}>
+                Show {Math.min(remaining, DEVICE_LIST_STEP)} more
+              </Button>
+              {remaining > DEVICE_LIST_STEP && <Button type="button" variant="ghost" className="min-h-11 scroll-mb-24"
+                disabled={bulkBusy} onClick={() => showMore(visibleDeviceCount)}>
+                Show all {visibleDeviceCount}
+              </Button>}
+            </div>}
           </fieldset>
         </FilteringContext.Provider>
       )}
@@ -490,8 +542,8 @@ const DeviceRow = memo(function DeviceRow({
   const possible = suggestedTarget(device, destination?.value, targetIds);
   const referenceId = showReference || device.matchedReading ? `reference-${device.deviceId}` : undefined;
   return (
-    <li
-      className="grid scroll-mb-24 grid-cols-[1.5rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2 px-3 py-2.5 sm:grid-cols-[2.75rem_minmax(0,1fr)_auto]"
+    <li data-device-row="" tabIndex={-1}
+      className="grid scroll-my-24 grid-cols-[1.5rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2 px-3 py-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:grid-cols-[2.75rem_minmax(0,1fr)_auto]"
     >
       <span className="relative flex min-h-11 w-6 shrink-0 items-center gap-3 sm:w-11">
         {!destination && availableForImport(device) ? (

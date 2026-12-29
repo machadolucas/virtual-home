@@ -2779,8 +2779,24 @@ test("start a system from ungrouped House lighting without changing other equipm
     } });
     expect(saved.ok()).toBe(true);
   }
-  await page.goto("/equipment/systems");
+  await page.goto("/today");
+  const map = page.getByRole("region", { name: "How records connect" });
+  await map.getByRole("button", { name: "Equipment", exact: true }).click();
+  const suggestion = map.getByRole("link", { name: /^Systems (Group|Choose from) \d+/ });
+  await expect(suggestion).toHaveAttribute("href", /^\/equipment\/systems#house-group-[a-z]+$/);
+  const groupUrl = new URL((await suggestion.getAttribute("href"))!, page.url());
+  const count = Number((await suggestion.innerText()).match(/\d+/)?.[0]);
+  expect(count).toBeGreaterThanOrEqual(2);
+  await suggestion.press("Enter");
+  await expect(page).toHaveURL(groupUrl.href);
   const section = page.getByRole("region", { name: "Group equipment from House" });
+  // Other workflows may already have placed more equipment of another kind.
+  const largest = section.locator('button[id^="house-group-"]').first();
+  await expect(largest).toHaveAttribute("id", groupUrl.hash.slice(1));
+  await expect(largest).toHaveAccessibleName(new RegExp(` ${count}$`));
+  await expect(largest).toBeInViewport();
+  await expect(largest).toBeFocused();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   const lighting = section.getByRole("button", { name: /^Lighting \d+/ });
   await expect(lighting).toBeVisible();
   const previous = Number((await lighting.innerText()).match(/\d+/)?.[0]);
@@ -3257,6 +3273,65 @@ test("reach Home Assistant devices from navigation and old import bookmarks", as
   await expect(search).toHaveCount(0);
 });
 
+test("show more Home Assistant devices without losing area selections or reloading the registry", async ({ page, isMobile }) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/home-assistant" });
+  const statuses = page.getByRole("group", { name: "Device status" });
+  const all = statuses.getByRole("button", { name: /^All \d+$/ });
+  const results = page.getByRole("group", { name: "Device results", exact: true });
+  const rows = results.getByRole("listitem");
+  await expect(rows).toHaveCount(64);
+  const total = Number((await all.getAttribute("aria-label"))!.split(" ")[1]);
+  expect(total).toBeGreaterThan(64);
+  await expect(page.getByText(`Showing 64 of ${total} devices`, { exact: true })).toBeVisible();
+  const more = results.getByRole("button", { name: `Show ${total - 64} more`, exact: true });
+  await expect(more).toBeVisible();
+  await expect(results.getByText(`${total - 64} devices remaining`, { exact: true })).toBeVisible();
+  if (isMobile) expect((await more.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+  const loads: string[] = [];
+  page.on("request", req => {
+    if (new URL(req.url()).pathname === "/home-assistant" && req.method() === "GET") loads.push(req.url());
+  });
+  // The unassigned area spans the batch boundary. Its action covers every
+  // available device in the area, including ones whose rows have yet to mount.
+  const area = results.getByRole("button", { name: /^Select \d+ available devices in No area$/ });
+  const count = Number((await area.getAttribute("aria-label"))!.split(" ")[1]);
+  await area.press("Enter");
+  const review = page.getByRole("button", { name: `Review ${count}`, exact: true });
+  await expect(review).toBeVisible();
+  const checked = results.getByRole("checkbox", { checked: true });
+  expect(await checked.count()).toBeLessThan(count);
+  await expect(page.getByText(/outside this view/i)).toHaveCount(0);
+  await more.press("Enter");
+  await expect(rows).toHaveCount(total);
+  await expect(rows.nth(64)).toBeFocused();
+  await expect(rows.nth(64)).toBeInViewport();
+  await expect(more).toHaveCount(0);
+  await expect(checked).toHaveCount(count);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+  await statuses.getByRole("button", { name: /^Linked / }).click();
+  await expect(page.getByText(`${count} outside this view`, { exact: true })).toBeVisible();
+  await all.click();
+  await expect(rows).toHaveCount(64);
+  await expect(review).toBeVisible();
+  await review.press("Enter");
+  const sheet = page.getByRole("dialog", { name: "Review equipment" });
+  await expect(sheet.getByRole("button", { name: /^Remove .* from selection$/ })).toHaveCount(count);
+  await expect(sheet.getByRole("button", { name: "Remove hidden" })).toHaveCount(0);
+  await sheet.getByRole("button", { name: "Keep choosing" }).click();
+  expect(loads).toEqual([]);
+
+  // Search still reaches a linked device beyond the initial batch.
+  const tail = results.getByRole("button", { name: "Link more to Synthetic cleaner", exact: true });
+  await expect(tail).toHaveCount(0);
+  await page.getByRole("searchbox", { name: "Search devices" }).fill("Synthetic cleaner");
+  await expect(tail.first()).toBeEnabled();
+  await expect(page.getByText(`${count} outside this view`, { exact: true })).toBeVisible();
+});
+
 test("measure import form initialization before opening a device", async ({ page }, info) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
@@ -3506,6 +3581,11 @@ test("narrow by area and link status without losing selected readings or refresh
   const review = page.getByRole("button", { name: "Review 1", exact: true });
   const loads: string[] = [];
   await expect(pick).toBeVisible();
+  const systems = page.getByRole("link", { name: "Group equipment in Systems" });
+  await expect(systems).toHaveCount(0);
+  await statuses.getByRole("button", { name: /^Linked/ }).click();
+  await expect(systems).toHaveAttribute("href", "/equipment/systems");
+  await statuses.getByRole("button", { name: /^All/ }).click();
   page.on("request", req => {
     if (new URL(req.url()).pathname === "/home-assistant" && req.method() === "GET") loads.push(req.url());
   });
@@ -3530,6 +3610,7 @@ test("narrow by area and link status without losing selected readings or refresh
   await page.getByRole("option", { name: /^Primary/ }).click();
   await statuses.getByRole("button", { name: /^Linked/ }).click();
   await expect(pick).toHaveCount(0);
+  await expect(systems).toHaveCount(0);
   await expect(page.getByText("1 outside this view", { exact: true })).toBeVisible();
   await review.click();
   const sheet = page.getByRole("dialog", { name: "Review equipment" });

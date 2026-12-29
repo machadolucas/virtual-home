@@ -2,11 +2,64 @@ import { eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 import { writeTx } from "@/db/client";
 import { newId } from "@/db/ids";
-import { asset, assetHaLink, attachment, attachmentLink, haDevice, haEntity, location, maintenancePlan } from "@/db/schema";
+import {
+  asset, assetHaLink, assetPlacement, attachment, attachmentLink, haDevice, haEntity, householdSetting, location,
+  maintenancePlan, modelNode, system, systemAsset,
+} from "@/db/schema";
+import { homeSystemExample, houseGroupCandidates } from "@/server/queries/assets/houseGroups";
 import { homeEquipmentExample } from "@/server/queries/maintenance/homeConnections";
 import { seedAsset, setupHarness, teardownHarness } from "./harness";
 
 vi.mock("server-only", () => ({}));
+
+it("offers the largest eligible House group, using Systems order for ties and keeping climate groups separate", async () => {
+  const h = await setupHarness();
+  try {
+    const { db } = h.handle;
+    expect(homeSystemExample(db)).toBeNull();
+    const stamp = { createdAtMs: 1, updatedAtMs: 1 };
+    const pointer = { currentModelId: h.modelId, currentModelRevisionId: h.revisionId };
+    writeTx(db, tx => {
+      tx.insert(householdSetting).values({ id: "household", displayName: "Fixture", ...pointer, ...stamp })
+        .onConflictDoUpdate({ target: householdSetting.id, set: pointer }).run();
+      tx.insert(modelNode).values({ id: "room", revisionId: h.revisionId, nodeId: "room", kind: "room", name: "Study" }).run();
+      tx.insert(system).values({ id: "existing", name: "Existing", kind: "other", ...stamp }).run();
+      function place(id: string, symbol: string | null, fields: Partial<typeof asset.$inferInsert> = {}) {
+        tx.insert(asset).values({ id, name: "Light", category: "electrical", status: "installed", ...stamp, ...fields }).run();
+        tx.insert(assetPlacement).values({
+          id, assetId: id, symbol, modelRevisionId: h.revisionId, modelNodeId: "room",
+          posX: 1, posY: 1, posZ: 1, ...stamp,
+        }).run();
+      }
+      place("heat", "radiator");
+      place("fan", "fan");
+      place("sensor", "motion_sensor");
+      place("first", "wall_lamp");
+      place("second", "ceiling_lamp", { status: "planned" });
+      place("assigned", "wall_lamp");
+      tx.insert(systemAsset).values({ assetId: "assigned", systemId: "existing" }).run();
+      place("software", "wall_lamp", { category: "software" });
+      place("virtual", "wall_lamp", { isVirtual: true });
+      place("retired", "wall_lamp", { status: "retired" });
+      place("old", "wall_lamp", { replacedByAssetId: "first" });
+      place("inferred", null);
+      place("unplaced", "wall_lamp");
+      tx.update(assetPlacement).set({ posX: null, posY: null, posZ: null }).where(eq(assetPlacement.id, "unplaced")).run();
+      tx.update(assetPlacement).set({ needsReconciliation: true }).where(eq(assetPlacement.id, "second")).run();
+    });
+    expect(homeSystemExample(db)).toBeNull();
+    expect(houseGroupCandidates(db).map(row => row.id).sort()).toEqual(["fan", "first", "heat", "sensor"]);
+    writeTx(db, tx => {
+      tx.update(assetPlacement).set({ needsReconciliation: false }).where(eq(assetPlacement.id, "second")).run();
+      tx.update(assetPlacement).set({ symbol: "sensor" }).where(eq(assetPlacement.id, "fan")).run();
+    });
+    expect(homeSystemExample(db)).toEqual({ value: "lights", count: 2 });
+    writeTx(db, tx => tx.update(assetPlacement).set({ symbol: "sensor" }).where(eq(assetPlacement.id, "heat")).run());
+    expect(homeSystemExample(db)).toEqual({ value: "sensors", count: 3 });
+    writeTx(db, tx => tx.update(system).set({ status: "decommissioned" }).where(eq(system.id, "existing")).run());
+    expect(homeSystemExample(db)).toEqual({ value: "lights", count: 3 });
+  } finally { teardownHarness(h); }
+});
 
 it("prefers an installed physical unit's own manual and distinguishes similar names", async () => {
   const h = await setupHarness();

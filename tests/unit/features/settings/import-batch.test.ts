@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { browserEntity } from "@/app/(app)/home-assistant/browserEntity";
 import { isBatteryPercentage } from "@/features/assets/equipmentEntityRole";
 import type { RegistryEntityRow } from "@/server/queries/ha/registry";
-import { filterDevices } from "@/app/(app)/settings/home-assistant/deviceFilters";
+import { DEVICE_LIST_STEP, filterDevices, shownDeviceGroups } from "@/app/(app)/settings/home-assistant/deviceFilters";
 import {
-  chooseReading, confirmedRoom, deviceReference, importChunks, needsReview, saveChunks, suggestedCategory, type PickedDevice,
+  chooseReading, confirmedRoom, deviceReference, duplicateNames, importChunks, needsReview, saveChunks, suggestedCategory, type PickedDevice,
 } from "@/app/(app)/settings/home-assistant/importBatch";
 import type { BrowserDevice, BrowserEntity } from "@/app/(app)/settings/home-assistant/RegistryBrowser";
 
@@ -67,6 +67,42 @@ describe("Home Assistant reading payloads", () => {
 });
 
 describe("reviewing Home Assistant devices", () => {
+  it("adds rows in floor and area order, keeping counts, duplicate hints and bulk targets beyond the first batch", () => {
+    const size = DEVICE_LIST_STEP;
+    const devices = Array.from({ length: 3 * size + 1 }, (_, index) => ({
+      ...pick(index).device, name: index === size ? "Unit 0" : "Unit " + index,
+      linkedAssetId: index === size + 1 ? "owner" : null, ignored: index === size + 2,
+    }));
+    const groups = [
+      { floorId: "lower", floorName: "Lower", areas: [
+        { areaId: "hall", areaName: "Hall", devices: devices.slice(0, 3) },
+        { areaId: "west", areaName: "West", devices: devices.slice(3, 2 * size) },
+      ] },
+      { floorId: "upper", floorName: "Upper", areas: [
+        { areaId: null, areaName: "No area", devices: devices.slice(2 * size) },
+      ] },
+    ];
+    const filtered = filterDevices(groups, new Set(["owner"]), "all");
+    const all = filtered.results;
+    const rows = (limit: number) => shownDeviceGroups(all, limit).flatMap(floor =>
+      floor.areas.flatMap(area => area.devices));
+    const first = shownDeviceGroups(all, size);
+    expect(first).toHaveLength(1);
+    expect(first[0]?.areas.map(area => [area.areaName, area.devices.length, area.total]))
+      .toEqual([["Hall", 3, 3], ["West", size - 3, 2 * size - 3]]);
+    expect(first[0]?.areas[1]?.available).toEqual(devices.slice(3, 2 * size)
+      .filter(device => !device.linkedAssetId && !device.ignored));
+    expect(filtered.counts).toEqual({ all: devices.length, available: devices.length - 2, linked: 1, possible: 0 });
+    expect(duplicateNames(rows(devices.length))(devices[0]!)).toBe(true);
+    expect(duplicateNames(rows(size))(devices[0]!)).toBe(false);
+    expect(shownDeviceGroups(all, size * 2)).toHaveLength(1);
+    for (const limit of [size, size * 2, size * 3, devices.length, size * 4]) {
+      expect(rows(limit)).toEqual(devices.slice(0, limit));
+    }
+    expect(all[0]?.areas[1]?.devices).toEqual(devices.slice(3, 2 * size));
+    expect(shownDeviceGroups([], size)).toEqual([]);
+  });
+
   it("counts candidates separately and keeps room, link and availability filters independent", () => {
     const unit = { ...pick(1).device, linkedAssetId: null };
     const suggestion = { ...unit, possible: { id: "owner", name: "Pump", room: "Hall" } };

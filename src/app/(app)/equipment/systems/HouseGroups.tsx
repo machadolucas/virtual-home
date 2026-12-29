@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { ChevronRight } from "lucide-react";
 import { systemSymbolGroups, matchesSymbol, routeEquipmentShortlist } from "@/features/assets/houseSymbols";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
@@ -88,6 +88,20 @@ export function HouseGroups({ accountId, candidates, systems, destination, asset
 }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const opener = useRef<HTMLElement | null>(null);
+  const pathname = usePathname();
+  const followedGroupLink = useRef(false);
+  useLayoutEffect(() => {
+    if (destination || followedGroupLink.current || pathname !== "/equipment/systems" || !location.hash.startsWith("#house-group-")) return;
+    const button = document.getElementById(location.hash.slice(1));
+    const page = button?.closest<HTMLElement>("[data-page-scroll]");
+    if (!button || !page) return;
+    // Keep the shell fixed. Returning from a member record must restore its opener.
+    followedGroupLink.current = true;
+    button.focus({ preventScroll: true });
+    const target = button.getBoundingClientRect();
+    const view = page.getBoundingClientRect();
+    if (target.top < view.top || target.bottom > view.bottom) page.scrollTop += target.top - view.top - 96;
+  }, [destination, pathname]);
   const groups = useMemo(() => systemSymbolGroups.map(({ value, label }) => ({
     value, name: groupName(label), rows: candidates.filter(row => matchesSymbol(value, row.houseSymbol)),
   })).filter(group => group.rows.length).sort((a, b) => b.rows.length - a.rows.length), [candidates]);
@@ -120,8 +134,8 @@ export function HouseGroups({ accountId, candidates, systems, destination, asset
       <div className="mt-2 grid gap-x-4 gap-y-1 sm:grid-cols-2 xl:grid-cols-3">
         {groups.map(group => (
           <div key={group.value} className="flex min-w-0 items-center gap-1">
-          <button type="button" aria-haspopup="dialog"
-            className={cn("flex min-h-12 min-w-0 flex-1 flex-col justify-center gap-1.5 rounded-md px-2 py-2 text-left hover:bg-surface-2",
+          <button type="button" aria-haspopup="dialog" id={destination ? undefined : `house-group-${group.value}`}
+            className={cn("flex min-h-12 min-w-0 flex-1 scroll-mt-24 flex-col justify-center gap-1.5 rounded-md px-2 py-2 text-left hover:bg-surface-2 focus:bg-accent-soft target:bg-accent-soft",
               focusRingInset)}
             onClick={event => open(event.currentTarget, group, group.rows.length === 1)}>
             <span className="flex w-full items-center gap-1 text-sm font-medium">

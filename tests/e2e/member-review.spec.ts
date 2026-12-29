@@ -75,7 +75,13 @@ test("Today opens on household work and keeps the records guide optional", async
   await expect(region.getByRole("button", { name: "Equipment" })).toHaveAttribute("aria-pressed", "true");
   await expect(region.getByRole("link", { name: "Add equipment" })).toHaveAttribute("href", "/equipment/new");
   await expect(region.getByRole("link", { name: /Home Assistant/ })).toHaveAttribute("href", /home-assistant/);
-  await expect(region.getByRole("link", { name: /Systems/ })).toHaveAttribute("href", "/equipment/systems");
+  const systems = region.getByRole("link", { name: /^Systems/ });
+  await expect(systems).toHaveAttribute("href", /^\/equipment\/systems(?:#house-group-[a-z]+)?$/);
+  if ((await systems.getAttribute("href")) === "/equipment/systems") {
+    await expect(systems).toContainText("Schedule care for a group");
+  } else {
+    await expect(systems).toHaveAccessibleName(/^Systems (Group|Choose from) \d+/);
+  }
   await expect(region.getByRole("link", { name: /Supplies/ })).toHaveAttribute("href", "/supplies");
   const example = region.getByRole("link", { name: /^See (the manual|connections) for / });
   await expect(example).toHaveAttribute("href", /^\/equipment\/[^/?]+\?tab=(documents|connections)$/);
@@ -138,6 +144,8 @@ test("Today relationships and reversible HA ignore remain usable on a narrow pho
     await page.reload();
     await expect(guide).toHaveAttribute("aria-expanded", "true");
     const map = page.getByRole("region", { name: "How records connect" });
+    await expect(map.getByRole("link", { name: /^Systems/ })).toBeVisible();
+    expect(await map.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     await map.getByRole("button", { name: "Plans" }).click();
     await expect(map.getByRole("link", { name: /^Trees/ })).toBeVisible();
     expect(await map.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
