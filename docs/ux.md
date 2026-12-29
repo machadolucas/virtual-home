@@ -731,6 +731,8 @@ rules as Today. Each task opens on the unit being serviced. The group's own work
 symbol and no active system. Open a group, filter the equipment and choose the units to
 include. Review their rooms and symbols, then select an existing system or edit the suggested
 name and kind. The shortcut leaves categories, placements and rooms served unchanged.
+On an open active system, **Add equipment from House** offers the same groups and
+keeps that system as the destination. Review the selected units together before saving.
 Tasks keep their original target if a schedule moves later. **View system** returns to the
 group from either a task or a plan.
 
@@ -747,6 +749,9 @@ Cancel discards edits. A system can hold 200 units and 100 places. A saved role 
 member. Equipment that has gone out of service stays listed until explicitly removed.
 
 On the **Systems** list, **Unassigned routes in House** groups the available drawings by type.
+Choose the type to start with an empty selection or **Review all** to review up to 200
+runs of that type together, including planned runs. Back lets you adjust the selection.
+The **All** status includes both installed and planned routes in a single search.
 Inside a system, expand **Routes** to find linked runs by name, medium, room, endpoint or
 installation status. **Show more** reveals the next matches. These filters leave links intact.
 Choose a type, select the runs you want and review them together. Choose an active system or

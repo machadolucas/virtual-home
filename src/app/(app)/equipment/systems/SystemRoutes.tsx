@@ -20,10 +20,11 @@ import { SystemPicker } from "./SystemPicker";
 type Target = Pick<SystemRow, "id" | "name" | "kind" | "status" | "updatedAtMs">;
 type Draft = { initialRoute?: SystemRoute } & (
   | { system: Target; choices: SystemRoute[]; operation: "link" | "unlink" }
-  | { group: RouteSystem; systems: Target[]; choices: SystemRoute[]; operation: "organize" }
+  | { group: RouteSystem; systems: Target[]; choices: SystemRoute[]; operation: "organize"; reviewAll?: boolean }
 );
 type Destination = { mode: "existing" | "new"; id: string; name: string; kind: string };
 type Stage = "installed" | "planned" | "all";
+const routeLimit = 200;
 
 function routeDetails(route: SystemRoute) {
   const state = route.lifecycle === "removed" ? "Removed" : route.lifecycle === "planned" ? "Planned" : "Installed";
@@ -74,16 +75,22 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
     : link ? initialType(draft.system.kind, types) : "all");
   const typed = choices.filter(route => type === "all" || systemOfMedium(route.medium) === type);
   const installed = typed.filter(route => route.lifecycle === "installed").length;
-  const [stage, setStage] = useState<Stage>(() => !link ? "all" : initialRoute?.lifecycle === "planned" || !installed
-    ? "planned" : "installed");
-  const [selected, setSelected] = useState<string[]>(() => initialRoute ? [initialRoute.id] : []);
+  const mixed = installed > 0 && installed < typed.length;
+  // Only an explicit group review starts with multiple checks. Keep the snapshot when going Back.
+  const reviewAll = draft.operation === "organize" && !initialRoute && draft.reviewAll && typed.length <= routeLimit;
+  const [stage, setStage] = useState<Stage>(() => {
+    if (!link || (reviewAll && mixed)) return "all";
+    return initialRoute?.lifecycle === "planned" || !installed ? "planned" : "installed";
+  });
+  const [selected, setSelected] = useState<string[]>(() => initialRoute ? [initialRoute.id]
+    : reviewAll ? typed.map(route => route.id) : []);
   const ids = new Set(selected);
   const reviewed = choices.filter(route => ids.has(route.id));
   const planned = reviewed.filter(route => route.lifecycle === "planned").length;
   const options = useMemo(() => choices.map(route => ({
     value: route.id, label: route.name, hint: routeDetails(route),
   })), [choices]);
-  const [review, setReview] = useState(operation === "organize" && !!initialRoute);
+  const [review, setReview] = useState(operation === "organize" && Boolean(initialRoute || reviewAll));
   const [edited, setEdited] = useState<Destination | null>(null);
   const systems = draft.operation === "organize" ? draft.systems : [];
   const destination = edited ?? destinationFor(reviewed, systems);
@@ -196,7 +203,8 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
             {initialRoute && <Button size="sm" className="min-h-11 text-accent-text sm:min-h-8" variant="ghost"
               onClick={() => { call.reset(); setReview(false); }}>Change selection</Button>}
           </div>
-          <ul aria-label="Selected routes" className="max-h-56 divide-y divide-line overflow-y-auto rounded-md border border-line">
+          <ul aria-label="Selected routes" tabIndex={0}
+            className="max-h-56 divide-y divide-line overflow-y-auto rounded-md border border-line focus-visible:outline-ring">
             {reviewed.map(route => <li key={route.id} className="px-3 py-2 [overflow-wrap:anywhere]">
               <span className="font-medium text-ink">{route.name}</span>
               <span className="block text-xs leading-5 text-ink-2">{routeDetails(route)}</span>
@@ -205,7 +213,7 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
         </div>
       )}
       <div hidden={review} inert={call.pending || call.unconfirmed}>
-        <SystemPicker label="Find routes" placeholder="Name, medium, room or endpoint" limit={200}
+        <SystemPicker label="Find routes" placeholder="Name, medium, room or endpoint" limit={routeLimit}
           options={options} selected={selected}
           onChange={next => { call.reset(); if (!next.length) setEdited(null); setSelected(next); }}
           scope={{
@@ -221,9 +229,10 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
                     setStage(hasInstalled ? "installed" : "planned");
                   }
                 }} />}
-              {link && <SegmentedControl<Stage> ariaLabel="Route status" value={stage} onValueChange={setStage}
-                className="[&_button]:min-h-11 sm:[&_button]:min-h-9"
+              {link && <SegmentedControl<Stage> ariaLabel="Route status" value={stage} onValueChange={setStage} size="sm"
+                className="max-w-full [&_button]:h-auto [&_button]:min-h-11 [&_button]:px-1.5 sm:[&_button]:min-h-9 sm:[&_button]:px-2.5"
                 items={[
+                  ...(mixed ? [{ value: "all" as const, label: `All (${typed.length})` }] : []),
                   { value: "installed", label: `Installed (${installed})`, disabled: !installed },
                   { value: "planned", label: `Planned (${typed.length - installed})`, disabled: installed === typed.length },
                 ]} />}
@@ -302,21 +311,40 @@ export function UnassignedRoutes({ choices, systems }: { choices: SystemRoute[];
   if (!choices.length && !draft) return null;
   const groups = Map.groupBy(choices, row => systemOfMedium(row.medium));
   const planned = choices.filter(row => row.lifecycle === "planned").length;
+  function open(button: HTMLElement, group: RouteSystem, reviewAll = false) {
+    opener.current = button;
+    setDraft({ operation: "organize", group, choices, reviewAll, systems: systems.filter(row => row.status === "active") });
+  }
   return (
     <section aria-label="Unassigned routes" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface px-4 py-3">
       <div>
         <h2 className="text-sm font-semibold">Unassigned routes in House</h2>
         <p className="mt-1 text-xs text-ink-2">{choices.length - planned} installed · {planned} planned</p>
       </div>
-      <div className="flex flex-wrap gap-2">
-        {[...groups.entries()].sort((a, b) => b[1].length - a[1].length).map(([group, rows]) =>
-          <Button key={group} size="sm" className="min-h-11 sm:min-h-9" onClick={event => {
-            opener.current = event.currentTarget;
-            setDraft({ operation: "organize", group, choices, systems: systems.filter(row => row.status === "active") });
-          }}>
-            {ROUTE_SYSTEM_LABEL[group]} <span className="vh-tnum text-ink-2">{rows.length}</span>
-            <ChevronRight className="size-4 text-ink-3" aria-hidden="true" />
-          </Button>)}
+      <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+        {[...groups.entries()].sort((a, b) => b[1].length - a[1].length).map(([group, rows]) => {
+          const label = ROUTE_SYSTEM_LABEL[group];
+          const review = rows.length === 1 ? "Review" : "Review all";
+          return (
+            <div key={group} className="flex w-full items-center rounded-md border border-line sm:w-auto">
+              <Button size="sm" variant="ghost" aria-haspopup="dialog"
+                className="min-h-11 flex-1 justify-start text-ink sm:min-h-9"
+                onClick={event => open(event.currentTarget, group)}>
+                {label} <span className="vh-tnum text-ink-2">{rows.length}</span>
+                <ChevronRight className="ml-auto size-4 text-ink-3" aria-hidden="true" />
+              </Button>
+              {rows.length <= routeLimit && <>
+                <span aria-hidden="true" className="h-5 w-px bg-line" />
+                <Button size="sm" variant="ghost" aria-haspopup="dialog"
+                  className="min-h-11 text-accent-text sm:min-h-9"
+                  aria-label={`${review} ${rows.length} ${label} ${rows.length === 1 ? "route" : "routes"}`}
+                  onClick={event => open(event.currentTarget, group, true)}>
+                  {review}
+                </Button>
+              </>}
+            </div>
+          );
+        })}
       </div>
       {draft && <RouteDialog draft={draft} opener={opener} onClose={() => setDraft(null)} />}
     </section>

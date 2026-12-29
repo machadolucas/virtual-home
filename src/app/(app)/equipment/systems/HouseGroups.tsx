@@ -11,7 +11,7 @@ import { AddToSystemDialog, type SystemReview } from "../AddToSystemDialog";
 import { SystemPicker } from "./SystemPicker";
 
 type Group = { value: string; name: string; rows: HouseGroupCandidate[] };
-type Draft = Group & { accountId: string; systems: SystemReview["systems"] };
+type Draft = Group & { accountId: string; systems: SystemReview["systems"]; destinationId?: string };
 
 function groupName(label: string) {
   const name = label.replace(/^All /, "");
@@ -33,6 +33,7 @@ function GroupDialog({ draft, opener, close }: {
   const ids = new Set(selected);
   const chosen = draft.rows.filter(row => ids.has(row.id));
   const kind = draft.value === "lights" ? "electrical" : draft.value === "network" ? "networking" : "";
+  const capacity = SYSTEM_MEMBER_LIMIT - (draft.systems.find(row => row.id === draft.destinationId)?.memberAssetIds.length ?? 0);
 
   return (
     <AddToSystemDialog
@@ -48,37 +49,40 @@ function GroupDialog({ draft, opener, close }: {
       }}
       picker={{
         name: draft.name,
+        destinationId: draft.destinationId,
         kind,
         onRefresh: () => { close(); router.refresh(); },
         content: <SystemPicker label="Find equipment" placeholder="Name, room, model or symbol"
-          options={options} selected={selected} onChange={setSelected} limit={SYSTEM_MEMBER_LIMIT} />,
+          options={options} selected={selected} onChange={setSelected} limit={capacity} />,
       }}
       onCancel={close}
       onSaved={({ systemId }) => {
         close();
-        router.push(`/equipment/systems?system=${encodeURIComponent(systemId)}`);
+        if (draft.destinationId === systemId) router.refresh();
+        else router.push(`/equipment/systems?system=${encodeURIComponent(systemId)}`);
       }}
     />
   );
 }
 
 /** Only explicit House symbols suggest a group. Keep the reviewed candidates stable across refreshes. */
-export function HouseGroups({ accountId, candidates, systems }: {
+export function HouseGroups({ accountId, candidates, systems, destination }: {
   accountId: string;
   candidates: HouseGroupCandidate[];
   systems: SystemRow[];
+  destination?: SystemRow;
 }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   const groups = useMemo(() => houseSymbolGroups.map(({ value, label }) => ({
     value, name: groupName(label), rows: candidates.filter(row => matchesSymbol(value, row.houseSymbol)),
   })).filter(group => group.rows.length).sort((a, b) => b.rows.length - a.rows.length), [candidates]);
-  if (!groups.length && !draft) return null;
+  if (!draft && (!groups.length || (destination &&
+      (destination.status !== "active" || destination.members.length >= SYSTEM_MEMBER_LIMIT)))) return null;
   const total = groups.reduce((count, group) => count + group.rows.length, 0);
 
-  return (
-    <section aria-label="Group equipment from House" className="rounded-lg border border-line bg-surface px-4 py-3">
-      <h2 className="text-sm font-semibold">Group equipment from House</h2>
+  const choices = (
+    <>
       <p className="mt-1 text-xs leading-5 text-ink-2">
         {total} {total === 1 ? "unit" : "units"} without an active system, grouped by saved symbol
       </p>
@@ -90,8 +94,8 @@ export function HouseGroups({ accountId, candidates, systems }: {
             onClick={event => {
               opener.current = event.currentTarget;
               setDraft({
-                ...group, accountId,
-                systems: systems.filter(row => row.status === "active").map(({ id, name, kind, members }) => ({
+                ...group, accountId, destinationId: destination?.id,
+                systems: (destination ? [destination] : systems).filter(row => row.status === "active").map(({ id, name, kind, members }) => ({
                   id, name, kind, memberAssetIds: members.map(member => member.assetId),
                 })),
               });
@@ -109,6 +113,19 @@ export function HouseGroups({ accountId, candidates, systems }: {
         ))}
       </div>
       {draft && <GroupDialog draft={draft} opener={opener} close={() => setDraft(null)} />}
+    </>
+  );
+  return destination ? (
+    <details className="mt-2 text-sm">
+      <summary className="min-h-11 cursor-pointer py-3 font-medium text-accent-text sm:min-h-9 sm:py-2">
+        Add equipment from House
+      </summary>
+      {choices}
+    </details>
+  ) : (
+    <section aria-label="Group equipment from House" className="rounded-lg border border-line bg-surface px-4 py-3">
+      <h2 className="text-sm font-semibold">Group equipment from House</h2>
+      {choices}
     </section>
   );
 }

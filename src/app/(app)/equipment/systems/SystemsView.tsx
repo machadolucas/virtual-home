@@ -188,6 +188,8 @@ export function SystemsView({ systems, assets, locations, units, places, work, m
               )}
               {overview && equipmentWork && <EquipmentWork work={equipmentWork} overview />}
             </div>
+            {!overview && <HouseGroups key={system.id} accountId={accountId} candidates={candidates}
+              systems={systems} destination={system} />}
             {memberAssetIds.length === 0 ? (
               <p className="mt-1 text-sm text-ink-2">Edit this system to add equipment.</p>
             ) : (

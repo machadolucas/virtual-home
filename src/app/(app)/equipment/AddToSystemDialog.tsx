@@ -54,7 +54,7 @@ export function AddToSystemDialog({
   onSaved,
 }: {
   review: SystemReview;
-  picker?: { name: string; kind: string; content: ReactNode; onRefresh: () => void };
+  picker?: { name: string; kind: string; content: ReactNode; onRefresh: () => void; destinationId?: string };
   returnFocusRef: RefObject<HTMLElement | null>;
   onCancel: () => void;
   onSaved: (receipt: SystemReceipt) => void;
@@ -64,9 +64,10 @@ export function AddToSystemDialog({
   const [choosing, setChoosing] = useState(Boolean(picker));
   const step = useRef<HTMLDivElement>(null);
   const sameName = picker ? systems.filter(choice => nameKey(choice.name) === nameKey(picker.name)) : [];
-  const [mode, setMode] = useState<"existing" | "new">((picker ? sameName : systems).length ? "existing" : "new");
+  const fixed = picker?.destinationId;
+  const [mode, setMode] = useState<"existing" | "new">(fixed || (picker ? sameName : systems).length ? "existing" : "new");
   const exact = sameName.length === 1 ? sameName[0] : undefined;
-  const [systemId, setSystemId] = useState(exact && exact.kind === picker?.kind ? exact.id : "");
+  const [systemId, setSystemId] = useState(fixed ?? (exact && exact.kind === picker?.kind ? exact.id : ""));
   const [name, setName] = useState(sameName.length ? "" : picker?.name ?? "");
   const [kind, setKind] = useState(picker?.kind ?? "");
   const creating = mode === "new";
@@ -132,7 +133,8 @@ export function AddToSystemDialog({
       onOpenChange={open => { if (!open) cancel(); }}
       returnFocusRef={returnFocusRef}
       title={choosing && picker ? `${picker.name} in House` : "Add to system"}
-      description={choosing ? "Choose equipment to group by its saved House symbol."
+      description={choosing ? fixed && system ? `Choose equipment to add to ${system.name}.`
+        : "Choose equipment to group by its saved House symbol."
         : `${units(rows.length)} selected${hidden ? ` · ${hidden} hidden by the filter` : ""}`}
       footer={
         <>
@@ -157,11 +159,11 @@ export function AddToSystemDialog({
       }
     >
       {picker && <div ref={step} tabIndex={-1} role="group" className={focusRingInset}
-        aria-label={choosing ? "Equipment selection" : `Choose a system for ${units(rows.length)}`}>
+        aria-label={choosing ? "Equipment selection" : fixed ? `Review ${units(rows.length)}` : `Choose a system for ${units(rows.length)}`}>
         <div hidden={!choosing}>{picker.content}</div>
       </div>}
       {!choosing && <form id={formId} className="space-y-4" onSubmit={event => { event.preventDefault(); submit(); }}>
-        {systems.length > 0 && (
+        {!fixed && systems.length > 0 && (
           <SegmentedControl<"existing" | "new">
             ariaLabel="Destination"
             fullWidth
@@ -195,6 +197,11 @@ export function AddToSystemDialog({
                   options={Object.entries(SYSTEM_KIND_LABEL).map(([value, label]) => ({ value, label }))} />
               )}
             </Field>
+          </div>
+        ) : fixed && system ? (
+          <div className="text-sm [overflow-wrap:anywhere]">
+            <p className="font-semibold">{system.name}</p>
+            <p className="mt-1 text-xs text-ink-2">{SYSTEM_KIND_LABEL[system.kind]} · {units(members.size)} already in this system</p>
           </div>
         ) : (
           <Field label="System" required>
