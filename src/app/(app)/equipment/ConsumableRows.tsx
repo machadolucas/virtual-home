@@ -1,4 +1,5 @@
 import { Plus, Trash2 } from "lucide-react";
+import type { ReactNode } from "react";
 import { CONSUMABLE_ROLES, type ConsumableRole, type PartTrackingMode, type PartUnit } from "@/db/schema";
 import { CONSUMABLE_ROLE_LABEL } from "@/features/assets/labels";
 import { formatQuantity, isWholeUnit, readRowQuantity } from "@/features/inventory/units";
@@ -40,7 +41,7 @@ type ConsumableInput = {
 };
 
 const roles = CONSUMABLE_ROLES.map(role => ({ value: role, label: CONSUMABLE_ROLE_LABEL[role] }));
-const limit = 30;
+export const CONSUMABLE_LIMIT = 30;
 
 export const consumableMessages = {
   duplicate_consumable: "This item already has this role.",
@@ -82,11 +83,11 @@ export function readConsumableRows(
     }
     return { part, archived, errors, whole, fractional };
   });
-  return { fields, values: values.length === rows.length && rows.length <= limit ? values : null };
+  return { fields, values: values.length === rows.length && rows.length <= CONSUMABLE_LIMIT ? values : null };
 }
 
 export function ConsumableRows({
-  rows, parts, reading, creating = false, disabled, onChange,
+  rows, parts, reading, creating = false, disabled, onChange, newSupply,
 }: {
   rows: readonly ConsumableRowDraft[];
   parts: readonly ConsumableOption[];
@@ -94,11 +95,13 @@ export function ConsumableRows({
   creating?: boolean;
   disabled: boolean;
   onChange: (rows: ConsumableRowDraft[]) => void;
+  newSupply?: ReactNode;
 }) {
   const change = (next: ConsumableRowDraft[]) => { if (!disabled) onChange(next); };
   return <div className="flex min-w-0 flex-col gap-3">
     {rows.length === 0 && <p className="text-sm text-ink-3">
-      {parts.length ? "No supplies selected." : "Add items in Supplies to use them here."}
+      {parts.length ? "No supplies selected." : newSupply
+        ? "Create a supply here, then choose its role for this unit." : "Add items in Supplies to use them here."}
     </p>}
     {reading.fields.map(({ part, archived, errors, whole, fractional }, index) => {
       const row = rows[index]!;
@@ -150,10 +153,13 @@ export function ConsumableRows({
       Battery alerts use all listed batteries together, including for open tasks. This replaces the rule’s default.
       Saving here leaves stock unchanged.
     </p>}
-    {rows.length >= limit ? <p className="text-sm text-ink-2">You can save up to {limit} lines.</p> :
-      parts.length > 0 && <Button type="button" className="self-start" size="sm" disabled={disabled}
-        icon={<Plus aria-hidden="true" />} onClick={() => change([...rows, { partId: "", role: "", qty: "1" }])}>
-        {creating ? "Add a consumable" : "Add a line"}
-      </Button>}
+    <div className="flex flex-wrap items-center gap-2">
+      {rows.length >= CONSUMABLE_LIMIT ? <p className="text-sm text-ink-2">You can save up to {CONSUMABLE_LIMIT} lines.</p> :
+        parts.length > 0 && <Button type="button" className="min-h-11 md:min-h-8" size="sm" disabled={disabled}
+          icon={<Plus aria-hidden="true" />} onClick={() => change([...rows, { partId: "", role: "", qty: "1" }])}>
+          {creating ? "Add a consumable" : "Add a line"}
+        </Button>}
+      {newSupply}
+    </div>
   </div>;
 }

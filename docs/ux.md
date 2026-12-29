@@ -148,6 +148,16 @@ supply and role when its amount changes. Cancel discards the draft, and saving c
 changes made elsewhere before replacing the list. An archived item can stay on the list
 or be removed. Parts-list kits do not show a shortage for the kit itself.
 
+Use **New supply** within **Edit consumables** to save an item without leaving the equipment
+record. Enter its unit and amount per change, then choose its role. An unfinished line keeps
+your notes. Canceling the equipment edit leaves the catalog item in Supplies with no stock
+movement. If a save reply is lost, **Review unconfirmed supply** checks the original request.
+
+In Supplies, **Edit details** explains which records already use a unit. You can correct an
+unused unit. Once an amount depends on it, changing that unit would alter the meaning of
+the recorded amount. A possible fit alone leaves the unit editable. Saved fractions and
+stock movements also prevent a switch to whole units only.
+
 Supplies search includes equipment names and rooms for saved amounts. **Used by equipment**
 lists installed and planned units, roles and quantities per change. **What it fits** keeps
 separate fit records and their confidence. Choose **Set amount** there to open that unit’s

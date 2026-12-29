@@ -11,6 +11,7 @@ import { shelfBalancesOn } from "@/domain/inventory";
 import { pageContext } from "@/server/queries/settings/household";
 import { listPartOptions, listStoragePlaces } from "@/server/queries/inventory/list";
 import { readPartDetail, readPartName, type LedgerEntry } from "@/server/queries/inventory/detail";
+import { quantityUses } from "@/server/queries/inventory/quantityUses";
 import {
   KIT_RULE_DETAIL,
   KIT_RULE_TEXT,
@@ -168,6 +169,7 @@ export default async function PartDetailPage({
         <SupplyEditContent
           form={{
             initial: toFormInitial(detail),
+            uses: quantityUses(db, part.id),
             storagePlaces: storagePlaceOptions,
             componentOptions,
             assetOptions: [],

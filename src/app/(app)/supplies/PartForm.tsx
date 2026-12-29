@@ -28,6 +28,7 @@ import {
 import { confirmDiscardEdits } from "@/features/forms/unsaved";
 import { useAction } from "@/features/settings/actionClient";
 import { createPart, updatePart } from "@/server/actions/inventory/parts";
+import type { QuantityUses } from "@/server/queries/inventory/quantityUses";
 
 export interface PartFormOption {
   value: string;
@@ -108,12 +109,14 @@ export const EMPTY_PART: PartFormInitial = {
  */
 export function PartForm({
   initial,
+  uses,
   storagePlaces,
   componentOptions,
   assetOptions,
   onDiscard,
 }: {
   initial: PartFormInitial;
+  uses?: QuantityUses;
   storagePlaces: readonly PartFormOption[];
   componentOptions: readonly PartFormOption[];
   assetOptions: readonly PartFormOption[];
@@ -138,6 +141,11 @@ export function PartForm({
   });
   const update = useAction(updatePart, {
     successTitle: "Item saved",
+    messages: {
+      unit_in_use: "Amounts already use this unit. Review the Unit field before saving.",
+      tracking_mode_fractional_use: "Some saved amounts use fractions. Review Counting before saving.",
+      reorder_requires_whole_units: "Use whole numbers for the reorder threshold and target.",
+    },
     onSuccess: () => router.refresh(),
   });
   const call = editing ? update : create;
@@ -367,12 +375,16 @@ export function PartForm({
     </Field>
   );
 
+  const unitLocked = Boolean(uses?.unit.length);
+  const discreteLocked = initial.trackingMode !== "discrete" && Boolean(uses?.discrete.length);
   const countingFields = (
     <>
       <Field
         label="Counting"
         required
-        help={TRACKING_MODE_HELP[form.trackingMode]}
+        help={discreteLocked
+          ? `Whole units are unavailable because of ${uses!.discrete.join(", ")}.`
+          : TRACKING_MODE_HELP[form.trackingMode]}
         error={fieldError("trackingMode")}
       >
         {({ id, describedBy, invalid }) => (
@@ -385,6 +397,7 @@ export function PartForm({
             options={PART_TRACKING_MODES.map((mode) => ({
               value: mode,
               label: TRACKING_MODE_LABEL[mode],
+              disabled: mode === "discrete" && discreteLocked,
               hint: TRACKING_MODE_HELP[mode],
             }))}
           />
@@ -394,7 +407,9 @@ export function PartForm({
       <Field
         label="Unit"
         required
-        help="The unit you buy and store it in."
+        help={unitLocked
+          ? `Keep ${initial.unit} for amounts already used in ${uses!.unit.join(", ")}.`
+          : "The unit you buy and store it in."}
         error={fieldError("unit")}
       >
         {({ id, describedBy, invalid }) => (
@@ -403,8 +418,9 @@ export function PartForm({
             describedBy={describedBy}
             invalid={invalid}
             value={form.unit}
+            disabled={unitLocked && form.unit === initial.unit}
             onValueChange={(value) => set("unit", value as PartUnit)}
-            options={PART_UNITS.map((unit) => ({ value: unit, label: unit }))}
+            options={PART_UNITS.map(unit => ({ value: unit, label: unit, disabled: unitLocked && unit !== initial.unit }))}
           />
         )}
       </Field>

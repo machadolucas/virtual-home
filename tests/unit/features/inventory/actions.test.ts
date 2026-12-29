@@ -36,7 +36,13 @@ vi.mock("@/server/auth/session", () => {
 });
 
 import { writeTx } from "@/db/client";
-import { appAlert, assetConsumable, auditLog, idempotencyKey, part, partCompatibility, partLot, partSupplier, shoppingRequest, stockTransaction, storagePlace } from "@/db/schema";
+import { newId } from "@/db/ids";
+import {
+  appAlert, assetConsumable, auditLog, completion, completionMaterial, conditionRule, idempotencyKey,
+  maintenanceOccurrence, maintenancePlan, part, partCompatibility, partLot, partSupplier, planMaterial,
+  procedure, procedureMaterial, procedureVersion, shoppingRequest, stockTransaction, storagePlace,
+} from "@/db/schema";
+import { quantityUses } from "@/server/queries/inventory/quantityUses";
 import { getPart, getStock, raiseNegativeStockAlert, recordTransaction } from "@/domain/inventory";
 import { addDaysLocal, localDateOf } from "@/domain/time";
 import { userContext } from "@/server/queries/settings/household";
@@ -288,10 +294,107 @@ describe("updatePart", () => {
     ...over,
   });
 
-  it("lets the unit be corrected while the ledger is still empty", async () => {
+  it("lets the unit be corrected before any quantities depend on it", async () => {
     const partId = seedPart(world, { trackingMode: "measured", unit: "l" });
+    const assetId = seedAsset(world);
+    writeTx(world.handle.db, tx => {
+      tx.insert(partCompatibility).values({ id: newId(), assetId, partId, confidence: "confirmed" }).run();
+      tx.insert(partSupplier).values({ id: newId(), partId, supplierName: "Local shop" }).run();
+      tx.insert(partLot).values({ id: newId(), partId, label: "No size", createdAtMs: 1, updatedAtMs: 1 }).run();
+    });
+    expect(quantityUses(world.handle.db, partId)).toMatchObject({ unit: [], discrete: [] });
     unwrap(await updatePart({ ...fields({ unit: "kg" }), partId }));
     expect(world.handle.db.select().from(part).where(eq(part.id, partId)).get()?.unit).toBe("kg");
+  });
+
+  it("protects the units and fractions of saved quantities even before the first purchase", async () => {
+    const db = world.handle.db;
+    const measured = () => seedPart(world, { trackingMode: "measured", unit: "l" });
+    const equipment = measured(), plan = measured(), guide = measured(), pack = measured(), lot = measured();
+    const component = measured(), fallback = measured();
+    const assetId = seedAsset(world);
+    const audit = { createdAtMs: 1, updatedAtMs: 1 };
+    seedKitComponent(world, seedPart(world, { isKit: true }), component, 125);
+    writeTx(db, tx => {
+      tx.insert(assetConsumable).values([
+        { id: newId(), partId: equipment, assetId, role: "fluid", qtyMilli: 2000 },
+        { id: newId(), partId: equipment, assetId, role: "other", qtyMilli: 750 },
+      ]).run();
+      const planId = newId();
+      tx.insert(maintenancePlan).values({ id: planId, title: "Check fluid", assetId, assignmentMode: "shared",
+        scheduleKind: "one_off", recurrenceJson: '{"v":1,"kind":"one_off"}', ...audit }).run();
+      tx.insert(planMaterial).values({ id: newId(), planId, partId: plan, qtyMilli: 1500, isRequired: false }).run();
+      const procedureId = newId(), versionId = newId();
+      tx.insert(procedure).values({ id: procedureId, title: "Check fluid", slug: "check-fluid", ...audit }).run();
+      tx.insert(procedureVersion).values({ id: versionId, procedureId, version: 1, status: "superseded", ...audit }).run();
+      tx.insert(procedureMaterial).values({ id: newId(), versionId, partId: guide, qtyMilli: 500 }).run();
+      tx.insert(partSupplier).values({ id: newId(), partId: pack, supplierName: "Shop", packQtyMilli: 350 }).run();
+      tx.insert(partLot).values({ id: newId(), partId: lot, label: "Bottle", initialQtyMilli: 1750, ...audit }).run();
+      tx.insert(conditionRule).values({ id: newId(), name: "Sensor", kind: "low_battery", scope: "asset",
+        assetId, defaultPartId: fallback, titleTemplate: "Change battery", ...audit }).run();
+    });
+    for (const [partId, use] of [
+      [equipment, "equipment"], [plan, "maintenance plans"], [guide, "procedure versions"],
+      [pack, "supplier packs"], [lot, "lot sizes"], [component, "kit contents"], [fallback, "condition rules"],
+    ] as const) {
+      expect(await updatePart({ ...fields({ unit: "kg" }), partId })).toMatchObject({
+        ok: false, error: "unit_in_use", details: { uses: [use], fieldErrors: { unit: [expect.stringContaining(use)] } },
+      });
+      if (partId !== fallback) {
+        expect(await updatePart({ ...fields({ trackingMode: "discrete" }), partId })).toMatchObject({
+          ok: false, error: "tracking_mode_fractional_use", details: { uses: [use] },
+        });
+      }
+      expect(getPart(db, partId)).toMatchObject({ trackingMode: "measured", unit: "l" });
+    }
+    expect(db.select().from(auditLog).all()).toHaveLength(0);
+    expect(db.select().from(stockTransaction).all()).toHaveLength(0);
+    // Implicit one-unit defaults permit whole counting. Other edits stay available.
+    unwrap(await updatePart({ ...fields({ trackingMode: "discrete" }), partId: fallback }));
+    unwrap(await updatePart({ ...fields({ name: "Renamed" }), partId: equipment }));
+    expect(getPart(db, equipment).name).toBe("Renamed");
+    writeTx(db, tx => tx.update(assetConsumable).set({ qtyMilli: 1000 }).where(eq(assetConsumable.partId, equipment)).run());
+    unwrap(await updatePart({ ...fields({ trackingMode: "discrete" }), partId: equipment }));
+  });
+
+  it("protects expected, actual and shortfall amounts on work recorded without a debit", async () => {
+    const db = world.handle.db;
+    const parts = [0, 1, 2, 3].map(() => seedPart(world, { trackingMode: "measured", unit: "l" }));
+    const occurrenceId = newId(), completionId = newId();
+    const audit = { createdAtMs: 1, updatedAtMs: 1 };
+    const day = "2026-03-10";
+    writeTx(db, tx => {
+      tx.insert(maintenanceOccurrence).values({ id: occurrenceId, source: "manual", locationId: world.locationId,
+        title: "Clean", dueDate: day, originalDueDate: day, assignmentMode: "shared", ...audit }).run();
+      tx.insert(completion).values({ id: completionId, requestId: newId(), occurrenceId, completedAtMs: 1,
+        completedLocalDate: day, performedByUserId: world.user.id, ...audit }).run();
+      tx.update(maintenanceOccurrence).set({ completionId, status: "completed", closedAtMs: 1 })
+        .where(eq(maintenanceOccurrence.id, occurrenceId)).run();
+      parts.forEach((partId, i) => tx.insert(completionMaterial).values({
+        id: newId(), completionId, partId, expectedQtyMilli: i === 0 ? 500 : null,
+        actualQtyMilli: i === 1 ? 250 : 1000, shortfallMilli: i === 2 ? 750 : 0, resolution: "discrepancy_noted",
+      }).run());
+    });
+    for (const [i, partId] of parts.entries()) {
+      expect(quantityUses(db, partId)).toMatchObject({
+        unit: ["completed work"], discrete: i === 3 ? [] : ["completed work"],
+      });
+      expect(expectRefusal(await updatePart({ ...fields({ unit: "ml" }), partId }))).toBe("unit_in_use");
+      const result = await updatePart({ ...fields({ trackingMode: "discrete" }), partId });
+      if (i === 3) unwrap(result);
+      else expect(expectRefusal(result)).toBe("tracking_mode_fractional_use");
+    }
+  });
+
+  it("allows correcting fractional reorder settings in the same edit when switching to whole counting", async () => {
+    const partId = seedPart(world, { trackingMode: "measured", unit: "l", reorderThresholdMilli: 500 });
+    const input = { ...fields({ trackingMode: "discrete" }), partId };
+    expect(await updatePart({ ...input, reorderThresholdMilli: 500, reorderTargetMilli: 1500 })).toMatchObject({
+      ok: false, error: "reorder_requires_whole_units",
+      details: { fieldErrors: { reorderThresholdMilli: [expect.any(String)], reorderTargetMilli: [expect.any(String)] } },
+    });
+    unwrap(await updatePart({ ...input, reorderThresholdMilli: 1000, reorderTargetMilli: 2000 }));
+    expect(getPart(world.handle.db, partId)).toMatchObject({ trackingMode: "discrete", reorderTargetMilli: 2000 });
   });
 
   it("refuses a unit change once a movement exists", async () => {

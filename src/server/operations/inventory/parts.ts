@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { revalidatePath } from "@/server/operations/core";
 import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { getDb, writeTx, type Db } from "@/db/client";
+import { getDb, writeTx } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
 import { HttpError } from "@/server/api/handler";
 import {
@@ -14,8 +14,6 @@ import {
   part,
   partCompatibility,
   partSupplier,
-  shoppingRequest,
-  stockTransaction,
   PART_CREATE_RECEIPT_PREFIX,
   SUPPLIER_CREATE_RECEIPT_PREFIX,
   SUPPLIER_EDIT_RECEIPT_PREFIX,
@@ -24,6 +22,7 @@ import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { getPart, writeAudit } from "@/domain/inventory";
 import { defineOperation as action, type OperationActor } from "@/server/operations/core";
 import { userContext } from "@/server/queries/settings/household";
+import { quantityUses } from "@/server/queries/inventory/quantityUses";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import {
   archivePartInput,
@@ -241,24 +240,6 @@ function savePart(input: z.output<typeof createPartInput>, session: OperationAct
   return saved;
 }
 
-/**
- * True when this part has any movement recorded against it.
- *
- * `qty_milli` is a bare integer count of thousandths — the row does not carry its own unit. So the
- * unit on the part is what gives every historical row its meaning, and changing it silently
- * reinterprets the whole ledger: 2000 stops being "2 pieces" and starts being "2 litres".
- */
-function hasStockHistory(tx: Db, partId: string): boolean {
-  return (
-    tx
-      .select({ id: stockTransaction.id })
-      .from(stockTransaction)
-      .where(eq(stockTransaction.partId, partId))
-      .limit(1)
-      .get() !== undefined
-  );
-}
-
 export const updatePart = action(updatePartInput, (input, session) => {
   const { db } = getDb();
   mapDomainErrors(() => assertReorderPair(input.reorderThresholdMilli, input.reorderTargetMilli));
@@ -275,32 +256,42 @@ export const updatePart = action(updatePartInput, (input, session) => {
           "whether a part is a kit cannot be changed later — its existing stock rows mean different things on each side of that line",
         );
       }
-      // The same argument as `is_kit_immutable`, for the two other fields that decide what a
-      // stored `qty_milli` *means*. Both are free to change while the ledger is still empty, which
-      // is the case that matters in practice: fixing a mistake on a part nobody has bought yet.
+      // Even before the first purchase, changing the unit could turn a saved kit
+      // component or equipment amount from two litres into two pieces.
       const unitChanged = before.unit !== input.unit;
       const goingDiscrete =
         before.trackingMode !== "discrete" && input.trackingMode === "discrete";
-      if ((unitChanged || goingDiscrete) && hasStockHistory(tx, input.partId)) {
-        if (unitChanged) {
-          throw new ValidationError(
-            "unit_immutable_with_history",
-            "the unit cannot be changed once movements exist — every recorded amount is a count of thousandths of this unit, so changing it would silently reinterpret the whole ledger",
-            { from: before.unit, to: input.unit },
-          );
-        }
-        throw new ValidationError(
-          "tracking_mode_immutable_with_history",
-          "this part cannot become whole-units-only once movements exist — a recorded amount that is not a whole unit would become impossible to state",
-          { from: before.trackingMode, to: input.trackingMode },
-        );
-      }
       const stockMode = stockModeOf(input.isKit, input.stocked);
       if (unitChanged || goingDiscrete || stockMode !== before.stockMode) {
-        const request = tx.select({ remaining: shoppingRequest.remainingMilli }).from(shoppingRequest)
-          .where(eq(shoppingRequest.partId, before.id)).get();
-        if (request && (unitChanged || stockMode === "not_stocked" || (goingDiscrete && request.remaining % 1000 !== 0))) {
+        const uses = quantityUses(tx, before.id);
+        if (uses.hasHistory && unitChanged) {
+          throw new ValidationError("unit_immutable_with_history", "Stock movements already use this unit.",
+            { from: before.unit, to: input.unit });
+        }
+        if (uses.hasHistory && goingDiscrete) {
+          throw new ValidationError("tracking_mode_immutable_with_history", "Stock movements prevent a switch to whole units.",
+            { from: before.trackingMode, to: input.trackingMode });
+        }
+        if (uses.hasRequest && (unitChanged || stockMode === "not_stocked" || (goingDiscrete && uses.fractionalRequest))) {
           throw new ConflictError("part_has_shopping_request", "Clear the one-time shopping request before changing how this item is counted.");
+        }
+        if (unitChanged && uses.unit.length) {
+          const message = `Keep ${before.unit} for amounts already used in ${uses.unit.join(", ")}.`;
+          throw new ConflictError("unit_in_use", message, { uses: uses.unit, fieldErrors: { unit: [message] } });
+        }
+        if (goingDiscrete && uses.discrete.length) {
+          const message = `Fractional amounts are recorded in ${uses.discrete.join(", ")}. Keep fractional counting.`;
+          throw new ConflictError("tracking_mode_fractional_use", message,
+            { uses: uses.discrete, fieldErrors: { trackingMode: [message] } });
+        }
+        if (goingDiscrete) {
+          const fieldErrors: Record<string, string[]> = {};
+          for (const field of ["reorderThresholdMilli", "reorderTargetMilli"] as const) {
+            if ((input[field] ?? 0) % 1000 !== 0) fieldErrors[field] = ["Enter a whole number or leave this blank."];
+          }
+          if (Object.keys(fieldErrors).length) {
+            throw new ValidationError("reorder_requires_whole_units", "Use whole numbers for reordering.", { fieldErrors });
+          }
         }
       }
       const next = {

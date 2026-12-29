@@ -961,6 +961,86 @@ test("turn a possible fit into a maintenance amount from the supply record", asy
   await expect(page.getByRole("link", { name: partName, exact: true })).toBeVisible();
 });
 
+test("create missing supplies inside the unit and recover a lost reply without a second catalog item", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/new" });
+  const suffix = `${info.project.name} ${Date.now()}`;
+  const name = `Cell ${suffix}`;
+  const spare = `Spare ${suffix}`;
+  const form = page.getByRole("dialog", { name: "New equipment", exact: true });
+  await form.getByRole("textbox", { name: /^Name/ }).first().fill(`Probe ${suffix}`);
+  await form.getByRole("button", { name: "Add the equipment", exact: true }).click();
+  const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await unit.getByRole("tab", { name: "Maintenance", exact: true }).click();
+  const open = unit.getByRole("button", { name: "Edit consumables", exact: true });
+  await open.click();
+  const edit = page.getByRole("dialog", { name: "What this unit consumes", exact: true });
+  const create = edit.getByRole("button", { name: "New supply", exact: true });
+  const save = edit.getByRole("button", { name: "Save", exact: true });
+  await create.click();
+  const supply = page.getByRole("dialog", { name: "New supply for this unit", exact: true });
+  const input = supply.getByRole("textbox", { name: /^Supply name/ });
+  const amount = supply.getByRole("textbox", { name: "Amount per change" });
+  await input.fill(name);
+  await amount.fill("1.5");
+  await expect(supply.getByRole("alert")).toContainText("whole number");
+  await amount.fill("2");
+  await info.attach("inline-supply", { body: await page.screenshot(), contentType: "image/png" });
+  let first = true;
+  const path = new URL(page.url()).pathname;
+  await page.route(url => url.pathname === path, async route => {
+    if (!first || route.request().method() !== "POST" || !route.request().headers()["next-action"]) return route.continue();
+    first = false;
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
+  await supply.getByRole("button", { name: "Save supply and add", exact: true }).click();
+  await supply.getByRole("button", { name: "Back to equipment" }).click();
+  await expect(save).toBeDisabled();
+  await edit.getByRole("button", { name: "Review unconfirmed supply" }).click();
+  await expect(input).toHaveValue(name);
+  await expect(input).toBeDisabled();
+  await supply.getByRole("button", { name: "Confirm saved supply" }).click();
+  await expect(supply).toBeHidden();
+  await expect(edit.getByRole("textbox", { name: "How many it takes" })).toHaveValue("2");
+  await expect(save).toBeDisabled();
+  await edit.getByRole("combobox", { name: "What role it plays" }).click();
+  await page.getByRole("option", { name: "Battery", exact: true }).click();
+  const note = "Both at once";
+  await edit.getByRole("textbox", { name: "Consumable notes" }).fill(note);
+  await save.click();
+  await expect(unit.getByText(note, { exact: true })).toBeVisible();
+  await open.click();
+  await edit.getByRole("button", { name: "Add a line", exact: true }).click();
+  await edit.getByRole("textbox", { name: "How many it takes" }).last().fill("3");
+  await edit.getByRole("textbox", { name: "Consumable notes" }).last().fill("Unsaved item");
+  await create.click();
+  await expect(amount).toHaveValue("3");
+  await input.fill(spare);
+  await input.press("Enter");
+  await expect(supply).toBeHidden();
+  await expect(edit.getByRole("textbox", { name: "Consumable notes" })).toHaveCount(2);
+  await expect(edit.getByRole("textbox", { name: "Consumable notes" }).last()).toHaveValue("Unsaved item");
+  await edit.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(unit.getByText(note, { exact: true })).toBeVisible();
+  await expect(unit.getByText(spare, { exact: true })).toHaveCount(0);
+  for (const label of [name, spare]) {
+    await page.goto(`/supplies?q=${encodeURIComponent(label)}`);
+    const item = page.getByRole("main").getByRole("link", { name: new RegExp(label) });
+    await expect(item).toHaveCount(1);
+    await expect(item).toContainText("0 pcs");
+    await item.click();
+    const record = page.getByRole("dialog", { name: "Supply", exact: true });
+    await record.getByRole("button", { name: "Edit details", exact: true }).click();
+    const unitPicker = record.getByRole("combobox", { name: /^Unit/ });
+    if (label === name) {
+      await expect(unitPicker).toBeDisabled();
+      await expect(record.getByText("Keep pcs for amounts already used in equipment.")).toBeVisible();
+    } else await expect(unitPicker).toBeEnabled();
+  }
+});
+
 test("edit the supplies for a unit without losing notes or a newer edit", async ({ page }, info) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
