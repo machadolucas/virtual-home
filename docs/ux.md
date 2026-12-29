@@ -827,7 +827,9 @@ Choose a type, select the runs you want and review them together. Choose an acti
 create one in the same save. A selection of one known type can suggest an editable name and
 kind for a new group. A change to a reviewed route prevents the entire save, including creation.
 
-When creating a system, expand **Add equipment from House** to include ungrouped equipment
+When creating a system from routes, up to three ungrouped units with related House symbols
+can appear beside the name. These are suggestions by symbol only. Check the units you want.
+For larger sets or different symbols, expand **Add equipment from House** to include equipment
 in the same save. The symbol filter starts with a related group when available. Choose
 **Any symbol** to see all candidates. Nothing starts checked. Selected equipment stays with
 the new system draft, and **Selected only** shows the full list across filters. If equipment

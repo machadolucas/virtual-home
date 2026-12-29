@@ -6,7 +6,7 @@ import { ChevronRight, MapPin } from "lucide-react";
 import { houseRouteHref } from "@/house/store/urlSync";
 import { SYSTEM_KIND_LABEL } from "@/features/assets/labels";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
-import { matchesSymbol, symbolOptions } from "@/features/assets/houseSymbols";
+import { matchesSymbol, routeEquipmentShortlist, symbolOptions } from "@/features/assets/houseSymbols";
 import { SYMBOL_LABEL } from "@/house/model/placementSymbols";
 import type { HouseGroupCandidate } from "@/server/queries/assets/houseGroups";
 import { systemsScope, type RouteFocus } from "@/features/assets/routeFocus";
@@ -142,6 +142,9 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
   const matches = creating ? matchingSystems(systems, destination.name) : [];
   const [expanded, setExpanded] = useState(false);
   const [equipment, setEquipment] = useState<string[]>([]);
+  const shortcuts = creating && draft.operation === "organize" && !expanded
+    ? routeEquipmentShortlist(destination.kind, draft.candidates) : [];
+  const outside = equipment.length - shortcuts.filter(row => equipment.includes(row.id)).length;
   const ready = selected.length > 0 && (choosing || (creating
     ? Boolean(destination.name.trim() && destination.kind && !matches.length) : Boolean(target)));
   const call = useAction(changeSystemRoutes, {
@@ -256,6 +259,26 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
             </Field>
           )}
           {creating && <NameReview matches={matches} onUse={id => update({ mode: "existing", id })} />}
+          {shortcuts.length > 0 && <fieldset className="min-w-0">
+            <legend className="text-sm font-medium">Include equipment by symbol (optional)</legend>
+            {shortcuts.map(row => {
+              const checked = equipment.includes(row.id);
+              return <label key={row.id} className="flex min-h-11 cursor-pointer items-start gap-2 py-2 text-sm">
+                <input type="checkbox" className="mt-0.5 size-4 shrink-0" checked={checked}
+                  disabled={!checked && equipment.length >= SYSTEM_MEMBER_LIMIT}
+                  onChange={() => {
+                    call.reset();
+                    setEquipment(checked ? equipment.filter(id => id !== row.id) : [...equipment, row.id]);
+                  }} />
+                <span className="min-w-0 [overflow-wrap:anywhere]">{row.name}
+                  <span className="block text-xs leading-5 text-ink-2">
+                    {[row.locationPath, SYMBOL_LABEL[row.houseSymbol], row.reference].filter(Boolean).join(" · ")}
+                  </span>
+                </span>
+              </label>;
+            })}
+            {outside > 0 && <p className="text-xs text-ink-2">{outside} more selected in the full list below.</p>}
+          </fieldset>}
           {creating && draft.operation === "organize" && draft.candidates.length > 0 && (
             <details className="rounded-md border border-line px-3" open={expanded}
               onToggle={event => setExpanded(event.currentTarget.open)}>

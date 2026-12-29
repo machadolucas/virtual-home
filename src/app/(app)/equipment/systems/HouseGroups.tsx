@@ -39,7 +39,8 @@ function GroupDialog({ draft, opener, close }: {
   })), [draft.rows]);
   const ids = new Set(selected);
   const chosen = draft.rows.filter(row => ids.has(row.id));
-  const kind = draft.value === "lights" ? "electrical" : draft.value === "network" ? "networking" : "";
+  const kind = draft.value === "lights" ? "electrical" : draft.value === "network" ? "networking"
+    : draft.value === "water" ? "water" : draft.value === "heating" ? "" : "other";
   const capacity = SYSTEM_MEMBER_LIMIT - (draft.systems.find(row => row.id === draft.destinationId)?.memberAssetIds.length ?? 0);
 
   return (

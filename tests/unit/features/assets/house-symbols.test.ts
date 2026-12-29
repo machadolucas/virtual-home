@@ -1,6 +1,18 @@
 import { expect, it } from "vitest";
-import { matchesSymbol, symbolFilterLabel, symbolOptions, symbolTerms } from "@/features/assets/houseSymbols";
+import { matchesSymbol, routeEquipmentShortlist, symbolFilterLabel, symbolOptions, symbolTerms } from "@/features/assets/houseSymbols";
 import { PLACEMENT_SYMBOLS } from "@/house/model/placementSymbols";
+
+it("offers only short, relevant lists of House symbols next to new route groups", () => {
+  const rows = (["floor_heating", "ventilation_machine", "valve", "hot_water_tank", "router", "sensor"] as const)
+    .map(houseSymbol => ({ houseSymbol }));
+  expect(routeEquipmentShortlist("heating", rows)).toEqual([rows[0]]);
+  expect(routeEquipmentShortlist("ventilation", rows)).toEqual([rows[1]]);
+  expect(routeEquipmentShortlist("water", rows)).toEqual(rows.slice(2, 4));
+  expect(routeEquipmentShortlist("networking", rows)).toEqual([rows[4]]);
+  expect(routeEquipmentShortlist("wastewater", rows)).toEqual([]);
+  expect(routeEquipmentShortlist("", rows)).toEqual([]);
+  expect(routeEquipmentShortlist("water", [...rows, ...rows])).toEqual([]);
+});
 
 it("keeps precise markers distinct from shortcuts and counts against the other filters", () => {
   const available = ["ceiling_lamp", "wall_lamp", "wall_lamp", "motion_sensor", "wifi_access_point", null] as const;

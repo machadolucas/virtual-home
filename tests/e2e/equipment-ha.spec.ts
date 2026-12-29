@@ -2029,11 +2029,25 @@ test("open a specific House route in Systems and follow its current assignment",
   const create = review.getByText("New system", { exact: true });
   if (await create.isVisible()) await create.click();
   await review.getByRole("textbox", { name: /^Name/ }).fill(group);
-  const choices = review.locator("summary").filter({ hasText: "equipment from House" });
-  await choices.click();
-  await expect(review.getByRole("combobox", { name: "Equipment symbol" })).toContainText("Water fixtures");
+  const choices = review.locator("summary").filter({ hasText: /equipment from House/i });
   const valve = review.getByRole("checkbox", { name: new RegExp(valveName) });
   await expect(valve).not.toBeChecked();
+  await valve.check();
+  await expect(choices).toContainText("1 selected");
+  await info.attach("route-shortlist", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  const existing = review.getByText("Existing system", { exact: true });
+  if (await existing.isVisible()) {
+    await existing.click();
+    await expect(valve).toHaveCount(0);
+    await expect(review).toContainText("Only routes will be linked.");
+    await create.click();
+    await expect(valve).toBeChecked();
+  }
+  await choices.click();
+  await expect(review.getByRole("combobox", { name: "Equipment symbol" })).toContainText("Water fixtures");
+  await expect(valve).toBeChecked();
+  await valve.uncheck();
+  await expect(choices).not.toContainText("1 selected");
   await valve.check();
   await review.getByRole("searchbox", { name: "Find equipment from House" }).fill("Other room");
   await expect(review.getByText(/1 hidden by filters/)).toBeVisible();

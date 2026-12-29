@@ -33,6 +33,19 @@ export function matchesSymbol(value: string, symbol: PlacementSymbol | null) {
   return value === symbol || value === bySymbol.get(symbol)?.value;
 }
 
+// Keep the small optional shortlist narrower than the full symbol picker. In particular,
+// a ventilation duct is unrelated to a radiator, even though both share a filter.
+export function routeEquipmentShortlist<T extends { houseSymbol: PlacementSymbol }>(kind: string, rows: readonly T[]) {
+  const matches = rows.filter(({ houseSymbol: symbol }) => {
+    if (kind === "networking") return matchesSymbol("network", symbol);
+    if (kind === "water") return matchesSymbol("water", symbol);
+    if (kind === "ventilation") return ["vent", "ventilation_machine", "fan"].includes(symbol);
+    if (kind === "heating") return ["heat_pump_indoor", "heat_pump_outdoor", "radiator", "floor_heating"].includes(symbol);
+    return false;
+  });
+  return matches.length <= 3 ? matches : [];
+}
+
 export function symbolTerms(symbol: PlacementSymbol | null) {
   if (!symbol) return "";
   const group = bySymbol.get(symbol);
