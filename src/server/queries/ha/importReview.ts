@@ -4,6 +4,8 @@ import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset, assetHaLink, haArea, haDevice, haEntity, haReview, location, locationMapping } from "@/db/schema";
 import { productKey } from "@/domain/productKey";
+import { duplicateReferences } from "@/features/projects/routeReferences";
+import { normaliseSearchText } from "@/features/search/terms";
 import { equipmentDirectoryLocationId } from "../equipmentHouse";
 
 type Owner = { id: string; name: string; wholeDevice: boolean };
@@ -134,14 +136,25 @@ export function importTargets(tx: Db, assetId?: string) {
     primary: sql<string | null>`max(case when ${assetHaLink.role} = 'primary' then ${assetHaLink.id} end)`,
     primaryKind: sql<string | null>`max(case when ${assetHaLink.role} = 'primary' then ${assetHaLink.linkKind} end)`,
     battery: sql<string | null>`max(case when ${assetHaLink.role} = 'battery_level' then ${assetHaLink.id} end)`,
+    isVirtual: asset.isVirtual, locationKind: location.kind, needsReconciliation: location.needsReconciliation,
   }).from(asset)
     .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
     .leftJoin(assetHaLink, eq(assetHaLink.assetId, asset.id))
     .where(and(inArray(asset.status, ["installed", "planned"]), isNull(asset.replacedByAssetId),
       assetId ? eq(asset.id, assetId) : undefined))
     .groupBy(asset.id).orderBy(asc(asset.name), asc(asset.id)).all();
-  return rows.map(row => ({
-    value: row.id, label: row.name, hint: [row.room, row.manufacturer, row.model].filter(Boolean).join(" · "),
-    primaryKind: row.primaryKind, hasBattery: Boolean(row.battery), reviewKey: hash(row),
-  }));
+  const references = duplicateReferences(rows, row => normaliseSearchText(row.name).replace(/\s+/gu, " "));
+  return rows.map(({ isVirtual, locationKind, needsReconciliation, ...row }) => {
+    // Display and ranking can depend on siblings. The save reads just one ID, so
+    // retain the same per-unit review key independent of the picker’s presentation.
+    const reference = references.get(row.id);
+    const product = isVirtual ? null : productKey(row.manufacturer, row.model);
+    const roomId = !isVirtual && locationKind === "room" && !needsReconciliation ? row.locationId : null;
+    return {
+      value: row.id, label: row.name,
+      hint: [row.room, row.manufacturer, row.model, row.status === "planned" && "Planned", reference].filter(Boolean).join(" · "),
+      ...(roomId && { roomId }), ...(product && { product }), ...(reference && { reference }),
+      primaryKind: row.primaryKind, hasBattery: Boolean(row.battery), reviewKey: hash(row),
+    };
+  });
 }

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { getDb } from "@/db/client";
+import { getDb, readTx } from "@/db/client";
 import { linkTarget } from "@/server/queries/ha/equipmentDevices";
 import { authed, HttpError, notFound } from "@/server/api/handler";
 import { listLinkableEntities } from "@/server/queries/ha/registry";
@@ -11,9 +11,12 @@ export const GET = authed<{ params: Promise<{ assetId: string }> }>(async (sessi
   const { assetId } = await context.params;
   const params = new URL(request.url).searchParams;
   const { q, page } = input.parse({ q: params.get("q") ?? "", page: params.get("page") ?? 1 });
-  const { db } = getDb();
-  if (!linkTarget(db, assetId)) throw notFound("equipment_not_found");
-  const size = 20;
-  const { entities, truncated } = listLinkableEntities(db, { assetId, query: q, offset: (page - 1) * size, limit: size });
-  return Response.json({ entities, hasMore: truncated }, { headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } });
+  const result = readTx(getDb().db, tx => {
+    const target = linkTarget(tx, assetId);
+    if (!target) throw notFound("equipment_not_found");
+    const size = 20;
+    const { entities, truncated } = listLinkableEntities(tx, { assetId, query: q, offset: (page - 1) * size, limit: size });
+    return { equipment: target.name, location: target.location, entities, hasMore: truncated };
+  });
+  return Response.json(result, { headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } });
 });

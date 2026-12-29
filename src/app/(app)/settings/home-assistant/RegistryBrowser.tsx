@@ -24,6 +24,7 @@ import {
 import { CATEGORY_LABEL, HA_LINK_ROLE_HELP, HA_LINK_ROLE_LABEL } from "@/features/assets/labels";
 import { isBatteryPercentage } from "@/features/assets/equipmentEntityRole";
 import { useAction } from "@/features/settings/actionClient";
+import { rankImportTargets, type ImportTarget } from "./importTargets";
 import { ImportSelection } from "./ImportSelection";
 import { chooseReading, deviceReference, deviceTitle, duplicateNames, needsReview, suggestedCategory, type PickedDevice } from "./importBatch";
 import { importHaDevice } from "@/server/actions/ha/import";
@@ -103,7 +104,7 @@ export interface Choice {
   label: string;
   hint?: string;
 }
-type ImportTarget = Choice & { reviewKey: string; primaryKind: string | null; hasBattery: boolean };
+
 
 /**
  * Browse the cached Home Assistant registry and turn a device into equipment.
@@ -216,6 +217,8 @@ export function RegistryBrowser({
     });
   }, [entitiesByDevice]);
 
+  const references = useMemo(() => new Map(assets.flatMap(unit =>
+    unit.reference ? [[unit.value, unit.reference] as const] : [])), [assets]);
   const targetIds = useMemo(() => new Set(assets.map(unit => unit.value)), [assets]);
   // A selected device can gain a link and disappear from Available while the list is open.
   const registry = useMemo(() => new Map(groups.flatMap(floor =>
@@ -306,7 +309,7 @@ export function RegistryBrowser({
             <ul className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
               {area.devices.map((device) => (
                 <DeviceRow key={device.deviceId} device={device} accountId={accountId}
-                  destination={destination} targetIds={targetIds}
+                  destination={destination} targetIds={targetIds} references={references}
                   entities={entitiesByDevice[device.deviceId] ?? EMPTY_ENTITIES}
                   showReference={needsReference(device) && !device.matchedReading}
                   openDevice={openDevice} locked={locked} picked={selected.get(device.deviceId)} select={select} updateRole={updateRole} />
@@ -316,7 +319,7 @@ export function RegistryBrowser({
         ))}
       </div>
     )),
-    [visibleGroups, accountId, destination, selected, locked, select, openDevice, updateRole, needsReference, entitiesByDevice, targetIds],
+    [visibleGroups, accountId, destination, selected, locked, select, openDevice, updateRole, needsReference, entitiesByDevice, targetIds, references],
   );
 
   if (cacheEmpty && !selected.size && !visit) {
@@ -455,9 +458,10 @@ const EMPTY_ENTITIES: readonly BrowserEntity[] = [];
 // Selecting a reading changes only that device's entry. New registry data and
 // filter locks still propagate to every affected row.
 const DeviceRow = memo(function DeviceRow({
-  device, accountId, destination, targetIds, entities, showReference, locked, picked, select, openDevice, updateRole,
+  device, accountId, destination, targetIds, references, entities, showReference, locked, picked, select, openDevice, updateRole,
 }: Omit<ImportDialogProps, "locations" | "assets"> & {
   targetIds: ReadonlySet<string>;
+  references: ReadonlyMap<string, string>;
   openDevice: OpenDevice;
   showReference: boolean;
   locked: boolean;
@@ -527,13 +531,13 @@ const DeviceRow = memo(function DeviceRow({
         ) : null}
         {device.owners.map(owner => locked ? (
           <span key={owner.id} className="inline-flex min-h-11 items-center text-xs text-ink-3 sm:min-h-8">
-            Already {owner.name}
+            Already {owner.name}{references.has(owner.id) && " · " + references.get(owner.id)}
           </span>
         ) : (
           <Link key={owner.id} href={`/equipment/${owner.id}?tab=connections`}
             scroll={false} prefetch={false}
             className="inline-flex min-h-11 min-w-0 items-center rounded-sm text-xs font-medium text-accent-text underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring sm:min-h-8">
-            Already {owner.name}
+            Already {owner.name}{references.has(owner.id) && " · " + references.get(owner.id)}
           </Link>
         ))}
         {showReference && <span id={referenceId}
@@ -541,7 +545,7 @@ const DeviceRow = memo(function DeviceRow({
           {deviceReference(device, entities)}
         </span>}
         {possible && <span className="basis-full text-xs font-medium text-accent-text [overflow-wrap:anywhere]">
-          Possible match · {possible.name} · {possible.room}
+          Possible match · {possible.name} · {possible.room}{references.has(possible.id) && " · " + references.get(possible.id)}
         </span>}
         {device.matchedReading && <span id={referenceId} className="basis-full text-xs text-ink-2 [overflow-wrap:anywhere]">
           Matched reading · {device.matchedReading}
@@ -719,7 +723,8 @@ function ImportEditor({ current: props, start, trigger, open, onClose, transitio
   const [locationId, setLocationId] = useState(isService ? NO_LOCATION :
     differentRoom ? "" : (destination?.value ?? device.suggestedLocationId ?? NO_LOCATION));
   const [linkDevice, setLinkDevice] = useState(freshDevice);
-  const target = mode === "existing" && existingAssetId ? assets.find(asset => asset.value === existingAssetId) : undefined;
+  const options = useMemo(() => rankImportTargets(assets, device, destination?.value), [assets, device, destination]);
+  const target = mode === "existing" && existingAssetId ? options.find(asset => asset.value === existingAssetId) : undefined;
   const [roles, setRoles] = useState<Record<string, string>>(() => freshDevice && !target?.hasBattery ? defaultRoles(entities) : {});
   const possible = useMemo(
     () => suggestedTarget(device, destination?.value, new Set(assets.map(unit => unit.value))),
@@ -872,21 +877,22 @@ function ImportEditor({ current: props, start, trigger, open, onClose, transitio
         )}
         {isService && <p className="text-sm text-ink-2">This software integration has no physical location.</p>}
         {device.owners.length > 0 && <p className="text-sm text-ink-2 [overflow-wrap:anywhere]">
-          Already linked to {device.linkedAssetName}.
+          Already linked to {device.owners.map(owner =>
+            [owner.name, assets.find(unit => unit.value === owner.id)?.reference].filter(Boolean).join(" · ")).join(", ")}.
           {(mode === "new" || (target && !device.owners.some(owner => owner.id === target.value))) &&
             " Adding another unit will share this device."}
         </p>}
-        {possible && <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-accent-soft p-3 text-sm [overflow-wrap:anywhere]">
+        {possible && target?.value !== possible.id && <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-accent-soft p-3 text-sm [overflow-wrap:anywhere]">
           <div className="min-w-0">
             <p className="font-semibold">{possible.name}</p>
             <p>Same make and model in {possible.room}. Is it the same unit?</p>
           </div>
-          {target?.value === possible.id
-            ? <span className="font-medium">Selected · Keeps your details</span>
-            : <Button size="sm" className="max-md:min-h-11" onClick={() => chooseTarget("existing", possible.id)}>Use existing</Button>}
+          <Button size="sm" className="max-md:min-h-11" onClick={() => chooseTarget("existing", possible.id)}>Use existing</Button>
         </div>}
         <RadioGroup
           ariaLabel="What to do with this device"
+          orientation="horizontal"
+          className="grid grid-cols-2 gap-3 rounded-lg bg-surface-2 px-2 py-1 text-sm sm:gap-4"
           value={mode}
           onValueChange={value => { if (value !== mode) chooseTarget(value as "new" | "existing", existingAssetId); }}
           options={[
@@ -894,10 +900,7 @@ function ImportEditor({ current: props, start, trigger, open, onClose, transitio
             {
               value: "existing",
               label: "Link existing equipment",
-              hint:
-                assets.length === 0
-                  ? "No equipment is recorded yet."
-                  : "Keep the unit’s name, location and history.",
+              hint: assets.length === 0 ? "No equipment recorded yet." : undefined,
               disabled: assets.length === 0,
             },
           ]}
@@ -905,7 +908,9 @@ function ImportEditor({ current: props, start, trigger, open, onClose, transitio
 
         {mode === "existing" ? (
           <Field id={unitPickerId} label="Which unit" required
-            help={target ? target.hint : "Search by name, location, manufacturer or model."}>
+            help={target
+              ? [target.hint, "Keeps its name, location and history."].filter(Boolean).join(" · ")
+              : "Search by name, location, manufacturer or model."}>
             {({ id, describedBy }) => (
               <Select
                 id={id}
@@ -913,7 +918,7 @@ function ImportEditor({ current: props, start, trigger, open, onClose, transitio
                 value={existingAssetId}
                 onValueChange={id => { if (id !== existingAssetId) chooseTarget("existing", id); }}
                 placeholder="Choose equipment…"
-                options={assets}
+                options={options}
               />
             )}
           </Field>

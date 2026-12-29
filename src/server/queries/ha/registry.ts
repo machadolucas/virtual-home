@@ -709,15 +709,20 @@ export function listLinkableEntities(
     .all();
 
   if (!rows.length) return { entities: [], truncated: false };
-  const linked = new Map<string, string>();
+  const linked = new Map<string, string[]>();
   for (const row of tx
-    .select({ registryId: assetHaLink.haEntityRegistryId, name: asset.name })
+    .select({ registryId: assetHaLink.haEntityRegistryId, assetId: asset.id, name: asset.name })
     .from(assetHaLink)
     .innerJoin(asset, eq(asset.id, assetHaLink.assetId))
     .where(and(inArray(assetHaLink.linkState, ["active", "renamed"]), inArray(assetHaLink.haEntityRegistryId, rows.map(row => row.registryId))))
     .orderBy(asc(asset.name), asc(asset.id))
     .all()) {
-    if (row.registryId !== null) linked.set(row.registryId, row.name);
+    // The equipment picker already labels links to the current unit. The rule picker has
+    // no destination and needs all owners. Keep distinct units even if names coincide.
+    if (row.registryId === null || row.assetId === options.assetId) continue;
+    const names = linked.get(row.registryId) ?? [];
+    names.push(row.name);
+    linked.set(row.registryId, names);
   }
 
   const truncated = rows.length > limit;
@@ -735,7 +740,7 @@ export function listLinkableEntities(
       deviceName: row.deviceNameByUser ?? row.deviceName,
       areaName: row.areaName,
       state: row.state,
-      linkedAssetName: linked.get(row.registryId) ?? null,
+      linkedAssetName: linked.get(row.registryId)?.join(", ") ?? null,
     })),
   };
 }

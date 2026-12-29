@@ -758,6 +758,55 @@ describe("importHaDevice", () => {
       linkedAssetId: device.linkedAssetId, deviceKey: device.reviewKey, targetKey: target.reviewKey };
   }
 
+  it("keeps duplicate unit references and ranking hints independent of the reviewed target", async () => {
+    const db = world.handle.db;
+    const first = seedAsset(world, { name: "Garage meter" });
+    const { deviceId } = seedDevice();
+    writeTx(db, tx => {
+      tx.update(location).set({ kind: "room" }).where(eq(location.id, world.locationId)).run();
+      tx.update(asset).set({ manufacturer: "MeterCo", modelName: "X-2", serialNumber: "private-serial" })
+        .where(eq(asset.id, first)).run();
+    });
+    const original = importTargets(db, first)[0]!;
+    expect(original.roomId).toBe(world.locationId);
+    expect(original.product).toBeTruthy();
+    expect(original.reference).toBeUndefined();
+    expect(JSON.stringify(original)).not.toContain("private-serial");
+
+    const second = seedAsset(world, { name: "GARAGE  Meter", status: "planned" });
+    const targets = importTargets(db);
+    const main = targets.find(row => row.value === first)!;
+    const twin = targets.find(row => row.value === second)!;
+    expect(main.reference).toBe(`Ref …${first.slice(-8)}`);
+    expect(main.hint).toContain(main.reference);
+    expect(twin.hint).toContain(`Planned · Ref …${second.slice(-8)}`);
+    expect(main.reviewKey).toBe(original.reviewKey);
+    const reviewed = reviewFor(deviceId, first);
+    const result = unwrap(await importHaDevice({ deviceId, name: "Meter", category: "other",
+      existingAssetId: first, review: reviewed }));
+    expect(result).toMatchObject({ created: false, assetId: first });
+    expect(db.select().from(assetHaLink).all().map(row => row.assetId)).toEqual([first]);
+  });
+
+  it("only ranks current physical rooms and known products", () => {
+    const db = world.handle.db;
+    const id = seedAsset(world);
+    const current = () => importTargets(db, id)[0]!;
+    expect(current().roomId).toBeUndefined(); // A zone has a location but is not a room.
+    writeTx(db, tx => {
+      tx.update(location).set({ kind: "room", needsReconciliation: true }).where(eq(location.id, world.locationId)).run();
+      tx.update(asset).set({ manufacturer: "Unknown", modelName: "X-2" }).where(eq(asset.id, id)).run();
+    });
+    expect(current().roomId).toBeUndefined();
+    expect(current().product).toBeUndefined();
+    writeTx(db, tx => {
+      tx.update(location).set({ needsReconciliation: false }).where(eq(location.id, world.locationId)).run();
+      tx.update(asset).set({ manufacturer: "MeterCo", isVirtual: true }).where(eq(asset.id, id)).run();
+    });
+    expect(current().roomId).toBeUndefined();
+    expect(current().product).toBeUndefined();
+  });
+
   it("counts only new connections and never audits an unchanged whole-device link", async () => {
     const { deviceId, registryId } = seedDevice();
     const existingAssetId = seedAsset(world);
@@ -1004,6 +1053,18 @@ describe("importHaDevice", () => {
       .flatMap(floor => floor.areas.flatMap(area => area.devices)).find(device => device.deviceId === deviceId)!;
     return { db, assetId, areaId, deviceId, registryId, current };
   }
+
+  it("rechecks the room used to rank equipment before applying an existing link", async () => {
+    const { db, assetId, deviceId } = possibleUnit();
+    writeTx(db, tx => tx.update(asset).set({ modelName: null }).run());
+    const review = { ...reviewFor(deviceId, assetId), source: "confirmed" as const, locationId: world.locationId };
+    const input = { deviceId, name: "Monitor", category: "other", existingAssetId: assetId, review };
+    writeTx(db, tx => tx.update(locationMapping).set({ source: "suggested" }).run());
+    expect(reviewFor(deviceId, assetId).deviceKey).toBe(review.deviceKey);
+    expect(expectRefusal(await importHaDevice(input))).toBe("ha_import_changed");
+    expect(db.select().from(assetHaLink).where(eq(assetHaLink.assetId, assetId)).all()).toHaveLength(0);
+    unwrap(await importHaDevice({ ...input, review: { ...review, source: "suggested" } }));
+  });
 
   it("only hints at unique, real product matches in a confirmed room, even when filters hide a twin", () => {
     const { db, areaId, assetId, current } = possibleUnit();

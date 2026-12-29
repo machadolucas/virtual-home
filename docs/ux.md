@@ -1457,6 +1457,10 @@ status. Open **Device filters** to include ignored, disabled or offline devices.
 
 Choose **New equipment** or **Link existing** beside a device. **Review link** opens a
 specific possible match for confirmation. To add readings to a linked unit, choose **Link more**.
+The picker explains why a unit appears first. Look for its room, model or short
+reference when two units share a name. All eligible units remain searchable.
+When starting from equipment, the one-reading picker shows the unit and its location,
+plus other units already linked to that reading. A note applies only to its own reading.
 Ignored devices show **Restore**. Home Assistant rows keep their selection, details and actions in aligned columns.
 Search by the name you gave a unit in Equipment, including a unit linked by just one reading.
 Each **Already** link opens that record's Connections tab. Closing it returns to the search and

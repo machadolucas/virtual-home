@@ -87,6 +87,7 @@ import { defaultEquipmentEntityRole, isBatteryPercentage } from "@/features/asse
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { GET as controls } from "@/app/api/equipment/[assetId]/controls/route";
 import { GET as devices } from "@/app/api/equipment/[assetId]/ha-devices/route";
+import { GET as readingChoices } from "@/app/api/equipment/[assetId]/ha-entities/route";
 import { GET as ruleEntities } from "@/app/api/ha/rule-entities/route";
 import { readCanonicalBatteryStates } from "@/server/ha/stateCache";
 import { equipmentDeviceChoices, linkTarget } from "@/server/queries/ha/equipmentDevices";
@@ -2383,6 +2384,42 @@ describe("reminder rule entity picker", () => {
 });
 
 describe("equipment entity picker", () => {
+  it("shows the destination and every other active unit sharing a reading only to the current account", async () => {
+    const { db } = world.handle;
+    const destination = seedAsset(world, { name: "Garage controller" });
+    const { registryId, entityId } = seedHaDevice();
+    for (const [name, linkState] of [
+      ["West probe", "active"], ["East probe", "renamed"], ["Former probe", "retired"],
+    ] as const) {
+      const assetId = seedAsset(world, { name });
+      const { linkId } = unwrap(await linkHaEntity({ assetId, registryId, role: "status" }));
+      writeTx(db, tx => tx.update(assetHaLink).set({ linkState }).where(eq(assetHaLink.id, linkId)).run());
+    }
+
+    const get = (account = world.user.id, assetId = destination, query = entityId) =>
+      readingChoices(new Request(`http://localhost/api/equipment/${assetId}/ha-entities?q=${encodeURIComponent(query)}`,
+        { headers: { "x-vh-account": account } }), { params: Promise.resolve({ assetId }) });
+    const response = await get();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    const result = await response.json();
+    expect(result).toMatchObject({
+      equipment: "Garage controller", location: "Autotalli", hasMore: false,
+      entities: [{ registryId, linkedAssetName: "East probe, West probe" }],
+    });
+    expect(JSON.stringify(result)).not.toContain(destination);
+    expect(await (await get(world.user.id, destination, "no-such-reading")).json()).toEqual({
+      equipment: "Garage controller", location: "Autotalli", entities: [], hasMore: false,
+    });
+    unwrap(await linkHaEntity({ assetId: destination, registryId, role: "status" }));
+    expect(await (await get()).json()).toMatchObject({ entities: [{ linkedAssetName: "East probe, West probe" }] });
+    expect(listLinkableEntities(db).entities[0]?.linkedAssetName).toBe("East probe, Garage controller, West probe");
+    expect((await get("another-account")).status).toBe(403);
+    expect((await get(world.user.id, seedAsset(world, { status: "retired" }))).status).toBe(404);
+    mocks.userId.current = null;
+    expect((await get()).status).toBe(401);
+  });
+
   it("keeps an address-like equipment name from matching the wrong device in the registry", async () => {
     const { db } = world.handle;
     const wanted = seedHaDevice(), other = seedHaDevice();

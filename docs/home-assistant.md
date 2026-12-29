@@ -455,10 +455,18 @@ new equipment. If a confirmed area mapping points elsewhere, choose the actual l
 saving. The choice applies to this unit. Open **Connections** to select individual readings or controls.
 A single matching reading can go directly from device search to **Choose only this reading**.
 The server rechecks the match, including former addresses, before linking just that reading.
+When choosing one reading, check the destination equipment in results and again
+before saving. Other units sharing that reading are listed with it. A draft note
+stays with the selected reading and clears when you choose a different one.
 
 Choose **New equipment** to add a unit, or **Link existing** to keep one you have
 already recorded. **Review link** opens a suggested unit for confirmation. You can
 choose a different one before saving.
+
+The equipment picker lists current owners first, followed by units with the
+same confirmed room and product, then the room, then the product. A short
+reference distinguishes duplicate names. The order never selects a new target.
+Saving rechecks the area mapping even when adding to existing equipment.
 
 An import can suggest an existing unlinked unit if the manufacturer and model each identify
 the same product in a confirmed room, with exactly one candidate on each side before search

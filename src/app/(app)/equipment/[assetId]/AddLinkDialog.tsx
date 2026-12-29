@@ -18,9 +18,11 @@ import type { LinkRow } from "./LinksPanel";
 
 type Mode = "devices" | "entities";
 type Search = { mode: Mode; query: string; page: number };
-type Results = DeviceChoices | { entities: LinkableEntity[]; hasMore: boolean };
+type Destination = Pick<DeviceChoices, "equipment" | "location">;
+type Results = DeviceChoices | (Destination & { entities: LinkableEntity[]; hasMore: boolean });
 type DeviceOrigin = { deviceId: string; reviewKey: string; lookup: string };
 type ReadingChoice = LinkableEntity & {
+  destination: string;
   fromDevice?: DeviceOrigin;
   preview?: { selected: SelectedDevice; search: Search; includeBattery: boolean };
 };
@@ -29,6 +31,10 @@ type LinkInput = { assetId: string; expectedAccountId: string; idempotencyKey: s
   | { registryId: string; fromDevice?: DeviceOrigin; role: HaLinkRole; notes: string; replaceDevicePrimaryId: string | undefined }
 );
 const accountChanged = "Sign back into the account that opened this equipment.";
+
+function destinationName({ equipment, location }: Destination) {
+  return location ? `${equipment} · ${location}` : equipment;
+}
 
 export function AddLinkDialog({ assetId, accountId, links, overview = false }: { assetId: string; accountId: string; links: readonly LinkRow[]; overview?: boolean }) {
   const router = useRouter();
@@ -48,7 +54,8 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
   const previousChoice = useRef(selection);
   const [role, setRole] = useState<HaLinkRole>("status");
   const [replaceDevicePrimaryId, setReplaceDevicePrimaryId] = useState<string>();
-  const [notes, setNotes] = useState("");
+  const [note, setNote] = useState<{ registryId: string; text: string } | null>(null);
+  const notes = note && choice?.registryId === note.registryId ? note.text : "";
   const [confirming, setConfirming] = useState(false);
   const call = useAction<LinkInput, { linkId: string; batteryLinked?: boolean }>(async payload => {
     const result = "deviceId" in payload ? await connectEquipmentDevice(payload) : await linkHaEntity(payload);
@@ -62,7 +69,7 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
       ha_target_inactive: "This equipment is no longer in use.",
       ha_device_primary_changed: "The whole-device primary link changed. Choose Status / reading to keep it, or reopen Connections to review it.", ha_entity_unavailable: "This entity is no longer available. Choose another entity." },
     onSuccess: () => {
-      setConfirming(false); setOpen(false); setChoice(null); setDevice(null); setNotes(""); setRole("status");
+      setConfirming(false); setOpen(false); setChoice(null); setDevice(null); setNote(null); setRole("status");
       window.dispatchEvent(new Event("vh:notifications"));
       router.refresh();
     },
@@ -70,6 +77,7 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
   const uncertain = call.unconfirmed || confirming;
   const locked = call.pending || uncertain;
   const current = reply?.search === search ? reply : null;
+  const results = current?.data;
   useLayoutEffect(() => {
     if (selection !== previousChoice.current && active && open) {
       (selection ? deviceMode ? preview.current : nextControl.current : input.current)?.focus();
@@ -111,6 +119,8 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
     setSearch(value => mode === value.mode ? { ...value } : { mode, query: "", page: 1 });
   }
   function chooseReading(entity: ReadingChoice) {
+    // Keep a draft across retries and renames of this reading only.
+    if (note?.registryId !== entity.registryId) setNote(null);
     setChoice(entity);
     setReplaceDevicePrimaryId(undefined);
     setRole(defaultEquipmentEntityRole(entity, links));
@@ -119,7 +129,6 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
   function changeChoice() {
     if (deviceMode) setDevice(null);
     if (!deviceMode || choice?.preview) {
-      if (choice?.preview) setNotes("");
       setChoice(null);
       setRole("status");
     }
@@ -166,35 +175,36 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
       {!current ? <p role="status" className="text-sm text-ink-3">Loading {search.mode}…</p> : current.error ? <>
         <p role="alert" className="text-sm text-overdue">{current.error}</p>
         <Button size="sm" onClick={() => setSearch({ ...search })}>Retry search</Button>
-      </> : current.data && <>
-        {"devices" in current.data ? <DeviceResults result={current.data} onSelect={item => {
+      </> : results && <>
+        {"devices" in results ? <DeviceResults result={results} onSelect={item => {
           setIncludeBattery(Boolean(item.device.battery));
           setDevice(item);
         }} /> : <>
-        {!current.data.entities.length && <p role="status" className="text-sm text-ink-2">{search.query
+        <p className="text-sm [overflow-wrap:anywhere]">Connecting to <strong className="text-ink">{destinationName(results)}</strong></p>
+        {!results.entities.length && <p role="status" className="text-sm text-ink-2">{search.query
           ? "No matching entities. Try another name or room."
           : "No available entities on this page. Disabled, hidden and removed entries are left out."}</p>}
         <ul aria-label="Home Assistant entities" className="max-h-64 overflow-auto divide-y divide-line">
-          {current.data.entities.map(entity => {
+          {results.entities.map(entity => {
             const here = links.find(link => link.haEntityRegistryId === entity.registryId);
             const context = [entity.previousAddress && `Previously ${entity.previousAddress}`, entity.belongsToDevice ? "Same device" : null, entity.deviceName, entity.areaName,
               entity.state === null ? null : ["unknown", "unavailable"].includes(entity.state) ? "Reading unavailable"
                 : [entity.state, entity.unitOfMeasurement].filter(Boolean).join(" "),
-              here ? `Linked here · ${here.linkState === "retired" ? "Retired" : HA_LINK_ROLE_LABEL[here.role]}`
-                : entity.linkedAssetName && `Also linked to ${entity.linkedAssetName}`].filter(Boolean).join(" · ");
+              here && `Linked here · ${here.linkState === "retired" ? "Retired" : HA_LINK_ROLE_LABEL[here.role]}`,
+              entity.linkedAssetName && `Also linked to ${entity.linkedAssetName}`].filter(Boolean).join(" · ");
             return <li key={entity.registryId}><button type="button" disabled={Boolean(here)}
               className="flex min-h-11 w-full flex-col items-start gap-0.5 rounded px-2 py-2 text-left text-sm hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ring disabled:text-ink-3"
-              onClick={() => chooseReading(entity)}>
+              onClick={() => chooseReading({ ...entity, destination: destinationName(results) })}>
               <span className="font-medium [overflow-wrap:anywhere]">{entity.name}</span>
               <span className="text-xs text-ink-2 [overflow-wrap:anywhere]">{[entity.name !== entity.entityId && entity.entityId, context].filter(Boolean).join(" · ")}</span>
             </button></li>;
           })}
         </ul>
         </>}
-        {(search.page > 1 || current.data.hasMore) && <div className="flex flex-wrap items-center gap-2">
+        {(search.page > 1 || results.hasMore) && <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" disabled={search.page === 1} onClick={() => setSearch({ ...search, page: search.page - 1 })}>Previous {search.mode}</Button>
           <span className="text-sm">Page {search.page}</span>
-          <Button size="sm" disabled={!current.data.hasMore} onClick={() => setSearch({ ...search, page: search.page + 1 })}>Next {search.mode}</Button>
+          <Button size="sm" disabled={!results.hasMore} onClick={() => setSearch({ ...search, page: search.page + 1 })}>Next {search.mode}</Button>
         </div>}
       </>}
     </div> : "device" in selection ? <div ref={preview} tabIndex={-1} aria-label="Review this device" role="group">
@@ -213,13 +223,17 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
             setChoice({ ...choice, preview: { selected: selection, search, includeBattery } });
             return;
           }
-          setNotes("");
-          chooseReading({ ...match, fromDevice: { deviceId: id, reviewKey, lookup },
+          chooseReading({ ...match, destination: destinationName(selection), fromDevice: { deviceId: id, reviewKey, lookup },
             preview: { selected: selection, search, includeBattery } });
         }} />
     </div> : <div className="space-y-3">
       <p className="text-sm [overflow-wrap:anywhere]"><strong>{selection.name}</strong>
         <span className="block text-xs text-ink-2">{[selection.name !== selection.entityId && selection.entityId, selection.previousAddress && `Previously ${selection.previousAddress}`, selection.deviceName, selection.areaName].filter(Boolean).join(" · ")}</span>
+      </p>
+      <p className="text-sm [overflow-wrap:anywhere]">Link to <strong className="text-ink">{selection.destination}</strong>
+        {selection.linkedAssetName && <span className="block text-stale">Also linked to {selection.linkedAssetName}</span>}
+        {selection.preview && selection.preview.selected.device.otherEquipment.length > 0 &&
+          <span className="block text-stale">Device also linked to {selection.preview.selected.device.otherEquipment.join(", ")}</span>}
       </p>
       {selection.fromDevice && <p className="rounded-md bg-accent-soft p-3 text-sm [overflow-wrap:anywhere]">
         Only this {["light", "switch"].includes(selection.domain) ? "control" : "reading"} from {selection.deviceName} will be linked.
@@ -231,7 +245,6 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
           // After a failed review, keep the query but fetch fresh choices.
           if (call.error) {
             setChoice(null);
-            setNotes("");
             setSearch({ ...previous.search });
           } else {
             setDevice(previous.selected);
@@ -244,7 +257,7 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
           className="max-md:min-h-11" onClick={changeChoice}>Choose another entity</Button>
       </div>
       <details className="rounded border border-line p-3">
-        <summary className="cursor-pointer text-sm font-medium">Role and note · {HA_LINK_ROLE_LABEL[role]}</summary>
+        <summary className="cursor-pointer text-sm font-medium">Role and note · {HA_LINK_ROLE_LABEL[role]}{notes.trim() && " · Note added"}</summary>
         <fieldset disabled={locked} className="mt-3 space-y-3">
           <Field label="What it is for" help={HA_LINK_ROLE_HELP[role]}>
             {({ id, describedBy }) => <select id={id} aria-describedby={describedBy} disabled={locked} value={role}
@@ -261,7 +274,8 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
               </option>)}
             </select>}
           </Field>
-          <Field label="Note">{({ id }) => <Textarea id={id} rows={2} maxLength={500} value={notes} onChange={event => setNotes(event.target.value)} />}</Field>
+          <Field label="Note">{({ id }) => <Textarea id={id} rows={2} maxLength={500} value={notes}
+            onChange={event => setNote({ registryId: selection.registryId, text: event.target.value })} />}</Field>
         </fieldset>
       </details>
     </div>}

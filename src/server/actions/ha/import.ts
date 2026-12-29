@@ -102,6 +102,15 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
       let assetId: string;
       let created: boolean;
 
+      // Existing links can also depend on a confirmed area shown in the picker.
+      if (input.review && (input.existingAssetId == null || input.review.deviceKey)) {
+        const mapping = device.areaId === null ? undefined : readAreaMappings(tx).get(device.areaId);
+        if (input.review.service !== (device.entryType === "service") ||
+            input.review.locationId !== (mapping?.locationId ?? null) ||
+            input.review.source !== (mapping?.source ?? null)) {
+          throw new ValidationError("ha_import_changed", "Check the current device and room.");
+        }
+      }
       if (input.existingAssetId != null) {
         const [target] = importTargets(tx, input.existingAssetId);
         if (!target) throw new ValidationError("ha_target_inactive", "Choose active equipment.");
@@ -111,14 +120,6 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
         assetId = target.value;
         created = false;
       } else {
-        if (input.review) {
-          const mapping = device.areaId === null ? undefined : readAreaMappings(tx).get(device.areaId);
-          if (input.review.service !== (device.entryType === "service") ||
-              input.review.locationId !== (mapping?.locationId ?? null) ||
-              input.review.source !== (mapping?.source ?? null)) {
-            throw new ValidationError("ha_import_changed", "Check the current device and room.");
-          }
-        }
         if (!isVirtual && input.locationId && !tx.select({ id: location.id }).from(location)
           .where(eq(location.id, input.locationId)).get()) {
           throw new ValidationError("equipment_location_unavailable", "Choose a current location.");
