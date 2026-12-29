@@ -129,6 +129,13 @@ Older edits keep newer location and software choices unless the editor also chan
 them, in which case both versions appear for review.
 Changing the directory location keeps the marker at its saved coordinates.
 
+Creating equipment in House records the selected room when it matches the current model.
+Creating a marker without a room keeps the floor as a map reference only. Repeating the
+creation after moving a marker leaves the newer position intact.
+Supply compatibility, replacement choices, parent equipment and reminder rules use the
+same location hints. Maintenance reminders use a verified room if a unit has no assigned
+location. A map level alone is omitted because it can also refer to the yard.
+
 Adding equipment from a location opens the form with that location selected. The member can
 choose another location and return to the original directory. A planned unit can be recorded
 before installation and put into service from its details when ready. That change makes it

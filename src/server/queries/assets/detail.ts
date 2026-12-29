@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import type { Db } from "@/db/client";
 import {
@@ -44,6 +44,7 @@ import { recordedWho } from "@/features/maintenance/recordedWork";
 import { assetHistory, type AssetHistory } from "@/domain/assets";
 import { batteryDisplay, type BatteryDisplay } from "@/features/assets/battery";
 import { equipmentMappedLocationId } from "../equipmentHouse";
+import { listEquipmentChoices, spareOptions } from "./equipmentChoices";
 import { loadBookings, type TaskBooking } from "../maintenance/today";
 
 export type AssetRow = typeof asset.$inferSelect;
@@ -528,25 +529,7 @@ export function listSpareOptions(
   tx: Db,
   excludeAssetId: string,
 ): { id: string; name: string; category: AssetCategory; locationName: string | null }[] {
-  return tx
-    .select({
-      id: asset.id,
-      name: asset.name,
-      category: asset.category,
-      locationName: location.name,
-    })
-    .from(asset)
-    .leftJoin(location, eq(location.id, asset.locationId))
-    .where(
-      and(
-        ne(asset.id, excludeAssetId),
-        isNull(asset.replacesAssetId),
-        isNull(asset.replacedByAssetId),
-        inArray(asset.status, ["planned", "installed"]),
-      ),
-    )
-    .orderBy(asc(asset.name))
-    .all();
+  return spareOptions(listEquipmentChoices(tx), excludeAssetId);
 }
 
 /** Completions across the whole chain, for the "whole appliance" history toggle. */

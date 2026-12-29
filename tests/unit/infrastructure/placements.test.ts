@@ -160,7 +160,74 @@ it("keeps confirmed room assignments independent of placement editor eligibility
   ]));
 });
 
-describe("atomic tree creation",()=>{
+describe("atomic equipment and tree creation", () => {
+  function mapLocations() {
+    const times = { createdAtMs: 1, updatedAtMs: 1 };
+    writeTx(h.handle.db, tx => {
+      tx.update(modelRevision).set({ contentHash: h.fingerprint }).where(eq(modelRevision.id, h.revisionId)).run();
+      tx.insert(location).values({ id: "site", name: "Site", slug: "site", kind: "property", ...times }).run();
+      tx.insert(location).values({
+        id: "lower", name: "Lower", slug: "lower", kind: "floor", parentId: "site",
+        modelRevisionId: h.revisionId, modelNodeId: "f-lower", ...times,
+      }).run();
+      tx.insert(location).values({
+        id: "room-a", name: "Room A", slug: "room-a", kind: "room", parentId: "lower",
+        modelRevisionId: h.revisionId, modelNodeId: "r-l-a", ...times,
+      }).run();
+    });
+  }
+
+  function equipmentRequest(id: string, roomId: string | null) {
+    return PUT(jsonRequest(`/api/house-model/${h.modelId}/placements`, "PUT", {
+      fingerprint: h.fingerprint,
+      viewMode: "normal",
+      newEquipment: { name: "Synthetic bench", category: "other", notes: null },
+      placement: {
+        id, equipmentId: id, floorId: "f-lower", roomId, symbol: "generic",
+        position: roomId ? [1, 0, 1] : [8, 0.4, 6.5],
+      },
+    }), ctx({ modelId: h.modelId }));
+  }
+
+  it("keeps a yard marker's reference floor without assigning it as a location, even on retry", async () => {
+    mapLocations();
+    const id = randomUUID();
+    const record = () => h.handle.db.select().from(asset).where(eq(asset.id, id)).get();
+    const marker = () => h.handle.db.select().from(assetPlacement).where(eq(assetPlacement.id, id)).get();
+    expect((await equipmentRequest(id, null)).status).toBe(200);
+    expect(record()?.locationId).toBeNull();
+    expect(marker()).toMatchObject({ modelNodeId: "f-lower", posX: 8, posY: 0.4, posZ: 6.5 });
+
+    writeTx(h.handle.db, tx => {
+      tx.update(asset).set({ locationId: "site" }).where(eq(asset.id, id)).run();
+      tx.update(assetPlacement).set({ updatedAtMs: 1 }).where(eq(assetPlacement.id, id)).run();
+    });
+    expect((await equipmentRequest(id, null)).status).toBe(200);
+    expect(record()?.locationId).toBe("site");
+    expect(marker()?.updatedAtMs).toBe(1);
+    expect((await equipmentRequest(id, "r-l-a")).status).toBe(409);
+    expect(marker()?.modelNodeId).toBe("f-lower");
+  });
+
+  it("records only mapped rooms from the current package that need no reconciliation", async () => {
+    mapLocations();
+    async function placeInRoom() {
+      const id = randomUUID();
+      const response = await equipmentRequest(id, "r-l-a");
+      expect(response.status).toBe(200);
+      expect(h.handle.db.select().from(assetPlacement).where(eq(assetPlacement.id, id)).get()?.modelNodeId).toBe("r-l-a");
+      return h.handle.db.select().from(asset).where(eq(asset.id, id)).get()?.locationId;
+    }
+    expect(await placeInRoom()).toBe("room-a");
+    writeTx(h.handle.db, tx => tx.update(location).set({ needsReconciliation: true }).where(eq(location.id, "room-a")).run());
+    expect(await placeInRoom()).toBeNull();
+    writeTx(h.handle.db, tx => {
+      tx.update(location).set({ needsReconciliation: false }).where(eq(location.id, "room-a")).run();
+      tx.update(modelRevision).set({ contentHash: "old-package" }).where(eq(modelRevision.id, h.revisionId)).run();
+    });
+    expect(await placeInRoom()).toBeNull();
+  });
+
   it("creates manual equipment with its chosen category and physical representation",async()=>{
     const id=randomUUID();
     const result=await PUT(jsonRequest(`/api/house-model/${h.modelId}/placements`,"PUT",{fingerprint:h.fingerprint,viewMode:"normal",newEquipment:{name:"Synthetic pump",category:"plumbing",notes:"Installation instructions"},placement:{id,equipmentId:id,floorId:"f-lower",roomId:"r-l-a",position:[1,0,1],symbol:"generic",locationNote:"Beside the hatch"}}),ctx({modelId:h.modelId}));
@@ -179,6 +246,16 @@ describe("atomic tree creation",()=>{
     expect(h.handle.db.select().from(assetPlacement).where(eq(assetPlacement.assetId,id)).get()).toMatchObject({symbol:"tree",treeHeightM:3.5});
     expect((await treeRequest(id)).status).toBe(200);
     expect(h.handle.db.select().from(assetPlacement).where(eq(assetPlacement.assetId,id)).all()).toHaveLength(1);
+  });
+  it("rejects a stale tree creation retry after moving the marker normally", async () => {
+    const id = randomUUID();
+    expect((await treeRequest(id)).status).toBe(200);
+    expect((await put({ id, equipmentId: id, position: [2, 0, 1], symbol: "tree", treeHeightM: 3.5 })).status).toBe(200);
+    const retry = await treeRequest(id);
+    expect(retry.status).toBe(409);
+    expect(h.handle.db.select().from(assetPlacement).where(eq(assetPlacement.id, id)).get()).toMatchObject({
+      posX: 2, posY: 0, posZ: 1, symbol: "tree", treeHeightM: 3.5,
+    });
   });
   it("leaves no tree after invalid placement or a failed placement insert",async()=>{
     const id=randomUUID();

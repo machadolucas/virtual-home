@@ -375,7 +375,7 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
       equipmentId: existing.assetId,
     });
 
-  const shared = {
+  const placementValues = {
     modelRevisionId: revision.id,
     modelNodeId: nodeId,
     posX: position[0],
@@ -406,14 +406,36 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
     photoAttachmentId: p.photoId ?? null,
     needsReconciliation: false,
     colorOverride: p.colorOverride ?? null,
-    updatedAtMs: at,
-    updatedBy: actor,
   };
+  const shared = { ...placementValues, updatedAtMs: at, updatedBy: actor };
+  const currentRevisionId = revision.fingerprint === pkg.fingerprint ? revision.id : undefined;
 
   writeTx(db, (tx) => {
-    if(newEquipment){
-      const mapped=tx.select({id:location.id}).from(location).where(and(eq(location.modelRevisionId,revision.id),eq(location.modelNodeId,nodeId))).get();
-      createPlacedEquipmentRecord(tx,session.user.id,p.equipmentId,p.id!,newEquipment,mapped?.id??null,p.symbol??null);
+    let replayed = false;
+    if (newEquipment) {
+      // The floor is also the coordinate reference for yard markers. Only a mapped room is
+      // evidence for recording a location on the equipment itself.
+      const mapped = p.roomId && currentRevisionId
+        ? tx.select({ id: location.id }).from(location).where(and(
+            eq(location.modelRevisionId, currentRevisionId),
+            eq(location.modelNodeId, p.roomId),
+            eq(location.kind, "room"),
+            eq(location.needsReconciliation, false),
+          )).get()
+        : undefined;
+      replayed = createPlacedEquipmentRecord(
+        tx, session.user.id, p.equipmentId, p.id!, newEquipment, mapped?.id ?? null,
+        {
+          placementKind: "body",
+          lightAimYawDeg: null,
+          lightAimPitchDeg: null,
+          ledLengthM: null,
+          detectionRangeM: null,
+          treeHeightM: null,
+          equipmentDimensionsJson: null,
+          ...placementValues,
+        },
+      ) === "replayed";
     }
     // A stale viewer must not create or move a marker for an archived/replaced unit. Keep its
     // historical placement row, but use the same current-equipment policy as both GET lists.
@@ -424,6 +446,7 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
       isNull(asset.replacedByAssetId),
     )).get();
     if (!currentEquipment) throw conflict("equipment_not_current");
+    if (replayed) return;
     if (existing) {
       tx.update(assetPlacement).set(shared).where(eq(assetPlacement.id, existing.id)).run();
       return;
@@ -484,7 +507,6 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
     needsReconciliation: location.needsReconciliation,
   }).from(asset).innerJoin(location, eq(location.id, asset.locationId))
     .where(eq(asset.id, p.equipmentId)).get();
-  const currentRevisionId = revision.fingerprint === pkg.fingerprint ? revision.id : undefined;
   const placementKind = existing?.placementKind ?? p.placementKind;
   const placement: PersistedPlacement = {
     id: storedId,

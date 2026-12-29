@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/client";
+import { equipmentDirectoryLocationId } from "@/db/equipmentLocation";
 import { location } from "@/db/schema/model";
 import { asset, system } from "@/db/schema/assets";
 import { conditionEpisode, conditionRule } from "@/db/schema/ha";
@@ -247,9 +248,15 @@ function reminderTarget(tx: Db, occ: OccurrenceRow) {
     return [...new Set(names.filter(name => name && !title.includes(name.toLowerCase())))].join(" · ") || null;
   }
   if (occ.assetId) {
-    const row = tx.select({ name: asset.name, room: location.name, status: asset.status, replacement: asset.replacedByAssetId })
-      .from(asset).leftJoin(location, eq(location.id, asset.locationId)).where(eq(asset.id, occ.assetId)).get();
-    return { active: row?.status === "installed" && !row.replacement, label: label(row?.name, row?.room) };
+    const row = tx.select({
+      name: asset.name, room: location.name, assigned: asset.locationId, kind: location.kind,
+      status: asset.status, replacement: asset.replacedByAssetId,
+    }).from(asset).leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
+      .where(eq(asset.id, occ.assetId)).get();
+    // A reference floor can contain an outdoor marker. Only a verified room is safe
+    // to use as an automatic location in the reminder and the corresponding offer.
+    const room = row?.assigned || row?.kind === "room" ? row?.room : null;
+    return { active: row?.status === "installed" && !row.replacement, label: label(row?.name, room) };
   }
   if (occ.systemId) {
     const row = tx.select({ name: system.name, status: system.status }).from(system).where(eq(system.id, occ.systemId)).get();

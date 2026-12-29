@@ -2,12 +2,14 @@ import { eq, inArray } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setDbForTests, writeTx, type DbHandle } from "@/db/client";
 import { newId } from "@/db/ids";
-import { asset, assetPlacement, auditLog, householdSetting, location, modelNode, modelRevision } from "@/db/schema";
+import { asset, assetPlacement, auditLog, householdSetting, location, modelNode, modelRevision, part, partCompatibility } from "@/db/schema";
 import { saveHouseRooms } from "@/server/actions/assets/roomDifferences";
 import { equipmentRoomDifferences } from "@/server/queries/assets/roomDifferences";
 import { equipmentHouseDestinations, equipmentHouseSymbols, legacyEquipmentHouseHref } from "@/server/queries/equipmentHouse";
 import { listEquipment } from "@/server/queries/assets/list";
+import { listSpareOptions } from "@/server/queries/assets/detail";
 import { listTrashEquipment } from "@/server/queries/assets/trash";
+import { listAssetOptions, readPartDetail } from "@/server/queries/inventory/detail";
 import { searchRecords } from "@/server/queries/search";
 import { seedUser, testDb } from "../helpers/db";
 vi.mock("server-only", () => ({}));
@@ -224,6 +226,47 @@ describe("saved House symbols in the equipment directory", () => {
 });
 
 describe("equipment and compatible supply map destinations", () => {
+  it("uses verified House rooms in equipment choices and supply links without changing eligibility", () => {
+    const db = handle.db;
+    const invalid = ["old-model", "old-revision", "partial", "pending", "retired", "virtual"];
+    writeTx(db, tx => {
+      tx.insert(location).values({ id: "garage", parentId: "site", kind: "room", slug: "fixture-garage", name: "Garage",
+        modelNodeId: "r-l-b", modelRevisionId: "rev", createdAtMs: 1, updatedAtMs: 1 }).run();
+      tx.update(asset).set({ locationId: null }).where(inArray(asset.id, invalid)).run();
+      tx.update(asset).set({ status: "planned" }).where(eq(asset.id, "placed")).run();
+      tx.update(asset).set({ replacedByAssetId: "secondary" }).where(eq(asset.id, "unlocated")).run();
+      tx.update(asset).set({ replacesAssetId: "unlocated" }).where(eq(asset.id, "secondary")).run();
+      tx.insert(part).values({ id: "filter", name: "Filter", trackingMode: "discrete", unit: "pcs",
+        createdAtMs: 1, updatedAtMs: 1 }).run();
+      tx.insert(partCompatibility).values([
+        { id: "unit", partId: "filter", assetId: "placed", confidence: "confirmed" },
+        { id: "override", partId: "filter", assetId: "both-rooms", confidence: "confirmed" },
+        { id: "model", partId: "filter", manufacturer: "Demo", assetModelName: "A", confidence: "likely" },
+      ]).run();
+    });
+
+    const choices = new Map(listAssetOptions(db).map(row => [row.id, row]));
+    const expected = { id: "placed", name: "placed", locationName: "Room from House · Site · Workshop" };
+    expect(choices.get("placed")).toEqual(expected);
+    expect(choices.get("legacy-room")?.locationName).toBe("Room from House · Site · Garage");
+    expect(choices.get("both-rooms")?.locationName).toBe("Site · Workshop");
+    for (const id of invalid) expect(choices.get(id)?.locationName).toBeNull();
+    expect(choices.has("secondary")).toBe(true);
+    expect(choices.has("unlocated")).toBe(false);
+    const spares = listSpareOptions(db, "room-only");
+    expect(spares).toContainEqual({ ...expected, category: "other" });
+    expect(spares.map(row => row.id)).toEqual(ids.filter(id =>
+      !["room-only", "retired", "unlocated", "secondary"].includes(id)).sort());
+
+    const detail = readPartDetail(db, "filter", { today: "2026-01-01", horizonDays: 30 });
+    expect(detail?.compatibility).toEqual(expect.arrayContaining([
+      expect.objectContaining({ assetId: "placed", locationName: expected.locationName }),
+      expect.objectContaining({ assetId: "both-rooms", locationName: "Site · Workshop" }),
+      expect.objectContaining({ assetId: null, label: "Demo A", locationName: null }),
+    ]));
+    expect(db.select({ assigned: asset.locationId }).from(asset).where(eq(asset.id, "placed")).get()?.assigned).toBeNull();
+  });
+
   it("uses a placement for Locate and a verified room for Room in the directory", () => {
     const options = { nowMs: 2000, batteryThresholdPct: 20, batteryStaleHours: 24 };
     const directory = () => new Map(listEquipment(handle.db, options).groups.flatMap(
@@ -285,10 +328,15 @@ describe("equipment and compatible supply map destinations", () => {
     expect(directory(["level"]).find(row => row.id === "placed")).toMatchObject({ mappedKind: "floor", locationPath: "Main level" });
     expect(directory(["building", "level"], true).map(row => row.id)).toEqual(["room-only"]);
     expect(directory(["room"]).map(row => row.id)).not.toContain("placed");
+    const choices = new Map(listAssetOptions(db).map(row => [row.id, row.locationName]));
+    expect(choices.get("placed")).toBe("Map level only · Main level");
+    expect(choices.get("room-only")).toBe("Workshop building · Main level");
+    expect(choices.get("legacy-room")).toBeNull();
     const hit = searchRecords(db, "Main level placed", { kind: "equipment" }).flatMap(group => group.hits);
     expect(hit).toMatchObject([{ id: "placed", secondary: expect.stringContaining("Map level · Main level") }]);
     writeTx(db, tx => tx.update(location).set({ needsReconciliation: true }).where(eq(location.id, "level")).run());
     expect(directory(["level"]).map(row => row.id)).toEqual(["room-only"]);
+    expect(listAssetOptions(db).find(row => row.id === "placed")?.locationName).toBeNull();
   });
 
   it("uses a current physical placement even without a text location, or names the verified assigned room", () => {

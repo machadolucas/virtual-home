@@ -18,8 +18,8 @@ import { pageContext } from "@/server/queries/settings/household";
 import { listLocationOptions } from "@/server/queries/assets/list";
 import { listSystemChoices } from "@/server/queries/assets/systemChoices";
 import { equipmentHouseData } from "@/server/queries/equipmentHouse";
-import { listSpareOptions, readAssetDetail, type TaskEntry } from "@/server/queries/assets/detail";
-import { listAssetOptions } from "@/server/queries/inventory/detail";
+import { readAssetDetail, type TaskEntry } from "@/server/queries/assets/detail";
+import { listEquipmentChoices, spareOptions } from "@/server/queries/assets/equipmentChoices";
 import { listPartOptions } from "@/server/queries/inventory/list";
 import {
   ASSET_STATUS_LABEL,
@@ -157,6 +157,7 @@ export default async function EquipmentDetailPage({
     />
   );
 
+  const equipmentChoices = listEquipmentChoices(db);
   const editForm = {
     initial: toFormInitial(detail),
     reported,
@@ -166,7 +167,7 @@ export default async function EquipmentDetailPage({
       label: location.name,
       hint: location.parentName ?? location.kind,
     })),
-    parents: listAssetOptions(db)
+    parents: equipmentChoices
       .filter((option) => option.id !== assetId)
       .map((option) => ({
         value: option.id,
@@ -388,7 +389,7 @@ export default async function EquipmentDetailPage({
                     assetName={asset.name}
                     category={asset.category}
                     today={today}
-                    spares={listSpareOptions(db, asset.id).map((spare) => ({
+                    spares={spareOptions(equipmentChoices, asset.id).map((spare) => ({
                       value: spare.id,
                       label: spare.name,
                       hint: spare.locationName ?? CATEGORY_LABEL[spare.category],
@@ -492,11 +493,7 @@ export default async function EquipmentDetailPage({
                   role: line.role,
                   qty: String(line.qtyMilli / 1000),
                 }))}
-                partOptions={listPartOptions(db).map((part) => ({
-                  value: part.id,
-                  label: part.name,
-                  hint: part.spec ?? part.unit,
-                }))}
+                partOptions={editForm.parts}
               />
             }
           >

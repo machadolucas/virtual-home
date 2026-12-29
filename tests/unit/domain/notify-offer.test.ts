@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { writeTx } from "@/db/client";
 import { newId } from "@/db/ids";
-import { part, planMaterial, system } from "@/db/schema";
+import { asset, assetPlacement, householdSetting, location, modelNode, modelRevision, part, planMaterial, system } from "@/db/schema";
 import { evaluateBatterySignal } from "@/domain/condition";
 import { purchase } from "@/domain/inventory";
 import { backoffFor } from "@/domain/notify/outbox";
@@ -169,6 +169,37 @@ describe("quick completion eligibility", () => {
     f.clock.advance(60_000);
     expect(reading("85").action).toBe("episode_closed");
     expect(offer(id)).toBeNull();
+  });
+
+  it("uses a current House room in reminders and rechecks the offer if the marker moves", () => {
+    const assetId = f.addAsset({ name: "Sensor", locationId: null });
+    const id = f.addOccurrence({ assetId, title: "Check connection" });
+    const occ = loadOccurrence(f.db, id);
+    const revisionId = newId();
+    const stamp = { createdAtMs: f.clock.now(), updatedAtMs: f.clock.now() };
+    f.tx(tx => {
+      tx.insert(modelRevision).values({ id: revisionId, modelId: "test", status: "current", contentHash: "house",
+        schemaVersion: "1.0", generatedAtMs: 1, importedAtMs: 1, coordinateSystemJson: "{}", nodeCount: 2 }).run();
+      tx.update(householdSetting).set({ currentModelRevisionId: revisionId, currentModelId: "test" }).run();
+      for (const [kind, name] of [["room", "Workshop"], ["floor", "Main level"]] as const) {
+        tx.insert(modelNode).values({ id: newId(), revisionId, nodeId: kind, name, kind }).run();
+        tx.insert(location).values({ id: newId(), parentId: f.locationId, kind, name, slug: kind,
+          modelRevisionId: revisionId, modelNodeId: kind, ...stamp }).run();
+      }
+      tx.insert(assetPlacement).values({ id: newId(), assetId, placementKind: "body",
+        modelNodeId: "room", modelRevisionId: revisionId, posX: 1, posY: 2, posZ: 3, ...stamp }).run();
+    });
+    expect(equipmentLabel(f.db, occ)).toBe("Sensor · Workshop");
+    const first = offer(id);
+    expect(first).not.toBeNull();
+    f.tx(tx => tx.update(assetPlacement).set({ needsReconciliation: true }).where(eq(assetPlacement.assetId, assetId)).run());
+    expect(equipmentLabel(f.db, occ)).toBe("Sensor");
+    expect(offer(id)?.digest).not.toBe(first?.digest);
+    f.tx(tx => tx.update(assetPlacement).set({ needsReconciliation: false, modelNodeId: "floor" })
+      .where(eq(assetPlacement.assetId, assetId)).run());
+    expect(equipmentLabel(f.db, occ)).toBe("Sensor");
+    f.tx(tx => tx.update(asset).set({ locationId: f.locationId }).where(eq(asset.id, assetId)).run());
+    expect(equipmentLabel(f.db, occ)).toBe("Sensor · Test property");
   });
 
   it("names non-equipment targets once and avoids a second Open link for work needing review", () => {

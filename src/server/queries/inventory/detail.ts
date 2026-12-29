@@ -1,6 +1,7 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db/client";
+import { equipmentDirectoryLocationId } from "@/db/equipmentLocation";
 import {
   asset,
   kitComponent,
@@ -19,6 +20,12 @@ import {
 import { getStock, shelfBalanceOn, type StockLevel } from "@/domain/inventory";
 import { reorderSuggestions, type ReorderSuggestion } from "@/domain/reorder";
 import type { LocalDate } from "@/domain/time";
+import {
+  equipmentPlaceFields,
+  equipmentPlaceHint,
+  equipmentPlaceParent,
+  listEquipmentChoices,
+} from "../assets/equipmentChoices";
 
 export type PartRow = typeof part.$inferSelect;
 export type LotRow = typeof partLot.$inferSelect;
@@ -160,13 +167,14 @@ export function readPartDetail(
       assetName: asset.name,
       modelName: partCompatibility.assetModelName,
       manufacturer: partCompatibility.manufacturer,
-      locationName: location.name,
+      ...equipmentPlaceFields,
       confidence: partCompatibility.confidence,
       note: partCompatibility.note,
     })
     .from(partCompatibility)
     .leftJoin(asset, eq(asset.id, partCompatibility.assetId))
-    .leftJoin(location, eq(location.id, asset.locationId))
+    .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
+    .leftJoin(equipmentPlaceParent, eq(equipmentPlaceParent.id, location.parentId))
     .where(eq(partCompatibility.partId, partId))
     .orderBy(asc(partCompatibility.confidence))
     .all()
@@ -177,7 +185,7 @@ export function readPartDetail(
         entry.assetName ??
         [entry.manufacturer, entry.modelName].filter(Boolean).join(" ") ??
         "Unnamed",
-      locationName: entry.locationName,
+      locationName: equipmentPlaceHint(entry),
       confidence: entry.confidence,
       note: entry.note,
     }));
@@ -294,11 +302,5 @@ function undoableExplodeGroups(
 
 /** Assets, for the compatibility picker on the part form. */
 export function listAssetOptions(tx: Db): { id: string; name: string; locationName: string | null }[] {
-  return tx
-    .select({ id: asset.id, name: asset.name, locationName: location.name })
-    .from(asset)
-    .leftJoin(location, eq(location.id, asset.locationId))
-    .where(isNull(asset.replacedByAssetId))
-    .orderBy(asc(asset.name))
-    .all();
+  return listEquipmentChoices(tx).map(({ id, name, locationName }) => ({ id, name, locationName }));
 }
