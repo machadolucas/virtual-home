@@ -174,6 +174,32 @@ describe("document library discovery", () => {
     });
   });
 
+  it("combines a file's title, type and one unit without mixing other filings or inventing page matches", () => {
+    writeTx(handle.db, db => {
+      db.update(attachment).set({ originalFilename: "Scan42.pdf", caption: "Käyttöohje" }).run();
+      db.update(asset).set({ name: "Kellarin kuivain", manufacturer: "Fixture", modelName: "D-125" }).run();
+      db.insert(asset).values({ id: "spare", name: "Attic fan", category: "other", status: "planned",
+        manufacturer: "Fixture", modelName: "D-128", createdAtMs: 1, updatedAtMs: 1 }).run();
+      const base = { attachmentId: "manual", entityKind: "asset" as const };
+      linkDocument(db, actor, { ...base, entityId: "unit", role: "manual" });
+      linkDocument(db, actor, { ...base, entityId: "unit", role: "document" });
+      linkDocument(db, actor, { ...base, entityId: "spare", role: "nameplate" });
+    });
+    const library = (query: string) => readDocumentLibrary(handle.db, { query, manualsOnly: true, page: 1 }).rows;
+    const header = (query: string) => searchRecords(handle.db, query, { kind: "documents", limit: 1 });
+    for (const query of ["Kuivain MANUAL", "pdf d-125 scan42", "kayttoohje   kellarin", "nameplate Fan"]) {
+      const equipment = query.includes("Fan") ? "Attic fan" : "Kellarin kuivain";
+      expect(library(query)).toMatchObject([{ id: "manual", matchingEquipment: expect.stringContaining(equipment) }]);
+      expect(header(query)).toMatchObject([{ hasMore: false, hits: [{ id: "manual",
+        secondary: expect.stringContaining(equipment), href: "/documents/manual" }] }]);
+    }
+    for (const query of ["nameplate D-125", "fan manual", "kuivain fan", "d-128 kellarin", "scan%42", "scan_2"]) {
+      expect(library(query)).toEqual([]);
+      expect(header(query)).toEqual([]);
+    }
+    expect(readDocumentLibrary(handle.db, { query: "manual kuivain", filesForEquipmentId: "unit", page: 1, manualsOnly: false }).rows).toEqual([]);
+  });
+
   it("files on the serviced unit and keeps issuer, booked desk and performer distinct, including on correction", () => {
     const audit = { createdAtMs: 1, updatedAtMs: 1 };
     const db = handle.db;

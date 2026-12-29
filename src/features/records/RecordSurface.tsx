@@ -22,8 +22,11 @@ function focusReturnedOpener(root: HTMLElement, intent: FocusReturn) {
     // A refresh may have replaced the row. Another retained record (or its hub) can
     // contain the very same link, so only consider controls in the returning sheet.
     const href = intent.opener.href;
+    // Quick access and the Documents tab can show the same file with different
+    // gallery URLs. Re-filing can also replace a row while the sheet is parked.
+    const file = intent.opener.dataset.equipmentFile;
     const links = Array.from(root.querySelectorAll("a[href]")).filter((a): a is HTMLAnchorElement =>
-      a instanceof HTMLAnchorElement && a.href === href && visible(a));
+      a instanceof HTMLAnchorElement && (file ? a.dataset.equipmentFile === file : a.href === href) && visible(a));
     if (links.length === 1) target = links[0];
     else {
       const label = (a: HTMLElement) => a.getAttribute("aria-label") ?? a.textContent?.trim();

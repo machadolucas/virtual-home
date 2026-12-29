@@ -1,14 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Input } from "@/ui";
 import type { referenceFilePage } from "@/server/queries/documents";
 
 type Results = ReturnType<typeof referenceFilePage>;
 type File = Results["files"][number];
 
-export function ReferenceFilePicker({ fileName, onChoose, onRemove }: {
+export function ReferenceFilePicker({ fileName, onChoose, onRemove, fileLabel = "Saved file", children }: {
   fileName: string | null; onChoose: (file: File) => void; onRemove: () => void;
+  fileLabel?: string; children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [request, setRequest] = useState({ query: "", page: 1 });
@@ -45,7 +46,7 @@ export function ReferenceFilePicker({ fileName, onChoose, onRemove }: {
     trigger.current?.focus();
   }
   return <div className="space-y-2 sm:col-span-6">
-    {fileName && <p className="break-words text-sm">Saved file · {fileName}</p>}
+    {fileName && <p role="status" className="text-sm [overflow-wrap:anywhere]"><span>{fileLabel}</span> · {fileName}</p>}
     <div className="flex flex-wrap gap-2">
       <Button ref={trigger} size="sm" aria-expanded={open} onClick={() => {
         if (open) close();
@@ -55,11 +56,13 @@ export function ReferenceFilePicker({ fileName, onChoose, onRemove }: {
           requestAnimationFrame(() => input.current?.focus());
         }
       }}>{fileName ? "Change saved file" : "Choose a saved file"}</Button>
+      {children}
       {fileName && <Button size="sm" variant="ghost" onClick={() => { onRemove(); close(); }}>Remove file link</Button>}
     </div>
     {open && <div className="space-y-2">
       <Input ref={input} type="search" aria-label="Search reference files" placeholder="Search by file or equipment" maxLength={200}
         value={request.query} onInput={event => event.stopPropagation()}
+        onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
         onChange={event => { event.stopPropagation(); setRequest({ query: event.target.value, page: 1 }); }} />
       {!current ? <p role="status">Finding files…</p> : !current.data ? <div>
         <p role="alert">Files could not be loaded.</p>

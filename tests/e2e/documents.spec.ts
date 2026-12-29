@@ -336,6 +336,76 @@ test("equipment documents link back to a fileless service record", async ({ page
   await expect(service.getByText(note, { exact: true })).toBeVisible();
 });
 
+test("reuse a saved file and add its issuer without leaving the service record", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/documents" });
+  const stamp = `${info.project.name}-${Date.now()}`;
+  const name = `Invoice proof ${stamp}.pdf`;
+  const issuer = `Service desk ${stamp}`;
+  const number = `Desk-${stamp}`;
+  await page.getByLabel("Choose document", { exact: true }).setInputFiles({
+    name, mimeType: "application/pdf", buffer: syntheticPdf([name]),
+  });
+  const reader = page.getByRole("dialog", { name: "Document", exact: true });
+  await reader.getByText("Link to equipment or project", { exact: true }).press("Enter");
+  await reader.getByRole("combobox", { name: "Equipment or project", exact: true }).click();
+  await page.getByRole("option", { name: /^Yard lamp Equipment\b/ }).click();
+  await reader.getByRole("button", { name: "Link file", exact: true }).press("Enter");
+  await expect(reader.getByRole("region", { name: "Linked records" }).getByRole("link", { name: "Yard lamp" })).toBeVisible();
+  await page.goto("/documents");
+  let uploads = 0;
+  await page.route("**/api/upload", route => { uploads++; return route.abort(); });
+  await page.getByRole("button", { name: "New service record", exact: true }).click();
+  await page.getByLabel("Document number", { exact: true }).fill(number);
+  const files = page.getByRole("group", { name: "Service document file", exact: true });
+  const saved = files.getByRole("button", { name: "Choose a saved file", exact: true });
+  const search = files.getByRole("searchbox", { name: "Search reference files" });
+  const choose = files.getByRole("list", { name: "Matching reference files" }).getByRole("button").filter({ hasText: stamp });
+  const links = page.getByRole("list", { name: "Linked records", exact: true });
+  await saved.click();
+  await search.fill(stamp);
+  await search.press("Enter");
+  await expect(choose).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "Choose equipment" })).toHaveCount(0);
+  await choose.click();
+  await page.getByRole("button", { name: "Use this equipment" }).click();
+  await expect(links).toContainText("Yard lamp");
+  await files.getByRole("button", { name: "Remove file link" }).click();
+  await expect(links).toHaveCount(0);
+  await chooseServiceEquipment(page);
+  await saved.click();
+  await search.fill(stamp);
+  await choose.click();
+  await files.getByRole("button", { name: "Remove file link" }).click();
+  await expect(links).toContainText("Yard lamp");
+  await saved.click();
+  await search.fill(stamp);
+  await choose.click();
+  await expect(files.getByRole("status")).toContainText(stamp);
+  await page.getByText("More details", { exact: true }).click();
+  await page.getByLabel("Amount", { exact: true }).fill("40,50");
+  await page.getByRole("button", { name: "Add provider", exact: true }).click();
+  const add = page.getByRole("dialog", { name: "Add provider", exact: true });
+  await add.getByRole("textbox", { name: /^Name/ }).fill(issuer);
+  await add.getByRole("button", { name: "Save provider" }).press("Enter");
+  await expect(add).toBeHidden();
+  await expect(page.getByRole("combobox", { name: "Provider", exact: true })).toContainText(issuer);
+  await expect(page.getByLabel("Document number", { exact: true })).toHaveValue(number);
+  await files.scrollIntoViewIfNeeded();
+  await info.attach("saved-service-file", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await page.getByRole("button", { name: "Save service record", exact: true }).click();
+  await expect(reader.getByRole("heading", { name: number, exact: true })).toBeVisible();
+  await expect(reader.getByRole("link", { name: issuer, exact: true })).toBeVisible();
+  await expect(reader.getByText("40.50 EUR", { exact: true })).toBeVisible();
+  await expect(reader.getByText("Page 1 / 1", { exact: true })).toBeVisible();
+  await reader.getByRole("button", { name: "Edit service record", exact: true }).click();
+  await expect(files.getByRole("status")).toContainText(stamp);
+  await expect(page.getByRole("combobox", { name: "Provider", exact: true })).toContainText(issuer);
+  expect(uploads).toBe(0);
+});
+
 test("a service record waits for its attached file before saving", async ({ page }) => {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/documents" });
@@ -357,6 +427,7 @@ test("a service record waits for its attached file before saving", async ({ page
       buffer: syntheticPdf([filename]),
     });
     await expect(page.getByText("Uploading file. You can save when it finishes.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Choose a saved file" })).toBeDisabled();
     await expect(save).toBeDisabled();
     await number.press("Enter");
     await expect(page).toHaveURL(/\/documents$/);
@@ -574,6 +645,11 @@ test("members can find an equipment manual by the unit name and keep the Manuals
   await record.getByRole("button", { name: "Close", exact: true }).click();
   await expect(page).toHaveURL(origin);
   await expect(search).toHaveValue(appliance);
+  const mixed = `manual dehumidifier guide ${suffix}`;
+  await search.fill(mixed);
+  await search.press("Enter");
+  await expect(page).toHaveURL(url => url.searchParams.get("q") === mixed);
+  await expect(row).toHaveCount(1);
   await search.fill(filename);
   await search.press("Enter");
   await expect(row).toBeVisible();
@@ -586,11 +662,14 @@ test("members can find an equipment manual by the unit name and keep the Manuals
   await expect(categories.getByRole("link", { name: "Manuals", exact: true })).toHaveAttribute("aria-current", "page");
 
   const global = page.getByRole("combobox", { name: "Search the house", exact: true });
-  await global.fill(appliance);
+  await global.fill(mixed);
   const documents = page.getByRole("group", { name: /^Documents/ });
   const foundDocument = documents.getByRole("option", { name: new RegExp(`^${title}`) });
   await expect(foundDocument).toHaveCount(1);
-  await expect(foundDocument.getByText("PDF", { exact: true })).toBeVisible();
+  await expect(foundDocument).toContainText(`PDF · ${appliance}`);
+  await foundDocument.click();
+  await expect(page).toHaveURL(url => url.pathname === documentPath && !url.searchParams.has("find"));
+  await expect(record.getByRole("heading", { name: title, exact: true })).toBeVisible();
 
   const guest = await browser.newContext({ baseURL: new URL(origin).origin });
   try {
@@ -660,6 +739,13 @@ test("uploading in Manuals reuses the original file and links it to equipment by
   await expect(draftTitle).toBeHidden();
   await linked.getByRole("link", { name: "Yard lamp", exact: true }).click();
   const equipment = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await expect(equipment.getByRole("heading", { name: "Yard lamp", exact: true })).toBeVisible();
+  const fileIdentity = JSON.stringify([new URL(page.url()).pathname.split("/").at(-1), new URL(fileUrl).pathname.split("/").at(-1)]);
+  const overview = equipment.getByRole("tabpanel", { name: "Overview" });
+  const shortcut = overview.getByRole("link", { name: filename, exact: true });
+  // Only a sole manual appears as an individual shortcut. Another test can have filed one first.
+  await expect(shortcut.or(overview.getByRole("button", { name: /^View manuals/ }))).toBeVisible();
+  if (await shortcut.isVisible()) await expect(shortcut).toHaveAttribute("data-equipment-file", fileIdentity);
   await equipment.getByRole("tab", { name: "Documents", exact: true }).click();
   const attached = equipment.getByRole("listitem").filter({ hasText: filename });
   await expect(attached.getByText("Manual", { exact: true })).toBeVisible();
@@ -671,6 +757,37 @@ test("uploading in Manuals reuses the original file and links it to equipment by
   await expect(page).toHaveURL(equipmentTab);
   await expect(equipment.getByRole("tab", { name: "Documents", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(manual).toBeFocused();
+  await expect(page.locator('[role="dialog"][data-state="closed"]')).toHaveCount(0);
+  await expect(manual).toBeFocused();
+  await expect(manual).toHaveAttribute("data-equipment-file", fileIdentity);
+  const firstLink = await manual.getAttribute("href");
+  const opener = await manual.elementHandle();
   await page.goForward();
   await expect(record.getByRole("button", { name: "Back to equipment", exact: true })).toBeVisible();
+
+  // Another filing changes the gallery. Re-linking this manual also replaces the old row.
+  const other = await page.context().newPage();
+  await other.goto(equipmentTab);
+  const otherName = `Other guide ${Date.now()}.pdf`;
+  await other.getByLabel("Choose a manual, nameplate photo or other document", { exact: true }).setInputFiles({
+    name: otherName, mimeType: "application/pdf", buffer: syntheticPdf([otherName]),
+  });
+  await expect(other.getByRole("link", { name: otherName, exact: true })).toBeVisible();
+  await other.close();
+  page.once("dialog", dialog => dialog.accept());
+  await linked.getByRole("button", { name: "Unlink", exact: true }).click();
+  await expect(linked).toHaveCount(0);
+  const picker = record.getByRole("combobox", { name: "Equipment or project", exact: true });
+  if (!await picker.isVisible()) await record.getByText("Link to equipment or project", { exact: true }).press("Enter");
+  await picker.click();
+  await page.getByRole("searchbox", { name: "Search options", exact: true }).fill("Yard lamp");
+  await page.getByRole("option", { name: /^Yard lamp Equipment\b/ }).click();
+  await record.getByRole("button", { name: "Link file", exact: true }).click();
+  await expect(linkedType).toHaveText("Manual");
+  await record.getByRole("button", { name: "Back to equipment", exact: true }).press("Enter");
+  await expect(page).toHaveURL(equipmentTab);
+  await expect(equipment.getByRole("link", { name: otherName, exact: true })).toBeVisible();
+  await expect.poll(() => opener!.evaluate(node => node.isConnected)).toBe(false);
+  await expect(manual).not.toHaveAttribute("href", firstLink!);
+  await expect(manual).toBeFocused();
 });

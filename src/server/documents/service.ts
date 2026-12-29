@@ -135,13 +135,23 @@ export function changeEquipmentFileType(db: Db, userId: string, raw: z.input<typ
 }
 /** Only suggest an unambiguous original. An older filing on a replaced unit counts
  * as another unit too, since an invoice can apply to the previous equipment. */
-function fileEquipment(db: Db, fileId: string) {
-  const rows = db.selectDistinct({ id: asset.id, status: asset.status, replacedBy: asset.replacedByAssetId })
+export function fileEquipmentHints(db: Db, fileIds: string[]) {
+  const hints = new Map<string, string>();
+  if (!fileIds.length) return hints;
+  const rows = db.selectDistinct({ fileId: attachmentLink.attachmentId, id: asset.id,
+    status: asset.status, replacedBy: asset.replacedByAssetId })
     .from(attachmentLink).innerJoin(asset, eq(asset.id, attachmentLink.entityId))
-    .where(and(eq(attachmentLink.attachmentId, fileId), eq(attachmentLink.entityKind, "asset"),
-      or(isNull(attachmentLink.role), inArray(attachmentLink.role, ASSET_DOCUMENT_ROLES)))).limit(2).all();
-  const unit = rows.length === 1 ? rows[0] : null;
-  return unit?.status === "installed" && !unit.replacedBy ? unit.id : null;
+    .where(and(inArray(attachmentLink.attachmentId, fileIds), eq(attachmentLink.entityKind, "asset"),
+      or(isNull(attachmentLink.role), inArray(attachmentLink.role, ASSET_DOCUMENT_ROLES)))).all();
+  for (const [fileId, units] of Map.groupBy(rows, row => row.fileId)) {
+    const unit = units.length === 1 ? units[0] : null;
+    if (unit?.status === "installed" && !unit.replacedBy) hints.set(fileId, unit.id);
+  }
+  return hints;
+}
+
+function fileEquipment(db: Db, fileId: string) {
+  return fileEquipmentHints(db, [fileId]).get(fileId) ?? null;
 }
 
 function assertVisit(db: Db, visit: PickedVisit) {

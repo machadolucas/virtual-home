@@ -36,7 +36,14 @@ it("pages only eligible, unfiled files and recognizes a manual already filed on 
     const saved = referenceFilePage(handle.db, "Fixture guide", 1);
     expect(saved.lastPage).toBe(2);
     expect(saved.files).toHaveLength(40);
-    expect(saved.files[0]?.id).toBe("file-40");
+    expect(saved.files[0]).toMatchObject({ id: "file-40", equipmentId: "unit" });
+    expect(saved.files[1]).toMatchObject({ id: "file-39", equipmentId: "other-unit" });
+    expect(saved.files[2]?.equipmentId).toBeNull();
+    writeTx(handle.db, tx => {
+      tx.insert(attachmentLink).values({ id: "shared-paperwork", attachmentId: "file-40",
+        entityKind: "asset", entityId: "other-unit", role: "manual" }).run();
+    });
+    expect(referenceFilePage(handle.db, "Fixture guide", 1).files[0]?.equipmentId).toBeNull();
     expect(referenceFilePage(handle.db, "Fixture guide", 2).files.map(file => file.id)).toEqual(["file-0"]);
     expect(referenceFilePage(handle.db, "unit", 1).files.map(file => file.id)).toEqual(["file-40", "file-39"]);
   } finally { handle.close(); }

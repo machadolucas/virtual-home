@@ -5,9 +5,10 @@ import type { Db } from "@/db/client";
 import { asset, attachment, attachmentLink } from "@/db/schema";
 import { collapsePdfWhitespace } from "@/domain/pdfText";
 import { EXTRACTOR_VERSION } from "@/server/documents/text";
-import { documentEquipmentTargets } from "@/server/documents/service";
-import { HOUSE_DOCUMENT_LABELS, HOUSE_DOCUMENT_TERMS, type HouseDocumentType } from "@/domain/houseDocuments";
-import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
+import { documentEquipmentTargets, fileEquipmentHints } from "@/server/documents/service";
+import { HOUSE_DOCUMENT_LABELS, HOUSE_DOCUMENT_TERMS, HOUSE_DOCUMENT_TYPES, type HouseDocumentType } from "@/domain/houseDocuments";
+import { ASSET_ATTACHMENT_ROLES, ASSET_ATTACHMENT_ROLE_LABEL } from "@/features/assets/labels";
+import { searchTerms } from "@/features/search/terms";
 
 const PAGE_SIZE = 40;
 
@@ -52,17 +53,42 @@ type LibraryRow = {
   manual?: boolean;
   matchPage?: number;
   equipmentNames?: string[];
+  matchingEquipment?: string;
 };
 
-/** Match all clues on the same unit, even for manuals shared across several rooms.
- * Both search surfaces use the filing picker's product and room information. */
-export function matchingDocumentEquipment(db: Db, query: string, ids?: string[]) {
+/** Search a file by itself or together with ONE filing. Never combine two units'
+ * names, rooms, products or roles. Collapse repeated links before paging.
+ * The filing picker's labels include verified model details but no serials. */
+export function matchingFileMetadata(db: Db, query: string, ids?: string[]) {
   const units = ids ?? db.selectDistinct({ id: attachmentLink.entityId }).from(attachmentLink)
     .where(eq(attachmentLink.entityKind, "asset")).all().map(row => row.id);
-  const terms = searchTerms(query);
-  if (!units.length || !terms.length) return new Set<string>();
-  return new Set(documentEquipmentTargets(db, units).filter(unit =>
-    matchesSearchTerms(terms, [unit.name, unit.detail])).map(unit => unit.id));
+  const labels = units.length ? documentEquipmentTargets(db, units).map(unit =>
+    [unit.id, [unit.name, unit.detail].filter(Boolean).join(" · ")]) : [];
+  const terms = [...new Set(searchTerms(query))];
+  const matches = (field: ReturnType<typeof sql>) => terms.length
+    ? sql.join(terms.map(term => sql`instr(${field}, ${term}) > 0`), sql` AND `) : sql`0`;
+  const filing = sql`CASE a.house_document_type ${sql.join(HOUSE_DOCUMENT_TYPES.map(type =>
+    sql`WHEN ${type} THEN ${HOUSE_DOCUMENT_TERMS[type]}`), sql` `)} END`;
+  const role = sql`CASE l.role ${sql.join(ASSET_ATTACHMENT_ROLES.map(type =>
+    sql`WHEN ${type} THEN ${ASSET_ATTACHMENT_ROLE_LABEL[type]}`), sql` `)} ELSE 'Document' END`;
+  return sql`
+    WITH units AS MATERIALIZED (
+      SELECT value ->> 0 AS id, value ->> 1 AS label FROM json_each(${JSON.stringify(labels)})
+    ), files AS MATERIALIZED (
+      SELECT a.id, vh_search_text(concat_ws(' ', a.caption, a.original_filename, ${filing},
+        CASE WHEN a.kind='manual' THEN 'Manual' END,
+        CASE WHEN a.mime='application/pdf' THEN 'PDF' WHEN a.mime LIKE 'image/%' THEN 'Image' ELSE 'File' END)) AS clue
+      FROM attachment a
+    ), filings AS MATERIALIZED (
+      SELECT f.id, u.label, concat_ws(' ', f.clue, vh_search_text(u.label), vh_search_text(${role})) AS clue
+      FROM attachment_link l JOIN units u ON u.id=l.entity_id JOIN files f ON f.id=l.attachment_id
+      WHERE l.entity_kind='asset'
+    )
+    SELECT id, nullif(min(label), '') AS equipment FROM (
+      SELECT id, '' AS label FROM files WHERE ${matches(sql`clue`)}
+      UNION ALL SELECT id, label FROM filings WHERE ${matches(sql`clue`)}
+    ) GROUP BY id
+  `;
 }
 
 /** A single read of equipment links serves display, manual classification, and search. */
@@ -95,13 +121,11 @@ function readLibraryFiles(db: Db, query: string, filters: FileFilters) {
   const { manualsOnly, filesForEquipmentId, houseOnly } = filters;
   const drawing = houseOnly ? filters.drawing : undefined;
   const byFile = equipmentByFile(db, filesForEquipmentId);
-  const equipmentHits = query && matchingDocumentEquipment(db, query,
-    [...new Set([...byFile.values()].flatMap(row => [...row.equipment.keys()]))]);
+  const metadata = query ? db.all<{ id: string; equipment: string | null }>(matchingFileMetadata(db, query,
+    [...new Set([...byFile.values()].flatMap(row => [...row.equipment.keys()]))])) : [];
+  const matches = new Map(metadata.map(hit => [hit.id, hit.equipment]));
   const pageHits = query ? db.all<{ id: string; matchPage: number }>(matchingPdfPages(query, drawing)) : [];
   const textMatches = new Map(pageHits.map(hit => [hit.id, hit.matchPage]));
-  const needle = query.toLocaleLowerCase();
-  const terms = searchTerms(query);
-  const matches = (text: string) => text.toLocaleLowerCase().includes(needle);
   const rows: LibraryRow[] = [];
 
   const files = db.select({
@@ -120,10 +144,7 @@ function readLibraryFiles(db: Db, query: string, filters: FileFilters) {
     const filing = houseDocumentType === "general" ? "House document" : houseDocumentType ? HOUSE_DOCUMENT_LABELS[houseDocumentType] : null;
     const info = [documentFormat(file.mime), filing].filter(Boolean).join(" · ");
     const equipment = [...(links?.equipment.values() ?? [])];
-    if (!textMatches.has(file.id) &&
-        !(houseDocumentType && matchesSearchTerms(terms, [file.caption, file.originalFilename, HOUSE_DOCUMENT_TERMS[houseDocumentType]])) &&
-        !matches([file.caption, file.originalFilename, info, manual ? "Manual" : ""].join(" ")) &&
-        !(equipmentHits && equipment.some(item => equipmentHits.has(item.id)))) continue;
+    if (query && !textMatches.has(file.id) && !matches.has(file.id)) continue;
 
     rows.push({
       id: file.id,
@@ -134,6 +155,7 @@ function readLibraryFiles(db: Db, query: string, filters: FileFilters) {
       manual,
       matchPage: textMatches.get(file.id),
       equipmentNames: equipment.map((item) => item.name),
+      matchingEquipment: matches.get(file.id) ?? undefined,
     });
   }
 
@@ -225,11 +247,12 @@ export function readDocumentLibrary(db: Db, options: FileFilters & { query: stri
 /** Source files only: a service-record ID is never an attachment. */
 export function referenceFilePage(db: Db, query: string, page: number) {
   const result = paginateLibraryRows(readLibraryFiles(db, query, { manualsOnly: false }), page);
+  const hints = fileEquipmentHints(db, result.rows.map(row => row.id));
   return {
     page: result.page, lastPage: result.lastPage,
     files: result.rows.flatMap(row => row.file ? [{
       id: row.id, name: row.name, filename: row.file.originalFilename,
-      equipment: row.equipmentNames ?? [], matchPage: row.matchPage ?? null,
+      equipment: row.equipmentNames ?? [], matchPage: row.matchPage ?? null, equipmentId: hints.get(row.id) ?? null,
     }] : []),
   };
 }

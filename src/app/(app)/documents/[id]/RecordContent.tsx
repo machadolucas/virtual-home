@@ -23,6 +23,7 @@ export default async function DocumentPage({ params }: { params: Promise<{ id: s
   const service = db.select().from(serviceDocument).where(eq(serviceDocument.id, id)).get();
   const fileId = service?.attachmentId ?? id;
   const file = db.select().from(attachment).where(eq(attachment.id, fileId)).get();
+  const fileName = file?.caption || file?.originalFilename;
   if (!file && !service) return <PageScroll><DocumentBack /><p role="status">This record is unavailable. It may have been removed.</p></PageScroll>;
   const serviceTargets = service ? { ...serviceRecordTargets(db), accountId: session.user.id } : null;
   const links = file ? db.select().from(attachmentLink).where(eq(attachmentLink.attachmentId,file.id)).all() : [];
@@ -53,7 +54,7 @@ export default async function DocumentPage({ params }: { params: Promise<{ id: s
   const instructions = file ? currentInstructionsUsingFile(db, file.id) : [];
   return <PageScroll><DocumentBack /><PageHeader title={title} focusTitle={Boolean(service)} />
     <DocumentGallery id={id} />
-    {file && <FileRecords key={`${session.user.id}:${id}:${file.id}`} fileId={file.id} recordId={id} accountId={session.user.id} original={!service}
+    {file && <FileRecords key={`${session.user.id}:${id}:${file.id}`} fileId={file.id} fileName={fileName} recordId={id} accountId={session.user.id} original={!service}
       initial={{ instructions, schedules: readSourceSchedules(db, { fileId: file.id }), serviceRecords: service ? [] : serviceRecordsUsingFile(db, file.id) }}>
       <DocumentFileBody file={file} accountId={session.user.id} sameModel={sameModel} modelHints={modelHints}
         targets={targets} links={relationships} serviceRecord={Boolean(service)} textStatus={documentTextStatus(db, file)}>
@@ -63,6 +64,6 @@ export default async function DocumentPage({ params }: { params: Promise<{ id: s
         <FileSchedules />
       </DocumentFileBody>
     </FileRecords>}
-    {service && serviceTargets && <section className="mt-4"><h2 className="mb-3 font-medium">Service record</h2><ServiceDocumentDetails record={service} targets={serviceTargets} /></section>}
+    {service && serviceTargets && <section className="mt-4"><h2 className="mb-3 font-medium">Service record</h2><ServiceDocumentDetails record={service} targets={serviceTargets} attachmentName={fileName} /></section>}
   </PageScroll>;
 }

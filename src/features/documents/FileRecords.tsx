@@ -40,8 +40,8 @@ export function FileSchedules() {
   </>;
 }
 
-export function FileRecords({ initial, fileId, accountId, recordId, original, children }: {
-  initial: FileLinks; fileId: string; accountId: string; recordId: string; original: boolean; children: ReactNode;
+export function FileRecords({ initial, fileId, fileName, accountId, recordId, original, children }: {
+  initial: FileLinks; fileId: string; fileName?: string; accountId: string; recordId: string; original: boolean; children: ReactNode;
 }) {
   const active = useRecordActivity();
   const [attempt, setAttempt] = useState(0);
@@ -82,7 +82,7 @@ export function FileRecords({ initial, fileId, accountId, recordId, original, ch
           </Link>
         </li>)}</ul>
       </section>}
-      <ServiceRecordCreator attachmentId={fileId} disabled={Boolean(latest?.error)} hasServiceRecords={paperwork.length > 0} />
+      <ServiceRecordCreator attachmentId={fileId} attachmentName={fileName} disabled={Boolean(latest?.error)} hasServiceRecords={paperwork.length > 0} />
     </div>}
   </CurrentLinks.Provider>;
 }

@@ -384,6 +384,8 @@ Also:
   would be clipped). No component ever sets `outline: none` without a replacement.
 - Focus order follows the DOM; nothing uses a positive `tabindex`.
 - Dialogs and sheets trap focus and restore it to the trigger on close (Radix).
+- **Back to equipment** returns focus to the same file if it is still visible,
+  even after a tab change or a new filing changes the gallery.
 - The sidebar is a plain list of links — one tab stop each, `aria-current="page"` on the active row.
   No roving-focus widget to relearn.
 
@@ -1524,7 +1526,10 @@ The form also offers **Choose text from page** for keyboard selection. Review th
 saving. Closing the form and paging through the open manual keeps unfinished text with its original page.
 
 `/documents` lists attachment files and service-document records together. Search includes
-titles, filenames, linked equipment model details, and available PDF text. Library and header
+titles, filenames, linked equipment model details, and available PDF text. Combine words
+from a file and one linked unit in any order, such as **manual hallway fan**. This works
+in the header, Documents and **Link an existing file**. Only a phrase found in the PDF
+opens a specific page. Library and header
 search results show the first matching PDF page and open the document there. Choose Service records
 to see just the filed paperwork. Both searches can find it by equipment, provider, visit reference,
 completed work or attached filename. Unnumbered records use the type and linked subject as their title. The Manuals view lists
@@ -1548,6 +1553,11 @@ A service record must
 reference equipment, a booking or completed work. Each record type uses the same searchable related-record
 picker and can retain one of each relationship. A file, number and notes are optional. More details contains
 the provider, dates, amount and currency, and opens when editing an existing record.
+Use **Choose a saved file** to find a PDF or photo without uploading it again. A single
+unambiguous equipment link offers **Use this equipment**. Removing or changing the file
+releases a choice made from that suggestion and preserves manual choices. **Add provider**
+creates the provider separately and selects it as issuer. Canceling the draft keeps the
+provider in the directory. Choosing an issuer never changes who performed the work.
 The detail page previews private PDF/image bytes inline, edits metadata, and links/unlinks equipment
 and projects. Unlinking retains the original. Service-record deletion removes its polymorphic links,
 requires a fresh session and explicit confirmation, and never deletes the attachment itself.

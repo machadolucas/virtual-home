@@ -79,8 +79,9 @@ test("pick a booking in Documents, recover changed choices and use the proposed 
   const number = `Paper-${stamp}`;
   const invoice = page.getByLabel("Document number", { exact: true });
   await invoice.fill(number);
-  const issuer = page.locator('select[name="providerId"]');
-  await expect(issuer).toHaveValue("");
+  await page.getByText("More details", { exact: true }).click();
+  const issuer = page.getByRole("combobox", { name: "Provider", exact: true });
+  await expect(issuer).toContainText("None");
   const save = page.getByRole("button", { name: "Save service record", exact: true });
   await save.click();
   await expect(page.getByRole("main").getByRole("alert")).toContainText("This visit changed");
@@ -88,7 +89,7 @@ test("pick a booking in Documents, recover changed choices and use the proposed 
   await pick();
   await expect(invoice).toHaveValue(number);
   await page.getByRole("button", { name: "Use as issuer", exact: true }).click();
-  await expect(issuer).toHaveValue(providerPath.split("/").pop()!);
+  await expect(issuer).toContainText(provider);
   await save.click();
   const saved = page.getByRole("dialog", { name: "Document", exact: true });
   await expect(saved.getByRole("heading", { name: number, exact: true })).toBeVisible();

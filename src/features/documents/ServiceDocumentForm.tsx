@@ -9,6 +9,8 @@ import type { serviceDocumentInput, serviceRecordTargets, serviceSelection } fro
 import { SERVICE_DOCUMENT_KINDS, type ServiceDocumentKind, type serviceDocument } from "@/db/schema/maintenance";
 import { useAction } from "@/features/settings/actionClient";
 import { AssetUploader } from "@/features/assets/AssetUploader";
+import { ReferenceFilePicker } from "@/features/maintenance/ReferenceFilePicker";
+import { ProviderPicker } from "@/features/providers/ProviderPicker";
 import { confirmDiscardEdits, markEditorDirty } from "@/features/forms/unsaved";
 import { readPrice } from "@/features/inventory/units";
 import type { visitPaperwork } from "@/server/queries/documents";
@@ -23,6 +25,15 @@ export async function loadServiceTargets(fileId: string | undefined, signal: Abo
 
 type RecordData = typeof serviceDocument.$inferSelect;
 type SaveValues = z.input<typeof serviceDocumentInput> & { selection?: z.input<typeof serviceSelection> };
+type ServiceFile = { id: string; name: string; equipmentId: string | null };
+type Visit = ServiceTargets["bookings"][number]["visit"];
+
+function visitChanged(previous: Visit | undefined, current: Visit | undefined) {
+  return !!previous && (!current || previous.updatedAtMs !== current.updatedAtMs ||
+    previous.assetId !== current.assetId || previous.providerId !== current.providerId ||
+    previous.occurrenceId !== current.occurrenceId);
+}
+
 const field = "block min-h-11 w-full rounded border border-line bg-surface px-3";
 const relationships = [
   ["assetId", "equipment", "Equipment"], ["bookingId", "bookings", "Booking"], ["completionId", "completions", "Completed work"],
@@ -33,12 +44,13 @@ interface Props {
   targets: ServiceTargets;
   initial?: RecordData;
   attachmentId?: string;
+  attachmentName?: string;
   defaultEquipmentId?: string;
   onSaved?: (id: string, papers?: ReturnType<typeof visitPaperwork>) => void;
   onCancel?: () => void;
 }
 
-export function ServiceDocumentForm({ targets: opened, initial: original, attachmentId: defaultAttachment, defaultEquipmentId, onSaved, onCancel }: Props) {
+export function ServiceDocumentForm({ targets: opened, initial: original, attachmentId: defaultAttachment, attachmentName, defaultEquipmentId, onSaved, onCancel }: Props) {
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
   const detailsRef = useRef<HTMLDetailsElement>(null);
@@ -49,7 +61,7 @@ export function ServiceDocumentForm({ targets: opened, initial: original, attach
   const [targets, setTargets] = useState(opened);
   const [initial] = useState(original);
   const accountId = targets.accountId;
-  const [stale, setStale] = useState<"file" | "visit" | null>(null);
+  const [stale, setStale] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMessage, setRefreshMessage] = useState("");
   const visit = targets.expectedVisit;
@@ -60,7 +72,8 @@ export function ServiceDocumentForm({ targets: opened, initial: original, attach
   } : { assetId: initial ? initial.assetId : defaultEquipmentId ?? null,
     bookingId: initial?.bookingId ?? null, completionId: initial?.completionId ?? null };
   const [chosen, setChosen] = useState(initialLinks);
-  const [fromFile, setFromFile] = useState(false);
+  // An upload may finish after a manual equipment choice.
+  const fromFile = useRef(false);
   const booking = targets.bookings.find(item => item.id === chosen.bookingId);
   const work = targets.completions.find(item => item.id === chosen.completionId);
   const picked = [work?.visit, booking?.visit].filter(item => item != null);
@@ -78,17 +91,39 @@ export function ServiceDocumentForm({ targets: opened, initial: original, attach
   });
   const [linkError, setLinkError] = useState("");
   const [amountError, setAmountError] = useState("");
-  const [attachmentId, setAttachmentId] = useState(initial?.attachmentId ?? defaultAttachment ?? null);
+  const [attachment, setAttachment] = useState<ServiceFile | null>(() => {
+    const id = initial?.attachmentId ?? defaultAttachment;
+    return id ? { id, name: attachmentName || "Current file", equipmentId: opened.fileEquipmentId } : null;
+  });
   const [uploading, setUploading] = useState(false);
   const submitted = useRef<SaveValues | null>(null);
-  const fileUnit = !visit && !initial && defaultAttachment && defaultAttachment === attachmentId &&
-    !links.assetId && !unitId && targets.equipment.find(item => item.id === targets.fileEquipmentId);
+  const fileUnit = !visit && !initial && attachment?.equipmentId &&
+    !links.assetId && !unitId && targets.equipment.find(item => item.id === attachment.equipmentId);
   function choose(key: typeof relationships[number][0], id: string | null, file = false) {
     setChosen(previous => ({ ...previous, [key]: id }));
-    if (key === "assetId") setFromFile(file);
+    if (key === "assetId") fromFile.current = file;
     setLinkError("");
     setRefreshMessage("");
     if (formRef.current) markEditorDirty(formRef.current);
+  }
+  function chooseIssuer(id: string) {
+    setIssuer(id);
+    if (formRef.current) markEditorDirty(formRef.current);
+  }
+  function chooseFile(file: { id: string; name: string; equipmentId?: string | null } | null, lookUpEquipment = false) {
+    if (!formRef.current || file?.id === attachment?.id) return;
+    const releaseEquipment = fromFile.current;
+    if (releaseEquipment) choose("assetId", null);
+    const selectedFile = file && { id: file.id, name: file.name, equipmentId: file.equipmentId ?? null };
+    setAttachment(selectedFile);
+    markEditorDirty(formRef.current);
+    if (!selectedFile || !lookUpEquipment || visit || initial || unitId || (chosen.assetId && !releaseEquipment)) return;
+    // Only borrow a hint for this exact selection. A late reply must never
+    // replace another file, a refreshed hint, or the visits the user saw.
+    void loadServiceTargets(selectedFile.id, AbortSignal.timeout(12_000)).then(next => {
+      if (next.accountId !== accountId || !next.fileEquipmentId) return;
+      setAttachment(current => current === selectedFile ? { ...current, equipmentId: next.fileEquipmentId } : current);
+    }).catch(() => { /* Choosing equipment manually remains available. */ });
   }
   const selected = relationships.flatMap(([key, group, label]) => {
     const id = links[key];
@@ -108,11 +143,12 @@ export function ServiceDocumentForm({ targets: opened, initial: original, attach
   const save = useAction(async (input: unknown) => {
     const reply = await editServiceDocument(input);
     if (!reply.ok && !visit && (reply.error === "service_visit_changed" || reply.error === "service_file_changed")) {
-      setStale(reply.error === "service_visit_changed" ? "visit" : "file");
+      setStale(true);
     }
     return reply;
   }, {
     successTitle: visit ? "Saved to this visit" : initial ? "Service record saved" : undefined, showErrorToast: false,
+    keepUnconfirmedOn: ["filing_account_changed", "unauthorized"],
     messages: { service_record_request_conflict: "This save already recorded different service details. Reopen the record before editing it.",
       filing_account_changed: "Sign back in to the account that opened this form to save your document.",
       service_file_changed: "This file’s equipment links changed. Refresh the choices and check the equipment. Your entries are still here.",
@@ -121,11 +157,6 @@ export function ServiceDocumentForm({ targets: opened, initial: original, attach
       document_changed: "This service record changed elsewhere. Reload before editing it again.",
       document_relationship_not_found: "A linked record is no longer available. Review the links and provider before saving." },
     onSuccess: result => {
-      if (!initial) {
-        formRef.current?.reset();
-        setChosen(initialLinks);
-        setAttachmentId(defaultAttachment ?? null);
-      }
       onSaved?.(result.id, "papers" in result ? result.papers : undefined);
       if (visit) return;
       if (initial) router.refresh();
@@ -140,23 +171,33 @@ export function ServiceDocumentForm({ targets: opened, initial: original, attach
     setRefreshing(true);
     setRefreshMessage("");
     try {
-      const next = await loadServiceTargets(defaultAttachment, AbortSignal.timeout(12_000));
+      const next = await loadServiceTargets(attachment?.id, AbortSignal.timeout(12_000));
       if (next.accountId !== accountId) {
         setRefreshMessage("Sign back in to the account that opened this form.");
         return;
       }
+      // The server reports the first mismatch. A file and its selected visits
+      // may have changed together. Keep explicit choices and original history.
+      const releaseEquipment = fromFile.current && chosen.assetId !== next.fileEquipmentId;
+      const releaseBooking = booking && booking.id !== initial?.bookingId &&
+        visitChanged(booking.visit, next.bookings.find(item => item.id === booking.id)?.visit);
+      const releaseWork = work && work.id !== initial?.completionId &&
+        visitChanged(work.visit, next.completions.find(item => item.id === work.id)?.visit);
       setTargets(next);
-      if (stale === "file") {
-        if (fromFile) choose("assetId", null);
-        setRefreshMessage("Equipment updated. Choose the correct unit.");
-      } else {
-        setChosen(current => ({ ...current,
-          bookingId: current.bookingId === initial?.bookingId ? current.bookingId : null,
-          completionId: current.completionId === initial?.completionId ? current.completionId : null,
-        }));
-        setRefreshMessage("Visit choices updated. Choose the current booking or completed work.");
-      }
-      setStale(null);
+      if (attachment) setAttachment({ ...attachment, equipmentId: next.fileEquipmentId });
+      if (releaseEquipment) fromFile.current = false;
+      setChosen({
+        assetId: releaseEquipment ? null : chosen.assetId,
+        bookingId: releaseBooking ? null : chosen.bookingId,
+        completionId: releaseWork ? null : chosen.completionId,
+      });
+      setRefreshMessage([
+        "Choices updated.",
+        releaseEquipment && "Check the equipment.",
+        releaseBooking && "Choose the current booking.",
+        releaseWork && "Choose the current completed work.",
+      ].filter(Boolean).join(" "));
+      setStale(false);
       save.reset();
     } catch {
       setRefreshMessage("Couldn’t update the choices. Try again when connected.");
@@ -186,11 +227,11 @@ export function ServiceDocumentForm({ targets: opened, initial: original, attach
     }
     submitted.current = {
       id: initial?.id, expectedUpdatedAtMs: initial?.updatedAtMs, kind: data.get("kind") as ServiceDocumentKind,
-      selection: !visit && (fromFile || picked.length) ? {
-        fileEquipmentId: fromFile ? links.assetId ?? undefined : undefined,
+      selection: !visit && (fromFile.current || picked.length) ? {
+        fileEquipmentId: fromFile.current ? links.assetId ?? undefined : undefined,
         booking: booking?.visit ?? undefined, completion: work?.visit ?? undefined,
       } : undefined,
-      expectedVisit: visit, attachmentId, ...links, providerId: val("providerId"), documentNo: val("documentNo"), notes: val("notes"),
+      expectedVisit: visit, attachmentId: attachment?.id ?? null, ...links, providerId: issuer || null, documentNo: val("documentNo"), notes: val("notes"),
       issuedOn: val("issuedOn"), validUntil: val("validUntil"), amountCents: price.cents, currency: val("currency") ?? undefined,
     };
     save.run({ ...submitted.current, expectedAccountId: accountId, requestId: save.idempotencyKey });
@@ -236,36 +277,34 @@ export function ServiceDocumentForm({ targets: opened, initial: original, attach
         </Field>
         <label>Document number<input name="documentNo" defaultValue={initial?.documentNo ?? ""} maxLength={10000} className={field} /></label>
         <label className="sm:col-span-2">Notes<textarea name="notes" rows={2} defaultValue={initial?.notes ?? ""} maxLength={10000} className={field} /></label>
-        <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
-          <AssetUploader accept="application/pdf,image/*" label={attachmentId ? "Replace attached file" : "Attach file"}
-            inputLabel="Choose service document file" disabled={writing || save.unconfirmed} onUploadStateChange={setUploading}
-            onUploaded={file => {
-              if (!formRef.current) return;
-              if (fromFile && file.id !== attachmentId) choose("assetId", null);
-              setAttachmentId(file.id);
-              markEditorDirty(formRef.current);
-            }} />
-          <span role="status" className="text-sm">{uploading ? "Uploading file. You can save when it finishes." : attachmentId ? "File attached" : ""}</span>
-        </div>
+        <fieldset className="min-w-0 space-y-2 sm:col-span-2" disabled={uploading} aria-label="Service document file">
+          <ReferenceFilePicker fileName={attachment?.name ?? null} fileLabel="File attached"
+            onChoose={file => chooseFile(file)} onRemove={() => chooseFile(null)}>
+            <AssetUploader accept="application/pdf,image/*" label={attachment ? "Replace attached file" : "Attach file"}
+              inputLabel="Choose service document file" disabled={writing || save.unconfirmed} onUploadStateChange={setUploading}
+              onUploaded={file => chooseFile({ id: file.id, name: file.title }, file.deduped)} />
+          </ReferenceFilePicker>
+          {uploading && <p role="status" className="text-sm">Uploading file. You can save when it finishes.</p>}
+        </fieldset>
         {suggestions.map(suggested => <div key={suggested.id} className="flex flex-wrap items-center gap-2 text-sm sm:col-span-2">
           <span className="min-w-0 [overflow-wrap:anywhere]">{suggested.type === "booking" ? "Booked with" : "Work by"} {suggested.name}</span>
           <Button type="button" size="sm" variant="secondary" aria-pressed={issuer === suggested.id}
-            onClick={() => {
-              setIssuer(issuer === suggested.id ? "" : suggested.id);
-              if (formRef.current) markEditorDirty(formRef.current);
-            }}>{issuer === suggested.id ? "Remove as issuer" : "Use as issuer"}</Button>
+            onClick={() => chooseIssuer(issuer === suggested.id ? "" : suggested.id)}>
+            {issuer === suggested.id ? "Remove as issuer" : "Use as issuer"}</Button>
         </div>)}
         {issuer && !suggestions.some(item => item.id === issuer) && <span className="text-sm sm:col-span-2">
-          Issuer · {targets.providers.find(item => item.id === issuer)?.name}
+          Issuer · {targets.providers.find(item => item.id === issuer)?.name ?? "Unavailable provider"}
         </span>}
         <details ref={detailsRef} open={initial ? true : undefined} onInvalidCapture={event => { event.currentTarget.open = true; }}
           className="rounded-lg border border-line sm:col-span-2">
           <summary className={`cursor-pointer rounded-lg px-3 py-2.5 text-sm font-medium ${focusRing}`}>{visit ? "Provider, dates and amount" : "More details"}</summary>
           <div className="grid gap-3 px-3 pb-3 sm:grid-cols-2">
-            <Field label="Provider" className="sm:col-span-2">{({ id }) =>
-              <select id={id} name="providerId" value={issuer} onChange={event => setIssuer(event.target.value)} className={field}>
-                <option value="">None</option>{targets.providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>}
+            <Field label="Provider" className="sm:col-span-2">{({ id, describedBy }) =>
+              <ProviderPicker id={id} describedBy={describedBy} value={issuer} emptyLabel="None" disabled={writing || save.unconfirmed}
+                onValueChange={chooseIssuer} options={targets.providers.map(p => ({ value: p.id, label: p.name }))}
+                onProviderAdded={provider => setTargets(current => ({
+                  ...current, providers: [...current.providers, { id: provider.id, name: provider.name }],
+                }))} />}
             </Field>
             <label>Issued on<input type="date" name="issuedOn" defaultValue={initial?.issuedOn ?? ""} className={field} /></label>
             <label>Valid until<input type="date" name="validUntil" defaultValue={initial?.validUntil ?? ""} className={field} /></label>
@@ -297,10 +336,10 @@ export function ServiceDocumentForm({ targets: opened, initial: original, attach
   );
 }
 
-export function ServiceDocumentDetails({ record, targets }: { record: typeof serviceDocument.$inferSelect; targets: ServiceTargets }) {
+export function ServiceDocumentDetails({ record, targets, attachmentName }: { record: RecordData; targets: ServiceTargets; attachmentName?: string }) {
   const [editing, setEditing] = useState(false);
   if (editing) {
-    return <ServiceDocumentForm initial={record} targets={targets}
+    return <ServiceDocumentForm initial={record} targets={targets} attachmentName={attachmentName}
       onSaved={() => setEditing(false)} onCancel={() => setEditing(false)} />;
   }
   const provider = targets.providers.find(item => item.id === record.providerId);

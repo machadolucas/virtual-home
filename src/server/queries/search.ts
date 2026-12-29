@@ -20,14 +20,14 @@ import { kindOfMedium, MEDIUM_LABELS, systemOfMedium } from "@/features/projects
 import { ROUTE_KIND_LABEL, ROUTE_SYSTEM_LABEL } from "@/house/model/propertyTree";
 import { houseRouteHref } from "@/house/store/urlSync";
 import { listSystemRoutes } from "./assets/systemRoutes";
-import { and, asc, desc, eq, inArray, isNull, like, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, like, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { findSectionDestination } from "@/ui/shell/sectionDestinations";
 import type { Db } from "@/db/client";
 import { supplyLotHref, supplyMatcher } from "@/features/inventory/filter";
 import { supplyEquipment } from "./inventory/usage";
 import { documentHitHref } from "@/features/documents/libraryCategory";
-import { documentFormat, matchingDocumentEquipment, matchingPdfPages, serviceRecordIndex } from "./documents";
+import { documentFormat, matchingFileMetadata, matchingPdfPages, serviceRecordIndex } from "./documents";
 import { equipmentAtLocationHref, locationRecordHref, mappedHouseLocations } from "./houseLocations";
 import { equipmentDirectoryLocationId, equipmentHouseSymbols } from "./equipmentHouse";
 import { PLACEMENT_SYMBOLS, SYMBOL_LABEL } from "@/house/model/placementSymbols";
@@ -40,7 +40,7 @@ import { system, systemAsset } from "@/db/schema/assets";
 import { equipmentSearchNames } from "./assets/searchNames";
 import { equipmentMatchReason } from "@/features/assets/searchNames";
 import { ASSET_STATUS_LABEL, SYSTEM_KIND_LABEL, SYSTEM_STATUS_LABEL } from "@/features/assets/labels";
-import { HOUSE_DOCUMENT_LABELS, HOUSE_DOCUMENT_TERMS, HOUSE_DOCUMENT_TYPES, type HouseDocumentType } from "@/domain/houseDocuments";
+import { HOUSE_DOCUMENT_LABELS, type HouseDocumentType } from "@/domain/houseDocuments";
 import { asset, location, maintenancePlan, maintenanceOccurrence, completion, part, partLot, procedure, project, serviceProvider, storagePlace } from "@/db/schema";
 
 /** Per-group cap. Eight is what the header surface can show without becoming a page of its own. */
@@ -494,27 +494,19 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
       secondary: [row.trade, row.archivedAtMs !== null ? "Archived" : null].filter(Boolean).join(" · ") || null,
     })));
   collect("documents", () => {
-    const equipmentHits = [...matchingDocumentEquipment(db, query)];
-    const filingTerms = sql`CASE a.house_document_type ${sql.join(HOUSE_DOCUMENT_TYPES.map(type =>
-      sql`WHEN ${type} THEN ${HOUSE_DOCUMENT_TERMS[type]}`), sql` `)} ELSE '' END`;
-    const filedMatch = matchesFields(sql`a.caption`, sql`a.original_filename`, filingTerms);
     const pattern = `%${query.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
-    const docs = db.all<{ id: string; label: string; mime: string | null; recordType: string | null; houseType: HouseDocumentType | null; matchPage: number | null }>(sql`
-      WITH pageHits AS (${matchingPdfPages(query)})
-      SELECT id, label, mime, recordType, houseType, matchPage FROM (
-        SELECT a.id, COALESCE(NULLIF(a.caption,''),a.original_filename) AS label, a.mime AS mime, NULL AS recordType, a.house_document_type AS houseType, pageHits.matchPage
+    const docs = db.all<{ id: string; label: string; mime: string | null; recordType: string | null;
+      houseType: HouseDocumentType | null; matchPage: number | null; equipment: string | null }>(sql`
+      WITH pageHits AS (${matchingPdfPages(query)}), metadata AS (${matchingFileMetadata(db, query)})
+      SELECT id, label, mime, recordType, houseType, matchPage, equipment FROM (
+        SELECT a.id, COALESCE(NULLIF(a.caption,''),a.original_filename) AS label, a.mime AS mime, NULL AS recordType,
+          a.house_document_type AS houseType, pageHits.matchPage, metadata.equipment
         FROM attachment a
         LEFT JOIN pageHits ON pageHits.id=a.id
-        WHERE a.caption LIKE ${pattern} ESCAPE '\\' OR a.original_filename LIKE ${pattern} ESCAPE '\\'
-          OR pageHits.id IS NOT NULL
-          OR (a.house_document_type IS NOT NULL AND ${filedMatch})
-          OR EXISTS (
-            SELECT 1 FROM attachment_link al
-            WHERE al.attachment_id=a.id AND al.entity_kind='asset'
-              AND ${inArray(sql`al.entity_id`, equipmentHits)}
-          )
+        LEFT JOIN metadata ON metadata.id=a.id
+        WHERE pageHits.id IS NOT NULL OR metadata.id IS NOT NULL
         UNION ALL
-        SELECT s.id, s.name, NULL, nullif(s.info,''), NULL, NULL
+        SELECT s.id, s.name, NULL, nullif(s.info,''), NULL, NULL, NULL
         FROM (${serviceRecordIndex}) s
         WHERE s.name LIKE ${pattern} ESCAPE '\\' OR s.searchText LIKE ${pattern} ESCAPE '\\'
       ) ORDER BY label, id LIMIT ${limit + 1} OFFSET ${offset}
@@ -523,7 +515,7 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
       id: row.id, label: row.label, href: documentHitHref(row.id, row.matchPage, query),
       secondary: row.mime ? [documentFormat(row.mime),
         row.houseType === "general" ? "House document" : row.houseType ? HOUSE_DOCUMENT_LABELS[row.houseType] : null,
-        row.matchPage ? `Page ${row.matchPage}` : null].filter(Boolean).join(" · ") : row.recordType,
+        row.matchPage ? `Page ${row.matchPage}` : row.equipment].filter(Boolean).join(" · ") : row.recordType,
     }));
   });
 

@@ -19,6 +19,7 @@ export const GET = authed(async (session, request) => {
     accountId: session.user.id, page: result.page, lastPage: result.lastPage,
     files: result.rows.flatMap(row => row.file ? [{
       id: row.id, name: row.name, filename: row.file.originalFilename, format: row.info, manual: Boolean(row.manual),
+      equipment: row.matchingEquipment ?? row.equipmentNames?.[0], others: Math.max(0, (row.equipmentNames?.length ?? 0) - 1),
     }] : []),
   }, { headers: NO_STORE });
 });

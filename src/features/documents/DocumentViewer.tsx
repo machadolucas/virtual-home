@@ -313,7 +313,11 @@ export function DocumentLink({ document, children, className, gallery, page, equ
   if (ids && ids.length > 1) params.set("gallery", ids.join(","));
   if (page != null && Number.isSafeInteger(page) && page > 0) params.set("page", String(page));
   const suffix = params.size ? `?${params}` : "";
-  return <Link scroll={false} href={(`/documents/${encodeURIComponent(document.id)}${suffix}`) as Route} className={className ?? "text-left text-sm font-medium text-accent-text underline"}>{children ?? document.caption ?? document.originalFilename ?? "View document"}</Link>;
+  return <Link scroll={false} href={(`/documents/${encodeURIComponent(document.id)}${suffix}`) as Route}
+    data-equipment-file={equipmentId && !page ? JSON.stringify([equipmentId, document.id]) : undefined}
+    className={className ?? "text-left text-sm font-medium text-accent-text underline"}>
+    {children ?? document.caption ?? document.originalFilename ?? "View document"}
+  </Link>;
 }
 
 /** Keep thumbnail renderers and their PDF workers close to the visible scroll area. */

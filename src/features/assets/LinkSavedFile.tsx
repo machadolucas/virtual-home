@@ -8,7 +8,10 @@ import { fileEquipmentDocument } from "@/server/actions/documents";
 import { EquipmentFileType } from "./EquipmentFileType";
 import type { AssetDocumentRole } from "./labels";
 
-type SavedFile = { id: string; name: string; filename: string; format: string; manual: boolean };
+type SavedFile = {
+  id: string; name: string; filename: string; format: string; manual: boolean;
+  equipment?: string; others: number;
+};
 type Options = { files: SavedFile[]; page: number; lastPage: number; accountId: string };
 const accountChanged = "Sign back into the account that selected this file to confirm the link.";
 
@@ -70,7 +73,7 @@ export function LinkSavedFile({ assetId, open, onOpenChange }: {
     <details ref={disclosure} onToggle={event => onOpenChange(event.currentTarget.open)} className="rounded border border-line p-3">
       <summary ref={trigger} className="cursor-pointer text-sm font-medium">Link an existing file</summary>
       {!choice && <div className="mt-3 space-y-2">
-        <Input ref={search} type="search" aria-label="Search saved files" placeholder="Search saved files…" maxLength={200}
+        <Input ref={search} type="search" aria-label="Search saved files" placeholder="File, equipment, room or model" maxLength={200}
           value={request.query} onChange={event => setRequest({ query: event.target.value, page: 1 })} />
         {!current ? <p role="status" className="text-sm text-ink-3">Loading files…</p> : !current.data ? <>
           <p role="alert" className="text-sm text-overdue">Saved files could not be loaded.</p>
@@ -91,6 +94,9 @@ export function LinkSavedFile({ assetId, open, onOpenChange }: {
                 <span className="min-w-0 text-xs text-ink-3 [overflow-wrap:anywhere]">
                   {[file.name !== file.filename && file.filename, file.manual ? "Manual" : file.format].filter(Boolean).join(" · ")}
                 </span>
+                {file.equipment && <span className="w-full text-xs text-ink-2 [overflow-wrap:anywhere]">
+                  Linked to {file.equipment}{file.others > 0 ? ` + ${file.others} more` : ""}
+                </span>}
               </button>
             </li>)}
           </ul>

@@ -8,9 +8,9 @@ import { confirmDiscardEdits } from "@/features/forms/unsaved";
 import { loadServiceTargets, ServiceDocumentForm, type ServiceTargets } from "./ServiceDocumentForm";
 
 /** Fetch the household's choices only when someone actually starts a service record. */
-export function ServiceRecordCreator({ visitTargets, onFiled, equipmentId, attachmentId, hasServiceRecords, disabled, children }: {
+export function ServiceRecordCreator({ visitTargets, onFiled, equipmentId, attachmentId, attachmentName, hasServiceRecords, disabled, children }: {
   onFiled?: (id: string, papers: Papers) => void;
-  visitTargets?: ServiceTargets; equipmentId?: string; attachmentId?: string; hasServiceRecords?: boolean; disabled?: boolean; children?: ReactNode;
+  visitTargets?: ServiceTargets; equipmentId?: string; attachmentId?: string; attachmentName?: string; hasServiceRecords?: boolean; disabled?: boolean; children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -75,7 +75,7 @@ export function ServiceRecordCreator({ visitTargets, onFiled, equipmentId, attac
           setOpen(true);
         }}>{open ? "Cancel service record" : addLabel}</Button>}
       {open && <div ref={editor} id={id}>
-        {choices ? <ServiceDocumentForm targets={choices} attachmentId={attachmentId} defaultEquipmentId={equipmentId} onSaved={(id, papers) => {
+        {choices ? <ServiceDocumentForm targets={choices} attachmentId={attachmentId} attachmentName={attachmentName} defaultEquipmentId={equipmentId} onSaved={(id, papers) => {
           if (papers) onFiled?.(id, papers);
           close();
         }} onCancel={cancel} />
