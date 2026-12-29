@@ -222,7 +222,7 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
   await page.goto("/equipment");
-  await page.getByRole("link", { name: "Systems", exact: true }).click();
+  await page.getByRole("main").getByRole("link", { name: "Systems", exact: true }).click();
   await expect(page).toHaveURL(/\/equipment\/systems$/);
   await expect(page.getByRole("heading", { name: "Systems", exact: true, level: 1 })).toBeVisible();
   await page.getByRole("button", { name: "New system", exact: true }).click();
@@ -691,14 +691,89 @@ test("group equipment across filters, review members and reopen a saved system",
   await filters.getByRole("combobox", { name: "System" }).click();
   await page.getByRole("option", { name: new RegExp(title) }).click();
   await filters.getByRole("button", { name: "Show 4 records" }).click();
+  await expect(page).toHaveURL(systemURL.replace("/equipment/systems?", "/equipment?"));
   await expect(page.getByRole("link", { name: /^Porch light/ })).toBeVisible();
   await page.getByRole("button", { name: /Equipment filters/ }).click();
   await filters.getByRole("combobox", { name: "System" }).click();
   await page.getByRole("option", { name: "No active system" }).click();
   await filters.getByRole("button", { name: /^Show / }).click();
+  await expect(page).toHaveURL(/\/equipment$/);
   await expect(page.getByRole("link", { name: /^Porch light/ })).toHaveCount(0);
   await page.getByRole("button", { name: /Clear system filter/ }).click();
   await expect(page.getByRole("link", { name: /^Porch light/ })).toBeVisible();
+});
+
+test("open a system’s active equipment and keep filters while checking a record", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment" });
+  const sections = page.getByRole("navigation", { name: "Sections", exact: true }).filter({ visible: true });
+  const more = sections.getByRole("button", { name: "More sections" });
+  const nav = info.project.use.isMobile ? page.getByRole("dialog", { name: "All sections" }) : sections;
+  const systems = nav.getByRole("link", { name: "Systems", exact: true });
+  if (info.project.use.isMobile) await more.click();
+  await systems.click();
+  await expect(page).toHaveURL(/\/equipment\/systems$/);
+  if (info.project.use.isMobile) await more.click();
+  await expect(systems).toHaveAttribute("aria-current", "page");
+  await expect(nav.getByRole("link", { name: "Equipment", exact: true })).not.toHaveAttribute("aria-current", "page");
+  if (info.project.use.isMobile) await page.keyboard.press("Escape");
+
+  const title = `Garden circuit ${info.project.name}`;
+  await page.getByRole("button", { name: "New system" }).click();
+  const create = page.getByRole("dialog", { name: "New system" });
+  await create.getByRole("textbox", { name: /^Name/ }).fill(title);
+  await create.getByRole("tab", { name: /Equipment/ }).click();
+  await create.getByRole("checkbox", { name: /^Yard lamp/ }).check();
+  await create.getByRole("button", { name: "Create system" }).click();
+  const view = page.getByRole("link", { name: "View active equipment (1)", exact: true });
+  await expect(view).toBeVisible();
+  const hub = page.url();
+  const directory = hub.replace("/equipment/systems?", "/equipment?");
+  await view.click();
+  await expect(page).toHaveURL(directory);
+  const chip = page.getByRole("button", { name: `Clear system filter, ${title}` });
+  const lamp = page.getByRole("link", { name: /^Yard lamp/ });
+  const other = page.getByRole("link", { name: /^Eave spot/ });
+  await expect(chip).toBeVisible();
+  await expect(lamp).toBeVisible();
+  await expect(other).toHaveCount(0);
+  await page.getByRole("link", { name: "Open system", exact: true }).click();
+  await expect(page).toHaveURL(hub);
+  await view.click();
+
+  const search = page.getByRole("searchbox", { name: "Filter equipment" });
+  await search.fill("yard");
+  await page.getByRole("button", { name: "Select 1 shown", exact: true }).click();
+  const selected = page.getByRole("checkbox", { name: "Select Yard lamp", exact: true });
+  await expect(selected).toBeChecked();
+  await lamp.click();
+  const record = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await record.getByRole("tab", { name: "Connections" }).click();
+  await record.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page).toHaveURL(directory);
+  await expect(chip).toBeVisible();
+  await expect(search).toHaveValue("yard");
+  await expect(selected).toBeChecked();
+  await search.clear();
+  // A query-only navigation must not remount the selection or broaden a malformed link.
+  await page.evaluate(() => {
+    const url = new URL(location.href);
+    url.searchParams.append("system", url.searchParams.get("system")!);
+    history.pushState(null, "", url);
+  });
+  await expect(page.getByRole("button", { name: "Clear system filter, Unavailable system" })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Select all filtered" })).toBeDisabled();
+  await expect(page.getByText(/0 shown · 1 selected · 1 hidden/)).toBeVisible();
+  await page.goBack();
+  await expect(chip).toBeVisible();
+  await expect(selected).toBeChecked();
+  await chip.click();
+  await expect(page).toHaveURL(/\/equipment$/);
+  await expect(other).toBeVisible();
+  await expect(selected).toBeChecked();
+  await page.reload();
+  await expect(other).toBeVisible();
+  await expect(chip).toHaveCount(0);
 });
 
 test("review a category change across filters and distinguish a matching name from the category", async ({ page }, info) => {
@@ -1191,6 +1266,91 @@ test("link installed and planned routes to a system without changing their drawi
   await expect(region).toContainText("1 installed · 1 planned");
   expect((await fetchRoutes()).find(row => row.id === outlet.id)).toMatchObject({ systemId: null, pointIds: outlet.pointIds });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("start a system from ungrouped House lighting without changing other equipment", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/new" });
+  const base = "/api/house-model/fixture-house";
+  const { fingerprint } = await (await page.request.get(`${base}/status`)).json();
+  const prefix = `Starter ${info.project.name} ${Date.now()}`;
+  const form = page.getByRole("dialog", { name: "New equipment", exact: true });
+  const title = `Lighting setup ${info.project.name} ${Date.now()}`;
+  for (const [index, symbol] of ["ceiling_lamp", "wall_lamp", "wifi_access_point"].entries()) {
+    if (index) await page.goto("/equipment/new");
+    const name = `${prefix} ${index + 1}`;
+    await form.getByRole("textbox", { name: /^Name/ }).first().fill(name);
+    await form.getByRole("button", { name: "Add the equipment", exact: true }).click();
+    const record = page.getByRole("dialog", { name: "Equipment", exact: true });
+    await expect(record.getByRole("heading", { name, exact: true })).toBeVisible();
+    const equipmentId = new URL(page.url()).pathname.split("/").at(-1)!;
+    const saved = await page.request.put(`${base}/placements`, { data: {
+      fingerprint, viewMode: "normal", placement: { equipmentId, placementKind: "body", symbol,
+        floorId: "f-lower", roomId: "r-l-a", position: [1, 1, 1], mount: { kind: "free", height: 1 } },
+    } });
+    expect(saved.ok()).toBe(true);
+  }
+  await page.goto("/equipment/systems");
+  const section = page.getByRole("region", { name: "Group equipment from House" });
+  const lighting = section.getByRole("button", { name: /^Lighting \d+/ });
+  await expect(lighting).toBeVisible();
+  const previous = Number((await lighting.innerText()).match(/\d+/)?.[0]);
+  await info.attach("system-quick-start", { body: await page.screenshot(), contentType: "image/png" });
+  await lighting.click();
+  const picker = page.getByRole("dialog", { name: "Lighting in House" });
+  const search = picker.getByRole("searchbox", { name: "Find equipment" });
+  await search.fill(prefix);
+  await expect(picker.getByRole("checkbox", { checked: true })).toHaveCount(0);
+  await picker.getByRole("button", { name: "Select 2 shown" }).click();
+  await picker.getByRole("button", { name: "Review 2 units" }).click();
+  const review = page.getByRole("dialog", { name: "Add to system", exact: true });
+  await expect(review.getByRole("listitem")).toHaveCount(2);
+  await review.getByRole("button", { name: "Back" }).click();
+  await expect(picker.getByRole("checkbox", { checked: true })).toHaveCount(2);
+  await picker.getByRole("button", { name: "Review 2 units" }).click();
+  const create = review.getByText("New system", { exact: true });
+  if (await create.isVisible()) await create.click();
+  const name = review.getByRole("textbox", { name: /^Name/ });
+  await expect(name).toHaveValue("Lighting");
+  await expect(review.getByRole("combobox", { name: /^Kind/ })).toHaveText("Electrical");
+  await name.fill(title);
+  await review.getByRole("button", { name: "Create system" }).click();
+  await expect(page).toHaveURL(/\/equipment\/systems\?system=.+/);
+  await expect(page.getByText(title, { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: new RegExp(`^${prefix}`) })).toHaveCount(2);
+  const edit = page.getByRole("button", { name: `Edit ${title}` });
+  await edit.click();
+  const dialog = page.getByRole("dialog", { name: `Edit ${title}` });
+  const coverage = dialog.getByRole("tab", { name: /Coverage/ });
+  await coverage.click();
+  const manual = dialog.getByRole("checkbox", { name: /^Room B/ });
+  const suggested = dialog.getByRole("checkbox", { name: /^Room A/ });
+  await manual.check();
+  const addRooms = dialog.getByRole("button", { name: "Add 1 equipment room", exact: true });
+  await expect(suggested).not.toBeChecked();
+  await info.attach("system-coverage", { body: await page.screenshot(), contentType: "image/png" });
+  await addRooms.click();
+  await expect(suggested).toBeChecked();
+  await dialog.getByRole("button", { name: "Undo added rooms" }).click();
+  await expect(manual).toBeChecked();
+  await expect(suggested).not.toBeChecked();
+  await addRooms.click();
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toBeHidden();
+  await page.reload();
+  await edit.click();
+  await coverage.click();
+  await expect(manual).toBeChecked();
+  await expect(suggested).toBeChecked();
+  await expect(dialog.getByRole("button", { name: "Undo added rooms" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("link", { name: "All systems", exact: true }).click();
+  if (previous === 2) await expect(lighting).toHaveCount(0);
+  else await expect(lighting).toHaveAccessibleName(`Lighting ${previous - 2}`);
+  await section.getByRole("button", { name: /^Network equipment \d+/ }).click();
+  const network = page.getByRole("dialog", { name: /Network equipment in House/ });
+  await network.getByRole("searchbox", { name: "Find equipment" }).fill(prefix);
+  await expect(network.getByRole("checkbox")).toHaveCount(1);
 });
 
 test("open a specific House route in Systems and follow its current assignment", async ({ page }, info) => {

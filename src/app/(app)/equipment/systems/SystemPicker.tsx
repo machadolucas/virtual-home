@@ -9,6 +9,7 @@ export interface PickerOption {
   value: string;
   label: string;
   hint: string;
+  coverageRoomId?: string | null;
 }
 
 /** Limit bulk changes to the rows on screen. Never silently take just the first N matches. */

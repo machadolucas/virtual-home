@@ -1,4 +1,4 @@
-import { useId, useState, type RefObject } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { SYSTEM_KIND_LABEL } from "@/features/assets/labels";
 import { SYMBOL_LABEL, type PlacementSymbol } from "@/house/model/placementSymbols";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
@@ -7,13 +7,18 @@ import { useAction } from "@/features/settings/actionClient";
 import { addSystemMembers, upsertSystem } from "@/server/actions/assets/systems";
 import type { SystemChoice } from "@/server/queries/assets/systemChoices";
 import type { ImportSystemReviewInput } from "@/server/queries/ha/importSystemReview";
-import { Button, Dialog, Field, Input, SegmentedControl, Select } from "@/ui";
+import { Button, Dialog, Field, Input, SegmentedControl, Select, focusRingInset } from "@/ui";
 
 export interface SystemReview {
   /** A record sends only its own matching member ID and the total size of each system. */
   systems: (SystemChoice & { memberCount?: number })[];
   rows: { id: string; name: string; locationPath: string | null; houseSymbol: PlacementSymbol | null; hidden: boolean; reference?: string }[];
   expectedImport?: ImportSystemReviewInput;
+  expectedHouseGroup?: {
+    accountId: string;
+    group: string;
+    rows: { assetId: string; reviewHash: string }[];
+  };
 }
 
 export interface SystemReceipt {
@@ -23,10 +28,13 @@ export interface SystemReceipt {
 }
 
 const messages = {
+  account_changed: "Return to the account that opened this review.",
+  house_group_changed: "The equipment or its system membership changed. Refresh the groups and choose again.",
+  system_name_taken: "An active system already uses that name. Choose it or enter another name.",
   ha_link_account_changed: "The signed-in account changed. Return to the account that imported this equipment.",
   ha_import_unavailable: "This import has changed or expired. Review the units in Equipment before grouping them.",
   equipment_changed: "A selected unit or its House symbol changed. Refresh the list and choose again.",
-  system_changed: "That system is no longer active. Choose another system or create one.",
+  system_changed: "That system changed. Refresh to see the current list or choose another system.",
   system_full: `A system can have up to ${SYSTEM_MEMBER_LIMIT} units. Choose another system or select fewer units.`,
 };
 
@@ -34,23 +42,33 @@ function units(count: number) {
   return `${count} ${count === 1 ? "unit" : "units"}`;
 }
 
+function nameKey(name: string) {
+  return name.normalize().trim().replace(/\s+/gu, " ").toLowerCase();
+}
+
 export function AddToSystemDialog({
-  review: { systems, rows, expectedImport },
+  review: { systems, rows, expectedImport, expectedHouseGroup },
+  picker,
   returnFocusRef,
   onCancel,
   onSaved,
 }: {
   review: SystemReview;
+  picker?: { name: string; kind: string; content: ReactNode; onRefresh: () => void };
   returnFocusRef: RefObject<HTMLElement | null>;
   onCancel: () => void;
   onSaved: (receipt: SystemReceipt) => void;
 }) {
   const active = useRecordActivity();
   const formId = useId();
-  const [mode, setMode] = useState<"existing" | "new">(systems.length ? "existing" : "new");
-  const [systemId, setSystemId] = useState("");
-  const [name, setName] = useState("");
-  const [kind, setKind] = useState("");
+  const [choosing, setChoosing] = useState(Boolean(picker));
+  const step = useRef<HTMLDivElement>(null);
+  const sameName = picker ? systems.filter(choice => nameKey(choice.name) === nameKey(picker.name)) : [];
+  const [mode, setMode] = useState<"existing" | "new">((picker ? sameName : systems).length ? "existing" : "new");
+  const exact = sameName.length === 1 ? sameName[0] : undefined;
+  const [systemId, setSystemId] = useState(exact && exact.kind === picker?.kind ? exact.id : "");
+  const [name, setName] = useState(sameName.length ? "" : picker?.name ?? "");
+  const [kind, setKind] = useState(picker?.kind ?? "");
   const creating = mode === "new";
   const system = creating ? undefined : systems.find(choice => choice.id === systemId);
   const members = new Set(system?.memberAssetIds);
@@ -70,51 +88,79 @@ export function AddToSystemDialog({
     onSuccess: result => onSaved({ ...result, name: system!.name }),
   });
   const call = creating ? create : add;
-  const locked = call.pending || call.unconfirmed;
+  const stale = Boolean(picker && (call.error === messages.house_group_changed ||
+    call.error === messages.equipment_changed || call.error === messages.system_changed));
+  const locked = call.pending || call.unconfirmed || stale;
   const ready = !tooMany && (creating ? Boolean(name.trim() && kind) : Boolean(system && additions.length));
 
+  // Keep the search, checks and edited destination when moving between the two steps.
+  useLayoutEffect(() => {
+    if (active) step.current?.focus();
+  }, [choosing, active]);
+
   function submit() {
-    if (call.pending || !ready) return;
+    if (choosing || stale || call.pending || !ready) return;
     const expectedSymbols = additions.map(row => ({ assetId: row.id, houseSymbol: row.houseSymbol }));
+    const checks = { expectedSymbols, expectedImport, ...(expectedHouseGroup && { expectedHouseGroup }) };
     if (creating) {
       create.run({
         name: name.trim(), kind,
-        expectedSymbols, expectedImport,
+        ...checks,
         members: rows.map(row => ({ assetId: row.id })),
         idempotencyKey: create.idempotencyKey,
       });
-    } else {
-      add.run({ systemId, assetIds: additions.map(row => row.id), expectedSymbols, expectedImport, idempotencyKey: add.idempotencyKey });
+    } else if (system) {
+      add.run({
+        systemId, assetIds: additions.map(row => row.id), ...checks,
+        expectedTarget: { name: system.name, kind: system.kind }, idempotencyKey: add.idempotencyKey,
+      });
     }
   }
 
   function cancel() {
     if (call.pending) return;
     if (call.unconfirmed && !window.confirm("The save may have succeeded. Close without confirming it?")) return;
-    onCancel();
+    if (picker && (call.unconfirmed || stale)) picker.onRefresh();
+    else onCancel();
   }
 
   return (
     <Dialog
       open={active}
       hideClose
+      onOpenAutoFocus={picker ? event => { event.preventDefault(); step.current?.focus(); } : undefined}
       onOpenChange={open => { if (!open) cancel(); }}
       returnFocusRef={returnFocusRef}
-      title="Add to system"
-      description={`${units(rows.length)} selected${hidden ? ` · ${hidden} hidden by the filter` : ""}`}
+      title={choosing && picker ? `${picker.name} in House` : "Add to system"}
+      description={choosing ? "Choose equipment to group by its saved House symbol."
+        : `${units(rows.length)} selected${hidden ? ` · ${hidden} hidden by the filter` : ""}`}
       footer={
         <>
-          <Button variant="ghost" className="min-h-11 md:min-h-9" disabled={call.pending} onClick={cancel}>
-            Cancel
-          </Button>
-          <Button type="submit" form={formId} variant="primary" className="min-h-11 md:min-h-9"
-            disabled={!ready} loading={call.pending}>
-            {call.unconfirmed ? "Confirm save" : creating ? "Create system" : system ? `Add ${units(additions.length)}` : "Add to system"}
-          </Button>
+          {picker && !choosing && !call.unconfirmed && !stale
+            ? <Button variant="ghost" className="min-h-11 md:min-h-9" disabled={call.pending}
+                onClick={() => { call.reset(); setChoosing(true); }}>Back</Button>
+            : <Button variant="ghost" className="min-h-11 md:min-h-9" disabled={call.pending} onClick={cancel}>
+                Cancel
+              </Button>}
+          {stale && picker
+            ? <Button className="min-h-11 md:min-h-9" onClick={picker.onRefresh}>Refresh groups</Button>
+            : choosing
+            ? <Button key="review" variant="primary" className="min-h-11 md:min-h-9" disabled={!rows.length}
+                onClick={() => setChoosing(false)}>
+                Review {rows.length ? units(rows.length) : "selection"}
+              </Button>
+            : <Button key="save" type="submit" form={formId} variant="primary" className="min-h-11 md:min-h-9"
+                disabled={!ready} loading={call.pending}>
+                {call.unconfirmed ? "Confirm save" : creating ? "Create system" : system ? `Add ${units(additions.length)}` : "Add to system"}
+              </Button>}
         </>
       }
     >
-      <form id={formId} className="space-y-4" onSubmit={event => { event.preventDefault(); submit(); }}>
+      {picker && <div ref={step} tabIndex={-1} role="group" className={focusRingInset}
+        aria-label={choosing ? "Equipment selection" : `Choose a system for ${units(rows.length)}`}>
+        <div hidden={!choosing}>{picker.content}</div>
+      </div>}
+      {!choosing && <form id={formId} className="space-y-4" onSubmit={event => { event.preventDefault(); submit(); }}>
         {systems.length > 0 && (
           <SegmentedControl<"existing" | "new">
             ariaLabel="Destination"
@@ -135,9 +181,12 @@ export function AddToSystemDialog({
           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
             <Field label="Name" required error={create.fieldErrors.name?.[0]}>
               {({ id, invalid, describedBy }) => (
-                <Input id={id} autoFocus required maxLength={200} disabled={locked}
+                <Input id={id} autoFocus={!picker} required maxLength={200} disabled={locked}
                   aria-invalid={invalid} aria-describedby={describedBy}
-                  value={name} onChange={event => setName(event.target.value)} />
+                  value={name} onChange={event => {
+                    if (create.error === messages.system_name_taken) create.reset();
+                    setName(event.target.value);
+                  }} />
               )}
             </Field>
             <Field label="Kind" required>
@@ -183,7 +232,7 @@ export function AddToSystemDialog({
             </li>
           ))}
         </ul>
-      </form>
+      </form>}
     </Dialog>
   );
 }

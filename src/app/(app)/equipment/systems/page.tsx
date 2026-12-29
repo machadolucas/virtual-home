@@ -3,6 +3,7 @@ import { requireSessionPage } from "@/server/auth/session";
 import { pageContext } from "@/server/queries/settings/household";
 import { listLocationOptions } from "@/server/queries/assets/list";
 import { listSystems, systemEquipmentOptions } from "@/server/queries/assets/systems";
+import { houseGroupCandidates } from "@/server/queries/assets/houseGroups";
 import { equipmentHouseDestinations } from "@/server/queries/equipmentHouse";
 import { mappedHouseLocations } from "@/server/queries/houseLocations";
 import { readSystemWork } from "@/server/queries/maintenance/systemWork";
@@ -14,7 +15,7 @@ import { SystemsView } from "./SystemsView";
 export const metadata: Metadata = { title: "Systems" };
 
 export default async function SystemsPage() {
-  await requireSessionPage("/equipment/systems");
+  const session = await requireSessionPage("/equipment/systems");
   const { db, today } = pageContext();
   const systems = listSystems(db);
   const units = equipmentHouseDestinations(db, systems.flatMap(system => system.members.map(member => member.assetId)));
@@ -22,6 +23,7 @@ export default async function SystemsPage() {
   const assets = systemEquipmentOptions(db).map((unit) => ({
     value: unit.id,
     label: unit.name,
+    coverageRoomId: unit.coverageRoomId,
     hint: [
       unit.status === "planned" && ASSET_STATUS_LABEL.planned,
       equipmentPlace(unit),
@@ -36,6 +38,7 @@ export default async function SystemsPage() {
   }));
 
   return <SystemsView systems={systems} assets={assets} locations={locations}
+    accountId={session.user.id} candidates={houseGroupCandidates(db)}
     routes={Map.groupBy(listSystemRoutes(db), route => route.systemId)}
     units={units} places={places} work={readSystemWork(db, systems, today)} />;
 }

@@ -110,7 +110,11 @@ export default async function EquipmentPage({
         }
       />
 
-      {placeId !== undefined && total === 0 ? (
+      {trash && params.system !== undefined ? (
+        <EmptyState icon={<Trash2 />} title="System filters are for active equipment"
+          description="Open Trash without the system filter to see out-of-service records."
+          actions={<Link href="/equipment?view=trash" className={buttonClasses({ variant: "secondary" })}>Show all trash</Link>} />
+      ) : placeId !== undefined && total === 0 ? (
         <EmptyState icon={<Wrench />} title={scope ? "No equipment here" : "Location unavailable"}
           description={scope ? "Equipment recorded or mapped to this location appears here." : "This location may have been removed."} />
       ) : emptyDirectory ? (

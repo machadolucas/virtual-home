@@ -1,6 +1,7 @@
 import "server-only";
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { equipmentDirectoryLocationId } from "../equipmentHouse";
+import { mappedHouseLocations } from "../houseLocations";
 import type { Db } from "@/db/client";
 import {
   asset,
@@ -135,19 +136,32 @@ function mappedKind(row: { assignedLocationId: string | null; locationKind: stri
 }
 
 /** Only current units can join. Existing historical members come from the system itself. */
-export function systemEquipmentOptions(tx: Db) {
-  return tx.select({
+export function systemEquipmentOptions(tx: Db, ids?: readonly string[]) {
+  const rows = tx.select({
     id: asset.id,
     name: asset.name,
     manufacturer: asset.manufacturer,
     model: asset.modelName,
     category: asset.category,
     status: asset.status,
+    isVirtual: asset.isVirtual,
+    placeId: location.id,
     ...placeColumns,
   }).from(asset)
     .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
-    .where(and(isNull(asset.replacedByAssetId), inArray(asset.status, ["installed", "planned"])))
+    .where(and(isNull(asset.replacedByAssetId), inArray(asset.status, ["installed", "planned"]),
+      ids && inArray(asset.id, [...ids])))
     .orderBy(asc(asset.name))
-    .all()
-    .map((row) => ({ ...row, mappedKind: mappedKind(row) }));
+    .all();
+
+  // Coverage is a suggestion from the directory's effective room. An explicit assignment,
+  // even a zone or a stale room, always takes precedence over a marker in another room.
+  const places = mappedHouseLocations(tx, rows.flatMap(row =>
+    row.placeId && row.locationKind === "room" ? [row.placeId] : []));
+  return rows.map(({ isVirtual, placeId, ...row }) => ({
+    ...row,
+    mappedKind: mappedKind(row),
+    coverageRoomId: row.status === "installed" && !isVirtual && row.category !== "software" && placeId &&
+      places.get(placeId)?.selection.kind === "room" ? placeId : null,
+  }));
 }

@@ -4,7 +4,7 @@ import Link from "next/link";
 import type { Route } from "next";
 import { ListChecks, MapPin, Network, Search, Tags, Trash2 } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { EquipmentGroup, EquipmentListRow } from "@/server/queries/assets/list";
 import type { SystemChoice } from "@/server/queries/assets/systemChoices";
 import { bulkRemoveEquipment } from "@/server/actions/assets/bulk";
@@ -40,6 +40,17 @@ interface EquipmentListProps {
 
 const SELECTION_LIMIT = 1000;
 
+function replaceSystemFilter(systemId: string) {
+  const url = new URL(window.location.href);
+  if (url.pathname !== "/equipment") return;
+  // The local “No active system” option is not a system ID.
+  if (!systemId || systemId === UNGROUPED) url.searchParams.delete("system");
+  else url.searchParams.set("system", systemId);
+  if (url.href === window.location.href) return;
+  const { vhRecord, vhEditorGuard } = window.history.state ?? {};
+  window.history.replaceState({ vhRecord, vhEditorGuard }, "", url);
+}
+
 type BatchReceipt = { ids: string[] } & (
   | ({ kind: "system" } & SystemReceipt)
   | { kind: "category"; summary: string }
@@ -55,7 +66,22 @@ export function EquipmentList({
 }: EquipmentListProps) {
   const router = useRouter();
   const [query, setQuery] = useState("");
-  const [filters, setFilters] = useState(ALL_EQUIPMENT);
+  const pathname = usePathname();
+  const ids = useSearchParams().getAll("system");
+  const active = pathname === "/equipment" && mode === "active";
+  // Only an absent parameter means all equipment. Even a pasted local filter
+  // value or two identical IDs must not expose unrelated rows to Select all.
+  const systemId = ids.length === 1 ? ids[0] : undefined;
+  const requested = !active || !ids.length ? ""
+    : systemId && systems.some(item => item.id === systemId) ? systemId : "__unavailable";
+  const [lastSystem, setLastSystem] = useState(requested);
+  const [filters, setFilters] = useState({ ...ALL_EQUIPMENT, systemId: requested });
+  // A record sheet parks the directory under another URL. Reconcile only the
+  // system on return or query-only navigation, preserving search and selection.
+  if (active && requested !== lastSystem) {
+    setLastSystem(requested);
+    if (requested || filters.systemId !== UNGROUPED) setFilters({ ...filters, systemId: requested });
+  }
   const [categoryReview, setCategoryReview] = useState<CategoryReview[] | null>(null);
   const [rooms, setRooms] = useState<RoomDifference[] | null>(null);
   const filtered = Boolean(filters.category || filters.systemId || filters.symbol || filters.issue);
@@ -169,6 +195,7 @@ export function EquipmentList({
   }
 
   function changeFilters(next: EquipmentFilters) {
+    if (next.systemId !== filters.systemId) replaceSystemFilter(next.systemId);
     setFilters(next);
     setReceipt(null);
     showFirstMatch();

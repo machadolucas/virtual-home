@@ -1,0 +1,114 @@
+import { useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { ChevronRight } from "lucide-react";
+import { houseSymbolGroups, matchesSymbol } from "@/features/assets/houseSymbols";
+import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
+import { SYMBOL_LABEL } from "@/house/model/placementSymbols";
+import type { HouseGroupCandidate } from "@/server/queries/assets/houseGroups";
+import type { SystemRow } from "@/server/queries/assets/systems";
+import { cn, focusRingInset } from "@/ui";
+import { AddToSystemDialog, type SystemReview } from "../AddToSystemDialog";
+import { SystemPicker } from "./SystemPicker";
+
+type Group = { value: string; name: string; rows: HouseGroupCandidate[] };
+type Draft = Group & { accountId: string; systems: SystemReview["systems"] };
+
+function groupName(label: string) {
+  const name = label.replace(/^All /, "");
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+function GroupDialog({ draft, opener, close }: {
+  draft: Draft;
+  opener: React.RefObject<HTMLElement | null>;
+  close: () => void;
+}) {
+  const router = useRouter();
+  const [selected, setSelected] = useState<string[]>([]);
+  const options = useMemo(() => draft.rows.map(row => ({
+    value: row.id,
+    label: row.name,
+    hint: [row.locationPath, SYMBOL_LABEL[row.houseSymbol], row.reference].filter(Boolean).join(" · "),
+  })), [draft.rows]);
+  const ids = new Set(selected);
+  const chosen = draft.rows.filter(row => ids.has(row.id));
+  const kind = draft.value === "lights" ? "electrical" : draft.value === "network" ? "networking" : "";
+
+  return (
+    <AddToSystemDialog
+      returnFocusRef={opener}
+      review={{
+        systems: draft.systems,
+        rows: chosen.map(row => ({ ...row, hidden: false })),
+        expectedHouseGroup: {
+          accountId: draft.accountId,
+          group: draft.value,
+          rows: chosen.map(row => ({ assetId: row.id, reviewHash: row.reviewHash })),
+        },
+      }}
+      picker={{
+        name: draft.name,
+        kind,
+        onRefresh: () => { close(); router.refresh(); },
+        content: <SystemPicker label="Find equipment" placeholder="Name, room, model or symbol"
+          options={options} selected={selected} onChange={setSelected} limit={SYSTEM_MEMBER_LIMIT} />,
+      }}
+      onCancel={close}
+      onSaved={({ systemId }) => {
+        close();
+        router.push(`/equipment/systems?system=${encodeURIComponent(systemId)}`);
+      }}
+    />
+  );
+}
+
+/** Only explicit House symbols suggest a group. Keep the reviewed candidates stable across refreshes. */
+export function HouseGroups({ accountId, candidates, systems }: {
+  accountId: string;
+  candidates: HouseGroupCandidate[];
+  systems: SystemRow[];
+}) {
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const groups = useMemo(() => houseSymbolGroups.map(({ value, label }) => ({
+    value, name: groupName(label), rows: candidates.filter(row => matchesSymbol(value, row.houseSymbol)),
+  })).filter(group => group.rows.length).sort((a, b) => b.rows.length - a.rows.length), [candidates]);
+  if (!groups.length && !draft) return null;
+  const total = groups.reduce((count, group) => count + group.rows.length, 0);
+
+  return (
+    <section aria-label="Group equipment from House" className="rounded-lg border border-line bg-surface px-4 py-3">
+      <h2 className="text-sm font-semibold">Group equipment from House</h2>
+      <p className="mt-1 text-xs leading-5 text-ink-2">
+        {total} {total === 1 ? "unit" : "units"} without an active system, grouped by saved symbol
+      </p>
+      <div className="mt-2 grid auto-rows-fr gap-x-3 gap-y-1 min-[360px]:grid-cols-2 lg:grid-cols-3">
+        {groups.map(group => (
+          <button key={group.value} type="button" aria-haspopup="dialog"
+            className={cn("flex min-h-12 min-w-0 flex-col justify-end gap-1.5 rounded-md px-2 py-2 text-left hover:bg-surface-2",
+              focusRingInset)}
+            onClick={event => {
+              opener.current = event.currentTarget;
+              setDraft({
+                ...group, accountId,
+                systems: systems.filter(row => row.status === "active").map(({ id, name, kind, members }) => ({
+                  id, name, kind, memberAssetIds: members.map(member => member.assetId),
+                })),
+              });
+            }}>
+            <span className="flex w-full items-center gap-1 text-sm font-medium">
+              <span className="min-w-0 flex-1 text-ink [overflow-wrap:anywhere]">{group.name}</span>
+              <span className="vh-tnum text-accent-text">{group.rows.length}</span>
+              <ChevronRight className="size-4 shrink-0 text-ink-3" aria-hidden="true" />
+            </span>
+            <span aria-hidden="true" className="h-1 w-full rounded-full bg-surface-3">
+              <span className="block h-full min-w-1 rounded-full bg-accent"
+                style={{ width: `${100 * group.rows.length / total}%` }} />
+            </span>
+          </button>
+        ))}
+      </div>
+      {draft && <GroupDialog draft={draft} opener={opener} close={() => setDraft(null)} />}
+    </section>
+  );
+}

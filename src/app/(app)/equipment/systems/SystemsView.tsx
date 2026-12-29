@@ -18,6 +18,8 @@ import { DeleteSystemButton, SystemDialog } from "./SystemsEditor";
 import { equipmentPlace } from "./place";
 import { SystemMaintenance } from "./SystemMaintenance";
 import { FocusedRoute, SystemRoutes, UnassignedRoutes } from "./SystemRoutes";
+import { HouseGroups } from "./HouseGroups";
+import type { HouseGroupCandidate } from "@/server/queries/assets/houseGroups";
 
 function memberDetails(member: SystemMember) {
   return [
@@ -27,7 +29,9 @@ function memberDetails(member: SystemMember) {
   ].filter(Boolean).join(" · ");
 }
 
-export function SystemsView({ systems, assets, locations, units, places, work, routes }: {
+export function SystemsView({ systems, assets, locations, units, places, work, routes, accountId, candidates }: {
+  accountId: string;
+  candidates: HouseGroupCandidate[];
   systems: SystemRow[];
   assets: PickerOption[];
   locations: PickerOption[];
@@ -75,8 +79,9 @@ export function SystemsView({ systems, assets, locations, units, places, work, r
       {last.routeId !== undefined && (
         <FocusedRoute key={last.routeId} active={active} focus={focus} choices={routes.get(null) ?? []} systems={systems} />
       )}
+      {overview && <HouseGroups accountId={accountId} candidates={candidates} systems={systems} />}
       {overview && <UnassignedRoutes choices={routes.get(null) ?? []} systems={systems} />}
-      {last.routeId === undefined && focused.length === 0 && (!overview || !routes.get(null)?.length) && (
+      {last.routeId === undefined && focused.length === 0 && (!overview || (!routes.get(null)?.length && !candidates.length)) && (
         <EmptyState
           icon={<Network />}
           title={overview ? "No systems yet" : "System unavailable"}
@@ -94,6 +99,7 @@ export function SystemsView({ systems, assets, locations, units, places, work, r
           label: member.assetName,
           hint: memberDetails(member),
         }));
+        const activeCount = memberAssetIds.length - historical.length;
         return (
           <Panel
             key={system.id}
@@ -164,6 +170,12 @@ export function SystemsView({ systems, assets, locations, units, places, work, r
             {!overview && <SystemRoutes system={system} linked={linked} available={routes.get(null) ?? []} />}
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3">
               <h3 className="font-medium">Equipment ({memberAssetIds.length})</h3>
+              {!overview && system.status === "active" && activeCount > 0 && (
+                <Link href={`/equipment?system=${encodeURIComponent(system.id)}`}
+                  className={`${buttonClasses({ variant: "secondary", size: "sm" })} min-h-11 sm:min-h-8`}>
+                  View active equipment ({activeCount}) <ChevronRight className="size-4" aria-hidden="true" />
+                </Link>
+              )}
               {overview && linked.length > 0 && <span>{linked.length} linked {linked.length === 1 ? "route" : "routes"}</span>}
               {overview && (activity.tasks.length > 0 || activity.schedules.length > 0) && (
                 <span>Whole system · {activity.tasks.length} open · {activity.schedules.length} {activity.schedules.length === 1 ? "schedule" : "schedules"}</span>

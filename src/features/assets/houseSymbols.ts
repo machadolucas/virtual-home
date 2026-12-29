@@ -16,6 +16,7 @@ const groups = [
 ] satisfies { value: string; label: string; symbols: PlacementSymbol[] }[];
 
 const bySymbol = new Map<PlacementSymbol, { value: string; label: string }>();
+export const houseSymbolGroups = groups;
 for (const group of groups) {
   for (const symbol of group.symbols) bySymbol.set(symbol, group);
 }

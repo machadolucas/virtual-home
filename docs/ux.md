@@ -15,7 +15,7 @@ The fixed record header keeps the saved name in view as you scroll and shows **D
 while you have unsaved edits. Close returns to the starting view. Open **Unsaved drafts**
 to return to a named record in this tab. The saved name stays stable while editing it.
 
-Desktop sections are grouped as Work (Today, Projects, Maintenance plans), House (House, Equipment, Supplies, Shopping) and Records (Procedures, Providers, Documents, History). Phones have five fixed destinations: Today, House, Equipment, Shopping and More. More exposes every remaining destination and marks the current section.
+Desktop sections are grouped as Work (Today, Projects, Maintenance plans), House (House, Equipment, Systems, Supplies, Shopping) and Records (Procedures, Providers, Documents, History). Phones have five fixed destinations: Today, House, Equipment, Shopping and More. More exposes every remaining destination and marks the current section.
 
 | Section | Route | What it answers |
 |---|---|---|
@@ -680,9 +680,13 @@ categories, the result offers to group the same units. After grouping, it offers
 categories. Each follow-up opens its own review with the original selection, even if a filter now
 hides some units. A new search or selection clears the shortcut.
 
-Search the header for **Systems** to open the section, or find a system by its name, kind or a
+Open **Systems** in the sidebar or under **More** on phones. The header search finds a system by its name, kind or a
 member’s name. The preview identifies the member when it explains the match. Project and search
 links open the matching group directly.
+
+Choose **View active equipment** on an active system to open Equipment with the group already selected.
+Search within that group, open a record and return to the same selection. An unavailable or
+ambiguous system link keeps the results empty until you clear the filter or choose another system.
 
 **Select equipment → Add to system** groups the selection in a new or existing active system.
 Review includes units hidden by the current filter and marks existing members. Additions leave
@@ -695,11 +699,20 @@ Open a system for its full equipment list. **Locate** goes to a verified marker 
 from each unit’s location. The system page also shows its own open tasks and recurring schedules.
 Choose **Add work** or **Schedule maintenance** on an active system to preselect the group.
 The task and supply totals apply once to the whole system. Each system has separate drafts.
+
+**Group equipment from House** starts with current equipment that has an explicit House
+symbol and no active system. Open a group, filter the equipment and choose the units to
+include. Review their rooms and symbols, then select an existing system or edit the suggested
+name and kind. The shortcut leaves categories, placements and rooms served unchanged.
 Tasks keep their original target if a schedule moves later. **View system** returns to the
 group from either a task or a plan.
 
 In **Systems → Edit**, change the name or status under Details. Search Equipment by name, room, manufacturer, model or category.
 Use Coverage for places served even if the equipment is elsewhere. Each tab counts its selection.
+If the rooms with installed equipment are served, choose **Add equipment rooms** to include
+the listed rooms once. An assigned room takes precedence over a marker. You can uncheck
+individual rooms or undo the addition without losing manual choices. These additions follow
+the equipment selection until Save. Saved coverage then stays independent of equipment moves.
 Bulk changes affect only the visible matches. **Selected only** helps review the result before Save.
 Cancel discards edits. A system can hold 200 units and 100 places. A saved role stays with its
 member. Equipment that has gone out of service stays listed until explicitly removed.

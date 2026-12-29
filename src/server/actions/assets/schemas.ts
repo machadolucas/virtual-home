@@ -274,8 +274,22 @@ export const setLinkStateInput = z.object({
   linkState: z.enum(["active", "retired"]),
 });
 
+const expectedHouseGroup = z.strictObject({
+  accountId: z.string().min(1).max(240),
+  group: z.string().min(1).max(64),
+  rows: z.array(z.strictObject({
+    assetId: z.string().min(1).max(128),
+    reviewHash: z.string().regex(/^[a-f0-9]{64}$/),
+  })).min(1).max(SYSTEM_MEMBER_LIMIT),
+}).optional();
+
 export const upsertSystemInput = z.object({
   expectedImport: importSystemReviewInput.optional(),
+  expectedHouseGroup,
+  coverageSources: z.array(z.strictObject({
+    assetId: z.string().min(1).max(128),
+    locationId: z.string().min(1).max(128),
+  })).max(SYSTEM_MEMBER_LIMIT).optional(),
   systemId: z.string().min(1).nullable().optional(),
   idempotencyKey: z.string().min(8).max(200).optional(),
   expectedSymbols,
@@ -302,6 +316,8 @@ export const upsertSystemInput = z.object({
 
 export const addSystemMembersInput = z.object({
   expectedImport: importSystemReviewInput.optional(),
+  expectedHouseGroup,
+  expectedTarget: z.strictObject({ name: z.string().min(1).max(200), kind: z.enum(SYSTEM_KINDS) }).optional(),
   systemId: z.string().min(1),
   assetIds: selectedEquipmentIds,
   expectedSymbols,

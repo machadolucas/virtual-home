@@ -7,6 +7,7 @@ import { SYSTEM_KINDS, SYSTEM_STATUSES, type SystemKind, type SystemStatus } fro
 import { Button, Dialog, Field, Input, Select, Tabs, TabsPanel, Textarea } from "@/ui";
 import { SYSTEM_KIND_LABEL, SYSTEM_STATUS_LABEL } from "@/features/assets/labels";
 import { SYSTEM_LOCATION_LIMIT, SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
+import { equipmentRooms, keepEquipmentRooms } from "@/features/assets/coverageRooms";
 import { useAction } from "@/features/settings/actionClient";
 import { deleteSystem, upsertSystem } from "@/server/actions/assets/systems";
 import { SystemPicker, type PickerOption } from "./SystemPicker";
@@ -20,6 +21,7 @@ interface SystemDraft {
   description: string;
   memberAssetIds: string[];
   locationIds: string[];
+  coverageSources?: { assetId: string; locationId: string }[];
 }
 
 const emptySystem: SystemDraft = {
@@ -37,12 +39,13 @@ export function SystemDialog({
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(initial);
+  const rooms = open ? equipmentRooms(draft, assets, locations) : null;
   const editing = initial.systemId !== undefined;
   const call = useAction(upsertSystem, {
     successTitle: editing ? "System saved" : undefined,
     messages: {
       system_changed: "This system changed since you opened it. Reload to review the latest members before editing again.",
-      equipment_changed: "Some equipment is no longer available. Reload to review the current list.",
+      equipment_changed: "Equipment or its room changed. Reload to review the current list.",
     },
     onSuccess: result => {
       setOpen(false);
@@ -106,6 +109,7 @@ export function SystemDialog({
               description: draft.description,
               members: draft.memberAssetIds.map((assetId) => ({ assetId })),
               locationIds: draft.locationIds,
+              coverageSources: draft.coverageSources?.length ? draft.coverageSources : undefined,
             })}
           >
             {call.unconfirmed ? "Confirm save" : editing ? "Save" : "Create system"}
@@ -164,7 +168,7 @@ export function SystemDialog({
             {assets.length ? (
               <SystemPicker label="Find equipment" placeholder="Name, room, model or category"
                 options={assets} selected={draft.memberAssetIds} limit={SYSTEM_MEMBER_LIMIT}
-                onChange={(ids) => set("memberAssetIds", ids)} />
+                onChange={ids => setDraft({ ...draft, ...keepEquipmentRooms(draft, ids) })} />
             ) : <p>Add equipment to the directory to choose members.</p>}
           </TabsPanel>
           <TabsPanel value="places" forceMount className="pt-3 data-[state=inactive]:hidden">
@@ -173,9 +177,35 @@ export function SystemDialog({
                 <p className="mb-2 text-xs leading-5 text-ink-3">
                   Choose the places this system serves. Its equipment can be installed elsewhere.
                 </p>
+                {rooms && rooms.labels.length > 0 && (
+                  <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-surface-2 p-2">
+                    <Button className="min-h-11 md:min-h-8" size="sm" disabled={rooms.tooMany}
+                      onClick={() => setDraft({ ...draft, ...rooms.selection })}>
+                      Add {rooms.labels.length} equipment {rooms.labels.length === 1 ? "room" : "rooms"}
+                    </Button>
+                    <p className="max-h-20 min-w-0 flex-1 basis-44 overflow-y-auto text-xs leading-5 text-ink-2 [overflow-wrap:anywhere]">
+                      {rooms.tooMany && <>Choose rooms individually to stay within {SYSTEM_LOCATION_LIMIT} places. </>}
+                      {rooms.labels.join(" / ")}
+                    </p>
+                  </div>
+                )}
+                {!!draft.coverageSources?.length && (
+                  <div className="mb-2 flex flex-wrap items-center gap-x-2">
+                    <p className="min-w-0 flex-1 basis-40 text-xs leading-5 text-ink-2">
+                      Added rooms follow your equipment selection until you save.
+                    </p>
+                    <Button size="sm" variant="ghost" className="min-h-11 md:min-h-8"
+                      onClick={() => setDraft({ ...draft, ...keepEquipmentRooms(draft, draft.memberAssetIds, true) })}>
+                      Undo added rooms
+                    </Button>
+                  </div>
+                )}
                 <SystemPicker label="Find places" placeholder="Room, floor or building"
                   options={locations} selected={draft.locationIds} limit={SYSTEM_LOCATION_LIMIT}
-                  onChange={(ids) => set("locationIds", ids)} />
+                  onChange={ids => setDraft({
+                    ...draft, locationIds: ids,
+                    coverageSources: draft.coverageSources?.filter(source => ids.includes(source.locationId)),
+                  })} />
               </>
             ) : <p>Import a house model to choose places.</p>}
           </TabsPanel>

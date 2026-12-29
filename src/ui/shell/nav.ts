@@ -8,6 +8,7 @@ import {
   CalendarCheck,
   House,
   Wrench,
+  Network,
   FolderKanban,
   ClipboardList,
   BookOpen,
@@ -45,6 +46,7 @@ export const MAIN_NAV: readonly NavItem[] = [
   { ...SECTION_DESTINATIONS.today, icon: CalendarCheck, owns: ["/tasks"] },
   { ...SECTION_DESTINATIONS.house, icon: House },
   { ...SECTION_DESTINATIONS.equipment, icon: Wrench },
+  { ...SECTION_DESTINATIONS.systems, icon: Network },
   { ...SECTION_DESTINATIONS.projects, icon: FolderKanban },
   { ...SECTION_DESTINATIONS.plans, icon: ClipboardList },
   { ...SECTION_DESTINATIONS.procedures, icon: BookOpen },
@@ -55,7 +57,7 @@ export const MAIN_NAV: readonly NavItem[] = [
 
 export const NAV_GROUPS = [
   { label: "Work", hrefs: ["/today", "/projects", "/plans"] },
-  { label: "House", hrefs: ["/house", "/equipment", "/supplies", "/supplies/shopping"] },
+  { label: "House", hrefs: ["/house", "/equipment", "/equipment/systems", "/supplies", "/supplies/shopping"] },
   { label: "Records", hrefs: ["/procedures", "/providers", "/documents", "/history"] },
 ] as const;
 

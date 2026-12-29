@@ -1,4 +1,5 @@
 import { ListFilter, X } from "lucide-react";
+import Link from "next/link";
 import { ASSET_CATEGORIES, type AssetCategory } from "@/db/schema";
 import { CATEGORY_LABEL, SYSTEM_KIND_LABEL } from "@/features/assets/labels";
 import { symbolFilterLabel } from "@/features/assets/houseSymbols";
@@ -88,6 +89,7 @@ export function EquipmentFilterMenu({ filters, systems, symbols, issues, shown, 
             <Select
               id={id}
               value={filters.systemId || "__all"}
+              placeholder="Unavailable system"
               onValueChange={(value) => onChange({ ...filters, systemId: value === "__all" ? "" : value })}
               options={[
                 { value: "__all", label: "All equipment" },
@@ -111,8 +113,8 @@ export function EquipmentFilterMenu({ filters, systems, symbols, issues, shown, 
 }
 
 export function ActiveEquipmentFilters({ filters, systems, onChange, shown, selectAll }: FilterProps & { selectAll?: () => void }) {
-  const systemName = filters.systemId === UNGROUPED ? "No active system"
-    : systems.find((item) => item.id === filters.systemId)?.name ?? "Unavailable system";
+  const system = systems.find(item => item.id === filters.systemId);
+  const systemName = filters.systemId === UNGROUPED ? "No active system" : system?.name ?? "Unavailable system";
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
       {filters.issue && (
@@ -142,6 +144,12 @@ export function ActiveEquipmentFilters({ filters, systems, onChange, shown, sele
           iconTrailing={<X aria-hidden="true" className="size-3.5 shrink-0" />}>
           <span className="truncate">{systemName}</span>
         </Button>
+      )}
+      {system && (
+        <Link href={`/equipment/systems?system=${encodeURIComponent(system.id)}`}
+          className="inline-flex min-h-11 items-center text-sm text-accent-text underline underline-offset-4 md:min-h-8">
+          Open system
+        </Link>
       )}
       {selectAll ? (
         <Button size="sm" variant="ghost" className="min-h-11 px-1 text-accent-text md:min-h-8" onClick={selectAll}>

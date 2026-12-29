@@ -7,8 +7,12 @@ import { newId, nowMs } from "@/db/ids";
 import { asset, infraRoute, location, maintenanceOccurrence, maintenancePlan, projectLink, system, systemAsset, systemLocation } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { writeAudit } from "@/domain/inventory";
+import { houseSymbolGroups, matchesSymbol } from "@/features/assets/houseSymbols";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { action, freshAction } from "@/server/api/action";
+import { HttpError } from "@/server/api/handler";
+import { houseGroupCandidates } from "@/server/queries/assets/houseGroups";
+import { systemEquipmentOptions } from "@/server/queries/assets/systems";
 import { equipmentHouseSymbols } from "@/server/queries/equipmentHouse";
 import { verifiedImportAssetIds } from "@/server/queries/ha/importSystemReview";
 import { userContext } from "@/server/queries/settings/household";
@@ -41,6 +45,26 @@ function requireReviewedSymbols(tx: Db, ids: string[], review: UpsertSystemInput
   if (ids.some(id => expected.get(id) !== (symbols.get(id) ?? null))) throw new ConflictError("equipment_changed");
 }
 
+function requireHouseGroup(
+  tx: Db, accountId: string, ids: string[], input: Pick<UpsertSystemInput, "expectedHouseGroup" | "expectedImport">,
+): void {
+  const review = input.expectedHouseGroup;
+  if (!review) return;
+  if (accountId !== review.accountId) throw new HttpError(403, "account_changed");
+  if (input.expectedImport || !houseSymbolGroups.some(group => group.value === review.group)) {
+    throw new ConflictError("house_group_changed");
+  }
+  const expected = new Map(review.rows.map(row => [row.assetId, row.reviewHash]));
+  if (review.rows.length !== ids.length || expected.size !== ids.length || ids.some(id => !expected.has(id))) {
+    throw new ConflictError("house_group_changed");
+  }
+  const current = houseGroupCandidates(tx, ids);
+  if (current.length !== ids.length || current.some(row =>
+    !matchesSymbol(review.group, row.houseSymbol) || expected.get(row.id) !== row.reviewHash)) {
+    throw new ConflictError("house_group_changed");
+  }
+}
+
 function requireImportedEquipment(
   tx: Db, accountId: string, review: UpsertSystemInput["expectedImport"], ids: string[],
   members?: ReadonlyMap<string, string | null>,
@@ -53,6 +77,18 @@ function requireImportedEquipment(
     verified.some(id => !submitted.has(id) && !members?.has(id))) {
     throw new ConflictError("ha_import_unavailable");
   }
+}
+
+/** Only rooms selected via the shortcut depend on equipment. Manual coverage is independent. */
+function requireCoverageSources(tx: Db, members: string[], locations: string[], sources: UpsertSystemInput["coverageSources"]) {
+  if (!sources?.length) return;
+  const ids = sources.map(source => source.assetId);
+  if (new Set(ids).size !== ids.length ||
+    sources.some(row => !members.includes(row.assetId) || !locations.includes(row.locationId))) {
+    throw new ConflictError("equipment_changed");
+  }
+  const current = new Map(systemEquipmentOptions(tx, ids).map(row => [row.id, row.coverageRoomId]));
+  if (sources.some(row => current.get(row.assetId) !== row.locationId)) throw new ConflictError("equipment_changed");
 }
 
 function revalidateSystems(): void {
@@ -81,6 +117,14 @@ export const upsertSystem = action(upsertSystemInput, async (input, session) => 
       }
 
       const ids = input.members.map((member) => member.assetId);
+      if (input.expectedHouseGroup) {
+        if (before || input.status !== "active") throw new ConflictError("house_group_changed");
+        requireHouseGroup(tx, session.user.id, ids, input);
+        const key = (name: string) => name.normalize().trim().replace(/\s+/gu, " ").toLowerCase();
+        const name = key(input.name);
+        const active = tx.select({ name: system.name }).from(system).where(eq(system.status, "active")).all();
+        if (active.some(row => key(row.name) === name)) throw new ConflictError("system_name_taken");
+      }
       if (before && input.expectedImport) throw new ConflictError("ha_import_unavailable");
       requireImportedEquipment(tx, session.user.id, input.expectedImport, ids);
       if (new Set(ids).size !== ids.length) {
@@ -90,6 +134,7 @@ export const upsertSystem = action(upsertSystemInput, async (input, session) => 
       requireCurrentEquipment(tx, ids.filter((assetId) => !roles.has(assetId)));
       requireReviewedSymbols(tx, ids, input.expectedSymbols);
       const locations = [...new Set(input.locationIds)];
+      requireCoverageSources(tx, ids, locations, input.coverageSources);
       if (locations.length > 0 && tx.select({ id: location.id }).from(location)
         .where(inArray(location.id, locations)).all().length !== locations.length) {
         throw new ConflictError("equipment_location_unavailable");
@@ -160,7 +205,11 @@ export const addSystemMembers = action(addSystemMembersInput, async (input, sess
     writeTx(db, (tx) => {
       const ctx = userContext(session, tx);
       const row = tx.select().from(system).where(eq(system.id, systemId)).get();
-      if (row?.status !== "active") throw new ConflictError("system_changed");
+      const target = input.expectedTarget;
+      if (row?.status !== "active" || (target && (target.name !== row.name || target.kind !== row.kind))) {
+        throw new ConflictError("system_changed");
+      }
+      requireHouseGroup(tx, session.user.id, assetIds, input);
       requireCurrentEquipment(tx, assetIds);
       requireReviewedSymbols(tx, assetIds, input.expectedSymbols);
       const roles = memberRoles(tx, systemId);

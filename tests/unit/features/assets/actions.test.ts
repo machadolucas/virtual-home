@@ -89,6 +89,7 @@ import { browseRegistry, listLinkableEntities } from "@/server/queries/ha/regist
 import { missingRepairSource, readRepairChoices } from "@/server/queries/assets/repair";
 import { readSupplyMatches, saveSupplyMatches } from "@/server/actions/assets/supplyMatches";
 import { supplyMatchCounts } from "@/server/queries/assets/supplyMatches";
+import { houseGroupCandidates } from "@/server/queries/assets/houseGroups";
 import { listEquipment } from "@/server/queries/assets/list";
 import { readAssetDetail } from "@/server/queries/assets/detail";
 import { listTrashEquipment } from "@/server/queries/assets/trash";
@@ -1250,6 +1251,134 @@ describe("systems", () => {
   function readMembers(id: string) {
     return world.handle.db.select().from(systemAsset).where(eq(systemAsset.systemId, id)).all();
   }
+
+  it("checks only reviewed equipment rooms, preserves manual coverage and safely retries a saved selection", async () => {
+    const db = world.handle.db;
+    const a = seedAsset(world, { locationId: null });
+    placeSensor(a);
+    const room = newId();
+    writeTx(db, tx => tx.insert(location).values({
+      id: room, parentId: world.propertyId, slug: "workshop", kind: "room", name: "Workshop",
+      modelRevisionId: "rev", modelNodeId: "room", createdAtMs: 1, updatedAtMs: 1,
+    }).run());
+    const b = seedAsset(world, { locationId: room });
+    const first = { assetId: a, locationId: room };
+    const second = { assetId: b, locationId: room };
+    const input = {
+      name: "Heating", kind: "heating", members: [{ assetId: a, role: "valve" }, { assetId: b }],
+      locationIds: [room, world.locationId], coverageSources: [first, second], idempotencyKey: newId(),
+    };
+    for (const change of [
+      { members: [{ assetId: a }] }, { locationIds: [world.locationId] }, { coverageSources: [first, first] },
+      { coverageSources: [{ ...first, locationId: world.locationId }] },
+    ]) {
+      expect(expectRefusal(await upsertSystem({ ...input, ...change }))).toBe("equipment_changed");
+    }
+    expect(db.select().from(system).all()).toHaveLength(0);
+    const saved = unwrap(await upsertSystem(input));
+    const before = readSystem(saved.systemId);
+    const edit = { ...input, ...saved, name: "Heat", idempotencyKey: newId() };
+    writeTx(db, tx => tx.update(assetPlacement).set({ needsReconciliation: true }).where(eq(assetPlacement.assetId, a)).run());
+    expect(unwrap(await upsertSystem(input))).toEqual(saved);
+    expect(expectRefusal(await upsertSystem(edit))).toBe("equipment_changed");
+    writeTx(db, tx => tx.update(asset).set({ locationId: world.locationId }).where(eq(asset.id, b)).run());
+    expect(expectRefusal(await upsertSystem({ ...edit, coverageSources: [second] }))).toBe("equipment_changed");
+    expect(readSystem(saved.systemId)).toEqual(before);
+    expect(readMembers(saved.systemId)).toContainEqual({ systemId: saved.systemId, assetId: a, role: "valve" });
+    expect(db.select().from(systemLocation).all().map(row => row.locationId).sort()).toEqual([room, world.locationId].sort());
+    unwrap(await upsertSystem({ ...edit, coverageSources: undefined }));
+    expect(readSystem(saved.systemId).name).toBe("Heat");
+  });
+
+  function houseReview() {
+    const a = seedAsset(world);
+    const b = seedAsset(world, { status: "planned" });
+    placeSensor(a);
+    writeTx(world.handle.db, tx => tx.insert(assetPlacement).values({
+      id: "second-marker", assetId: b, modelRevisionId: "rev", modelNodeId: "room", placementKind: "body",
+      posX: 2, posY: 1, posZ: 1, symbol: "motion_sensor", createdAtMs: 1, updatedAtMs: 1,
+    }).run());
+    const rows = houseGroupCandidates(world.handle.db).map(({ id, reviewHash }) => ({ assetId: id, reviewHash }));
+    expect(rows).toHaveLength(2);
+    return { a, b, review: { accountId: world.user.id, group: "sensors", rows } };
+  }
+
+  it("checks the exact House selection, account and group on both system actions", async () => {
+    const { a, b, review } = houseReview();
+    const { systemId } = unwrap(await upsertSystem({ name: "Existing", kind: "other" }));
+    const create = { name: "Sensors", kind: "other", members: [{ assetId: a }, { assetId: b }] };
+    const add = { systemId, assetIds: [a, b], idempotencyKey: newId() };
+    const first = review.rows[0]!;
+    const second = review.rows[1]!;
+    for (const expectedHouseGroup of [
+      { ...review, group: "lights" }, { ...review, group: "sensor" },
+      { ...review, rows: [first] }, { ...review, rows: [first, first] },
+      { ...review, rows: [first, { ...second, assetId: newId() }] },
+      { ...review, rows: [first, { ...second, reviewHash: first.reviewHash }] },
+    ]) {
+      expect(expectRefusal(await upsertSystem({ ...create, expectedHouseGroup }))).toBe("house_group_changed");
+      expect(expectRefusal(await addSystemMembers({ ...add, expectedHouseGroup }))).toBe("house_group_changed");
+    }
+    const wrongAccount = { ...review, accountId: newId() };
+    expect(expectRefusal(await upsertSystem({ ...create, expectedHouseGroup: wrongAccount }))).toBe("account_changed");
+    expect(expectRefusal(await addSystemMembers({ ...add, expectedHouseGroup: wrongAccount }))).toBe("account_changed");
+    expect(expectRefusal(await upsertSystem({ ...create, systemId, expectedHouseGroup: review }))).toBe("house_group_changed");
+    expect(readSystem(systemId).name).toBe("Existing");
+    expect(readMembers(systemId)).toEqual([]);
+    expect(world.handle.db.select().from(system).all()).toHaveLength(1);
+    for (const expectedTarget of [{ name: "Original", kind: "other" }, { name: "Existing", kind: "electrical" }]) {
+      expect(expectRefusal(await addSystemMembers({ ...add, expectedHouseGroup: review, expectedTarget }))).toBe("system_changed");
+    }
+    expect(readMembers(systemId)).toEqual([]);
+    const input = { ...add, expectedHouseGroup: { ...review, rows: [second, first] },
+      expectedTarget: { name: "Existing", kind: "other" } };
+    expect(unwrap(await addSystemMembers(input)).addedCount).toBe(2);
+    expect(unwrap(await addSystemMembers(input)).addedCount).toBe(2);
+    expect(expectRefusal(await addSystemMembers({ ...input, idempotencyKey: newId() }))).toBe("house_group_changed");
+  });
+
+  it("protects only House creation against active name collisions and saves a reviewed subset once", async () => {
+    const { review } = houseReview();
+    const first = review.rows[0]!;
+    const input = {
+      name: "Room sensors", kind: "other", idempotencyKey: newId(), members: [{ assetId: first.assetId }],
+      expectedHouseGroup: { ...review, rows: [first] },
+    };
+    const details = { name: "ROOM    Sensors", kind: "other" };
+    const { systemId } = unwrap(await upsertSystem(details));
+    expect(expectRefusal(await upsertSystem(input))).toBe("system_name_taken");
+    unwrap(await upsertSystem({ ...details, systemId, status: "decommissioned" }));
+    const created = unwrap(await upsertSystem(input));
+    expect(unwrap(await upsertSystem(input))).toEqual(created);
+    expect(readMembers(created.systemId)).toEqual([{ systemId: created.systemId, assetId: first.assetId, role: null }]);
+    expect(houseGroupCandidates(world.handle.db).map(row => row.id)).toEqual([review.rows[1]!.assetId]);
+    unwrap(await upsertSystem(details));
+  });
+
+  it.each(["symbol", "name", "room", "model", "status", "system"])(
+    "rejects the whole House selection after a change to one unit's %s", async change => {
+      const { a, b, review: expectedHouseGroup } = houseReview();
+      const db = world.handle.db;
+      const { systemId } = unwrap(await upsertSystem({ name: "Existing", kind: "other" }));
+      writeTx(db, tx => {
+        if (change === "symbol") tx.update(assetPlacement).set({ symbol: "motion_sensor" }).where(eq(assetPlacement.assetId, a)).run();
+        if (change === "name") tx.update(asset).set({ name: "Renamed" }).where(eq(asset.id, a)).run();
+        if (change === "room") tx.update(location).set({ name: "Office" }).where(eq(location.id, world.locationId)).run();
+        if (change === "model") tx.update(asset).set({ modelName: "A" }).where(eq(asset.id, a)).run();
+        if (change === "status") tx.update(asset).set({ status: "installed" }).where(eq(asset.id, b)).run();
+        if (change === "system") tx.insert(systemAsset).values({ systemId, assetId: a }).run();
+      });
+      const before = readMembers(systemId);
+      expect(expectRefusal(await upsertSystem({
+        name: "Sensors", kind: "other", members: [{ assetId: a }, { assetId: b }], expectedHouseGroup,
+      }))).toBe("house_group_changed");
+      expect(expectRefusal(await addSystemMembers({
+        systemId, assetIds: [a, b], expectedHouseGroup, idempotencyKey: newId(),
+      }))).toBe("house_group_changed");
+      expect(readMembers(systemId)).toEqual(before);
+      expect(db.select().from(system).all()).toHaveLength(1);
+    },
+  );
 
   it("checks the full symbol review before creating a system or adding any members", async () => {
     const a = seedAsset(world);

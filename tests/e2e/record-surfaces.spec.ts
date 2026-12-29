@@ -244,7 +244,7 @@ test("opening a house equipment record preserves its canvas, selection and camer
 test("static shopping and systems hubs are not mistaken for dynamic records",async({page})=>{
  await page.context().setExtraHTTPHeaders({"x-forwarded-for":nextClientIp()});
  await login(page,"lucas",{next:"/equipment"});
- await page.locator('a[href="/equipment/systems"]:visible').click();
+ await page.getByRole("main").getByRole("link",{name:"Systems",exact:true}).click();
  await expect(page).toHaveURL(/\/equipment\/systems$/);
  await expect(page.getByRole("heading",{name:"Systems",exact:true})).toBeVisible();
  await expect(page.getByRole("dialog")).toBeHidden();

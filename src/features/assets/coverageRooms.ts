@@ -1,0 +1,45 @@
+import { SYSTEM_LOCATION_LIMIT } from "./systemLimits";
+
+type Source = { assetId: string; locationId: string };
+type Selection = {
+  memberAssetIds: string[];
+  locationIds: string[];
+  coverageSources?: Source[];
+};
+
+/** Match on IDs even if labels repeat across floors. A manually selected place is
+ * never turned into a suggestion, so undo cannot take it away. */
+export function equipmentRooms(
+  draft: Selection,
+  assets: readonly { value: string; coverageRoomId?: string | null }[],
+  places: readonly { value: string; label: string; hint: string }[],
+) {
+  const selected = new Set(draft.memberAssetIds);
+  const known = new Set(places.map(place => place.value));
+  const rooms = new Set(draft.locationIds);
+  const sources = assets.flatMap(({ value, coverageRoomId }) =>
+    selected.has(value) && coverageRoomId && known.has(coverageRoomId) && !rooms.has(coverageRoomId)
+      ? [{ assetId: value, locationId: coverageRoomId }] : []);
+  const added = new Set(sources.map(source => source.locationId));
+  const labels = places.filter(place => added.has(place.value))
+    .map(place => [place.label, place.hint].filter(Boolean).join(" · "));
+  return {
+    labels,
+    tooMany: rooms.size + added.size > SYSTEM_LOCATION_LIMIT,
+    selection: {
+      locationIds: [...rooms, ...added],
+      coverageSources: [...(draft.coverageSources ?? []), ...sources],
+    },
+  };
+}
+
+/** Only this draft's shortcuts depend on the selected units. Already saved coverage
+ * and manually chosen rooms are independent, including when a member is removed. */
+export function keepEquipmentRooms(draft: Selection, memberAssetIds: string[], undo = false) {
+  const ids = new Set(memberAssetIds);
+  const before = draft.coverageSources ?? [];
+  const coverageSources = before.filter(row => !undo && ids.has(row.assetId));
+  const removed = new Set(before.map(row => row.locationId));
+  for (const source of coverageSources) removed.delete(source.locationId);
+  return { memberAssetIds, coverageSources, locationIds: draft.locationIds.filter(id => !removed.has(id)) };
+}

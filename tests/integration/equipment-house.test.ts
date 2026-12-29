@@ -2,8 +2,10 @@ import { eq, inArray } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setDbForTests, writeTx, type DbHandle } from "@/db/client";
 import { newId } from "@/db/ids";
-import { asset, assetConsumable, assetPlacement, auditLog, householdSetting, location, modelNode, modelRevision, part, partCompatibility } from "@/db/schema";
+import { asset, assetConsumable, assetPlacement, auditLog, householdSetting, location, modelNode, modelRevision, part, partCompatibility, system, systemAsset } from "@/db/schema";
 import { saveHouseRooms } from "@/server/actions/assets/roomDifferences";
+import { houseGroupCandidates } from "@/server/queries/assets/houseGroups";
+import { systemEquipmentOptions } from "@/server/queries/assets/systems";
 import { equipmentRoomDifferences } from "@/server/queries/assets/roomDifferences";
 import { equipmentHouseDestinations, equipmentHouseSymbols, legacyEquipmentHouseHref } from "@/server/queries/equipmentHouse";
 import { listEquipment } from "@/server/queries/assets/list";
@@ -174,7 +176,81 @@ describe("reviewing recorded rooms against House", () => {
   });
 });
 
+describe("suggesting equipment rooms for system coverage", () => {
+  it("uses verified rooms by ID, respects overrides and excludes reference levels and non-installed equipment", () => {
+    const db = handle.db;
+    writeTx(db, tx => {
+      const audit = { createdAtMs: 1, updatedAtMs: 1 };
+      tx.insert(modelNode).values({ id: "level-node", revisionId: "rev", nodeId: "floor", kind: "floor", name: "Upper" }).run();
+      tx.insert(location).values([
+        { id: "level", parentId: "site", kind: "floor", slug: "upper", name: "Upper", modelNodeId: "floor", modelRevisionId: "rev", ...audit },
+        { id: "upper-room", parentId: "level", kind: "room", slug: "upper-room", name: "Workshop", modelNodeId: "r-l-b", modelRevisionId: "rev", ...audit },
+      ]).run();
+      tx.update(asset).set({ locationId: null }).where(inArray(asset.id, ["old-model", "old-revision", "partial", "pending"])).run();
+      const base = { ...audit, name: "Sensor", category: "other", status: "installed", locationId: "room" } as const;
+      tx.insert(asset).values([
+        { ...base, id: "planned", status: "planned" },
+        { ...base, id: "software", category: "software" },
+        { ...base, id: "replaced", replacedByAssetId: "room-only" },
+        { ...base, id: "level-only", locationId: null },
+      ]).run();
+      tx.insert(assetPlacement).values({ id: "pin-level", assetId: "level-only", placementKind: "body",
+        modelRevisionId: "rev", modelNodeId: "floor", posX: 1, posY: 0, posZ: 1, ...audit }).run();
+    });
+    const rooms = () => Object.fromEntries(systemEquipmentOptions(db).filter(row => row.coverageRoomId)
+      .map(row => [row.id, row.coverageRoomId]));
+    expect(rooms()).toEqual({ "room-only": "room", placed: "room", "legacy-room": "upper-room", "both-rooms": "room" });
+    expect(systemEquipmentOptions(db, ["unknown", "placed", "placed"])).toMatchObject([{ id: "placed", coverageRoomId: "room" }]);
+    expect(systemEquipmentOptions(db, [])).toEqual([]);
+    writeTx(db, tx => tx.update(asset).set({ locationId: "level" }).where(eq(asset.id, "placed")).run());
+    expect(rooms()).not.toHaveProperty("placed");
+    writeTx(db, tx => tx.update(location).set({ needsReconciliation: true }).where(eq(location.id, "room")).run());
+    expect(rooms()).toEqual({ "legacy-room": "upper-room" });
+    writeTx(db, tx => tx.update(householdSetting).set({ currentModelRevisionId: "previous" }).run());
+    expect(rooms()).toEqual({});
+  });
+});
+
 describe("saved House symbols in the equipment directory", () => {
+  it("offers only ungrouped physical units with explicit current symbols in a House group", () => {
+    const db = handle.db;
+    writeTx(db, tx => {
+      tx.update(assetPlacement).set({ symbol: "sensor" }).run();
+      tx.update(assetPlacement).set({ posX: 0, posY: 0, posZ: 0 })
+        .where(inArray(assetPlacement.assetId, ["legacy-room", "both-rooms"])).run();
+      tx.update(asset).set({ name: "Monitor", manufacturer: "Demo", modelName: "A" })
+        .where(inArray(asset.id, ["placed", "legacy-room"])).run();
+      tx.update(asset).set({ status: "planned" }).where(eq(asset.id, "placed")).run();
+      tx.insert(system).values([
+        { id: "current", name: "Current", kind: "other", createdAtMs: 1, updatedAtMs: 1 },
+        { id: "old", name: "Old", kind: "other", status: "decommissioned", createdAtMs: 1, updatedAtMs: 1 },
+      ]).run();
+      tx.insert(systemAsset).values([
+        { systemId: "current", assetId: "both-rooms" }, { systemId: "old", assetId: "placed" },
+      ]).run();
+    });
+    const rows = houseGroupCandidates(db);
+    expect(rows).toHaveLength(2);
+    const placed = rows.find(row => row.id === "placed");
+    expect(placed).toMatchObject({
+      name: "Monitor", locationPath: "Room from House · Site · Workshop", houseSymbol: "sensor",
+      reference: "Planned · Demo A · Ref …placed", reviewHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(rows.find(row => row.id === "legacy-room")?.reference).toBe("Demo A · Ref …acy-room");
+    expect(houseGroupCandidates(db, ["unknown", "placed", "placed"])).toEqual([placed]);
+    expect(houseGroupCandidates(db, [])).toEqual([]);
+    writeTx(db, tx => {
+      tx.update(asset).set({ category: "software" }).where(eq(asset.id, "placed")).run();
+      tx.update(assetPlacement).set({ symbol: "robot_vacuum" }).where(eq(assetPlacement.assetId, "legacy-room")).run();
+    });
+    expect(houseGroupCandidates(db)).toEqual([]);
+    writeTx(db, tx => {
+      tx.update(asset).set({ category: "hvac", replacedByAssetId: "room-only" }).where(eq(asset.id, "placed")).run();
+      tx.update(assetPlacement).set({ symbol: null }).where(eq(assetPlacement.assetId, "legacy-room")).run();
+    });
+    expect(houseGroupCandidates(db)).toEqual([]);
+  });
+
   it("only identifies fully positioned current physical bodies within the requested set", () => {
     const db = handle.db;
     writeTx(db, tx => {
