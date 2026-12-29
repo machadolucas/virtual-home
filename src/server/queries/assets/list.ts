@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, or } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import {
   asset,
@@ -14,6 +14,9 @@ import {
   type HaLinkState,
 } from "@/db/schema";
 import { batteryDisplay, type BatteryDisplay } from "@/features/assets/battery";
+import type { LocalDate } from "@/domain/time";
+import { sectionFor } from "@/features/maintenance/grouping";
+import { householdToday } from "../settings/household";
 import { reportedProducts } from "./haProduct";
 import { equipmentSearchNames } from "./searchNames";
 import type { EquipmentSearchNames } from "@/features/assets/searchNames";
@@ -46,7 +49,9 @@ export interface EquipmentListRow {
   linkCount: number;
   battery: BatteryDisplay | null;
   openTaskCount: number;
+  /** Calendar work needing attention and open condition alerts, as on Today and Systems. */
   overdueTaskCount: number;
+  dueTask?: { id: string; title: string };
 }
 
 export interface EquipmentGroup {
@@ -73,6 +78,7 @@ const LINK_STATE_SEVERITY: Record<HaLinkState, number> = {
 
 export interface ListEquipmentOptions {
   nowMs: number;
+  today?: LocalDate;
   batteryThresholdPct: number;
   batteryStaleHours: number;
   /** Include units that were replaced or retired. Off by default: the list is about what is here. */
@@ -186,26 +192,28 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
     }
   }
 
-  const tasks = new Map<string, { open: number; overdue: number }>();
+  // The worker marks tasks due at reminder time. The household day starts earlier.
+  const today = options.today ?? householdToday(tx, options.nowMs);
+  const tasks = new Map<string, { open: number; attention: number; single: EquipmentListRow["dueTask"] }>();
+  const task = maintenanceOccurrence;
   for (const row of tx
     .select({
-      assetId: maintenanceOccurrence.assetId,
-      status: maintenanceOccurrence.status,
-      n: sql<number>`count(*)`,
+      id: task.id, title: task.title, assetId: task.assetId,
+      source: task.source, status: task.status, dueDate: task.dueDate, priority: task.priority,
+      assignmentMode: task.assignmentMode, assigneeUserId: task.assigneeUserId,
+      blockedReason: task.blockedReason, serviceBookingId: task.serviceBookingId,
     })
-    .from(maintenanceOccurrence)
-    .where(
-      and(
-        inArray(maintenanceOccurrence.assetId, assetIds),
-        inArray(maintenanceOccurrence.status, ["pending", "due"]),
-      ),
-    )
-    .groupBy(maintenanceOccurrence.assetId, maintenanceOccurrence.status)
+    .from(task)
+    .where(and(inArray(task.assetId, assetIds), inArray(task.status, ["pending", "due"])))
     .all()) {
     if (row.assetId === null) continue;
-    const current = tasks.get(row.assetId) ?? { open: 0, overdue: 0 };
-    current.open += row.n;
-    if (row.status === "due") current.overdue += row.n;
+    const current = tasks.get(row.assetId) ?? { open: 0, attention: 0, single: undefined };
+    current.open++;
+    const section = sectionFor(row, today);
+    if (section === "needs_attention" || section === "condition") {
+      current.attention++;
+      current.single = current.attention === 1 ? { id: row.id, title: row.title } : undefined;
+    }
     tasks.set(row.assetId, current);
   }
 
@@ -217,7 +225,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
     const registryId = batteryLinks.get(row.id);
     const reading = registryId === undefined ? undefined : states.get(registryId);
     const link = links.get(row.id);
-    const task = tasks.get(row.id);
+    const work = tasks.get(row.id);
     const parentName =
       row.parentLocationId === null ? null : (parentNames.get(row.parentLocationId) ?? null);
     return {
@@ -257,8 +265,9 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
               staleHours: options.batteryStaleHours,
               nowMs: options.nowMs,
             }),
-      openTaskCount: task?.open ?? 0,
-      overdueTaskCount: task?.overdue ?? 0,
+      openTaskCount: work?.open ?? 0,
+      overdueTaskCount: work?.attention ?? 0,
+      dueTask: work?.single,
     };
   });
 

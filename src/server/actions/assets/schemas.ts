@@ -120,6 +120,15 @@ export const saveNameplateIdentifiersInput = z.strictObject({
 
 export const updateAssetInput = assetFields.extend({
   assetId: z.string().min(1),
+  expectedAccountId: z.string().min(1).max(128).optional(),
+  expectedDetails: z.strictObject({
+    productCode: z.string().nullable(),
+    parentAssetId: z.string().min(1).nullable(),
+    purchasePriceCents: z.number().int().nonnegative().nullable(),
+    currency: z.string().length(3),
+    warrantyUntil: localDate.nullable(),
+    expectedLifeYears: z.number().int().nullable(),
+  }).optional(),
   status: z.enum(ASSET_STATUSES).optional(),
   expectedStatus: z.enum(ASSET_STATUSES).optional(),
   expectedName: z.string().optional(),
@@ -134,7 +143,8 @@ export const updateAssetInput = assetFields.extend({
     installedOn: localDate.nullable(),
     installedOnPrecision: z.enum(DATE_PRECISIONS).nullable(),
   }).optional(),
-});
+}).refine(value => !value.expectedDetails || (value.purchasePriceCents === undefined) === (value.currency === undefined),
+  { message: "Review the price and currency together.", path: ["purchasePriceCents"] });
 
 export const setConsumablesInput = z.object({
   assetId: z.string().min(1),

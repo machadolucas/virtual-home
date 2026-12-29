@@ -887,6 +887,37 @@ test("open a system’s active equipment and keep filters while checking a recor
   await expect(fromToday).toBeVisible();
 });
 
+test("open a due task from Equipment before the reminder runs", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/new" });
+  const name = `Door sensor ${info.project.name} ${Date.now()}`;
+  const title = `Check ${name}`;
+  await page.getByLabel(/^Name/).first().fill(name);
+  await page.getByRole("button", { name: "Add the equipment", exact: true }).press("Enter");
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  const equipmentPath = new URL(page.url()).pathname;
+  await page.goto(`/tasks/new?equipment=${equipmentPath.split("/").at(-1)}`);
+  const add = page.getByRole("dialog", { name: `Add work for ${name}`, exact: true });
+  await add.getByLabel(/^What needs doing/).fill(title);
+  await add.getByRole("button", { name: "Create task", exact: true }).click();
+  await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]+$/);
+  const taskPath = new URL(page.url()).pathname;
+  await page.goto("/equipment");
+  await page.getByRole("button", { name: /^Due now,/ }).click();
+  await page.getByRole("searchbox", { name: "Filter equipment" }).fill(name);
+  const item = page.getByRole("link", { name: new RegExp(`^${name}`) });
+  await expect(item).toContainText("1 due now");
+  await expect(item).toHaveAttribute("href", equipmentPath + "?tab=maintenance");
+  const task = page.getByRole("link", { name: title, exact: true });
+  await expect(task).toHaveAttribute("href", taskPath);
+  await info.attach("due-task", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await task.click();
+  await expect(page).toHaveURL(url => url.pathname === taskPath);
+  await page.goBack();
+  await expect(task).toBeVisible();
+});
+
 test("review a category change across filters and distinguish a matching name from the category", async ({ page }, info) => {
   page.setDefaultTimeout(10_000);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
@@ -1323,6 +1354,54 @@ test("create missing supplies inside the unit and recover a lost reply without a
       await expect(record.getByText("Keep pcs for amounts already used in equipment.")).toBeVisible();
     } else await expect(unitPicker).toBeEnabled();
   }
+});
+
+test("resolve only competing equipment details and preserve independent edits", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/new" });
+  const name = `Backup pump ${info.project.name} ${Date.now()}`;
+  await page.getByLabel(/^Name/).first().fill(name);
+  await page.getByRole("button", { name: "Add the equipment", exact: true }).press("Enter");
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  const peer = await page.context().newPage();
+  try {
+    await peer.goto(page.url());
+    const edit = async (target: typeof page) => {
+      const record = target.getByRole("dialog", { name: "Equipment", exact: true });
+      await record.getByRole("button", { name: "Edit details", exact: true }).click();
+      return {
+        code: record.getByLabel("Product code", { exact: true }),
+        price: record.getByLabel(/^Purchase price/),
+        notes: record.getByLabel("Notes about this unit and how to find it"),
+        save: record.getByRole("group", { name: "Equipment form actions" }).getByRole("button", { name: "Save changes" }),
+      };
+    };
+    const mine = await edit(page);
+    const other = await edit(peer);
+    await mine.code.fill("P-100");
+    await mine.notes.fill("In the lower cabinet");
+    await other.code.fill("P-110");
+    await other.price.fill("47,50");
+    await other.save.click();
+    await expect(other.code).toBeHidden();
+    await mine.save.click();
+    const review = page.getByRole("group", { name: "Review changed details" });
+    await expect(review).toContainText("P-110");
+    await expect(review).toContainText("P-100");
+    await expect(review).not.toContainText("Purchase price");
+    await expect(mine.save).toBeDisabled();
+    await info.attach("details-conflict", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+    await review.getByRole("button", { name: "Keep saved value" }).click();
+    await expect(mine.code).toHaveValue("P-110");
+    await mine.save.click();
+    await expect(mine.code).toBeHidden();
+    await page.reload();
+    const reopened = await edit(page);
+    await expect(reopened.code).toHaveValue("P-110");
+    await expect(reopened.notes).toHaveValue("In the lower cabinet");
+    await expect(reopened.price).toHaveValue("47.50");
+  } finally { await peer.close(); }
 });
 
 test("edit the supplies for a unit without losing notes or a newer edit", async ({ page }, info) => {

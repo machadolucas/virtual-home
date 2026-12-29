@@ -29,6 +29,7 @@ import {
   createEquipmentFromFileInput,
   type CreateAssetInput,
   type ReplaceAssetFormInput,
+  type UpdateAssetInput,
   replaceAssetInput,
   retireAssetInput,
   saveNameplateIdentifiersInput,
@@ -357,7 +358,48 @@ function sameLocation(a: EquipmentLocation, b: EquipmentLocation) {
   return a.locationId === b.locationId && a.isVirtual === b.isVirtual;
 }
 
+/** A parked edit only owns the fields it sends. Money is one value, even across a currency change. */
+function reviewedDetails(before: typeof asset.$inferSelect, input: UpdateAssetInput) {
+  const expected = input.expectedDetails;
+  const details = {
+    productCode: input.productCode ?? null,
+    parentAssetId: input.parentAssetId ?? null,
+    purchasePriceCents: input.purchasePriceCents ?? null,
+    currency: input.currency ?? "EUR",
+    warrantyUntil: input.warrantyUntil ?? null,
+    expectedLifeYears: input.expectedLifeYears ?? null,
+  };
+  // Original full-record edits (including the MCP patch adapter) retain their defaults.
+  if (!expected) return details;
+  const current = {
+    productCode: before.productCode || null,
+    parentAssetId: before.parentAssetId,
+    purchasePriceCents: before.purchasePriceCents,
+    currency: before.currency ?? "EUR",
+    warrantyUntil: before.warrantyUntil,
+    expectedLifeYears: before.expectedLifeYears,
+  };
+  const conflict = (["productCode", "parentAssetId", "warrantyUntil", "expectedLifeYears"] as const)
+    .some(field => input[field] !== undefined && expected[field] !== current[field] && details[field] !== current[field]);
+  const samePrice = (value: typeof current) =>
+    value.purchasePriceCents === current.purchasePriceCents && value.currency === current.currency;
+  if (conflict || (input.purchasePriceCents !== undefined && !samePrice(expected) && !samePrice(details))) {
+    throw new ConflictError("equipment_details_changed", "Review the current equipment details.", current);
+  }
+  return {
+    productCode: input.productCode === undefined ? before.productCode : details.productCode,
+    parentAssetId: input.parentAssetId === undefined ? before.parentAssetId : details.parentAssetId,
+    purchasePriceCents: input.purchasePriceCents === undefined ? before.purchasePriceCents : details.purchasePriceCents,
+    currency: input.currency === undefined ? before.currency : details.currency,
+    warrantyUntil: input.warrantyUntil === undefined ? before.warrantyUntil : details.warrantyUntil,
+    expectedLifeYears: input.expectedLifeYears === undefined ? before.expectedLifeYears : details.expectedLifeYears,
+  };
+}
+
 export const updateEquipment = action(updateAssetInput, (input, session) => {
+  if (input.expectedAccountId !== undefined && input.expectedAccountId !== session.user.id) {
+    throw new HttpError(403, "equipment_account_changed");
+  }
   const { db } = getDb();
   const saved = mapDomainErrors(() =>
     writeTx(db, (tx) => {
@@ -422,17 +464,12 @@ export const updateEquipment = action(updateAssetInput, (input, session) => {
         ...(input.expectedIdentifiers
           ? reviewedIdentifiers(before, input, input.expectedIdentifiers)
           : { modelName: input.modelName ?? null, serialNumber: input.serialNumber ?? null }),
-        productCode: input.productCode ?? null,
+        ...reviewedDetails(before, input),
         locationId: place.locationId,
-        parentAssetId: input.parentAssetId ?? null,
         isVirtual: place.isVirtual,
         status,
         installedOn: requestedDate,
         installedOnPrecision: requestedPrecision,
-        purchasePriceCents: input.purchasePriceCents ?? null,
-        currency: input.currency ?? "EUR",
-        warrantyUntil: input.warrantyUntil ?? null,
-        expectedLifeYears: input.expectedLifeYears ?? null,
         notes,
         updatedAtMs: Math.max(nowMs(), before.updatedAtMs + 1),
         updatedBy: ctx.actorUserId,

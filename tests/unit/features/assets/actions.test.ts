@@ -354,6 +354,85 @@ describe("equipment supplies", () => {
 });
 
 describe("updateEquipment", () => {
+  const initialDetails = {
+    productCode: null, parentAssetId: null, purchasePriceCents: null, currency: "EUR",
+    warrantyUntil: null, expectedLifeYears: null,
+  };
+
+  it("preserves newer equipment details on a parked note edit and merges independent corrections", async () => {
+    const form = { name: "Vent fan", category: "hvac" };
+    const { assetId } = unwrap(await createEquipment(form));
+    const edit = { ...form, assetId, expectedAccountId: world.user.id, expectedDetails: initialDetails };
+    const changed = {
+      productCode: "Fan-X5", parentAssetId: seedAsset(world), purchasePriceCents: 5000,
+      currency: "USD", warrantyUntil: "2030-12-01", expectedLifeYears: 10,
+    };
+    const read = () => world.handle.db.select().from(asset).where(eq(asset.id, assetId)).get();
+    unwrap(await updateEquipment({ ...edit, ...changed }));
+    unwrap(await updateEquipment({ ...edit, notes: "Inspect annually" }));
+    expect(read()).toMatchObject({ ...changed, notes: "Inspect annually" });
+
+    const next = { ...edit, expectedDetails: changed, expectedNotes: "Inspect annually" };
+    unwrap(await updateEquipment({ ...next, productCode: "Fan-X6" }));
+    const other = { ...next, parentAssetId: null, warrantyUntil: null, expectedLifeYears: 0 };
+    unwrap(await updateEquipment(other));
+    unwrap(await updateEquipment(other));
+    expect(read()).toMatchObject({ ...changed, productCode: "Fan-X6", parentAssetId: null,
+      warrantyUntil: null, expectedLifeYears: 0, notes: "Inspect annually" });
+  });
+
+  it("returns current equipment details on a conflicting change and applies no part of the parked form", async () => {
+    const form = { name: "Vent fan", category: "hvac" };
+    const { assetId } = unwrap(await createEquipment(form));
+    const edit = { ...form, assetId, expectedDetails: initialDetails };
+    const current = {
+      productCode: "Fan-X5", parentAssetId: seedAsset(world), purchasePriceCents: 5000,
+      currency: "USD", warrantyUntil: "2030-12-01", expectedLifeYears: 10,
+    };
+    unwrap(await updateEquipment({ ...edit, ...current }));
+    const read = () => world.handle.db.select().from(asset).where(eq(asset.id, assetId)).get();
+    const original = read();
+    const changes = [
+      { productCode: "Fan-X6" }, { parentAssetId: seedAsset(world) },
+      { warrantyUntil: "2031-02-01" }, { expectedLifeYears: 12 },
+      { purchasePriceCents: 5000, currency: "EUR" }, { purchasePriceCents: 0, currency: "USD" },
+    ];
+    for (const change of changes) {
+      expect(await updateEquipment({ ...edit, ...change, name: "Do not save" })).toMatchObject({
+        ok: false, error: "equipment_details_changed", details: current,
+      });
+    }
+    // A changed amount must not be interpreted in a newer currency, or vice versa.
+    expect(expectRefusal(await updateEquipment({
+      ...edit, expectedDetails: { ...current, purchasePriceCents: 4000 }, purchasePriceCents: 4000, currency: "GBP",
+    }))).toBe("equipment_details_changed");
+    expect(expectRefusal(await updateEquipment({
+      ...edit, expectedDetails: { ...current, currency: "EUR" }, purchasePriceCents: 6000, currency: "EUR",
+    }))).toBe("equipment_details_changed");
+    expect(read()).toEqual(original);
+    const reviewed = { ...edit, expectedDetails: current, purchasePriceCents: 0, currency: "EUR" };
+    unwrap(await updateEquipment(reviewed));
+    unwrap(await updateEquipment(reviewed));
+    expect(read()).toMatchObject({ ...current, purchasePriceCents: 0, currency: "EUR" });
+  });
+
+  it("checks account and paired price edits without changing older full-record requests", async () => {
+    const form = { name: "Vent fan", category: "hvac" };
+    const { assetId } = unwrap(await createEquipment(form));
+    const edit = { ...form, assetId, expectedDetails: initialDetails };
+    expect(expectRefusal(await updateEquipment({ ...edit, expectedAccountId: newId(), productCode: "X" })))
+      .toBe("equipment_account_changed");
+    for (const change of [{ purchasePriceCents: 42 }, { currency: "USD" }]) {
+      expect(expectRefusal(await updateEquipment({ ...edit, ...change }))).toBe("invalid_request");
+    }
+    const read = () => world.handle.db.select().from(asset).where(eq(asset.id, assetId)).get();
+    expect(read()).toMatchObject(initialDetails);
+    unwrap(await updateEquipment({ ...form, assetId, purchasePriceCents: 42, expectedLifeYears: 4 }));
+    expect(read()).toMatchObject({ ...initialDetails, purchasePriceCents: 42, expectedLifeYears: 4 });
+    unwrap(await updateEquipment({ ...form, assetId }));
+    expect(read()).toMatchObject(initialDetails);
+  });
+
   it("keeps background renames on untouched forms, and breaking the name link requires a deliberate edit", async () => {
     const { deviceId } = seedHaDevice();
     const expectedName = "MYGGBETT door sensor";

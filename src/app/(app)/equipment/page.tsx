@@ -33,10 +33,11 @@ export default async function EquipmentPage({
   const params = await searchParams;
   const trash = firstValue(params["view"]) === "trash";
   const placeId = Array.isArray(params.location) ? "" : params.location;
-  const { db, household, nowMs } = pageContext();
+  const { db, household, nowMs, today } = pageContext();
   const scope = placeId ? equipmentLocationScope(db, placeId) : null;
   const options = {
     nowMs,
+    today,
     batteryThresholdPct: household.batteryThresholdPct,
     batteryStaleHours: household.batteryStaleHours,
     locationIds: placeId !== undefined ? [...(scope?.ids ?? [])] : undefined,

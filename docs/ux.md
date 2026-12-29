@@ -695,6 +695,10 @@ Use **Select equipment → Change category** to review each old and new category
 selections. The action skips units already in that category and refuses the whole change if a
 reviewed record has changed. It leaves locations, software flags, links and placements alone.
 Saving unrelated edits in an older equipment form preserves the newer category.
+The same applies to product code, parent equipment, purchase price and currency,
+warranty date and expected life. Changes to different fields combine automatically.
+If someone changed the same detail, compare both values and choose which one to keep.
+Price and currency always stay together.
 
 **Matching model** lists models used by at least two installed physical units. Counts cover
 the whole home. The current search, location and other filters narrow the results further.
@@ -705,7 +709,11 @@ model** to select a set of members together. **Selected only** still shows the e
 
 **Missing links**, **Low battery** and **Due now** show the number of affected units.
 Missing links opens each record at Connections with missing links above live controls.
-An alert still goes to its exact connection. Due now opens Maintenance. **Filters → Status
+An alert still goes to its exact connection. Due now uses the household date, even before
+the first reminder. It includes condition alerts and work due today or earlier, leaving
+blocked and booked calendar work in its own section on Today. Tap a single due task by
+title or open the equipment for its Maintenance tab while filtering by Due now.
+**Filters → Status
 or battery** also finds linked batteries whose readings are old, invalid or unavailable.
 Low battery uses a current percentage at or below the household threshold. A reading
 alone does not mean a sustained condition has triggered work. To organize results from

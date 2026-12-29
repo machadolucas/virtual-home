@@ -174,7 +174,7 @@ export default async function EquipmentDetailPage({
 
   const equipmentChoices = listEquipmentChoices(db);
   const editForm = {
-    initial: toFormInitial(detail),
+    initial: { ...toFormInitial(detail), editAccountId: session.user.id },
     reported,
     mappedLocation: detail.mappedLocation,
     locations: listLocationOptions(db).map((location) => ({

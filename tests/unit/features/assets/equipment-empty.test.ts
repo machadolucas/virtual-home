@@ -18,7 +18,8 @@ vi.mock("@/server/auth/session", () => ({
 vi.mock("@/server/actions/assets/bulk", () => ({ bulkRemoveEquipment: vi.fn() }));
 vi.mock("@/server/actions/assets/trash", () => ({ permanentlyDeleteEquipment: vi.fn() }));
 vi.mock("@/server/queries/settings/household", () => ({
-  pageContext: () => ({ db: world.handle.db, nowMs: world.clock.now(), household: { batteryThresholdPct: 20, batteryStaleHours: 24 } }),
+  pageContext: () => ({ db: world.handle.db, nowMs: world.clock.now(), today: "2026-09-08",
+    household: { batteryThresholdPct: 20, batteryStaleHours: 24 } }),
 }));
 
 let world: TestWorld;

@@ -24,6 +24,10 @@ import {
 } from "@/features/assets/installationDate";
 import { readPrice } from "@/features/inventory/units";
 import {
+  detailLabels, displayDetail, equipmentDetails, reviewEquipmentDetails, savedDetail, savedEquipmentDetails,
+  type DetailField, type EquipmentDetails,
+} from "@/features/assets/editedDetails";
+import {
   ConsumableRows, consumableMessages, readConsumableRows, type ConsumableOption, type ConsumableRowDraft,
 } from "./ConsumableRows";
 import { useAction } from "@/features/settings/actionClient";
@@ -43,6 +47,7 @@ export interface Option {
 
 export interface EquipmentFormInitial {
   assetId?: string;
+  editAccountId?: string;
   followsDeviceName?: boolean;
   name: string;
   category: AssetCategory;
@@ -197,6 +202,15 @@ export function EquipmentForm({
   const [installation, setInstallation] = useState(() => startInstallationDate(savedInstallation));
   const installationDate = readInstallationDate(installation, savedInstallation);
   const [installationConflict, setInstallationConflict] = useState<StoredInstallationDate | null>(null);
+  const [expectedDetails, setExpectedDetails] = useState(() => equipmentDetails(initial));
+  const [latestDetails, setLatestDetails] = useState<EquipmentDetails | null>(null);
+  const detailAlert = useRef<HTMLDivElement>(null);
+  const draftDetails = equipmentDetails(form);
+  const detailReview = reviewEquipmentDetails(expectedDetails, draftDetails, latestDetails);
+  const firstConflict = detailReview.conflicts[0];
+  useEffect(() => {
+    if (firstConflict) detailAlert.current?.focus();
+  }, [firstConflict, latestDetails]);
   const updateWithConflicts = useCallback(async (input: Parameters<typeof updateEquipment>[0]) => {
     const result = await updateEquipment(input);
     if (!result.ok && result.error === "installation_date_changed") {
@@ -206,6 +220,9 @@ export function EquipmentForm({
       const current = details && typeof details === "object" && "status" in details
         ? ASSET_STATUSES.find(status => status === details.status) : undefined;
       setStatusConflict({ current, accepted: false });
+    } else if (!result.ok && result.error === "equipment_details_changed") {
+      const current = savedEquipmentDetails.safeParse(result.details);
+      if (current.success) setLatestDetails(current.data);
     } else if (!result.ok && result.error === "equipment_identifiers_changed") {
       const current = readIdentifierConflict(result.details);
       if (current) setForm(draft => reviewIdentifiers(draft, current));
@@ -300,6 +317,8 @@ export function EquipmentForm({
       equipment_category_changed: "The category changed elsewhere. Choose which category to save.",
       equipment_location_changed: "The location or equipment type changed elsewhere. Choose which details to keep.",
       equipment_notes_changed: "The note changed while you were editing. Choose which note to save.",
+      equipment_details_changed: "Some details changed elsewhere. Review the differences before saving.",
+      equipment_account_changed: "Return to the account that opened this equipment.",
       equipment_identifiers_changed: "Equipment identification changed while you were editing. Review the saved values before saving your changes.",
     },
     onSuccess: (data) => { if (onSaved) onSaved(data.updatedAtMs); else router.refresh(); },
@@ -324,7 +343,7 @@ export function EquipmentForm({
   const consumables = readConsumableRows(form.consumables, parts);
   const consumablesIncomplete = !editing && consumables.values === null;
 
-  const invalidAdditionalInput = price.error !== null || consumablesIncomplete ||
+  const invalidAdditionalInput = price.error !== null || consumablesIncomplete || firstConflict !== undefined ||
     installationDate.error !== null || installationConflict !== null || statusConflict?.accepted === false || notesConflict !== null ||
     identifierFields.some(field => form.identifierConflicts[field] !== undefined);
   const additionalError = invalidAdditionalInput ||
@@ -352,15 +371,8 @@ export function EquipmentForm({
     const base = {
       name: form.name,
       category: form.category,
-      productCode: form.productCode,
       locationId: form.locationId === "" ? null : form.locationId,
-      parentAssetId: form.parentAssetId === "" ? null : form.parentAssetId,
       isVirtual: form.isVirtual,
-      purchasePriceCents: price.cents,
-      currency: form.currency === "" ? null : form.currency.toUpperCase(),
-      warrantyUntil: form.warrantyUntil === "" ? null : form.warrantyUntil,
-      expectedLifeYears:
-        form.expectedLifeYears === "" ? null : Number.parseInt(form.expectedLifeYears, 10),
     };
 
     if (editing) {
@@ -369,6 +381,9 @@ export function EquipmentForm({
       const serialNumber = identifierChange(form.serialNumber, form.expectedIdentifiers.serialNumber);
       update.run({
         ...base,
+        expectedAccountId: form.editAccountId,
+        expectedDetails,
+        ...detailReview.changes,
         ...(installationDate.value === savedInstallation ? {} : installationDate.value),
         assetId: initial.assetId!,
         expectedInstallationDate: savedInstallation,
@@ -389,6 +404,7 @@ export function EquipmentForm({
     if (!createAccountId || consumables.values === null) return;
     const equipment = {
       ...base,
+      ...draftDetails,
       manufacturer: form.manufacturer,
       modelName: form.modelName,
       serialNumber: form.serialNumber,
@@ -585,6 +601,24 @@ export function EquipmentForm({
     });
     if (identifierFields.every(key => key === field || form.identifierConflicts[key] === undefined)) update.reset();
   };
+
+  function detailLabel(field: DetailField, details: EquipmentDetails) {
+    if (field === "parentAssetId" && details.parentAssetId) {
+      const parent = parents.find(row => row.value === details.parentAssetId);
+      return parent ? [parent.label, parent.hint].filter(Boolean).join(" · ") : "Equipment no longer listed";
+    }
+    if (field === "purchasePriceCents") return [displayDetail(field, details).purchasePrice || "No price", details.currency].join(" ");
+    return String(details[field] ?? "Not set");
+  }
+
+  function resolveDetail(field: DetailField, current: EquipmentDetails, useSaved: boolean) {
+    if (useSaved) setForm(draft => ({ ...draft, ...displayDetail(field, current) }));
+    setExpectedDetails(previous => ({ ...previous, ...savedDetail(field, current) }));
+    if (detailReview.conflicts.length === 1) {
+      setLatestDetails(null);
+      update.reset();
+    }
+  }
 
   const notes = (
     <Panel title="Notes and how to find it">
@@ -987,6 +1021,22 @@ export function EquipmentForm({
         setAttachment(choice);
         if (formRef.current) markEditorDirty(formRef.current);
       }} />}
+      {editing && latestDetails && firstConflict && (
+        <div ref={detailAlert} role="group" tabIndex={-1} aria-label="Review changed details"
+          className="scroll-mt-24 space-y-3 rounded-md border border-line p-3 text-sm [overflow-wrap:anywhere]">
+          {detailReview.conflicts.map(field => (
+            <div key={field} role="group" aria-label={detailLabels[field]} className="space-y-1">
+              <p className="font-medium">{detailLabels[field]} changed elsewhere</p>
+              <p>Saved · {detailLabel(field, latestDetails)}</p>
+              <p>Your edit · {detailLabel(field, draftDetails)}</p>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="secondary" onClick={() => resolveDetail(field, latestDetails, true)}>Keep saved value</Button>
+                <Button type="button" variant="secondary" onClick={() => resolveDetail(field, latestDetails, false)}>Use my edit</Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
       {editing ? detailFields : (
         <details ref={additionalDetails} className="group rounded-lg border border-line">
           <summary className="cursor-pointer rounded-lg px-4 py-3 font-medium focus-visible:outline-2 focus-visible:outline-offset-2">

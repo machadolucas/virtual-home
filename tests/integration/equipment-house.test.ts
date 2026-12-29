@@ -2,13 +2,17 @@ import { eq, inArray } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setDbForTests, writeTx, type DbHandle } from "@/db/client";
 import { newId } from "@/db/ids";
-import { asset, assetConsumable, assetPlacement, auditLog, householdSetting, location, modelNode, modelRevision, part, partCompatibility, system, systemAsset } from "@/db/schema";
+import {
+  asset, assetConsumable, assetPlacement, auditLog, conditionRule, householdSetting, location, maintenanceOccurrence,
+  modelNode, modelRevision, part, partCompatibility, serviceBooking, serviceProvider, system, systemAsset,
+} from "@/db/schema";
 import { saveHouseRooms } from "@/server/actions/assets/roomDifferences";
 import { houseGroupCandidates } from "@/server/queries/assets/houseGroups";
 import { systemEquipmentOptions } from "@/server/queries/assets/systems";
 import { equipmentRoomDifferences } from "@/server/queries/assets/roomDifferences";
 import { equipmentHouseDestinations, equipmentHouseSymbols, legacyEquipmentHouseHref } from "@/server/queries/equipmentHouse";
 import { listEquipment } from "@/server/queries/assets/list";
+import { loadTodayWork } from "@/server/queries/maintenance/today";
 import { listSpareOptions } from "@/server/queries/assets/detail";
 import { listTrashEquipment } from "@/server/queries/assets/trash";
 import { listAssetOptions, readPartDetail } from "@/server/queries/inventory/detail";
@@ -62,6 +66,76 @@ beforeEach(() => {
   });
 });
 afterEach(() => handle.close());
+
+describe("equipment work needing attention", () => {
+  const today = "2026-01-02";
+  const options = { nowMs: Date.parse("2026-01-01T15:05:00Z"), batteryThresholdPct: 20, batteryStaleHours: 24 };
+  const audit = { createdAtMs: 1, updatedAtMs: 1 };
+  const task = (id: string, assetId: string, dueDate = today) => ({
+    id, assetId, title: `Inspect ${id}`, dueDate, originalDueDate: dueDate,
+    source: "manual" as const, assignmentMode: "shared" as const, ...audit,
+  });
+  const rows = (day?: string) => new Map(listEquipment(handle.db, { ...options, today: day })
+    .groups.flatMap(group => group.rows.map(row => [row.id, row] as const)));
+
+  it("uses the household date before reminder delivery and offers only a unique task", () => {
+    const { db } = handle;
+    writeTx(db, tx => {
+      tx.update(householdSetting).set({ timezone: "Asia/Tokyo" }).run();
+      tx.insert(maintenanceOccurrence).values([
+        task("morning", "placed"),
+        task("tomorrow", "placed", "2026-01-03"),
+        { ...task("closed", "placed"), status: "skipped", closedAtMs: 1 },
+        task("later", "room-only", "2026-03-01"),
+      ]).run();
+    });
+    const current = rows();
+    expect(current.get("placed")).toMatchObject({
+      openTaskCount: 2, overdueTaskCount: 1, dueTask: { id: "morning", title: "Inspect morning" },
+    });
+    expect(current.get("room-only")).toMatchObject({ openTaskCount: 1, overdueTaskCount: 0 });
+    expect(current.get("room-only")?.dueTask).toBeUndefined();
+    // A caller that already resolved the date supplies it directly.
+    const nextDay = rows("2026-01-03").get("placed");
+    expect(nextDay).toMatchObject({ openTaskCount: 2, overdueTaskCount: 2 });
+    expect(nextDay?.dueTask).toBeUndefined();
+  });
+
+  it("matches Today for late, blocked, booked and condition work in one occurrence read", () => {
+    const { db, sqlite } = handle;
+    const viewer = seedUser(handle, { username: "review", name: "Reviewer" });
+    writeTx(db, tx => {
+      tx.insert(conditionRule).values({
+        id: "battery", name: "Battery", scope: "asset", assetId: "room-only",
+        kind: "low_battery", titleTemplate: "Battery", ...audit,
+      }).run();
+      tx.insert(maintenanceOccurrence).values([
+        task("overdue", "placed", "2025-12-29"),
+        { ...task("blocked", "placed"), status: "due", blockedReason: "Waiting for a part" },
+        { ...task("booked", "secondary"), status: "due" },
+        { ...task("alert", "room-only", "2026-01-04"), source: "condition", conditionRuleId: "battery" },
+      ]).run();
+      tx.insert(serviceProvider).values({ id: "provider", name: "Technician", ...audit }).run();
+      tx.insert(serviceBooking).values({
+        id: "visit", occurrenceId: "booked", providerId: "provider", status: "confirmed", requestedAtMs: 1, ...audit,
+      }).run();
+      tx.update(maintenanceOccurrence).set({ serviceBookingId: "visit" }).where(eq(maintenanceOccurrence.id, "booked")).run();
+    });
+    const queue = loadTodayWork(db, today, viewer.id, "attention", false);
+    const prepare = vi.spyOn(sqlite, "prepare");
+    try {
+      const current = rows(today);
+      expect(prepare.mock.calls.filter(([sql]) => /from "maintenance_occurrence"/i.test(sql))).toHaveLength(1);
+      expect(current.get("placed")).toMatchObject({ openTaskCount: 2, overdueTaskCount: 1, dueTask: { id: "overdue" } });
+      expect(current.get("secondary")).toMatchObject({ openTaskCount: 1, overdueTaskCount: 0 });
+      expect(current.get("room-only")).toMatchObject({ openTaskCount: 1, overdueTaskCount: 1, dueTask: { id: "alert" } });
+      const linked = [...current.values()].flatMap(row => row.dueTask ? [row.dueTask.id] : []);
+      expect(linked.sort()).toEqual(queue.tasks.map(row => row.id).sort());
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+});
 
 describe("reviewing recorded rooms against House", () => {
   beforeEach(() => {

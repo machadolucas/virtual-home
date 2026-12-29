@@ -515,7 +515,7 @@ export function EquipmentList({
               {group.rows.map((row) => (
                 <li
                   key={row.id}
-                  className="flex min-h-16 items-stretch border-b border-line last:border-b-0"
+                  className="flex min-h-16 flex-wrap items-stretch border-b border-line last:border-b-0"
                 >
                   {selecting && blockers[row.id] === undefined ? (
                     <div className="relative flex w-11 shrink-0 items-center justify-center">
@@ -576,9 +576,12 @@ export function EquipmentList({
                         <span className="flex items-center gap-1.5">
                           <StatusDot
                             kind={row.overdueTaskCount > 0 ? "due" : "unknown"}
-                            label={row.overdueTaskCount > 0 ? `${row.overdueTaskCount} due now` : "open tasks"}
+                            label={null}
                           />
-                          <span className="vh-tnum text-xs text-ink-2">{row.openTaskCount} open</span>
+                          <span className="vh-tnum text-xs text-ink-2">
+                            {row.overdueTaskCount > 0 ? `${row.overdueTaskCount} due now` : `${row.openTaskCount} open`}
+                            {row.overdueTaskCount > 0 && row.openTaskCount > row.overdueTaskCount && ` · ${row.openTaskCount} open`}
+                          </span>
                         </span>
                       )}
                       {row.battery === null ? null : (
@@ -603,6 +606,13 @@ export function EquipmentList({
                       className="inline-flex min-h-11 w-16 shrink-0 flex-col items-center justify-center gap-1 text-xs font-medium text-accent-text hover:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:w-24 sm:flex-row">
                       <MapPin aria-hidden="true" className="size-4" />
                       {row.houseLink.kind === "equipment" ? "Locate" : "Room"}
+                    </Link>
+                  )}
+                  {mode === "active" && !selecting && row.dueTask && (
+                    <Link href={`/tasks/${row.dueTask.id}`} prefetch={false} scroll={false}
+                      className="inline-flex min-h-11 min-w-0 basis-full items-center gap-2 px-3 py-1 text-sm font-medium text-accent-text hover:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:min-h-9">
+                      <ListChecks aria-hidden="true" className="size-4 shrink-0" />
+                      <span className="underline underline-offset-2 [overflow-wrap:anywhere]">{row.dueTask.title}</span>
                     </Link>
                   )}
                 </li>
