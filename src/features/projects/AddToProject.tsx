@@ -17,12 +17,17 @@ export function AddToProject({ entityKind, entityId, label = "Add to project" }:
     messages: { link_exists: "This record is already linked to that project." },
     onSuccess: () => { setOpen(false); router.refresh(); },
   });
-  return <Dialog open={open} onOpenChange={(next) => { if (!save.pending) setOpen(next); }} title={label}
+  return <Dialog open={open} onOpenChange={next => {
+    if (save.pending) return;
+    if (next) { save.reset(); setProject(null); }
+    setOpen(next);
+  }} title={label}
     trigger={<Button variant="ghost" size="sm">{label}</Button>}
     footer={<Button disabled={!project} loading={save.pending} onClick={() => {
       if (project) save.run({ projectId: project.id, entityKind, entityId, role: null });
     }}>Add link</Button>}>
-    <Field label="Project">{({ id }) => <RecordPicker kind="project" id={id} value={project} onChange={setProject} />}</Field>
+    <Field label="Project">{({ id }) => <RecordPicker kind="project" id={id} value={project}
+      onChange={value => { setProject(value); save.reset(); }} />}</Field>
     {save.error && <p role="alert" className="mt-3 text-sm text-overdue">{save.error}</p>}
   </Dialog>;
 }

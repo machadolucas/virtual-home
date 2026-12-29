@@ -30,6 +30,7 @@ import { GET as infrastructure } from "@/app/api/house-model/[modelId]/infrastru
 import { PUT as saveEndpoint } from "@/app/api/house-model/[modelId]/endpoints/route";
 import { getCurrentPackage } from "@/server/house-model/package";
 import { readProject } from "@/server/queries/infrastructure/projects";
+import { searchLinkCandidates } from "@/server/queries/infrastructure/linkSearch";
 import { infrastructureSnapshot } from "@/server/queries/infrastructure/snapshot";
 import { writeTx } from "@/db/client";
 import { newId } from "@/db/ids";
@@ -186,6 +187,17 @@ describe("Project route links", () => {
     const links = new Map(detail.links.map(link => [link.entityId, link]));
     expect(links.get(installed.id)?.routeHint).toContain("Installed · Cold water");
     expect(links.get(planned.id)?.routeHint).toContain("Planned · Cold water");
+    const matches = (query: string) => searchLinkCandidates(db, "infra_route", query).candidates;
+    expect(matches("hall PLANNED cold")).toEqual([{
+      id: planned.id, label: planned.name, hint: links.get(planned.id)?.routeHint,
+    }]);
+    expect(matches("old removed")).toMatchObject([{
+      id: removed.id, label: removed.name, hint: expect.stringContaining("Unavailable on this map"),
+    }]);
+    expect(matches("changed hall")).toEqual([]);
+    expect(matches("changed")).toMatchObject([{
+      id: stale.id, label: stale.name, hint: expect.stringContaining("Unavailable on this map"),
+    }]);
     for (const route of [installed, planned]) {
       expect(links.get(route.id)).toMatchObject({
         label: "Kitchen cold water", href: `/house?sel=route%3A${route.id}`,
@@ -201,6 +213,10 @@ describe("Project route links", () => {
     expect(withoutMap.routeIds).toEqual([]);
     expect(withoutMap.links.every(link => link.href === null)).toBe(true);
     expect(withoutMap.links.find(link => link.entityId === planned.id)?.label).toBe(planned.name);
+    expect(matches("hall")).toEqual([]);
+    expect(matches("planned kitchen")).toMatchObject([{
+      id: planned.id, hint: expect.stringContaining("Unavailable on this map"),
+    }]);
   });
 });
 

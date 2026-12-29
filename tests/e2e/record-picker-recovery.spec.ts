@@ -20,7 +20,7 @@ test("Enter in a project link search keeps the selection without adding a link",
   await page.getByRole("button", { name: "Link record", exact: true }).press("Enter");
   const search = page.getByRole("searchbox", { name: "Search records", exact: true });
   await search.fill("Yard lamp");
-  await choose(page, "Matching record", "Yard lamp");
+  await page.getByRole("radio", { name: /^Yard lamp/ }).check();
   const form = page.locator("form").filter({ has: search });
   const projectUrl = new URL(page.url());
   const linkWrites: string[] = [];
@@ -29,7 +29,7 @@ test("Enter in a project link search keeps the selection without adding a link",
       linkWrites.push(request.url());
   });
   await search.fill("No such equipment fixture");
-  await expect(page.getByRole("combobox", { name: "Matching record", exact: true })).toHaveText("No matching records");
+  await expect(page.getByText("No matching records", { exact: true })).toBeVisible();
   await search.press("Enter");
   await expect(search).toBeFocused();
   await expect(page.getByText("Selected Yard lamp", { exact: true })).toBeVisible();
@@ -87,7 +87,7 @@ test("record pickers retain the draft across timeouts and search changes", async
   });
   await page.reload();
   await page.getByRole("button", { name: "Link record", exact: true }).click();
-  await choose(page, "Matching record", "Fixture lamp");
+  await page.getByRole("radio", { name: "Fixture lamp", exact: true }).check();
   const search = page.getByRole("searchbox", { name: "Search records", exact: true });
   const submit = page.getByRole("button", { name: "Add link", exact: true });
   const retry = page.getByRole("button", { name: "Retry record search" });
@@ -113,9 +113,8 @@ test("record pickers retain the draft across timeouts and search changes", async
   await expect.poll(() => searches).toContain("part:same search, different kind:0");
   await oldEquipment?.fulfill({ json: { candidates: [{ id: "late", label: "Late equipment" }], hasMore: false } }).catch(() => {});
   await expect(submit).toBeDisabled();
-  await page.getByRole("combobox", { name: "Matching record", exact: true }).click();
-  await expect(page.getByRole("option", { name: "Late equipment" })).toHaveCount(0);
-  await page.getByRole("option", { name: "Current supply", exact: true }).click();
+  await expect(page.getByRole("radio", { name: "Late equipment" })).toHaveCount(0);
+  await page.getByRole("radio", { name: "Current supply", exact: true }).check();
   await expect(submit).toBeEnabled();
 
   page.once("dialog", dialog => dialog.accept());
@@ -132,7 +131,7 @@ test("record pickers retain the draft across timeouts and search changes", async
   await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]+$/);
   await page.getByRole("button", { name: "Add task to project", exact: true }).click();
   const add = page.getByRole("dialog", { name: "Add task to project", exact: true });
-  await choose(page, "Matching record", project);
+  await add.getByRole("radio", { name: project, exact: true }).check();
   const projectSearch = add.getByRole("searchbox", { name: "Search records", exact: true });
   await projectSearch.fill("another project");
   await expect(add.getByRole("alert").filter({ hasText: "Records could not be loaded." })).toBeVisible();
@@ -140,7 +139,7 @@ test("record pickers retain the draft across timeouts and search changes", async
   rejectProjects = false;
   await add.getByRole("button", { name: "Retry record search" }).click();
   await expect(projectSearch).toHaveValue("another project");
-  await expect(add.getByRole("combobox", { name: "Matching record" })).toContainText("No matching records");
+  await expect(add.getByText("No matching records", { exact: true })).toBeVisible();
   await expect(add.getByText(`Selected ${project}`)).toBeVisible();
   await add.getByRole("button", { name: "Add link", exact: true }).click();
   await expect(add).toBeHidden();

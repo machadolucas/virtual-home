@@ -49,6 +49,53 @@ async function open(page: Page, route: string) {
   await page.evaluate(() => { window.scrollTo(0, 0); document.querySelectorAll("main .overflow-y-auto").forEach(element => { element.scrollTop = 0; }); });
 }
 
+test("choose project equipment by room and keep its identity while searching", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment" });
+  const suffix = `${info.project.name} ${Date.now()}`;
+  const name = `Matching fan ${suffix}`;
+  const project = `Fan servicing ${suffix}`;
+  const references: string[] = [];
+  for (const room of ["Room A", "Room B"]) {
+    const response = await page.request.get("/api/search", { params: { q: room, kind: "rooms" } });
+    const data = await response.json() as { groups: { hits: { id: string; label: string }[] }[] };
+    const place = data.groups.flatMap(group => group.hits).find(hit => hit.label === room)!;
+    await page.goto(`/equipment/new?location=${encodeURIComponent(place.id)}`);
+    const form = page.getByRole("dialog", { name: /^New equipment from/ });
+    await form.getByRole("textbox", { name: /^Name/ }).first().fill(name);
+    await form.getByRole("button", { name: "Add the equipment", exact: true }).press("Enter");
+    const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
+    await expect(unit.getByRole("heading", { name, exact: true })).toBeVisible();
+    references.push(new URL(page.url()).pathname);
+  }
+  await page.goto("/projects/new");
+  await page.getByLabel(/^Name/).fill(project);
+  await page.getByRole("button", { name: "Create project", exact: true }).click();
+  await expect(page.getByRole("heading", { name: project, exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Link record", exact: true }).click();
+  const search = page.getByRole("searchbox", { name: "Search records", exact: true });
+  await search.fill(`${name} Room`);
+  const matches = page.getByRole("radiogroup", { name: "Matching records" });
+  await expect(matches.getByRole("radio")).toHaveCount(2);
+  const target = matches.getByRole("radio", { name: /Room B/ });
+  await target.check();
+  await info.attach("project-equipment", { body: await page.screenshot(), contentType: "image/png" });
+  await search.fill("No such equipment fixture");
+  await expect(page.getByText("No matching records", { exact: true })).toBeVisible();
+  await search.press("Enter");
+  await expect(search).toBeFocused();
+  await expect(page.getByRole("status").filter({ hasText: `Selected ${name}` })).toContainText("Room B");
+  const add = page.getByRole("button", { name: "Add link", exact: true });
+  await add.click();
+  await expect(add).toBeDisabled();
+  const link = page.getByRole("link", { name, exact: true });
+  await expect(link).toHaveAttribute("href", references[1]!);
+  await expect(page.getByRole("listitem").filter({ has: link })).toContainText("Room B");
+  await search.fill(name);
+  await expect(target).toBeDisabled();
+  await expect(matches.getByRole("radio", { name: /Room A/ })).toBeEnabled();
+});
+
 test("project links and booking changes work by named records, without copied IDs", async ({ page }, info) => {
   test.setTimeout(180000);
   page.setDefaultTimeout(15000);
@@ -132,7 +179,7 @@ test("project links and booking changes work by named records, without copied ID
   for (const [kind, query] of [["Task", task], ["Completed work", task], ["Service document", doc]]) {
     await choose(page, "What kind", kind!);
     await page.getByRole("searchbox", { name: "Search records", exact: true }).fill(query!);
-    await choose(page, "Matching record", new RegExp(query!));
+    await page.getByRole("radio", { name: new RegExp(query!) }).check();
     await page.getByRole("button", { name: "Add link", exact: true }).click();
     await expect(page.getByRole("button", { name: "Add link", exact: true })).toBeDisabled();
   }

@@ -3,6 +3,7 @@ import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { houseRouteHref } from "@/house/store/urlSync";
 import { MEDIUM_LABELS } from "@/features/projects/infraMedium";
 import { systemRoutesInTransaction } from "@/server/queries/assets/systemRoutes";
+import { projectEquipment, projectSystems } from "./projectEquipment";
 import { householdTimezone } from "@/server/queries/settings/household";
 import { locationRecordLinks } from "@/server/queries/houseLocations";
 import { completionLinkFields, describeCompletionLink } from "@/server/queries/maintenance/completionLinks";
@@ -43,6 +44,7 @@ export interface ProjectLinkView {
   label: string | null;
   /** Where the app can show it, when there is somewhere to go. */
   href: string | null;
+  hint?: string;
   /** Distinguish same-name runs without requiring a map visit. */
   routeHint?: string;
 }
@@ -122,32 +124,45 @@ export function readProject(db: Db, projectId: string): ProjectDetail | null {
   return readTx(db, tx => readProjectInTransaction(tx, projectId));
 }
 
+/** Only verified current geometry can supply place names or a map destination. */
+export function projectRouteLinks(tx: Db, ids?: string[]) {
+  const links = new Map<string, { href: string; hint: string }>();
+  if (ids?.length === 0) return links;
+  for (const route of systemRoutesInTransaction(tx, ids)) {
+    const href = route.available && houseRouteHref(route.id);
+    if (href) links.set(route.id, { href, hint: [
+      route.lifecycle === "planned" ? "Planned" : "Installed", MEDIUM_LABELS[route.medium],
+      route.nominalSize, route.places.join(" → "), route.endpoints.join(" / "),
+    ].filter(Boolean).join(" · ") });
+  }
+  return links;
+}
+
 function readProjectInTransaction(db: Db, projectId: string): ProjectDetail | null {
   const row = db.select().from(project).where(eq(project.id, projectId)).get();
   if (!row) return null;
 
-  // Keep the recorded name even when the Systems checks exclude a historical or stale route.
+  // Left joins keep broken links visible. Scope each by kind because different records
+  // can share an ID. A stale route still has a recorded name even without a map link.
   const linkRows = db
     .select({
       id: projectLink.id, entityKind: projectLink.entityKind, entityId: projectLink.entityId,
       role: projectLink.role, routeName: infraRoute.name,
+      partName: part.name, taskTitle: maintenanceOccurrence.title,
+      documentKind: serviceDocument.kind, documentNo: serviceDocument.documentNo,
     })
     .from(projectLink)
     .leftJoin(infraRoute, and(eq(projectLink.entityKind, "infra_route"), eq(projectLink.entityId, infraRoute.id)))
+    .leftJoin(part, and(eq(projectLink.entityKind, "part"), eq(projectLink.entityId, part.id)))
+    .leftJoin(maintenanceOccurrence, and(eq(projectLink.entityKind, "occurrence"), eq(projectLink.entityId, maintenanceOccurrence.id)))
+    .leftJoin(serviceDocument, and(eq(projectLink.entityKind, "service_document"), eq(projectLink.entityId, serviceDocument.id)))
     .where(eq(projectLink.projectId, projectId))
     .all();
 
-  const linkedRoutes = linkRows.filter(link => link.entityKind === "infra_route").map(link => link.entityId);
-  const routeHrefs = new Map<string, { href: string; hint: string }>();
-  if (linkedRoutes.length) {
-    for (const route of systemRoutesInTransaction(db, linkedRoutes)) {
-      const href = route.available && houseRouteHref(route.id);
-      if (href) routeHrefs.set(route.id, { href, hint: [
-        route.lifecycle === "planned" ? "Planned" : "Installed", MEDIUM_LABELS[route.medium],
-        route.nominalSize, route.places.join(" → "), route.endpoints.join(" / "),
-      ].filter(Boolean).join(" · ") });
-    }
-  }
+  const idsFor = (kind: ProjectLinkEntityKind) => linkRows.filter(link => link.entityKind === kind).map(link => link.entityId);
+  const routeHrefs = projectRouteLinks(db, idsFor("infra_route"));
+  const equipment = new Map(projectEquipment(db, idsFor("asset")).map(entry => [entry.id, entry]));
+  const systems = new Map(projectSystems(db, idsFor("system")).map(entry => [entry.id, entry]));
 
   const attachments = db
     .select({
@@ -168,9 +183,7 @@ function readProjectInTransaction(db: Db, projectId: string): ProjectDetail | nu
     .orderBy(asc(attachmentLink.seq))
     .all();
 
-  const completionIds = linkRows
-    .filter((l) => l.entityKind === "completion")
-    .map((l) => l.entityId);
+  const completionIds = idsFor("completion");
   const tz = householdTimezone(db);
   const timeline: ProjectTimelineEntry[] =
     completionIds.length === 0
@@ -202,21 +215,38 @@ function readProjectInTransaction(db: Db, projectId: string): ProjectDetail | nu
           }));
 
   const completions = new Map(timeline.map((entry) => [entry.completionId, entry]));
-  const places = locationRecordLinks(db, linkRows.filter(row => row.entityKind === "location").map(row => row.entityId));
+  const places = locationRecordLinks(db, idsFor("location"));
   const links = linkRows.map((link): ProjectLinkView => {
-    const route = link.entityKind === "infra_route" ? routeHrefs.get(link.entityId) : undefined;
-    const resolved = link.entityKind === "location" ? places.get(link.entityId) ?? { label: null, href: null }
-      : link.entityKind === "infra_route" ? { label: link.routeName, href: route?.href ?? null }
-      : resolveLink(db, link.entityKind, link.entityId, completions);
-    return {
-      id: link.id,
-      entityKind: link.entityKind,
-      entityId: link.entityId,
-      role: link.role,
-      label: resolved.label,
-      href: resolved.href,
-      ...(route && { routeHint: route.hint }),
-    };
+    const { id, entityKind, entityId, role } = link;
+    const base = { id, entityKind, entityId, role };
+    const missing = { ...base, label: null, href: null };
+    switch (entityKind) {
+      case "asset":
+      case "system": {
+        const target = (entityKind === "asset" ? equipment : systems).get(entityId);
+        if (!target) return missing;
+        const href = entityKind === "asset" ? `/equipment/${entityId}` : `/equipment/systems?system=${encodeURIComponent(entityId)}`;
+        return { ...base, label: target.label, hint: target.hint, href };
+      }
+      case "infra_route": {
+        const route = routeHrefs.get(entityId);
+        return { ...base, label: link.routeName, href: route?.href ?? null, ...(route && { routeHint: route.hint }) };
+      }
+      case "completion":
+      case "location": {
+        const target = entityKind === "completion" ? completions.get(entityId) : places.get(entityId);
+        return target ? { ...base, label: target.label, href: target.href } : missing;
+      }
+      case "part":
+        return link.partName === null ? missing : { ...base, label: link.partName, href: `/supplies/${entityId}` };
+      case "occurrence":
+        return link.taskTitle === null ? missing : { ...base, label: link.taskTitle, href: `/tasks/${entityId}` };
+      case "service_document": {
+        if (link.documentKind === null) return missing;
+        const label = link.documentNo ? `${link.documentKind} ${link.documentNo}` : link.documentKind;
+        return { ...base, label, href: `/documents/${entityId}` };
+      }
+    }
   });
 
   return {
@@ -226,53 +256,6 @@ function readProjectInTransaction(db: Db, projectId: string): ProjectDetail | nu
     timeline,
     routeIds: [...routeHrefs.keys()],
   };
-}
-
-/**
- * A link's own name and where to show it. `project_link` is polymorphic (SQLite cannot declare it),
- * so a row can dangle; that resolves to `label: null` and the UI shows it as broken rather than
- * pretending the link is fine.
- */
-function resolveLink(
-  db: Db,
-  kind: Exclude<ProjectLinkEntityKind, "location" | "infra_route">,
-  id: string,
-  completions: ReadonlyMap<string, ProjectTimelineEntry>,
-): { label: string | null; href: string | null } {
-  switch (kind) {
-    case "asset": {
-      const row = db.select({ name: asset.name }).from(asset).where(eq(asset.id, id)).get();
-      return { label: row?.name ?? null, href: row ? `/equipment/${id}` : null };
-    }
-    case "system": {
-      const row = db.select({ name: system.name }).from(system).where(eq(system.id, id)).get();
-      return { label: row?.name ?? null, href: row ? `/equipment/systems?system=${encodeURIComponent(id)}` : null };
-    }
-    case "occurrence": {
-      const row = db
-        .select({ title: maintenanceOccurrence.title })
-        .from(maintenanceOccurrence)
-        .where(eq(maintenanceOccurrence.id, id))
-        .get();
-      return { label: row?.title ?? null, href: row ? `/tasks/${id}` : null };
-    }
-    case "completion": {
-      const entry = completions.get(id);
-      return { label: entry?.label ?? null, href: entry?.href ?? null };
-    }
-    case "service_document": {
-      const row = db
-        .select({ kind: serviceDocument.kind, documentNo: serviceDocument.documentNo })
-        .from(serviceDocument)
-        .where(eq(serviceDocument.id, id))
-        .get();
-      return { label: row ? `${row.kind}${row.documentNo ? ` ${row.documentNo}` : ""}` : null, href: row ? `/documents/${id}` : null };
-    }
-    case "part": {
-      const row = db.select({ name: part.name }).from(part).where(eq(part.id, id)).get();
-      return { label: row?.name ?? null, href: row ? `/supplies/${id}` : null };
-    }
-  }
 }
 
 /**
@@ -318,6 +301,7 @@ export function linkTargetExists(db: Db, kind: ProjectLinkEntityKind, id: string
 export interface LinkCandidate {
   id: string;
   label: string;
+  hint?: string;
 }
 
 export function linkCandidates(db: Db): Partial<Record<ProjectLinkEntityKind, LinkCandidate[]>> {

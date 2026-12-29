@@ -40,6 +40,8 @@ export function ProjectLinks({
   const [kind, setKind] = useState<ProjectLinkEntityKind>("asset");
   const [record, setRecord] = useState<RecordCandidate | null>(null);
   const [role, setRole] = useState("");
+  const linkedIds = links.filter(link => link.entityKind === kind).map(link => link.entityId);
+  const alreadyLinked = record !== null && linkedIds.includes(record.id);
 
   const add = useAction(addProjectLink, {
     successTitle: "Linked",
@@ -88,7 +90,7 @@ export function ProjectLinks({
           {links.map((link) => (
             <li key={link.id} className="flex items-center justify-between gap-3 py-2">
               <div className="min-w-0">
-                <p className="truncate text-sm">
+                <p className="text-sm [overflow-wrap:anywhere]">
                   {link.label === null ? (
                     <span className="text-ink-2">
                       <Badge tone="overdue">Missing</Badge>{" "}
@@ -103,8 +105,9 @@ export function ProjectLinks({
                     link.label
                   )}
                 </p>
-                <p className="text-xs text-ink-3">
+                <p className="text-xs text-ink-3 [overflow-wrap:anywhere]">
                   {PROJECT_LINK_LABEL[link.entityKind]}
+                  {link.hint && ` · ${link.hint}`}
                   {link.entityKind === "infra_route" && link.label !== null &&
                     ` · ${link.routeHint ?? "Unavailable on this map"}`}
                   {link.role ? ` · ${link.role}` : ""}
@@ -127,7 +130,7 @@ export function ProjectLinks({
         className={links.length ? "mt-4 border-t border-line pt-4" : undefined}
         onSubmit={(event) => {
           event.preventDefault();
-          if (!record) return;
+          if (!record || add.pending || alreadyLinked) return;
           add.run({
             projectId,
             entityKind: kind,
@@ -137,7 +140,7 @@ export function ProjectLinks({
         }}
       >
         <fieldset disabled={add.pending} className="flex min-w-0 flex-col gap-3">
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid min-w-0 gap-3 sm:grid-cols-2">
             <Field label="What kind">
               {({ id }) => (
                 <Select
@@ -156,17 +159,20 @@ export function ProjectLinks({
                 />
               )}
             </Field>
-            <Field label="Which record">{({ id }) => <RecordPicker id={id} kind={kind} value={record} onChange={(value) => { markDraft(); setRecord(value); }} />}</Field>
-            <Field label="Role" help="Optional: “replaced”, “inspected”, “paid for”.">
+            <Field label="Role (optional)">
               {({ id }) => (
                 <Input
                   id={id}
                   value={role}
+                  placeholder="Replaced, inspected, paid for…"
                   onChange={(e) => { markDraft(); setRole(e.target.value); }}
                   maxLength={60}
                 />
               )}
             </Field>
+            <Field label="Which record" className="min-w-0 sm:col-span-2">{({ id }) =>
+              <RecordPicker id={id} kind={kind} value={record} linkedIds={linkedIds}
+                onChange={(value) => { markDraft(); setRecord(value); add.reset(); }} />}</Field>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button
@@ -175,7 +181,7 @@ export function ProjectLinks({
               size="sm"
               className="self-start"
               loading={add.pending}
-              disabled={!record}
+              disabled={!record || alreadyLinked}
             >
               Add link
             </Button>

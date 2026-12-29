@@ -52,6 +52,11 @@ by its task or plan title together with the equipment or place it concerns. Open
 come first when a recurring task has several copies. Closing a record opened from the header returns focus to the search field. The preview fetches
 current matches and reselects the inspected record when it still matches.
 
+Project links use one search. Choose a result directly and check the selection before
+pressing **Add link**. The chosen record stays visible across searches and pages.
+Equipment can be found by room, model, system or an explicit House symbol. Systems can be
+found by a member name. Saved links keep the details that distinguish similar records.
+
 ## 2. Layout rules
 
 The shell (`src/ui/shell/AppShell.tsx`) is a fixed-height frame:
