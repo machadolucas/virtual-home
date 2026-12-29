@@ -182,6 +182,23 @@ describe("property browser search", () => {
     }
   });
 
+  it("finds a pipe by size or reference and keeps one identifier for its two floors", () => {
+    const tree = build({ routes: [
+      { ...route, id: "route-east-00000001", nominalSize: "DN 25", medium: "hot_water" },
+      { ...route, id: "route-west-00000002", nominalSize: "DN 32", medium: "hot_water" },
+      { ...route, id: "only", nominalSize: null },
+    ] });
+    const rows = propertyRows(tree, index);
+    const find = (query: string) => visiblePropertyRows(rows, undefined, "infrastructure", propertyTerms(query));
+    expect(find("DN 32 hot")).toHaveLength(1);
+    expect(find("DN 32 hot")[0]?.node.secondary).toContain("DN 32 · Installed · Ref …00000002");
+    expect(find("Ref 00000001").map(row => row.node.selection)).toEqual([{ kind: "route", id: "route-east-00000001" }]);
+    for (const floor of ["f-upper", "f-lower"]) {
+      expect(tree.get(`route:${floor}:route-east-00000001`)?.routePlaces?.reference).toBe("Ref …00000001");
+      expect(tree.get(`route:${floor}:only`)?.routePlaces?.reference).toBeUndefined();
+    }
+  });
+
   it("indexes recorded medium and lifecycle, accepts room-only stamps, and uses old span locations", () => {
     const tree = build({ routes: [
       { ...route, id: "hot", name: "Riser", medium: "hot_water", lifecycle: "planned",

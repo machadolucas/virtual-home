@@ -61,14 +61,22 @@ export function equipmentHouseData(db: Db, assetIds: readonly string[]) {
   return { symbols: savedSymbols(bodies), destinations: resolveDestinations(db, ids, bodies) };
 }
 
-/** Systems searches all equipment by symbol but only renders map links for actual members. */
-export function systemHouseData(db: Db, memberIds: readonly string[]) {
-  const ids = new Set(memberIds);
+/** Read placements once for filtering, then resolve room links only for the visible results. */
+export function equipmentHouseIndex(db: Db) {
   const bodies = currentBodies(db);
   return {
     symbols: savedSymbols(bodies),
-    destinations: resolveDestinations(db, [...ids], bodies.filter(row => ids.has(row.assetId))),
+    destinationsFor(assetIds: readonly string[]) {
+      const ids = new Set(assetIds);
+      return resolveDestinations(db, [...ids], bodies.filter(row => ids.has(row.assetId)));
+    },
   };
+}
+
+/** Systems searches all equipment by symbol but only renders map links for actual members. */
+export function systemHouseData(db: Db, memberIds: readonly string[]) {
+  const index = equipmentHouseIndex(db);
+  return { symbols: index.symbols, destinations: index.destinationsFor(memberIds) };
 }
 
 export function equipmentHouseDestinations(db: Db, assetIds: readonly string[]): Map<string, EquipmentHouseDestination> {

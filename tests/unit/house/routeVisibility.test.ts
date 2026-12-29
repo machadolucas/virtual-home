@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import type CameraControls from "camera-controls";
 import { reopenModelFixView, snapshotModelFixView } from "@/house/modelFixApi";
 import { modelFixViewpoint } from "@/house/modelFixTypes";
-import { createRuntime } from "@/house/runtime";
+import { createRuntime, type CameraApi } from "@/house/runtime";
+import { frameBrowserRoute } from "@/house/components/routeFrame";
+import { registerEditorActions, registerEditSwitchPrompt } from "@/house/components/edit/confirmSwitch";
 import { createMemoryDataApi } from "@/house/store/dataApi";
 import { canShowRouteInView, isRouteVisible, routeVisibilityBlockers } from "@/house/model/routeVisibility";
 import type { Route } from "@/house/model/types";
@@ -89,6 +91,84 @@ describe("all infrastructure visibility", () => {
     expect(after.routeDraft).toBe(formerPipe);
     expect(after.routes).toBe(before.routes);
     expect(routeVisibilityBlockers(duct, after)).toEqual(["system", "date"]);
+  });
+});
+
+describe("framing a route from Browse house", () => {
+  const cable: Route = { ...duct, kind: "cable", system: "network", flowState: "unknown" };
+  const plan: Route = { ...duct, lifecycle: "planned", flowState: "unknown" };
+
+  function browser(route: Route) {
+    const store = filteredStore();
+    store.setState({
+      modelId: duct.modelId, fingerprint: "fixture", activeRoutesOnly: false,
+      selection: null, routes: [route],
+    });
+    const runtime = createRuntime({ store, dataApi: createMemoryDataApi(), base: "/fixture" });
+    const frames: boolean[] = [];
+    runtime.camera = { frameSelection: async () => {
+      frames.push(isRouteVisible(route, store.getState()));
+    } } as CameraApi;
+    const clear = vi.fn(() => runtime.select(null));
+    const inspect = vi.fn();
+    return { store, runtime, frames, clear, inspect, frame: () => frameBrowserRoute(runtime, route.id, clear, inspect) };
+  }
+
+  it.each([duct, cable, plan])("reveals a $lifecycle $kind before framing it once", async (route) => {
+    const { store, runtime, frames, frame, inspect } = browser(route);
+    const before = store.getState();
+    runtime.select({ kind: "route", id: route.id });
+    expect(frames).toEqual([]);
+    expect(isRouteVisible(route, store.getState())).toBe(false);
+    await frame();
+    expect(frames).toEqual([true]);
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(store.getState()).toMatchObject({
+      selection: { kind: "route", id: route.id }, focusSelection: { kind: "route", id: route.id },
+      layers: { ...before.layers, routes: true },
+      visibleRouteKinds: { ...before.visibleRouteKinds, [route.kind]: true },
+      visibleSystems: { ...before.visibleSystems, [route.system]: true },
+    });
+  });
+
+  it.each([
+    { route: plan, activeRoutesOnly: true, renovationDate: null },
+    { route: duct, activeRoutesOnly: false, renovationDate: "2020-01-01" },
+    { route: formerPipe, activeRoutesOnly: false, renovationDate: "2022-01-01" },
+  ])("inspects a hidden $route.lifecycle run without overriding its scope", async ({ route, ...scope }) => {
+    const { store, frame, frames, inspect } = browser(route);
+    store.setState(scope);
+    const before = store.getState();
+    await frame();
+    expect(frames).toEqual([]);
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(store.getState()).toMatchObject({
+      ...scope, selection: { kind: "route", id: route.id }, focusSelection: null,
+      layers: before.layers, visibleRouteKinds: before.visibleRouteKinds, visibleSystems: before.visibleSystems,
+    });
+  });
+
+  it.each(["missing", "new model", "stale", "invalid path", "keep draft"])("checks the run again after an editor prompt (%s)", async (change) => {
+    const { store, runtime, frame, frames, inspect, clear } = browser(duct);
+    store.setState({ routeDraft: duct });
+    registerEditSwitchPrompt(runtime, async () => change === "keep draft" ? "keep" : "discard");
+    registerEditorActions(runtime, "route", {
+      save: async () => false,
+      discard() {
+        store.setState({ routeDraft: null });
+        if (change === "missing") store.setState({ routes: [] });
+        if (change === "new model") store.setState({ fingerprint: "replaced" });
+        if (change === "stale") store.setState({ routes: [{ ...duct, needsReconciliation: true }] });
+        if (change === "invalid path") store.setState({ routes: [{ ...duct, points: [[0, 0, 0], [1, NaN, 1]] }] });
+      },
+    });
+    await frame();
+    expect(clear).not.toHaveBeenCalled();
+    expect(inspect).not.toHaveBeenCalled();
+    expect(frames).toEqual([]);
+    expect(store.getState().layers.routes).toBe(false);
+    expect(store.getState().selection).toBeNull();
+    expect(store.getState().routeDraft).toBe(change === "keep draft" ? duct : null);
   });
 });
 

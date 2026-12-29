@@ -16,6 +16,7 @@ import { FurnitureInspector } from "./furnishings/FurnitureInspector";
 import { PlaceableList } from "./edit/PlaceableList";
 import { PlacementEditor } from "./edit/PlacementEditor";
 import { requestEditSwitch } from "./edit/confirmSwitch";
+import { frameBrowserRoute } from "./routeFrame";
 import { NewEquipmentForm } from "./edit/NewEquipmentForm";
 import { NewTreeForm } from "./edit/NewTreeForm";
 import { RouteCreateControl } from "./routeEditor/RouteCreateControl";
@@ -94,6 +95,18 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
   const count = rows.length + unplacedMatches.length + endpointMatches.length;
   const noun = searching ? (count === 1 ? "match" : "matches") : (count === 1 ? "item" : "items");
   const inspect=(node:PropertyTreeNode)=>{void requestEditSwitch(runtime,()=>{furniture.select(null);if(node.furnishingId)furniture.select(node.furnishingId);else runtime.select(node.selection);onInspect?.();});};
+  function frame({ selection }: PropertyTreeNode) {
+    if (!selection) return;
+    if (selection.kind === "route") {
+      void frameBrowserRoute(runtime, selection.id, () => furniture.select(null), onInspect);
+      return;
+    }
+    void requestEditSwitch(runtime, () => {
+      furniture.select(null);
+      runtime.select(selection, { frame: true });
+      onInspect?.();
+    });
+  }
   const browse=(node:PropertyTreeNode)=>{setScope(node.id);changeQuery("");if(node.kind==="outside")setCategory("trees");};
   const creatingPlacement=!!state.editing&&!state.editing.placementId;
   const creatingFurniture=editor.catalogOpen||!!editor.draft&&!editor.draft.id;
@@ -174,7 +187,13 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
                 </span>
                 {outside && <ChevronRight className="size-4 shrink-0" />}
               </button>
-              {node.selection && <button aria-label={`Frame ${node.label}`} title="Frame in model" className="min-h-11 min-w-11 text-ink-3 md:min-h-8 md:min-w-8" onClick={() => void requestEditSwitch(runtime, () => { furniture.select(null); runtime.select(node.selection, { frame:true }); onInspect?.(); })}><Focus className="mx-auto size-4" /></button>}
+              {node.selection && (
+                <button aria-label={[`Frame ${node.label}`, node.routePlaces?.size, node.routePlaces?.reference].filter(Boolean).join(" · ")}
+                  title="Frame in model" className="min-h-11 min-w-11 text-ink-3 md:min-h-8 md:min-w-8"
+                  onClick={() => frame(node)}>
+                  <Focus className="mx-auto size-4" />
+                </button>
+              )}
               {isPlace(node) && !outside && <button aria-label={`Browse ${node.label}`} className="min-h-11 min-w-11 md:min-h-8 md:min-w-8" onClick={() => browse(node)}><ChevronRight className="mx-auto size-4" /></button>}
             </li>
           );

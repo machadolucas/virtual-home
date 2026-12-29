@@ -422,6 +422,36 @@ it("keeps historical, unresolved and invalid route links out of search and ignor
   expect(routes(name)).toEqual([]);
 });
 
+it("keeps catalogue references searchable across different stages and filtered results", () => {
+  const { db } = world.handle;
+  const name = "Side loop";
+  seed("loop-1234abcd", { name });
+  seed("loop-5678efab", { name, lifecycle: "planned", systemId: "a" });
+  const routes = (q: string) => searchRecords(db, q, { kind: "routes" })[0]?.hits ?? [];
+  expect(routes("loop installed")).toMatchObject([{
+    id: "loop-1234abcd", secondary: expect.stringContaining("Ref …1234abcd"),
+    alternate: { label: expect.stringContaining("Ref …1234abcd") },
+  }]);
+  for (const query of ["Ref …5678efab", "REF 5678EFAB", "…5678efab", "5678efab", "loop 5678efab planned"]) {
+    expect(routes(query)).toMatchObject([{
+      id: "loop-5678efab", secondary: expect.stringContaining("Ref …5678efab"),
+      href: "/equipment/systems?route=loop-5678efab",
+      alternate: { label: expect.stringContaining("Ref …5678efab"), href: "/house?sel=route%3Aloop-5678efab" },
+    }]);
+  }
+  expect(routes("installed Ref …5678efab")).toEqual([]);
+});
+
+it("also distinguishes accent-equivalent runs while searching by their displayed reference", () => {
+  seed("first", { name: "Side loop" });
+  seed("second", { name: "Síde loop" });
+  const routes = (q: string) => searchRecords(world.handle.db, q, { kind: "routes" })[0]?.hits ?? [];
+  expect(routes("side loop").map(hit => hit.secondary)).toEqual([
+    expect.stringContaining("Ref first"), expect.stringContaining("Ref second"),
+  ]);
+  expect(routes("Ref second")).toMatchObject([{ id: "second" }]);
+});
+
 it("ranks exact names first, distinguishes twins across pages and batches route reads", () => {
   const { db, sqlite } = world.handle;
   for (let index = 0; index < 24; index++) seed(`row-${index}`, { name: "A side loop" });
@@ -446,6 +476,8 @@ it("ranks exact names first, distinguishes twins across pages and batches route 
   expect(last?.hasMore).toBe(false);
   expect(new Set(last?.hits.map(hit => hit.id)).size).toBe(24);
   expect(page(26)).toBeUndefined();
+  expect(searchRecords(db, "Ref twin-b-00000000", { kind: "routes" })[0]?.hits)
+    .toMatchObject([{ id: "twin-b-00000000" }]);
 });
 
 it("links a reviewed batch once, preserving path data and refusing a replay after sign-out", async () => {

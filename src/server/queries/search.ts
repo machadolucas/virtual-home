@@ -17,6 +17,7 @@ import "server-only";
 import { reportedProducts } from "./assets/haProduct";
 import { matchesSearchTerms, normaliseSearchText, searchTerms } from "@/features/search/terms";
 import { kindOfMedium, MEDIUM_LABELS, systemOfMedium } from "@/features/projects/infraMedium";
+import { duplicateReferences } from "@/features/projects/routeReferences";
 import { ROUTE_KIND_LABEL, ROUTE_SYSTEM_LABEL } from "@/house/model/propertyTree";
 import { houseRouteHref } from "@/house/store/urlSync";
 import { listSystemRoutes } from "./assets/systemRoutes";
@@ -29,7 +30,7 @@ import { supplyEquipment } from "./inventory/usage";
 import { documentHitHref } from "@/features/documents/libraryCategory";
 import { documentFormat, matchingFileMetadata, matchingPdfPages, serviceRecordIndex } from "./documents";
 import { equipmentAtLocationHref, locationRecordHref, mappedHouseLocations } from "./houseLocations";
-import { equipmentDirectoryLocationId, equipmentHouseSymbols } from "./equipmentHouse";
+import { equipmentDirectoryLocationId, equipmentHouseDestinations, equipmentHouseIndex } from "./equipmentHouse";
 import { PLACEMENT_SYMBOLS, SYMBOL_LABEL } from "@/house/model/placementSymbols";
 import { symbolTerms } from "@/features/assets/houseSymbols";
 import { loadMembers } from "@/server/queries/maintenance/context";
@@ -75,7 +76,7 @@ export interface SearchHit {
   secondary: string | null;
   href: string;
   /** A second destination shares one result and never counts toward the page limit. */
-  alternate?: { text: "Equipment" | "Locate"; href: string; label: string };
+  alternate?: { text: "Equipment" | "Locate" | "Room"; href: string; label: string };
 }
 
 export interface SearchGroup {
@@ -134,9 +135,9 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
     if (!words.length) return [];
     const names = equipmentSearchNames(db, words.length === 1 && query.includes("."));
     const products = reportedProducts(db);
-    // Skip placement reads for searches unrelated to any saved marker label.
-    const symbols = words.some(word => symbolIndex.some(label => label.includes(word)))
-      ? equipmentHouseSymbols(db) : null;
+    // Only scan all placements if a typed word could match a saved symbol.
+    const house = words.some(word => symbolIndex.some(label => label.includes(word)))
+      ? equipmentHouseIndex(db) : null;
     // Keep saved serial searches on their original literal SQLite terms. Never fold a serial
     // into the searchable name, room or product, or put it in a result.
     const literal = matchesFields(asset.name, asset.manufacturer, asset.modelName, asset.serialNumber, asset.productCode, location.name);
@@ -166,12 +167,29 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
         asc(asset.id),
       )
       .all();
+    // Two rows with the same name can already be distinct by model, room or status.
+    // Compare the stable details before filtering so a copied reference keeps working.
+    function describe(row: typeof rows[number], reason?: string | null, reference?: string | null) {
+      return [
+        row.replacedByAssetId ? "Replaced" : ASSET_STATUS_LABEL[row.status],
+        reason,
+        row.locationName && !row.assignedLocationId
+          ? `${row.locationKind === "floor" ? "Map level" : "Mapped room"} · ${row.locationName}` : row.locationName,
+        row.floor,
+        [row.manufacturer || products.get(row.id)?.manufacturer, row.modelName || products.get(row.id)?.modelName].filter(Boolean).join(" "),
+        reference,
+      ].filter(Boolean).join(" · ");
+    }
+    const byName = Map.groupBy(rows, row => row.name);
+    const duplicates = rows.filter(row => byName.get(row.name)!.length > 1);
+    const references = duplicateReferences(duplicates, row => JSON.stringify([row.name, describe(row)]));
     const matches = rows.flatMap(row => {
-      const saved = [row.name, row.locationName, row.floor, row.manufacturer, row.modelName, row.productCode];
+      const reference = references.get(row.id) ?? null;
+      const saved = [row.name, row.locationName, row.floor, row.manufacturer, row.modelName, row.productCode, reference];
       let reason: string | null = null;
       let connections = false;
       if (!row.literalMatch && !matchesSearchTerms(words, saved)) {
-        const symbol = symbols?.get(row.id);
+        const symbol = house?.symbols.get(row.id);
         const product = products.get(row.id);
         const match = equipmentMatchReason(names.get(row.id), words);
         reason = match?.label ?? null;
@@ -191,22 +209,29 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
         }
         if (!reason) return [];
       }
-      return [{ row, reason, connections, rank: nameRank(row.name) }];
+      return [{ row, reason, connections, reference, rank: nameRank(row.name) }];
     });
-    return matches.sort((a, b) => a.rank - b.rank).slice(offset, offset + limit + 1)
-      .map(({ row, reason, connections }) => ({
-        id: row.id,
-        label: row.name,
-        secondary: [
-          row.replacedByAssetId ? "Replaced" : ASSET_STATUS_LABEL[row.status],
-          reason,
-          row.locationName && !row.assignedLocationId
-            ? `${row.locationKind === "floor" ? "Map level" : "Mapped room"} · ${row.locationName}` : row.locationName,
-          row.floor,
-          [row.manufacturer || products.get(row.id)?.manufacturer, row.modelName || products.get(row.id)?.modelName].filter(Boolean).join(" "),
-        ].filter(Boolean).join(" · "),
+    const page = matches.sort((a, b) => a.rank - b.rank).slice(offset, offset + limit + 1);
+    const ids = page.slice(0, limit).map(({ row }) => row.id);
+    const destinations = house ? house.destinationsFor(ids) : equipmentHouseDestinations(db, ids);
+    return page.map(({ row, reason, connections, reference }) => {
+      const secondary = describe(row, reason, reference);
+      const hit: SearchHit = {
+        id: row.id, label: row.name, secondary,
         href: connections ? `/equipment/${row.id}?tab=connections` : `/equipment/${row.id}`,
-      }));
+      };
+      const destination = destinations.get(row.id);
+      if (destination) {
+        const marker = destination.selection.kind === "equipment";
+        const action = marker ? `Locate ${row.name} in House` : `Show room in House for ${row.name}`;
+        hit.alternate = {
+          text: marker ? "Locate" : "Room",
+          href: destination.href,
+          label: `${action} · ${secondary}`,
+        };
+      }
+      return hit;
+    });
   });
 
   collect("systems", () => {
@@ -247,12 +272,16 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
     const fullName = words.join(" ");
     // The Systems catalogue verifies the current model, points and endpoints in batches.
     // Historical links remain in that catalogue but cannot be opened in House.
-    const matches = listSystemRoutes(db).flatMap(route => {
-      if (!route.available || route.lifecycle === "removed" || route.id.length > 64) return [];
+    const routes = listSystemRoutes(db).filter(route => route.available && route.lifecycle !== "removed" && route.id.length <= 64);
+    // Systems supplies the reference. Accent folding can also expose lookalikes in search.
+    const references = duplicateReferences(routes, route =>
+      JSON.stringify([normaliseSearchText(route.name).replace(/\s+/gu, " "), route.medium]));
+    const matches = routes.flatMap(route => {
+      const reference = route.reference ?? references.get(route.id) ?? null;
       const medium = MEDIUM_LABELS[route.medium];
       const stage = route.lifecycle === "planned" ? "Planned" : "Installed";
       const places = route.places.filter(place => place !== "Location not recorded");
-      const fields = [route.name, medium, stage, route.nominalSize, ROUTE_SYSTEM_LABEL[systemOfMedium(route.medium)],
+      const fields = [route.name, medium, stage, route.nominalSize, reference, ROUTE_SYSTEM_LABEL[systemOfMedium(route.medium)],
         ROUTE_KIND_LABEL[kindOfMedium(route.medium)]];
       if (!matchesSearchTerms(words, [...fields, ...places, ...route.endpoints])) return [];
       const houseHref = houseRouteHref(route.id);
@@ -275,23 +304,15 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
         const text = normaliseSearchText(label);
         return contextWords.some(word => text.includes(word));
       });
-      const secondary = [medium, route.nominalSize, stage, endpoint, path].filter(Boolean).join(" · ");
-      return [{ id: route.id, label: route.name, secondary, houseHref, key: JSON.stringify([name, secondary]), rank }];
+      const secondary = [medium, route.nominalSize, stage, endpoint, path, reference].filter(Boolean).join(" · ");
+      return [{ id: route.id, label: route.name, secondary, houseHref, rank }];
     });
-    // Preserve the catalogue's name and ID order within each rank. Count twins before paging.
-    const twins = Map.groupBy(matches, hit => hit.key);
+    // Preserve the catalogue's name and ID order within each rank.
     return matches.sort((a, b) => a.rank - b.rank).slice(offset, offset + limit + 1)
-      .map(({ id, label, secondary, houseHref, key }) => {
-        const same = twins.get(key)!;
-        if (same.length > 1) {
-          const short = id.length > 8 && !same.some(row => row.id !== id && row.id.endsWith(id.slice(-8)));
-          secondary += ` · Ref ${short ? "…" + id.slice(-8) : id}`;
-        }
-        return {
-          id, label, secondary, href: `/equipment/systems?route=${encodeURIComponent(id)}`,
-          alternate: { text: "Locate" as const, href: houseHref, label: `Locate ${label} in House · ${secondary}` },
-        };
-      });
+      .map(({ id, label, secondary, houseHref }) => ({
+        id, label, secondary, href: `/equipment/systems?route=${encodeURIComponent(id)}`,
+        alternate: { text: "Locate" as const, href: houseHref, label: `Locate ${label} in House · ${secondary}` },
+      }));
   });
 
   collect("supplies", () => {

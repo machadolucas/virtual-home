@@ -1,11 +1,13 @@
 import { MEDIUM_LABELS } from "@/features/projects/infraMedium";
+import { routeReferences } from "@/features/projects/routeReferences";
+import type { RouteSave } from "../store/dataApi";
 import type { HouseLabelPreferences } from "./labelPreferences";
 import { displayNameForNode } from "./labelPreferences";
 import type { ManifestIndex } from "./manifestIndex";
 import { isPlacementSymbol, type PlacementSymbol } from "./placementSymbols";
 import { recordedRoutePlaces } from "./recordedRoutePlaces";
 import { routePointPlace } from "./routePlaces";
-import type { Furnishing, Placement, Route, RouteKind, RouteSystem, Selection } from "./types";
+import type { Furnishing, Placement, RouteKind, RouteSystem, Selection } from "./types";
 
 export type PropertyTreeNodeKind =
   | "building"
@@ -30,7 +32,7 @@ export interface PropertyTreeNode {
   furnishingId?: string;
   roomId?: string;
   /** A route has one tree row per floor but can visit several rooms on each. */
-  routePlaces?: { rooms: Set<string>; floors: Set<string>; search: string };
+  routePlaces?: { rooms: Set<string>; floors: Set<string>; search: string; reference?: string; size?: string };
   symbol?: PlacementSymbol;
   tree?: boolean;
   children: string[];
@@ -41,7 +43,7 @@ export interface PropertyTreeNode {
 export interface PropertyTreeInput {
   index: ManifestIndex;
   placements: readonly Placement[];
-  routes: readonly Route[];
+  routes: readonly RouteSave[];
   furnishings: readonly Furnishing[];
   labelPreferences: HouseLabelPreferences;
 }
@@ -88,7 +90,7 @@ const OUTDOOR_ZONES = [
 
 /** Scope comes from recorded points, including a riser's last vertex. A room without a
  * floor stamp still belongs under its known parent. Never assign a room from geometry. */
-function routeEntry(route: Route, index: ManifestIndex, labels: HouseLabelPreferences) {
+function routeEntry(route: RouteSave, index: ManifestIndex, labels: HouseLabelPreferences, reference?: string) {
   const floors = new Set<string>();
   const rooms = new Set<string>();
   const stale = route.needsReconciliation || route.modelId !== index.modelId;
@@ -105,12 +107,13 @@ function routeEntry(route: Route, index: ManifestIndex, labels: HouseLabelPrefer
   }
   const medium = route.medium ? MEDIUM_LABELS[route.medium] : ROUTE_SYSTEM_LABEL[route.system];
   const stage = route.lifecycle === "planned" ? "Planned" : route.lifecycle === "removed" ? "Removed" : "Installed";
-  const search = [route.system, ROUTE_KIND_LABEL[route.kind], medium, stage, route.certainty].join(" ");
+  const size = route.nominalSize?.trim() || undefined;
+  const search = [route.system, ROUTE_KIND_LABEL[route.kind], medium, stage, route.certainty, size, reference].filter(Boolean).join(" ");
   const path = stale ? "Location needs review" : recordedRoutePlaces(route, index, labels).join(" → ");
   return {
     route,
-    routePlaces: { floors, rooms, search },
-    secondary: [medium, stage, path || "Location not recorded"].join(" · "),
+    routePlaces: { floors, rooms, search, reference, size },
+    secondary: [medium, size, stage, reference, path || "Location not recorded"].filter(Boolean).join(" · "),
   };
 }
 
@@ -129,7 +132,8 @@ export function buildPropertyTree({
     add(node);
   };
 
-  const runs = routes.map(route => routeEntry(route, index, labelPreferences));
+  const references = routeReferences(routes.map(({ id, name, medium, system }) => ({ id, name, medium: medium ?? system })));
+  const runs = routes.map(route => routeEntry(route, index, labelPreferences, references.get(route.id)));
   const byFloor = new Map<string, typeof runs>();
   for (const run of runs) {
     for (const floorId of run.routePlaces.floors) {

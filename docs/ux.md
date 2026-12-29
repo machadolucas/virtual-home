@@ -120,7 +120,7 @@ are no nested view/rendering tabs. All existing rendering controls and preferenc
 Under Visibility, **Show all infrastructure** turns all route types on or off together. A dash
 means some types are on. Selecting it turns them all on. The system, active-service and
 renovation-date filters still apply.
-The route inspector names the filters hiding the selected route. For an active pipe or duct, it
+The route inspector names the filters hiding the selected route. For a current installed or planned run, it
 can turn on the corresponding presentation switches without changing the historical date or
 the current active-only setting.
 The desktop toolbar's **3D help** opens gesture instructions on demand. Phones show a dismissible
@@ -778,11 +778,17 @@ An equipment result explains when a previous name, House symbol or Home Assistan
 helped find the match.
 
 The header also finds installed and planned **Routes** in the current House model. Combine a
-route name or type with a room, floor, endpoint or size. Open a result to review its assignment
+route name or type with a room, floor, endpoint or size. Paste the displayed **Ref** to
+find a particular run when several have the same name and medium.
+Open a result to review its assignment
 in Systems or choose **Locate** to show the run directly in House. The result shows
 the status and location so you can tell similar runs apart. After opening a system
 or a route in Systems, refocus the header to compare the next match without retyping.
 The list refreshes and highlights the last result if it still matches.
+
+On an equipment result, **Locate** goes to the verified House marker.
+**Room** opens a mapped room when the exact position is unknown.
+Arrow down moves from the equipment record to the available map shortcut.
 
 Choose **View active equipment** on an active system to open Equipment with the group already selected.
 The Systems overview counts each unit once, even if it belongs to several active systems.
@@ -1149,6 +1155,9 @@ A linked route shows its system and offers a separate unlink review. An unavaila
 does not fall back to another path. Edits to geometry leave system membership alone.
 
 Browse house → Infrastructure includes runs with recorded points in the selected room.
+Search by nominal size or the reference shown on runs with the same name and medium.
+The same run has one reference across floors. **Frame** can enable the route layer, type
+and system for a current run. It preserves the renovation date, active-only filter and drafts.
 A run can cross multiple rooms and floors and still appears only once per search. A line
 crossing a room on screen does not establish a connection. Search also recognizes saved
 equipment symbols. In **Not placed yet**, use **Show more** to reach matching units past

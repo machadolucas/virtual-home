@@ -2072,6 +2072,22 @@ test("filter by saved House symbols across rooms and review only the intended eq
     expect(saved.ok()).toBe(true);
     markerIds.push((await saved.json()).placement.id);
   }
+  const firstName = `${prefix} 1`;
+  const onMap = new RegExp(`^Locate ${firstName} in House`);
+  await page.goto(`/search?q=${encodeURIComponent(firstName)}`);
+  await expect(page.getByRole("link", { name: onMap })).toHaveAttribute("href", `/house?sel=equipment:${markerIds[0]}`);
+  const header = page.getByRole("combobox", { name: "Search the house" });
+  await header.fill(firstName);
+  const equipmentHits = page.getByRole("group", { name: "Equipment", exact: true });
+  const unit = equipmentHits.getByRole("option", { name: new RegExp(`^${firstName}`) });
+  const marker = equipmentHits.getByRole("option", { name: onMap });
+  await expect(unit).toHaveAttribute("aria-selected", "true");
+  await header.press("ArrowDown");
+  await expect(marker).toHaveAttribute("aria-selected", "true");
+  await info.attach("search-position", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await header.press("ArrowUp");
+  await expect(unit).toHaveAttribute("aria-selected", "true");
+  await header.press("Escape");
   await page.goto("/equipment");
   const search = page.getByRole("searchbox", { name: "Filter equipment" });
   await search.fill(prefix);
@@ -2508,11 +2524,15 @@ test("open a specific House route in Systems and follow its current assignment",
   for (const [index, stage] of ["Installed", "Planned"].entries()) {
     const locator = page.getByRole("link", { name: new RegExp(`^Locate ${title} in House.*${stage}`) });
     await expect(locator).toHaveAttribute("href", "/house?" + new URLSearchParams({ sel: `route:${ids[index]}` }));
+    await expect(locator).toHaveAttribute("aria-label", new RegExp(`Ref …${ids[index]!.slice(-8)}`));
   }
   await page.goto("/equipment/systems");
   const search = page.getByRole("combobox", { name: "Search the house" });
-  await search.fill(title);
   const routes = page.getByRole("group", { name: "Routes", exact: true });
+  await search.fill(`Ref …${ids[1]!.slice(-8)}`);
+  await expect(routes.getByRole("option")).toHaveCount(2);
+  await expect(routes).toContainText("Planned");
+  await search.fill(title);
   await expect(routes.getByRole("option")).toHaveCount(4);
   await expect(routes.getByRole("option", { name: locateName })).toHaveCount(2);
   const planned = routes.getByRole("option").filter({ hasText: "Planned" });

@@ -356,7 +356,16 @@ describe("saved House symbols in the equipment directory", () => {
     expect(rows.filter(row => row.houseSymbol !== null)).toHaveLength(2);
     const hits = (query: string) => searchRecords(db, query, { kind: "equipment" }).flatMap(group => group.hits);
     expect(hits("network Workshop")).toMatchObject([{ id: "placed", secondary: expect.stringContaining("House symbol · Wi-Fi access point") }]);
-    expect(hits("lighting")).toMatchObject([{ id: "unlocated", secondary: expect.stringContaining("Lantern post") }]);
+    const prepare = vi.spyOn(handle.sqlite, "prepare");
+    try {
+      expect(hits("lighting")).toMatchObject([{
+        id: "unlocated", secondary: expect.stringContaining("Lantern post"),
+        alternate: { text: "Locate", href: "/house?sel=equipment:outside-light" },
+      }]);
+      expect(prepare.mock.calls.filter(([sql]) => /from "asset_placement"/i.test(sql))).toHaveLength(1);
+    } finally {
+      prepare.mockRestore();
+    }
     expect(hits("access point").map(item => item.id)).toEqual(["placed"]);
     const trash = listTrashEquipment(db, options).groups.flatMap(group => group.rows);
     expect(trash).toMatchObject([{ id: "retired", houseSymbol: null }]);
@@ -497,6 +506,54 @@ describe("equipment and compatible supply map destinations", () => {
     for (const id of ["unlocated", "secondary", "unmapped", "virtual"]) expect(rows.get(id)).toBeUndefined();
     writeTx(handle.db, tx => tx.update(householdSetting).set({ currentModelRevisionId: null }).run());
     expect([...directory().values()].some(Boolean)).toBe(false);
+  });
+
+  it("opens a verified marker or just the room directly from an equipment result", () => {
+    const { db, sqlite } = handle;
+    writeTx(db, tx => tx.update(asset).set({ manufacturer: "Demo" }).run());
+    const results = () => searchRecords(db, "Demo", { kind: "equipment", limit: 50 })[0]!.hits;
+    const prepare = vi.spyOn(sqlite, "prepare");
+    try {
+      const rows = new Map(results().map(hit => [hit.id, hit]));
+      expect(rows.size).toBe(ids.length);
+      expect(prepare.mock.calls.filter(([sql]) => /from "asset_placement"/i.test(sql))).toHaveLength(1);
+      expect(rows.get("placed")).toMatchObject({
+        href: "/equipment/placed",
+        alternate: { text: "Locate", href: "/house?sel=equipment:pin-placed", label: expect.stringContaining("Locate placed in House") },
+      });
+      expect(rows.get("legacy-room")?.alternate).toMatchObject({ text: "Room", href: "/house?sel=room:r-l-b" });
+      for (const id of ["room-only", "both-rooms", "partial", "pending", "old-model", "old-revision"]) {
+        expect(rows.get(id)).toMatchObject({
+          href: `/equipment/${id}`, alternate: { text: "Room", href: "/house?sel=room:r-l-a", label: expect.stringContaining(id) },
+        });
+      }
+      for (const id of ["unlocated", "secondary", "unmapped", "virtual", "retired"]) expect(rows.get(id)?.alternate).toBeUndefined();
+    } finally {
+      prepare.mockRestore();
+    }
+    writeTx(db, tx => tx.update(householdSetting).set({ currentModelRevisionId: null }).run());
+    expect(results().some(hit => hit.alternate)).toBe(false);
+  });
+
+  it("distinguishes identical equipment and its House actions across pages", () => {
+    const { db } = handle;
+    writeTx(db, tx => {
+      tx.update(asset).set({ name: "Side lamp", locationId: "room" }).where(inArray(asset.id, ["placed", "room-only"])).run();
+    });
+    const page = (offset: number) => searchRecords(db, "side lamp", { kind: "equipment", limit: 1, offset })[0];
+    expect(page(0)).toMatchObject({ hasMore: true, hits: [{
+      id: "placed", secondary: expect.stringContaining("Ref placed"),
+      alternate: { text: "Locate", label: expect.stringContaining("Ref placed") },
+    }] });
+    expect(page(1)).toMatchObject({ hasMore: false, hits: [{
+      id: "room-only", secondary: expect.stringContaining("Ref …oom-only"),
+      alternate: { text: "Room", label: expect.stringContaining("Ref …oom-only") },
+    }] });
+    expect(searchRecords(db, "lamp Ref …oom-only", { kind: "equipment" })[0]?.hits).toMatchObject([{ id: "room-only" }]);
+    writeTx(db, tx => tx.update(asset).set({ modelName: "Different model" }).where(eq(asset.id, "room-only")).run());
+    expect(page(0)?.hits[0]?.secondary).not.toContain("Ref ");
+    expect(page(1)?.hits[0]?.secondary).toContain("Different model");
+    expect(page(1)?.hits[0]?.secondary).not.toContain("Ref ");
   });
 
   it("finds equipment by its recorded or mapped room without assigning a location", () => {

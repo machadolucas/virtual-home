@@ -54,7 +54,13 @@ export function isRouteVisible(route: Route, view: RouteVisibility): boolean {
   return !VISIBILITY_RULES.some(({ excludes }) => excludes(route, view));
 }
 
+export function hasFrameablePath(route: Route): boolean {
+  return !route.needsReconciliation && route.points.length >= 2 &&
+    route.points.every((point) => point.length === 3 && point.every(Number.isFinite));
+}
+
 export function canShowRouteInView(route: Route, blockers: readonly RouteBlocker[]): boolean {
-  return isActivePipeOrDuct(route) && blockers.length > 0 &&
+  return blockers.length > 0 && (route.lifecycle === "installed" || route.lifecycle === "planned") &&
+    route.removedAt == null && hasFrameablePath(route) &&
     blockers.every((blocker) => blocker === "layer" || blocker === "kind" || blocker === "system");
 }
