@@ -34,19 +34,23 @@ import { useRecordActivity } from "@/features/records/RecordActivity";
 import type { ButtonProps } from "@/ui/Button";
 import { completeTask } from "@/server/actions/maintenance/complete";
 import { submittedReading, useTaskReadings, type ReadingDraft } from "./TaskReadings";
+import { CompletionSupplyPicker } from "./CompletionSupplyPicker";
 import { messageFor, useAction } from "./useAction";
 import { formatDate, formatMonth } from "./dueDate";
 import {
-  diffMaterials,
+  addedSupplyDraft,
+  changeQuantity,
   describeSource,
   formatQty,
   missingRequired,
-  parseQty,
   prefillMaterials,
   qtyStep,
   resolutionsComplete,
-  type MaterialDraft,
+  reviewSupplies,
+  submittedSupply,
+  type CompletionSupply,
   type MaterialLine,
+  type SupplyDraft,
 } from "./materials";
 
 export interface CompleteDialogMember {
@@ -63,6 +67,7 @@ export interface CompleteDialogProvider {
 interface CompletionFields {
   occurrenceId: string;
   title: string;
+  targetLabel?: string;
   dueDate: string;
   today: string;
   viewerId: string;
@@ -96,40 +101,10 @@ const SHORT_OPTIONS = [
   },
 ] as const;
 
-/**
- * One line as the user currently has it. `actualQtyMilli` is `null` while the box holds something
- * that is not a quantity — an emptied field, a stray letter. It is deliberately *not* the
- * pre-filled expectation: leaving the expected value in place there would let a cleared field
- * submit "2 filters used" as a fact nobody typed, which is rule 6 territory.
- */
-interface DraftLine {
-  partId: string;
-  actualQtyMilli: number | null;
-  resolutionIfShort?: MaterialDraft["resolutionIfShort"];
-}
-
-/**
- * The drafts as the rest of the form wants them, or `null` when any line is still unreadable.
- * Returning `null` rather than coercing is what keeps an un-entered amount out of the ledger.
- */
-function readyLines(drafts: readonly DraftLine[]): MaterialDraft[] | null {
-  const out: MaterialDraft[] = [];
-  for (const draft of drafts) {
-    if (draft.actualQtyMilli === null) return null;
-    out.push({
-      partId: draft.partId,
-      actualQtyMilli: draft.actualQtyMilli,
-      resolutionIfShort: draft.resolutionIfShort,
-    });
-  }
-  return out;
-}
-
 interface ShortLine {
   partId: string;
-  partName: string;
   availableMilli: number;
-  requestedMilli: number;
+  lotLabel: string | null;
 }
 
 function readShortLines(details: unknown): ShortLine[] {
@@ -139,13 +114,12 @@ function readShortLines(details: unknown): ShortLine[] {
   return lines.flatMap((line): ShortLine[] => {
     if (typeof line !== "object" || line === null) return [];
     const row = line as Record<string, unknown>;
-    if (typeof row.partId !== "string") return [];
+    if (typeof row.partId !== "string" || typeof row.availableMilli !== "number") return [];
     return [
       {
         partId: row.partId,
-        partName: typeof row.partName === "string" ? row.partName : row.partId,
-        availableMilli: typeof row.availableMilli === "number" ? row.availableMilli : 0,
-        requestedMilli: typeof row.requestedMilli === "number" ? row.requestedMilli : 0,
+        availableMilli: row.availableMilli,
+        lotLabel: typeof row.lotLabel === "string" ? row.lotLabel : null,
       },
     ];
   });
@@ -248,6 +222,7 @@ function CompletionDraft({
   onFinish,
   occurrenceId,
   title,
+  targetLabel,
   dueDate,
   today,
   viewerId,
@@ -279,12 +254,16 @@ function CompletionDraft({
 
   const trackFields = useCallback((fieldset: HTMLFieldSetElement | null) => {
     if (!fieldset) return;
+    function track(event: Event) {
+      if (event.target instanceof Element && event.target.closest("[data-supply-search]")) return;
+      onEdit();
+    }
     // Select reports changes on its trigger because its options live in a separate portal.
-    fieldset.addEventListener("input", onEdit);
-    fieldset.addEventListener("change", onEdit);
+    fieldset.addEventListener("input", track);
+    fieldset.addEventListener("change", track);
     return () => {
-      fieldset.removeEventListener("input", onEdit);
-      fieldset.removeEventListener("change", onEdit);
+      fieldset.removeEventListener("input", track);
+      fieldset.removeEventListener("change", track);
     };
   }, [onEdit]);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -307,10 +286,12 @@ function CompletionDraft({
   const [effort, setEffort] = useState("");
   const [outcome, setOutcome] = useState<"done" | "done_with_issues" | "partial">("done");
 
-  const [drafts, setDrafts] = useState<DraftLine[]>(() => prefillMaterials(materials));
-  const [qtyText, setQtyText] = useState<Record<string, string>>(() =>
-    Object.fromEntries(materials.map((line) => [line.partId, String(line.expectedQtyMilli / 1000)])),
+  const [drafts, setDrafts] = useState<SupplyDraft[]>(() =>
+    prefillMaterials(materials).map((line, index) => ({
+      item: materials[index]!, quantity: String(line.actualQtyMilli / 1000),
+    })),
   );
+  const newlyAdded = useRef<string | null>(null);
 
   const [replacing, setReplacing] = useState(false);
   const [replacementReason, setReplacementReason] = useState<ReplacementReason>("end_of_life");
@@ -327,6 +308,15 @@ function CompletionDraft({
   const { run, pending, failure, clearFailure, requestKey } = useAction(completeTask, {
     success: "Completion recorded.",
     inlineErrors: true,
+    reviewFailure: result => {
+      if (result.error !== "insufficient_stock") return false;
+      const short = readShortLines(result.details);
+      setDrafts(current => current.map(draft => {
+        const confirmed = short.find(line => line.partId === draft.item.partId);
+        return confirmed ? { ...draft, confirmed, resolutionIfShort: undefined } : draft;
+      }));
+      return true;
+    },
     onDone: () => {
       readings.clearSaved();
       release(token);
@@ -352,36 +342,12 @@ function CompletionDraft({
   const readingBlocked = readings.drafts.some(item => item.invalid) || Boolean(conflicting) ||
     (readings.owner !== null && readings.owner !== token);
 
-  const serverShortLines = useMemo(
-    () => (failure?.error === "insufficient_stock" ? readShortLines(failure.details) : []),
-    [failure],
-  );
-
-  const unreadable = useMemo(
-    () => new Set(drafts.filter((draft) => draft.actualQtyMilli === null).map((d) => d.partId)),
-    [drafts],
-  );
-  // An unreadable line is diffed as zero only so the list still renders in one pass; the line
-  // shows its own error instead of a shortfall, and submit is disabled, so that zero never leaves
-  // the browser.
-  const rows = useMemo(
-    () =>
-      diffMaterials(
-        materials.map((line) => ({
-          ...line,
-          availableMilli: serverShortLines.find((short) => short.partId === line.partId)?.availableMilli ?? line.availableMilli,
-        })),
-        drafts.map((draft) => ({ ...draft, actualQtyMilli: draft.actualQtyMilli ?? 0 })),
-      ),
-    [materials, drafts, serverShortLines],
-  );
-  const zeroedRequired = useMemo(
-    () =>
-      missingRequired(
-        materials,
-        drafts.map((draft) => ({ ...draft, actualQtyMilli: draft.actualQtyMilli ?? 0 })),
-      ),
-    [materials, drafts],
+  const dated = whenMode === "date" && date !== today;
+  const rows = useMemo(() => reviewSupplies(drafts, dated), [drafts, dated]);
+  const invalidQuantity = rows.some(row => row.invalid);
+  const zeroedRequired = missingRequired(
+    drafts.flatMap(({ item }) => "expectedQtyMilli" in item ? [item] : []),
+    rows.map(row => ({ partId: row.partId, actualQtyMilli: row.actualQtyMilli })),
   );
   const dateError = whenMode === "date" && (!isValidLocalDate(date) || date > today)
     ? "Choose a completion date on or before today." : undefined;
@@ -390,35 +356,42 @@ function CompletionDraft({
   const effortError = effort !== "" && (!Number.isInteger(Number(effort)) || Number(effort) < 0 || Number(effort) > 100_000)
     ? "Enter whole minutes between 0 and 100000." : undefined;
   const detailError = dateError ?? timeError ?? effortError;
-  const unresolved = rows.filter((row) => row.isShort && row.resolutionIfShort === null);
+  const unresolved = rows.filter(row => row.confirmedShort && !row.resolutionIfShort);
   const performerFailure = failure?.error === "completion_visit_changed" || failure?.error === "provider_archived";
   const reviewPerformer = !unconfirmed && (performerFailure ||
     (selectedVisit !== null && (!bookedProvider || !matchesBookedVisit(selectedVisit, bookedVisit))) ||
     (performer.startsWith("provider:") && !providers.some(provider => performer === `provider:${provider.id}`)));
-  const blocked = reviewPerformer || Boolean(detailError) || unreadable.size > 0 ||
-    (serverShortLines.length > 0 && unresolved.length > 0);
+  const blocked = reviewPerformer || Boolean(detailError) || invalidQuantity || unresolved.length > 0;
+  const locked = pending || unconfirmed;
 
-  function setQty(partId: string, text: string): void {
-    setQtyText((current) => ({ ...current, [partId]: text }));
-    // `null` is stored, not discarded. Returning early here is what used to leave the pre-filled
-    // expectation in the draft and record it as what was used.
-    const parsed = parseQty(text);
-    setDrafts((current) =>
-      current.map((draft) => (draft.partId === partId ? { ...draft, actualQtyMilli: parsed } : draft)),
-    );
+  function addSupply(item: CompletionSupply) {
+    if (locked || drafts.length >= 50 || drafts.some(line => line.item.partId === item.partId)) return;
+    const draft = addedSupplyDraft(item);
+    onEdit();
+    newlyAdded.current = item.partId;
+    setDrafts(current => current.some(line => line.item.partId === item.partId) ? current : [...current, draft]);
   }
 
-  function setResolution(partId: string, value: string): void {
-    setDrafts((current) =>
-      current.map((draft) =>
-        draft.partId === partId
-          ? { ...draft, resolutionIfShort: value as MaterialDraft["resolutionIfShort"] }
-          : draft,
-      ),
-    );
+  function removeSupply(partId: string) {
+    onEdit();
+    setDrafts(current => current.filter(line => line.item.partId !== partId));
   }
 
-  function completionInput(lines: MaterialDraft[]) {
+  function setQty(partId: string, text: string) {
+    setDrafts(current => current.map(draft => draft.item.partId === partId ? changeQuantity(draft, text) : draft));
+  }
+
+  function resetStockDecisions() {
+    setDrafts(current => current.map(draft => changeQuantity(draft, draft.quantity)));
+  }
+
+  function setResolution(partId: string, value: string) {
+    onEdit();
+    setDrafts(current => current.map(draft => draft.item.partId === partId
+      ? { ...draft, resolutionIfShort: value as SupplyDraft["resolutionIfShort"] } : draft));
+  }
+
+  function completionInput() {
     const performedByUserId = performer.startsWith("user:") ? performer.slice(5) : null;
     const performedByProviderId = performer.startsWith("provider:") ? performer.slice(9) : null;
     return {
@@ -441,13 +414,7 @@ function CompletionDraft({
       notes: notes.trim() === "" ? undefined : notes.trim(),
       effortMinutes: effort.trim() === "" ? null : Number(effort),
       outcome,
-      materials: lines.map((line) => ({
-        partId: line.partId,
-        actualQtyMilli: line.actualQtyMilli,
-        expectedQtyMilli:
-          materials.find((entry) => entry.partId === line.partId)?.expectedQtyMilli ?? null,
-        resolutionIfShort: line.resolutionIfShort,
-      })),
+      materials: rows.map(submittedSupply),
       ...(replacing && assetName !== null
         ? {
             replacement: {
@@ -469,9 +436,8 @@ function CompletionDraft({
   async function submit() {
     if (sending.current) return;
     if (!unconfirmed) {
-      const lines = readyLines(drafts);
-      if (blocked || readingBlocked || !lines) return;
-      submitted.current = completionInput(lines);
+      if (blocked || readingBlocked) return;
+      submitted.current = completionInput();
     }
     if (!submitted.current || !readings.acquire(token, unconfirmed)) return;
     setConfirmingPrevious(unconfirmed);
@@ -544,7 +510,9 @@ function CompletionDraft({
       hideClose={pending}
       size="lg"
       title="Record work"
-      description={`${title} · Due ${formatDate(dueDate)}`}
+      description={<span className="[overflow-wrap:anywhere]">
+        {[title, targetLabel ?? assetName, `Due ${formatDate(dueDate)}`].filter(Boolean).join(" · ")}
+      </span>}
       footer={
         <>
           <Button variant="ghost" disabled={pending} onClick={() => onFinish(false)}>
@@ -557,7 +525,7 @@ function CompletionDraft({
             icon={<Check aria-hidden="true" />}
             onClick={submit}
           >
-            {unconfirmed ? "Confirm previous submission" : serverShortLines.length > 0 ? "Submit again" : "Record completion"}
+            {unconfirmed ? "Confirm previous submission" : failure?.error === "insufficient_stock" ? "Submit again" : "Record completion"}
           </Button>
         </>
       }
@@ -598,7 +566,7 @@ function CompletionDraft({
         {outcome === "partial" && (
           <p className="text-sm text-ink-2">Recording partial work closes this task. To keep it open, cancel and postpone it or mark it as waiting.</p>
         )}
-        {serverShortLines.length > 0 && unresolved.length > 0 ? (
+        {unresolved.length > 0 ? (
           <div role="alert" className="rounded-lg border border-blocked/45 bg-blocked-soft px-3 py-3">
             <p className="flex items-center gap-2 text-sm font-medium text-blocked">
               <PackageX aria-hidden="true" className="size-4" />
@@ -646,45 +614,56 @@ function CompletionDraft({
           </section>
         )}
 
-        {materials.length > 0 ? (
-          <fieldset disabled={unconfirmed} className="flex flex-col gap-3">
+        {rows.length > 0 ? (
+          <fieldset disabled={locked} className="flex min-w-0 flex-col gap-3">
             <legend className="text-sm font-semibold text-ink">Materials used</legend>
             <p className="text-sm text-ink-3">
-              Review the quantities that will be deducted. Enter 0 for anything you did not use.
+              Review the quantities that will be deducted.
+              {rows.some(({ item }) => "isRequired" in item && !item.isRequired) && " Optional supplies start at zero."}
+              {dated && " We’ll check stock for the work date when you save."}
             </p>
             <ul className="flex flex-col gap-3">
               {rows.map((row) => {
-                const line = materials.find((entry) => entry.partId === row.partId);
-                const unreadableLine = unreadable.has(row.partId);
-                const isShort = !unreadableLine && row.isShort;
-                const draft = drafts.find((entry) => entry.partId === row.partId);
-                const errorId = unreadableLine ? `used-${row.partId}-error` : undefined;
+                const line = row.item;
+                const planned = "expectedQtyMilli" in line;
+                const errorId = row.invalid ? `${detailsId}-used-${row.partId}-error` : undefined;
+                const suggestion = planned && !line.isRequired ? formatQty(line.expectedQtyMilli, row.unit) : null;
                 return (
                   <li
                     key={row.partId}
                     className="rounded-md border border-line bg-surface-2 px-3 py-3"
                   >
                     <div className="flex flex-wrap items-end justify-between gap-3">
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1 basis-44 [overflow-wrap:anywhere]">
                         <p className="text-sm font-medium text-ink">{row.partName}</p>
+                        {line.spec && <p className="text-xs text-ink-2">{line.spec}</p>}
                         <p className="text-xs text-ink-3">
-                          {line === undefined ? "" : `${describeSource(line.source)} · `}
-                          expected {formatQty(row.expectedQtyMilli, row.unit)} ·{" "}
-                          {formatQty(row.availableMilli, row.unit)} in stock
-                          {line?.isRequired === false ? " · optional" : ""}
+                          {planned ? `${describeSource(line.source)} · ${line.isRequired ? "expected" : "optional"} ${formatQty(line.expectedQtyMilli, line.unit)}`
+                            : "Added for this work only"}
                         </p>
+                        {row.balanceKnown && <p className="text-xs text-ink-2">
+                          {row.lotLabel && `Batch ${row.lotLabel} · `}{formatQty(row.availableMilli, row.unit)} in stock
+                        </p>}
                       </div>
                       <label className="flex items-center gap-2 text-xs text-ink-2">
                         <span>Used</span>
                         <Input
                           type="number"
                           min={0}
-                          step={qtyStep(line?.trackingMode ?? "discrete")}
-                          inputMode="decimal"
+                          step={qtyStep(line.trackingMode)}
+                          inputMode={line.trackingMode === "discrete" ? "numeric" : "decimal"}
+                          inputSize="lg"
                           className="w-24"
-                          value={qtyText[row.partId] ?? ""}
+                          ref={input => {
+                            if (input && newlyAdded.current === row.partId) {
+                              newlyAdded.current = null;
+                              input.closest("li")?.scrollIntoView({ block: "nearest" });
+                              if (row.quantity === "") input.focus();
+                            }
+                          }}
+                          value={row.quantity}
                           aria-label={`Quantity of ${row.partName} used, in ${row.unit}`}
-                          aria-invalid={unreadableLine || undefined}
+                          aria-invalid={row.invalid || undefined}
                           aria-describedby={errorId}
                           aria-errormessage={errorId}
                           onChange={(event) => setQty(row.partId, event.target.value)}
@@ -693,21 +672,32 @@ function CompletionDraft({
                       </label>
                     </div>
 
-                    {unreadableLine ? (
+                    {planned && suggestion && (
+                      <Button size="sm" className="mt-2 min-h-11 md:min-h-8"
+                        aria-label={`Use ${row.actualQtyMilli === line.expectedQtyMilli ? "none" : suggestion} of ${row.partName}`}
+                        onClick={() => {
+                          onEdit();
+                          setQty(row.partId, row.actualQtyMilli === line.expectedQtyMilli ? "0" : String(line.expectedQtyMilli / 1000));
+                        }}>
+                        Use {row.actualQtyMilli === line.expectedQtyMilli ? "none" : suggestion}
+                      </Button>
+                    )}
+                    {!planned && <Button variant="ghost" size="sm" className="mt-1 min-h-11 md:min-h-8"
+                      aria-label={`Remove ${row.partName}`} onClick={() => removeSupply(row.partId)}>Remove</Button>}
+                    {row.invalid ? (
                       <p
                         role="alert" id={errorId}
                         className="mt-2 flex items-start gap-1.5 text-xs font-medium leading-5 text-overdue"
                       >
                         <span aria-hidden="true">&#9650;</span>
                         <span>
-                          Type how much was used, or 0 if none was. An empty box is not the same
-                          answer as {formatQty(row.expectedQtyMilli, row.unit)}, so nothing is
-                          recorded until this says something.
+                          Type how much was used{planned ? ", or 0 if none was." : ", or remove this supply."}{" "}
+                          {line.trackingMode === "discrete" ? "Use whole units." : "Use up to three decimal places."}
                         </span>
                       </p>
                     ) : null}
 
-                    {isShort ? (
+                    {row.isShort ? (
                       <div className="mt-3 border-t border-line pt-3">
                         <p className="flex items-center gap-2 text-sm text-blocked">
                           <AlertTriangle aria-hidden="true" className="size-4" />
@@ -716,8 +706,10 @@ function CompletionDraft({
                         </p>
                         <div className="mt-2">
                           <RadioGroup
+                            name={`${detailsId}-short-${row.partId}`}
                             ariaLabel={`What to do about the ${row.partName} shortfall`}
-                            value={draft?.resolutionIfShort ?? ""}
+                            disabled={locked}
+                            value={row.resolutionIfShort ?? ""}
                             onValueChange={(value) => setResolution(row.partId, value)}
                             options={SHORT_OPTIONS.map((option) => ({
                               value: option.value,
@@ -732,15 +724,14 @@ function CompletionDraft({
                 );
               })}
             </ul>
-            {!resolutionsComplete(rows) && serverShortLines.length === 0 && unreadable.size === 0 ? (
+            {!resolutionsComplete(rows) && unresolved.length === 0 && !invalidQuantity ? (
               <p className="text-sm text-ink-3">
-                One or more lines look short against the ledger. You can submit anyway — the server
-                re-checks and will ask what to do rather than guessing.
+                Some supplies look short. You can submit to check the latest stock before choosing.
               </p>
             ) : null}
             {/* A warning, never a block: "we expected to use one, we did not" is a real answer,
                 and §5.3 leaves the judgement with the person who was standing there. */}
-            {zeroedRequired.length > 0 && unreadable.size === 0 ? (
+            {zeroedRequired.length > 0 && !invalidQuantity ? (
               <p className="flex items-start gap-2 text-sm text-ink-2">
                 <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-blocked" />
                 <span>
@@ -752,6 +743,9 @@ function CompletionDraft({
             ) : null}
           </fieldset>
         ) : null}
+
+        {!locked && <CompletionSupplyPicker occurrenceId={occurrenceId} expectedAccountId={recorderId}
+          added={new Set(rows.map(row => row.partId))} dated={dated} onAdd={addSupply} />}
 
         <Button type="button" variant="secondary" aria-expanded={detailsOpen} aria-controls={detailsId}
           className="self-start" onClick={() => setDetailsOpen(!detailsOpen)}
@@ -771,6 +765,7 @@ function CompletionDraft({
                 value={whenMode}
                 onValueChange={(value) => {
                   onEdit();
+                  resetStockDecisions();
                   setWhenMode(value as typeof whenMode);
                 }}
                 options={[
@@ -790,7 +785,7 @@ function CompletionDraft({
                         aria-invalid={invalid}
                         aria-errormessage={errorId}
                         aria-describedby={describedBy}
-                        onChange={(event) => setDate(event.target.value)}
+                        onChange={(event) => { resetStockDecisions(); setDate(event.target.value); }}
                       />
                     )}
                   </Field>

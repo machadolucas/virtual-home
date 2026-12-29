@@ -1,4 +1,4 @@
-import { formatQty, type MaterialDraft } from "@/features/maintenance/materials";
+import { formatQty, prefillMaterials, type MaterialDraft } from "@/features/maintenance/materials";
 import type { HouseRuntime } from "../runtime";
 import type { PanelKey, PanelPage, PanelRow } from "./panel";
 import {
@@ -272,7 +272,7 @@ export class HeadsetTasks {
     this.task = null;
     void this.run(async () => await request<HeadsetMaintenanceTask>(this.url(placement, occurrenceId)), (value) => {
       this.task = value;
-      this.drafts = value.materials.map((line) => ({ partId: line.partId, actualQtyMilli: line.expectedQtyMilli }));
+      this.drafts = prefillMaterials(value.materials);
       this.providerId = undefined;
       this.outcome = "done";
       this.requestId = crypto.randomUUID();
@@ -305,8 +305,8 @@ export class HeadsetTasks {
       const task = await request<HeadsetMaintenanceTask>(this.url(placement, occurrenceId));
       if (this.epoch !== epoch) return;
       this.task = task;
-      this.drafts = task.materials.map(({ partId, expectedQtyMilli }) =>
-        this.drafts.find(draft => draft.partId === partId) ?? { partId, actualQtyMilli: expectedQtyMilli });
+      this.drafts = prefillMaterials(task.materials).map(line =>
+        this.drafts.find(draft => draft.partId === line.partId) ?? line);
       this.taskNeedsRefresh = false;
     } catch {
       // The write was already acknowledged. Only the read should be retried.
@@ -794,7 +794,7 @@ export class HeadsetTasks {
       }, String(draft.actualQtyMilli / 1000)) },
       { label: "Use the planned quantity", act: () => { draft.actualQtyMilli = material.expectedQtyMilli; delete draft.resolutionIfShort; } },
       { label: "Record none used", act: () => { draft.actualQtyMilli = 0; delete draft.resolutionIfShort; } },
-      ...(draft.actualQtyMilli > material.availableMilli ? ([
+      ...(draft.actualQtyMilli > 0 && draft.actualQtyMilli > material.availableMilli ? ([
         ["adjust_up", "Adjust stock up and consume"], ["consume_available", "Consume stock on hand"],
         ["note_discrepancy", "Record discrepancy"],
       ] as const).map(([choice, label]) => ({
@@ -808,7 +808,7 @@ export class HeadsetTasks {
     if (!task) return this.panel("Review completion", []);
     const provider = task.providers.find((item) => item.id === this.providerId);
     const missingStock = task.materials.some((line) => this.drafts.some((draft) => draft.partId === line.partId &&
-      draft.actualQtyMilli > line.availableMilli && !draft.resolutionIfShort));
+      draft.actualQtyMilli > 0 && draft.actualQtyMilli > line.availableMilli && !draft.resolutionIfShort));
     return this.panel("Review completion", [
       task.title, provider?.name ?? (task.requiresProfessional ? "Choose who performed the work." : "Performed by the signed-in household member"),
       missingStock ? "Review short material lines before confirming." : "",

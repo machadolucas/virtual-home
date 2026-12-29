@@ -7,6 +7,8 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  addedSupplyDraft,
+  changeQuantity,
   describeSource,
   describeStock,
   diffMaterials,
@@ -16,8 +18,12 @@ import {
   prefillMaterials,
   qtyStep,
   resolutionsComplete,
+  reviewSupplies,
   shortLines,
+  submittedSupply,
+  type CompletionSupply,
   type MaterialLine,
+  type SupplyDraft,
 } from "@/features/maintenance/materials";
 
 function line(overrides: Partial<MaterialLine> & { partId: string }): MaterialLine {
@@ -35,12 +41,80 @@ function line(overrides: Partial<MaterialLine> & { partId: string }): MaterialLi
 }
 
 describe("prefillMaterials", () => {
-  it("starts from what is expected — never from zero", () => {
+  it("prefills required quantities", () => {
     const lines = [line({ partId: "filter", expectedQtyMilli: 2000 }), line({ partId: "seal", expectedQtyMilli: 1000 })];
     expect(prefillMaterials(lines)).toEqual([
       { partId: "filter", actualQtyMilli: 2000 },
       { partId: "seal", actualQtyMilli: 1000 },
     ]);
+  });
+
+  it("keeps an optional supply at zero until explicitly used", () => {
+    const item = line({ partId: "seal", isRequired: false, availableMilli: 0, lotLabel: "A" });
+    const initial = prefillMaterials([item])[0]!;
+    expect(initial.actualQtyMilli).toBe(0);
+    const draft = { item, quantity: String(initial.actualQtyMilli / 1000) };
+    const first = reviewSupplies([draft], false)[0]!;
+    expect(first).toMatchObject({ isShort: false, lotLabel: null, invalid: false });
+    expect(submittedSupply(first)).toMatchObject({ expectedQtyMilli: 2000, actualQtyMilli: 0 });
+    const chosen = changeQuantity(draft, "2");
+    expect(reviewSupplies([chosen], false)[0]).toMatchObject({ isShort: true, lotLabel: "A", actualQtyMilli: 2000 });
+  });
+});
+
+describe("supplies added while recording work", () => {
+  const saved: CompletionSupply = {
+    partId: "seal", partName: "Seal", spec: null, unit: "pcs", trackingMode: "discrete",
+    suggestedQtyMilli: 2000, availableMilli: 4000, lotLabel: "A",
+  };
+  it("starts with the equipment amount but does not claim it was planned", () => {
+    const draft = addedSupplyDraft(saved);
+    expect(draft.quantity).toBe("2");
+    const result = submittedSupply(reviewSupplies([draft], false)[0]!);
+    expect(result).toEqual({
+      partId: "seal", expectedUnit: "pcs", expectedTrackingMode: "discrete",
+      expectedQtyMilli: null, actualQtyMilli: 2000,
+    });
+    expect(addedSupplyDraft({ ...saved, suggestedQtyMilli: null }).quantity).toBe("1");
+    for (const quantity of ["", "0", "0.5", "1000001"]) {
+      expect(reviewSupplies([changeQuantity(draft, quantity)], false)[0]?.invalid).toBe(true);
+    }
+  });
+
+  it("requires a measured amount without a suggestion and keeps thousandths", () => {
+    const measured = { ...saved, unit: "l", trackingMode: "measured", suggestedQtyMilli: null } as const;
+    const draft = addedSupplyDraft(measured);
+    expect(draft.quantity).toBe("");
+    const empty = reviewSupplies([draft], false)[0]!;
+    expect(empty.invalid).toBe(true);
+    expect(() => submittedSupply(empty)).toThrow("valid quantity");
+    const typed = changeQuantity(draft, "0.125");
+    expect(submittedSupply(reviewSupplies([typed], false)[0]!)).toMatchObject({
+      expectedUnit: "l", expectedTrackingMode: "measured", expectedQtyMilli: null, actualQtyMilli: 125,
+    });
+    expect(addedSupplyDraft({ ...measured, suggestedQtyMilli: 250 }).quantity).toBe("0.25");
+  });
+
+  it("waits for the dated balance and clears the decision when quantity or day changes", () => {
+    const draft: SupplyDraft = {
+      item: { ...saved, availableMilli: 1000 }, quantity: "2", resolutionIfShort: "adjust_up",
+    };
+    const earlier = reviewSupplies([draft], true)[0]!;
+    expect(earlier).toMatchObject({ balanceKnown: false, isShort: false, lotLabel: null });
+    expect(submittedSupply(earlier)).not.toHaveProperty("resolutionIfShort");
+    const confirmed: SupplyDraft = { ...draft, confirmed: { availableMilli: 500, lotLabel: "B" } };
+    const checked = reviewSupplies([confirmed], true)[0]!;
+    expect(checked).toMatchObject({ balanceKnown: true, confirmedShort: true, lotLabel: "B", availableMilli: 500 });
+    expect(submittedSupply(checked).resolutionIfShort).toBe("adjust_up");
+    for (const quantity of ["2", "3"]) {
+      const edited = changeQuantity(confirmed, quantity);
+      const recheck = reviewSupplies([edited], true)[0]!;
+      expect(recheck).toMatchObject({ balanceKnown: false, confirmedShort: false, lotLabel: null });
+      expect(submittedSupply(recheck)).not.toHaveProperty("resolutionIfShort");
+    }
+    const differentBatch = reviewSupplies([changeQuantity(confirmed, "3")], false)[0]!;
+    expect(differentBatch).toMatchObject({ balanceKnown: false, lotLabel: null, isShort: false });
+    expect(submittedSupply(differentBatch)).not.toHaveProperty("resolutionIfShort");
   });
 });
 

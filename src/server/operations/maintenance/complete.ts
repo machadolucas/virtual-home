@@ -10,6 +10,7 @@ import "server-only";
 import { z } from "zod";
 import { checklistReading, readingValues, upsertProgress } from "./progress";
 import { ASSET_CATEGORIES, REPLACEMENT_REASONS } from "@/db/schema/assets";
+import { PART_TRACKING_MODES, PART_UNITS } from "@/db/schema/inventory";
 import { BOOKING_STATUSES, COMPLETION_OUTCOMES, COMPLETION_PRECISIONS } from "@/db/schema/maintenance";
 import {
   SHORT_RESOLUTION_OPTIONS,
@@ -34,9 +35,20 @@ import {
   revalidateMaintenance,
 } from "@/server/operations/maintenance/shared";
 
+function revalidateSupplies(rows: readonly { partId: string }[], assetId: string | null) {
+  if (!rows.length) return;
+  revalidatePath("/supplies");
+  revalidatePath("/supplies/shopping");
+  revalidatePath("/equipment");
+  if (assetId) revalidatePath(`/equipment/${assetId}`);
+  for (const id of new Set(rows.map(row => row.partId))) revalidatePath(`/supplies/${id}`);
+}
+
 const materialLine = z.object({
   partId: id,
   lotId: id.nullish(),
+  expectedUnit: z.enum(PART_UNITS).optional(),
+  expectedTrackingMode: z.enum(PART_TRACKING_MODES).optional(),
   expectedQtyMilli: qtyMilli.nullish(),
   /** `0` is legitimate: "we expected to use one, we did not." */
   actualQtyMilli: qtyMilli,
@@ -130,6 +142,8 @@ export const completeTask = action(
         partId: line.partId,
         lotId: line.lotId ?? null,
         expectedQtyMilli: line.expectedQtyMilli ?? null,
+        expectedUnit: line.expectedUnit,
+        expectedTrackingMode: line.expectedTrackingMode,
         actualQtyMilli: line.actualQtyMilli,
         resolutionIfShort: line.resolutionIfShort,
         notes: line.notes ?? null,
@@ -173,6 +187,7 @@ export const completeTask = action(
       return recorded;
     });
     revalidateMaintenance(input.occurrenceId, result.completion.planId ?? undefined);
+    revalidateSupplies(result.materials, result.completion.assetId);
     return {
       completionId: result.completion.id,
       idempotentReplay: result.idempotentReplay,
@@ -213,6 +228,7 @@ export const voidTaskCompletion = action(
     );
     revalidateMaintenance(result.completion.occurrenceId, result.completion.planId ?? undefined);
     if (result.cancelledOccurrenceId) revalidatePath(`/tasks/${result.cancelledOccurrenceId}`);
+    revalidateSupplies(result.reversals, result.completion.assetId);
     return {
       completionId: result.completion.id,
       reversals: result.reversals.length,
@@ -269,6 +285,7 @@ export const correctTaskCompletion = action(
     );
     revalidateMaintenance(result.completion.occurrenceId, result.completion.planId ?? undefined);
     if (result.regeneratedSuccessor) revalidatePath(`/tasks/${result.regeneratedSuccessor.occurrenceId}`);
+    revalidateSupplies(result.corrections, result.completion.assetId);
     return {
       completionId: result.completion.id,
       corrections: result.corrections.length,

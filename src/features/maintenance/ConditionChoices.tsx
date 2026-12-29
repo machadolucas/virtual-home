@@ -32,6 +32,7 @@ export interface ConditionChoicesProps {
    */
   complete: {
     title: string;
+    targetLabel?: string;
     dueDate: string;
     today: string;
     viewerId: string;

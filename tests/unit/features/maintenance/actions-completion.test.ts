@@ -34,7 +34,7 @@ import { newId } from "@/db/ids";
 import { attachment, attachmentLink } from "@/db/schema/attachments";
 import { procedureChecklistItem, procedureStep } from "@/db/schema/procedures";
 import { upsertProgress } from "@/server/operations/maintenance/progress";
-import { stockTransaction } from "@/db/schema/inventory";
+import { part, stockTransaction } from "@/db/schema/inventory";
 import {
   completion,
   completionMaterial,
@@ -45,6 +45,8 @@ import {
   serviceProvider,
 } from "@/db/schema/maintenance";
 import { availableMilli } from "@/domain/inventory";
+import { listCompletionSupplies } from "@/server/actions/maintenance/supplies";
+import { loadMaterialLines } from "@/server/queries/maintenance/task";
 import { linkTaskPhoto, unlinkTaskPhoto } from "@/server/actions/maintenance/attachments";
 import { bookProfessional, createProvider, updateBooking } from "@/server/actions/maintenance/bookings";
 import {
@@ -54,6 +56,8 @@ import {
 } from "@/server/actions/maintenance/complete";
 import {
   addStock,
+  addConsumable,
+  makeAsset,
   makeOccurrence,
   makePart,
   makePlan,
@@ -107,6 +111,61 @@ function filterPlan(stockMilli: number): Fixture {
   const occurrenceId = makeOccurrence(world, { planId, dueDate: "2026-09-08", status: "due" });
   return { planId, occurrenceId, partId };
 }
+
+describe("supplies used on an open task", () => {
+  it("offers saved equipment amounts first, excludes planned or unavailable parts, and searches the rest", async () => {
+    const assetId = makeAsset(world);
+    const gasket = makePart(world, { name: "Z gasket" });
+    const oil = makePart(world, { name: "Pömp oil", unit: "ml", trackingMode: "measured" });
+    const archived = makePart(world, { name: "Old" });
+    const expected = makePart(world, { name: "Planned" });
+    makePart(world, { name: "Definition", isKit: true, stockMode: "not_stocked" });
+    addConsumable(world, assetId, gasket, 2000, "seal");
+    addConsumable(world, assetId, expected, 1000);
+    addStock(world, gasket, 3000);
+    addStock(world, expected, 2000);
+    const planId = makePlan(world, { assetId, rule: { v: 1, kind: "one_off" }, anchorDate: "2026-09-08",
+      materials: [{ partId: expected, qtyMilli: 1000 }] });
+    const occurrenceId = makeOccurrence(world, { assetId, planId, dueDate: "2026-09-08" });
+    const input = { occurrenceId, expectedAccountId: world.lucas.id, query: "" };
+    const db = world.handle.db;
+    writeTx(db, tx => {
+      tx.update(part).set({ archivedAtMs: world.clock.now() }).where(eq(part.id, archived)).run();
+      tx.update(stockTransaction).set({ occurredLocalDate: "2026-09-09" }).where(eq(stockTransaction.partId, expected)).run();
+    });
+    expect(loadMaterialLines(db, occurrenceId, "2026-09-08")).toMatchObject([{ partId: expected, availableMilli: 0 }]);
+    expect(loadMaterialLines(db, occurrenceId, "2026-09-09")).toMatchObject([{ partId: expected, availableMilli: 2000 }]);
+    expect(expectOk(await listCompletionSupplies(input))).toMatchObject({ more: false, choices: [
+      { partId: gasket, suggestedQtyMilli: 2000, availableMilli: 3000 },
+      { partId: oil, suggestedQtyMilli: null, trackingMode: "measured", unit: "ml" },
+    ] });
+    expect(expectOk(await listCompletionSupplies({ ...input, query: "oil POMP" })).choices).toMatchObject([{ partId: oil }]);
+    addConsumable(world, assetId, gasket, 1000, "other");
+    expect(expectOk(await listCompletionSupplies(input)).choices[0]?.suggestedQtyMilli).toBeNull();
+    signIn(world.marja.id);
+    expect(expectFail(await listCompletionSupplies(input)).error).toBe("completion_account_changed");
+  });
+
+  it("records an unplanned spare once, rejects changed units, and restores stock on void", async () => {
+    const spare = makePart(world, { name: "Seal" });
+    addStock(world, spare, 2000);
+    const occurrenceId = makeOccurrence(world, { dueDate: "2026-09-08" });
+    const lookup = { occurrenceId, expectedAccountId: world.lucas.id, query: "" };
+    expect(expectOk(await listCompletionSupplies(lookup)).choices).toMatchObject([{ partId: spare }]);
+    const line = { partId: spare, expectedQtyMilli: null, actualQtyMilli: 1000, expectedUnit: "pcs", expectedTrackingMode: "discrete" };
+    const input = { occurrenceId, expectedAccountId: world.lucas.id, requestId: "spare-once", completedAt: { mode: "now" }, materials: [line] };
+    expect(expectFail(await completeTask({ ...input, materials: [{ ...line, expectedUnit: "ml" }] })).error).toBe("completion_supply_changed");
+    const { completionId } = expectOk(await completeTask(input));
+    expect(expectOk(await completeTask(input)).idempotentReplay).toBe(true);
+    expect(availableMilli(world.handle.db, spare)).toBe(1000);
+    expect(world.handle.db.select().from(completionMaterial).all()).toMatchObject([
+      { partId: spare, actualQtyMilli: 1000, expectedQtyMilli: null },
+    ]);
+    expect(expectFail(await listCompletionSupplies(lookup)).error).toBe("occurrence_not_open");
+    expectOk(await voidTaskCompletion({ occurrenceId, completionId, reason: "Wrong unit", requestId: "spare-void" }));
+    expect(availableMilli(world.handle.db, spare)).toBe(2000);
+  });
+});
 
 async function visitFixture() {
   const { occurrenceId, partId } = filterPlan(5000);

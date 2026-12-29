@@ -29,7 +29,6 @@ import {
   conditionEpisode,
   maintenanceOccurrence,
   maintenancePlan,
-  partLot,
   serviceBooking,
   serviceProvider,
   stockTransaction,
@@ -57,12 +56,13 @@ import {
 import { computeNextDue, parseRecurrenceRule } from "@/domain/recurrence";
 import { rearmRecipientStates } from "@/domain/notify/recipients";
 import {
-  availableMilli,
+  completionStock,
   expectedMaterialsFor,
   getPart,
-  pickLot,
   raiseNegativeStockAlert,
   recordTransaction,
+  refreshLotEstimate,
+  shelfBalancesOn,
   writeAudit,
   type DomainContext,
   type PartRow,
@@ -87,6 +87,8 @@ export const SHORT_RESOLUTION_OPTIONS = [
 
 export interface CompletionMaterialInput {
   partId: string;
+  expectedUnit?: PartRow["unit"];
+  expectedTrackingMode?: PartRow["trackingMode"];
   lotId?: string | null;
   storagePlaceId?: string | null;
   expectedQtyMilli?: number | null;
@@ -157,6 +159,7 @@ export interface InsufficientStockLine {
   partId: string;
   partName: string;
   lotId: string | null;
+  lotLabel?: string | null;
   availableMilli: number;
   requestedMilli: number;
   options: readonly ShortResolution[];
@@ -210,10 +213,6 @@ function worstResolution(lines: readonly MaterialResolution[]): StockResolution 
 const FUTURE_TOLERANCE_MS = 5 * 60 * 1000;
 
 const OPEN_STATUSES = new Set(["pending", "due"]);
-
-function lineKey(partId: string, lotId: string | null): string {
-  return `${partId}|${lotId ?? ""}`;
-}
 
 function loadCompletionMaterials(tx: Db, completionId: string): CompletionMaterialRow[] {
   return tx
@@ -302,6 +301,7 @@ export function completeOccurrenceInTx(
     });
   }
   const completedLocalDate = localDateOf(input.completedAtMs, ctx.tz);
+  const today = localDateOf(now, ctx.tz);
 
   // A completion always names who did the work: a household user, or a professional. When neither
   // is given we fall back to the actor, because "someone typed Done" is who did it.
@@ -331,13 +331,13 @@ export function completeOccurrenceInTx(
     );
   }
 
-  // 4. Materials — the caller's lines, or what the occurrence expects.
+  // 4. A phone's Done action cannot confirm that any optional supplies were actually used.
   const materialInputs: CompletionMaterialInput[] =
     input.materials ??
     expectedMaterialsFor(tx, occurrence).map((line) => ({
       partId: line.partId,
       expectedQtyMilli: line.qtyMilli,
-      actualQtyMilli: line.qtyMilli,
+      actualQtyMilli: line.isRequired ? line.qtyMilli : 0,
     }));
 
   // 5a. Resolve each line's lot and availability *before* writing anything, so an unresolved
@@ -345,13 +345,12 @@ export function completeOccurrenceInTx(
   interface PreparedLine {
     input: CompletionMaterialInput;
     part: PartRow;
-    trackingMode: string;
     lotId: string | null;
     lotNote: string | null;
     availableMilli: number;
   }
 
-  const consumedSoFar = new Map<string, number>();
+  const consumedSoFar = new Map<string, Map<string | null, number>>();
   const prepared: PreparedLine[] = [];
   const short: InsufficientStockLine[] = [];
 
@@ -363,6 +362,13 @@ export function completeOccurrenceInTx(
       });
     }
     const partRow = getPart(tx, line.partId);
+    if ((line.actualQtyMilli > 0 && partRow.archivedAtMs !== null) ||
+      (line.expectedUnit !== undefined && line.expectedUnit !== partRow.unit) ||
+      (line.expectedTrackingMode !== undefined && line.expectedTrackingMode !== partRow.trackingMode)) {
+      throw new ConflictError("completion_supply_changed", "Check this supply before recording the work.", {
+        partId: partRow.id, name: partRow.name,
+      });
+    }
     if (partRow.trackingMode === "discrete" && line.actualQtyMilli % 1000 !== 0) {
       throw new ValidationError(
         "qty_not_whole_unit",
@@ -371,42 +377,41 @@ export function completeOccurrenceInTx(
       );
     }
 
-    // 5f. Lot handling: FEFO when the part tracks lots and the caller did not choose.
-    let lotId = line.lotId ?? null;
-    let lotNote: string | null = null;
-    if (lotId === null && partRow.tracksLots) {
-      const lot = pickLot(tx, partRow.id);
-      if (lot) {
-        lotId = lot.id;
-        lotNote = `lot chosen automatically (FEFO): ${lot.label}`;
-      }
+    const reserved = consumedSoFar.get(partRow.id) ?? new Map<string | null, number>();
+    const { lotId, lotLabel, availableMilli: available } = completionStock(
+      tx, partRow, line.actualQtyMilli, completedLocalDate, today, { lotId: line.lotId, reserved },
+    );
+    if (reserved.has(lotId)) {
+      throw new ValidationError("duplicate_material", "Combine amounts for the same supply and lot.", {
+        partId: partRow.id, lotId,
+      });
     }
-
-    const key = lineKey(partRow.id, lotId);
-    const alreadyTaken = consumedSoFar.get(key) ?? 0;
-    const available = availableMilli(tx, partRow.id, lotId) - alreadyTaken;
-
+    // Reserve only what this line will remove. A stock correction covers its own shortfall.
+    let deduction = line.actualQtyMilli;
+    if (deduction > 0 && deduction > available) {
+      if (line.resolutionIfShort === "adjust_up") deduction = available;
+      if (line.resolutionIfShort === "consume_available") deduction = Math.max(0, available);
+    }
+    reserved.set(lotId, deduction);
+    consumedSoFar.set(partRow.id, reserved);
     prepared.push({
       input: line,
       part: partRow,
-      trackingMode: partRow.trackingMode,
       lotId,
-      lotNote,
+      lotNote: line.lotId == null && lotLabel !== null ? `lot chosen automatically (FEFO): ${lotLabel}` : null,
       availableMilli: available,
     });
 
-    if (line.actualQtyMilli > 0) {
-      consumedSoFar.set(key, alreadyTaken + line.actualQtyMilli);
-      if (line.actualQtyMilli > available && line.resolutionIfShort === undefined) {
-        short.push({
-          partId: partRow.id,
-          partName: partRow.name,
-          lotId,
-          availableMilli: available,
-          requestedMilli: line.actualQtyMilli,
-          options: SHORT_RESOLUTION_OPTIONS,
-        });
-      }
+    if (line.actualQtyMilli > 0 && line.actualQtyMilli > available && line.resolutionIfShort === undefined) {
+      short.push({
+        partId: partRow.id,
+        partName: partRow.name,
+        lotId,
+        ...(lotLabel === null ? {} : { lotLabel }),
+        availableMilli: available,
+        requestedMilli: line.actualQtyMilli,
+        options: SHORT_RESOLUTION_OPTIONS,
+      });
     }
   }
 
@@ -533,13 +538,18 @@ export function completeOccurrenceInTx(
         // "Record the truth now, fix the books later." The balance is allowed to go negative.
         consumptionId = consume(actual);
         resolution = "discrepancy_noted";
-        const balance = availableMilli(tx, line.input.partId, line.lotId);
-        raiseNegativeStockAlert(tx, ctx, line.part, balance, line.lotId, `Completing “${occurrence.title}”`);
+        // A later receipt can already have covered a historical discrepancy. Ask for a count
+        // only if the physical shelf or the chosen lot is still negative today.
+        const balances = shelfBalancesOn(tx, line.input.partId, today);
+        const lotBalance = line.lotId ? balances.lots.get(line.lotId) ?? 0 : 0;
+        const balance = lotBalance < 0 ? lotBalance : balances.totalMilli;
+        raiseNegativeStockAlert(tx, ctx, line.part, balance, lotBalance < 0 ? line.lotId : null,
+          `Completing “${occurrence.title}”`);
         writeAudit(tx, ctx, {
           entityTable: "completion",
           entityId: completionId,
           action: "stock_discrepancy",
-          summary: `${line.part.name}: balance taken negative to ${balance} milli`,
+          summary: `${line.part.name}: used ${actual} milli on ${completedLocalDate} with ${available} milli available`,
           requestId: input.requestId,
         });
       }
@@ -560,18 +570,8 @@ export function completeOccurrenceInTx(
       })
       .run();
 
-    // For an `estimated` part the dial is what the user reads, so keep it in step with the ledger
-    // rather than writing a second delta on top of the consumption we just recorded.
-    if (line.trackingMode === "estimated" && line.lotId !== null) {
-      const lot = tx.select().from(partLot).where(eq(partLot.id, line.lotId)).get();
-      if (lot && lot.initialQtyMilli !== null && lot.initialQtyMilli > 0) {
-        const balance = availableMilli(tx, line.input.partId, line.lotId);
-        const pct = Math.min(100, Math.max(0, Math.round((balance / lot.initialQtyMilli) * 100)));
-        tx.update(partLot)
-          .set({ estimatePct: pct, updatedAtMs: now, updatedBy: ctx.actorUserId })
-          .where(eq(partLot.id, lot.id))
-          .run();
-      }
+    if (consumptionId !== null && line.part.trackingMode === "estimated" && line.lotId !== null) {
+      refreshLotEstimate(tx, ctx, line.lotId, now);
     }
 
     lines.push({
@@ -784,6 +784,10 @@ export function voidCompletion(
         notes: `completion voided: ${input.reason}`,
       }),
     );
+    // A single lot may have both a consumption and one or more correction rows.
+    for (const lotId of new Set(reversals.map(movement => movement.lotId))) {
+      if (lotId !== null) refreshLotEstimate(tx, ctx, lotId, now);
+    }
 
     // 5. Mark the completion voided *before* reopening, so the occurrence's live-completion index
     // is free and `reopenAfterVoid` sees the correct "most recent non-voided completion".
@@ -854,7 +858,7 @@ export interface RegeneratedSuccessor {
 export interface CorrectCompletionResult {
   completion: CompletionRow;
   materials: CompletionMaterialRow[];
-  /** One `correction` row per changed quantity — the delta only. */
+  /** One `correction` row per changed stock deduction. */
   corrections: StockTransactionRow[];
   /** `null` unless a corrected date actually moved the successor. */
   regeneratedSuccessor: RegeneratedSuccessor | null;
@@ -867,7 +871,8 @@ export interface CorrectCompletionResult {
  *
  * Sign note: §5.4 spells the delta `newActual - oldActual`, which is the change in *consumption*.
  * The ledger records the change in *stock*, so the row carries `oldActual - newActual` — using more
- * takes the balance down.
+ * takes the balance down. With `consume_available`, only the amount originally drawn from the
+ * shelf is eligible for a refund. Corrections to the unrecorded amount change only the shortfall.
  *
  * A corrected **date** re-anchors the schedule: the plan's anchor follows it, and the successor
  * this completion seeded is regenerated — but only while that successor is untouched. If someone
@@ -944,6 +949,8 @@ export function correctCompletion(
 
     const corrections: StockTransactionRow[] = [];
     const groupId = newId();
+    const seenMaterials = new Set<string>();
+    let materialsChanged = false;
 
     for (const line of input.materials ?? []) {
       if (!Number.isInteger(line.actualQtyMilli) || line.actualQtyMilli < 0) {
@@ -954,7 +961,7 @@ export function correctCompletion(
         );
       }
       const lotId = line.lotId ?? null;
-      const existing = tx
+      const matches = tx
         .select()
         .from(completionMaterial)
         .where(
@@ -966,15 +973,34 @@ export function correctCompletion(
               : eq(completionMaterial.lotId, lotId),
           ),
         )
-        .get();
+        .limit(2).all();
+      const existing = matches[0];
       if (!existing) {
         throw new NotFoundError("completion_material", `${row.id}/${line.partId}`);
       }
-      const delta = line.actualQtyMilli - existing.actualQtyMilli;
-      if (delta === 0) continue;
+      if (matches.length > 1 || seenMaterials.has(existing.id)) {
+        throw new ValidationError("duplicate_material", "Each supply and lot must identify one correction.");
+      }
+      seenMaterials.add(existing.id);
+      if (line.actualQtyMilli === existing.actualQtyMilli) continue;
+      materialsChanged = true;
 
-      corrections.push(
-        recordTransaction(tx, ctx, {
+      let shortfallMilli = 0;
+      if (existing.resolution === "consumed_available") {
+        if (line.actualQtyMilli % 1000 !== 0 && getPart(tx, line.partId).trackingMode === "discrete") {
+          throw new ValidationError("qty_not_whole_unit", "A discrete supply is used in whole units.");
+        }
+        const consumption = existing.stockTransactionId === null ? null : tx
+          .select({ qtyMilli: stockTransaction.qtyMilli }).from(stockTransaction)
+          .where(eq(stockTransaction.id, existing.stockTransactionId)).get();
+        // The original debit is immutable, even after repeated edits to this amount.
+        const originallyUsed = -(consumption?.qtyMilli ?? 0);
+        shortfallMilli = Math.max(0, line.actualQtyMilli - originallyUsed);
+      }
+      const previousDebit = existing.actualQtyMilli - existing.shortfallMilli;
+      const delta = line.actualQtyMilli - shortfallMilli - previousDebit;
+      if (delta !== 0) {
+        corrections.push(recordTransaction(tx, ctx, {
           partId: line.partId,
           lotId,
           qtyMilli: -delta,
@@ -987,11 +1013,12 @@ export function correctCompletion(
           notes:
             `quantity corrected from ${existing.actualQtyMilli} to ${line.actualQtyMilli} milli ` +
             `(delta ${delta})`,
-        }),
-      );
+        }));
+        if (lotId !== null) refreshLotEstimate(tx, ctx, lotId, now);
+      }
 
       tx.update(completionMaterial)
-        .set({ actualQtyMilli: line.actualQtyMilli })
+        .set({ actualQtyMilli: line.actualQtyMilli, shortfallMilli })
         .where(eq(completionMaterial.id, existing.id))
         .run();
 
@@ -1000,12 +1027,16 @@ export function correctCompletion(
         entityId: existing.id,
         action: "updated",
         summary: `quantity corrected on completion ${row.id}`,
-        changes: { actual_qty_milli: [existing.actualQtyMilli, line.actualQtyMilli] },
+        changes: {
+          actual_qty_milli: [existing.actualQtyMilli, line.actualQtyMilli],
+          ...(existing.shortfallMilli !== shortfallMilli
+            ? { shortfall_milli: [existing.shortfallMilli, shortfallMilli] as [number, number] } : {}),
+        },
         requestId: input.requestId ?? null,
       });
     }
 
-    const updated = tx
+    const updated = !materialsChanged && Object.keys(changes).length === 0 ? row : tx
       .update(completion)
       .set(patch)
       .where(eq(completion.id, row.id))

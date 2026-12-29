@@ -30,6 +30,7 @@ export interface TaskActionBarProps {
   allowRecordLink: boolean;
   occurrenceId: string;
   title: string;
+  targetLabel?: string;
   dueDate: string;
   originalDueDate: string;
   today: string;
@@ -56,6 +57,7 @@ export function TaskActionBar({
   allowRecordLink,
   occurrenceId,
   title,
+  targetLabel,
   dueDate,
   originalDueDate,
   today,
@@ -102,6 +104,7 @@ export function TaskActionBar({
             }}
             occurrenceId={occurrenceId}
             title={title}
+            targetLabel={targetLabel}
             dueDate={dueDate}
             today={today}
             viewerId={viewerId}

@@ -26,9 +26,10 @@ import {
   procedureVersion,
   type ChecklistValueKind,
 } from "@/db/schema/procedures";
-import { availableMilli, expectedMaterialsFor, loadOccurrenceLike } from "@/domain/inventory";
+import { completionStock, expectedMaterialsFor, loadOccurrenceLike, shelfBalanceOn } from "@/domain/inventory";
+import { loadHousehold } from "@/domain/occurrence";
 import { describeStoredRule } from "@/domain/recurrence";
-import type { LocalDate } from "@/domain/time";
+import { localDateOf, systemClock, type LocalDate } from "@/domain/time";
 import type { MaterialLine } from "@/features/maintenance/materials";
 import { loadBookings, loadConditionInfo, readGenerationNote, type ConditionInfo, type TaskBooking } from "./today";
 import { resolveTargets, targetOf, type TaskTarget } from "./targets";
@@ -229,7 +230,7 @@ export type HistoryEntry =
  * ventilation unit must see the steps that were in force when the task was generated, even if the
  * procedure was edited yesterday.
  */
-export function loadTaskDetail(db: Db, occurrenceId: string): TaskDetail | null {
+export function loadTaskDetail(db: Db, occurrenceId: string, today?: LocalDate): TaskDetail | null {
   const occ = db
     .select()
     .from(maintenanceOccurrence)
@@ -308,7 +309,7 @@ export function loadTaskDetail(db: Db, occurrenceId: string): TaskDetail | null 
             defaultProviderName: providerName,
           },
     procedure: loadFrozenProcedure(db, occ.procedureVersionId),
-    materials: loadMaterialLines(db, occ.id),
+    materials: loadMaterialLines(db, occ.id, today),
     photos: loadTaskPhotos(db, occ.id, occ.completionId),
     events: loadTaskEvents(db, occ.id),
     progress: loadProgress(db, occ.id),
@@ -432,9 +433,9 @@ export function loadFrozenProcedure(db: Db, versionId: string | null): FrozenPro
  *
  * `expectedMaterialsFor` is the domain's resolution order (§1.7): plan ∪ procedure, plan winning on
  * a conflicting part, plus the asset's consumables for the declared roles. Nothing is invented
- * here; `availableMilli` is the same SUM the completion transaction checks against.
+ * here. The proposed quantity uses the same dated lot choice as the completion transaction.
  */
-export function loadMaterialLines(db: Db, occurrenceId: string): MaterialLine[] {
+export function loadMaterialLines(db: Db, occurrenceId: string, today = localDateOf(systemClock.now(), loadHousehold(db).timezone)): MaterialLine[] {
   const occurrenceLike = loadOccurrenceLike(db, occurrenceId);
   const expected = expectedMaterialsFor(db, occurrenceLike);
   if (expected.length === 0) return [];
@@ -446,6 +447,7 @@ export function loadMaterialLines(db: Db, occurrenceId: string): MaterialLine[] 
       spec: part.spec,
       unit: part.unit,
       trackingMode: part.trackingMode,
+      tracksLots: part.tracksLots,
     })
     .from(part)
     .where(inArray(part.id, expected.map((line) => line.partId)))
@@ -455,6 +457,7 @@ export function loadMaterialLines(db: Db, occurrenceId: string): MaterialLine[] 
   return expected.flatMap((line) => {
     const row = partById.get(line.partId);
     if (!row) return [];
+    const stock = completionStock(db, row, line.qtyMilli, today);
     return [
       {
         partId: line.partId,
@@ -465,7 +468,8 @@ export function loadMaterialLines(db: Db, occurrenceId: string): MaterialLine[] 
         expectedQtyMilli: line.qtyMilli,
         isRequired: line.isRequired,
         source: line.source,
-        availableMilli: availableMilli(db, line.partId),
+        availableMilli: stock.availableMilli,
+        lotLabel: stock.lotLabel,
       } satisfies MaterialLine,
     ];
   });
@@ -726,7 +730,7 @@ export function loadTaskHistory(
 }
 
 /** Plan-level expected materials, for the plan editor (not the completion form). */
-export function loadPlanMaterials(db: Db, planId: string): MaterialLine[] {
+export function loadPlanMaterials(db: Db, planId: string, today = localDateOf(systemClock.now(), loadHousehold(db).timezone)): MaterialLine[] {
   const rows = db
     .select({
       partId: planMaterial.partId,
@@ -752,12 +756,12 @@ export function loadPlanMaterials(db: Db, planId: string): MaterialLine[] {
     expectedQtyMilli: row.qtyMilli,
     isRequired: row.isRequired,
     source: "plan" as const,
-    availableMilli: availableMilli(db, row.partId),
+    availableMilli: shelfBalanceOn(db, row.partId, today),
   }));
 }
 
 /** Procedure-level materials, shown read-only beside the plan's own list. */
-export function loadProcedureMaterials(db: Db, versionId: string): MaterialLine[] {
+export function loadProcedureMaterials(db: Db, versionId: string, today = localDateOf(systemClock.now(), loadHousehold(db).timezone)): MaterialLine[] {
   const rows = db
     .select({
       partId: procedureMaterial.partId,
@@ -783,6 +787,6 @@ export function loadProcedureMaterials(db: Db, versionId: string): MaterialLine[
     expectedQtyMilli: row.qtyMilli,
     isRequired: row.isRequired,
     source: "procedure" as const,
-    availableMilli: availableMilli(db, row.partId),
+    availableMilli: shelfBalanceOn(db, row.partId, today),
   }));
 }

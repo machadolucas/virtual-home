@@ -4,6 +4,7 @@ import { writeTx, type Db } from "@/db/client";
 import { completion, maintenanceOccurrence, maintenancePlan, procedureChecklistItem, procedureStep, serviceProvider } from "@/db/schema";
 import { completeOccurrenceInTx } from "@/domain/completion";
 import type { DomainCtx } from "@/domain/occurrence";
+import { localDateOf } from "@/domain/time";
 import type { ManifestIndex } from "@/house/model/manifestIndex";
 import type { HeadsetTaskWrite } from "@/house/xr/headsetTasksTypes";
 import { badRequest, conflict, notFound } from "@/server/api/handler";
@@ -84,7 +85,7 @@ export function writeHeadsetTask(db: Db, ctx: DomainCtx, index: ManifestIndex, p
           throw badRequest("headset_checklist_value_required");
       }
     }
-    const expected = loadMaterialLines(tx, occurrence.id);
+    const expected = loadMaterialLines(tx, occurrence.id, localDateOf(at, ctx.tz));
     const byPart = new Map(input.materials.map((line) => [line.partId, line]));
     if (byPart.size !== input.materials.length || byPart.size !== expected.length || expected.some((line) => !byPart.has(line.partId)))
       throw conflict("headset_materials_changed");

@@ -21,12 +21,14 @@ import {
   maintenancePlan,
   notificationRecipientState,
   occurrenceProgressItem,
+  part,
+  partLot,
   stockTransaction,
 } from "@/db/schema";
 import { ConflictError, ValidationError } from "@/domain/errors";
 import { loadOccurrence, loadPlan, reopenReview, skip } from "@/domain/occurrence";
 import { instantOf } from "@/domain/time";
-import { availableMilli, purchase, stockHistory } from "@/domain/inventory";
+import { availableMilli, purchase, recordTransaction, shelfBalanceOn, stockHistory } from "@/domain/inventory";
 import {
   InsufficientStockError,
   completeFromAction,
@@ -455,6 +457,114 @@ describe("completeOccurrence", () => {
     expect(result.stockResolution).toBe("sufficient");
   });
 
+  it("defaults only required amounts to used and assigns the last stocked spare once", () => {
+    const filter = f.addPart({ name: "Filter", tracksLots: true });
+    const lubricant = f.addPart({ name: "Oil", tracksLots: true, trackingMode: "estimated", unit: "ml" });
+    f.addLot(filter, { label: "Empty" });
+    const spare = f.addLot(filter, { isOpen: false, label: "Spare" });
+    const bottle = f.addLot(lubricant, { initialQtyMilli: 10_000 });
+    f.tx(tx => {
+      purchase(tx, f.ctx, { partId: filter, lotId: spare, qtyMilli: 1_000 });
+      purchase(tx, f.ctx, { partId: lubricant, lotId: bottle, qtyMilli: 5_000 });
+    });
+    const planId = f.addPlan({ title: "Check filter" });
+    f.addPlanMaterial(planId, filter, 1_000);
+    f.addPlanMaterial(planId, lubricant, 2_000, false);
+    const occurrenceId = f.addOccurrence({ planId });
+    const input = { occurrenceId, requestId: newId(), completedAtMs: f.clock.now() };
+    const result = completeOccurrence(f.handle, f.ctx, input);
+    expect(result.materials).toEqual(expect.arrayContaining([
+      expect.objectContaining({ partId: filter, lotId: spare, notes: expect.stringContaining("Spare"), actualQtyMilli: 1_000 }),
+      expect.objectContaining({ partId: lubricant, expectedQtyMilli: 2_000, actualQtyMilli: 0,
+        lotId: null, stockTransactionId: null, notes: null }),
+    ]));
+    expect(completeOccurrence(f.handle, f.ctx, input).idempotentReplay).toBe(true);
+    expect(availableMilli(f.db, filter, spare)).toBe(0);
+    expect(availableMilli(f.db, lubricant, bottle)).toBe(5_000);
+    expect(f.db.select().from(partLot).where(eq(partLot.id, bottle)).get()?.estimatePct).toBeNull();
+  });
+
+  it("refuses a backdated use before receipt and keeps future receipts out of alerts", () => {
+    const { occurrenceId, partId } = scenario(f, 0);
+    f.tx(tx => purchase(tx, f.ctx, {
+      partId, qtyMilli: 2_000, occurredAtMs: instantOf("2026-06-11", "12:00", TZ),
+    }));
+    const input = { occurrenceId, requestId: newId(), completedAtMs: instantOf("2026-06-09", "09:00", TZ) };
+    expect(() => completeOccurrence(f.handle, f.ctx, input)).toThrow(InsufficientStockError);
+    expect(loadOccurrence(f.db, occurrenceId).status).toBe("due");
+    completeOccurrence(f.handle, f.ctx, {
+      ...input, materials: [{ partId, actualQtyMilli: 1_000, resolutionIfShort: "note_discrepancy" }],
+    });
+    expect(availableMilli(f.db, partId)).toBe(1_000);
+    expect(shelfBalanceOn(f.db, partId, START_DATE)).toBe(-1_000);
+    expect(f.db.select().from(appAlert).where(eq(appAlert.kind, "negative_stock")).get()?.body).toContain("-1 pcs");
+  });
+
+  it("leaves a chosen lot short instead of switching lots and updates today's estimated balance", () => {
+    const partId = f.addPart({ name: "Oil", trackingMode: "estimated", unit: "ml", tracksLots: true });
+    const lotId = f.addLot(partId, { label: "Small bottle", initialQtyMilli: 10_000 });
+    const other = f.addLot(partId, { label: "Full bottle", initialQtyMilli: 10_000 });
+    f.tx(tx => {
+      purchase(tx, f.ctx, { partId, lotId, qtyMilli: 1_000, occurredAtMs: instantOf("2026-06-08", "12:00", TZ) });
+      purchase(tx, f.ctx, { partId, lotId: other, qtyMilli: 10_000, occurredAtMs: instantOf("2026-06-08", "12:00", TZ) });
+      purchase(tx, f.ctx, { partId, lotId, qtyMilli: 4_000 });
+      purchase(tx, f.ctx, { partId, lotId, qtyMilli: 5_000, occurredAtMs: instantOf("2026-06-11", "12:00", TZ) });
+    });
+    const input = { occurrenceId: f.addOccurrence({}), requestId: newId(), completedAtMs: instantOf("2026-06-09", "09:00", TZ) };
+    const line = { partId, lotId, actualQtyMilli: 2_000 };
+    expect(() => completeOccurrence(f.handle, f.ctx, { ...input, materials: [line] })).toThrow(
+      expect.objectContaining({ lines: [expect.objectContaining({ lotId, lotLabel: "Small bottle", availableMilli: 1_000 })] }),
+    );
+    const result = completeOccurrence(f.handle, f.ctx, {
+      ...input, materials: [{ ...line, resolutionIfShort: "consume_available" }],
+    });
+    expect(result.materials[0]).toMatchObject({ lotId, notes: null, shortfallMilli: 1_000, expectedQtyMilli: null });
+    expect(shelfBalanceOn(f.db, partId, START_DATE, other)).toBe(10_000);
+    expect(shelfBalanceOn(f.db, partId, START_DATE, lotId)).toBe(4_000);
+    expect(f.db.select().from(partLot).where(eq(partLot.id, lotId)).get()?.estimatePct).toBe(40);
+  });
+
+  it("reserves each line against the whole shelf and avoids reusing an earlier lot", () => {
+    const partId = f.addPart({ name: "Pads", tracksLots: true });
+    const a = f.addLot(partId, { label: "A", isOpen: true });
+    const b = f.addLot(partId, { label: "B", isOpen: false });
+    f.tx(tx => {
+      purchase(tx, f.ctx, { partId, lotId: a, qtyMilli: 2_000 });
+      purchase(tx, f.ctx, { partId, lotId: b, qtyMilli: 2_000 });
+      recordTransaction(tx, f.ctx, { partId, qtyMilli: -2_000, kind: "consumption", reason: "maintenance_consumption" });
+    });
+    const input = { occurrenceId: f.addOccurrence({}), requestId: newId(), completedAtMs: f.clock.now() };
+    const first = { partId, lotId: a, actualQtyMilli: 1_000 };
+    expect(() => completeOccurrence(f.handle, f.ctx, {
+      ...input, materials: [first, { partId, actualQtyMilli: 2_000 }],
+    })).toThrow(InsufficientStockError);
+    expect(() => completeOccurrence(f.handle, f.ctx, { ...input, materials: [first, first] })).toThrow(ValidationError);
+    const result = completeOccurrence(f.handle, f.ctx, {
+      ...input, materials: [first, { partId, actualQtyMilli: 1_000 }],
+    });
+    expect(result.lines.map(line => line.lotId)).toEqual([a, b]);
+    expect(availableMilli(f.db, partId)).toBe(0);
+  });
+
+  it("checks lot ownership even without a movement, and refuses changed or archived supplies", () => {
+    const { occurrenceId, partId } = scenario(f, 1_000);
+    const otherLot = f.addLot(f.addPart({ name: "Unrelated supply", tracksLots: true }));
+    const input = { occurrenceId, requestId: newId(), completedAtMs: f.clock.now() };
+    expect(() => completeOccurrence(f.handle, f.ctx, {
+      ...input, materials: [{ partId, lotId: otherLot, actualQtyMilli: 0 }],
+    })).toThrow(expect.objectContaining({ code: "lot_part_mismatch" }));
+    for (const changed of [{ expectedUnit: "ml" }, { expectedTrackingMode: "measured" }] as const) {
+      expect(() => completeOccurrence(f.handle, f.ctx, {
+        ...input, materials: [{ partId, actualQtyMilli: 1_000, ...changed }],
+      })).toThrow(expect.objectContaining({ code: "completion_supply_changed" }));
+    }
+    f.tx(tx => tx.update(part).set({ archivedAtMs: f.clock.now() }).where(eq(part.id, partId)).run());
+    expect(() => completeOccurrence(f.handle, f.ctx, input)).toThrow(expect.objectContaining({ code: "completion_supply_changed" }));
+    expect(loadOccurrence(f.db, occurrenceId).status).toBe("due");
+    completeOccurrence(f.handle, f.ctx, { ...input, materials: [{ partId, actualQtyMilli: 0 }] });
+    expect(availableMilli(f.db, partId)).toBe(1_000);
+  });
+
   it("takes the worst resolution across lines", () => {
     const good = f.addPart({ name: "Filter" });
     const bad = f.addPart({ name: "Gasket" });
@@ -610,10 +720,10 @@ describe("voidCompletion", () => {
 
   // §9 item 45.
   it("restores the balance exactly, cancels an untouched successor and reopens the task", () => {
+    f.clock.advanceToLocal("2026-01-10T09:00", TZ);
     const { partId, planId, occurrenceId } = scenario(f, 3_000);
 
     // A first, earlier completion so the anchor has something to revert to.
-    f.clock.advanceToLocal("2026-01-10T09:00", TZ);
     const earlier = completeOccurrence(f.handle, f.ctx, {
       requestId: "req-earlier",
       occurrenceId,
@@ -836,6 +946,64 @@ describe("correctCompletion", () => {
     expect(diffs.some((row) => row.entityTable === "completion_material")).toBe(true);
   });
 
+  it("refunds only the stock originally used, then restores the dated dial on void", () => {
+    const partId = f.addPart({ name: "Oil", trackingMode: "estimated", unit: "ml", tracksLots: true });
+    const lotId = f.addLot(partId, { initialQtyMilli: 10_000 });
+    f.tx(tx => {
+      purchase(tx, f.ctx, { partId, lotId, qtyMilli: 1_000 });
+      purchase(tx, f.ctx, { partId, lotId, qtyMilli: 5_000, occurredAtMs: instantOf("2026-06-11", "12:00", TZ) });
+    });
+    const done = completeOccurrence(f.handle, f.ctx, {
+      requestId: newId(), occurrenceId: f.addOccurrence({}), completedAtMs: f.clock.now(),
+      materials: [{ partId, lotId, actualQtyMilli: 2_000, resolutionIfShort: "consume_available" }],
+    });
+    const completionId = done.completion.id;
+    const dial = () => f.db.select().from(partLot).where(eq(partLot.id, lotId)).get()!;
+    const correct = (actualQtyMilli: number) => correctCompletion(f.handle, f.ctx, {
+      completionId, materials: [{ partId, lotId, actualQtyMilli }],
+    });
+    const empty = dial();
+    expect(empty.estimatePct).toBe(0);
+    f.clock.advance(500);
+    expect(correct(2_000).completion.updatedAtMs).toBe(done.completion.updatedAtMs);
+    const reduced = correct(1_500);
+    expect(reduced.materials[0]?.shortfallMilli).toBe(500);
+    expect(reduced.corrections).toHaveLength(0);
+    expect(dial()).toEqual(empty);
+
+    expect(correct(0).corrections[0]?.qtyMilli).toBe(1_000);
+    expect(dial().estimatePct).toBe(10);
+    const increased = correct(1_200);
+    expect(increased.corrections[0]?.qtyMilli).toBe(-1_000);
+    expect(increased.materials[0]?.shortfallMilli).toBe(200);
+    expect(dial().estimatePct).toBe(0);
+    const undo = { completionId, reason: "Wrong task", requestId: newId() };
+    expect(voidCompletion(f.handle, f.ctx, undo).reversals).toHaveLength(3);
+    expect(shelfBalanceOn(f.db, partId, START_DATE, lotId)).toBe(1_000);
+    expect(dial().estimatePct).toBe(10);
+    expect(voidCompletion(f.handle, f.ctx, undo).idempotentReplay).toBe(true);
+    expect(stockHistory(f.db, partId).some(movement => movement.kind === "estimate_update")).toBe(false);
+  });
+
+  it("keeps a negative balance signed, clamps only the dial and rejects duplicate edits", () => {
+    const partId = f.addPart({ name: "Sealant", trackingMode: "estimated", unit: "ml", tracksLots: true });
+    const lotId = f.addLot(partId, { initialQtyMilli: 10_000 });
+    f.tx(tx => purchase(tx, f.ctx, { partId, lotId, qtyMilli: 6_000 }));
+    const done = completeOccurrence(f.handle, f.ctx, {
+      requestId: newId(), occurrenceId: f.addOccurrence({}), completedAtMs: f.clock.now(),
+      materials: [{ partId, lotId, actualQtyMilli: 7_000, resolutionIfShort: "note_discrepancy" }],
+    });
+    const dial = () => f.db.select().from(partLot).where(eq(partLot.id, lotId)).get()!.estimatePct;
+    const completionId = done.completion.id;
+    const change = { partId, lotId, actualQtyMilli: 5_000 };
+    expect(() => correctCompletion(f.handle, f.ctx, { completionId, materials: [change, change] }))
+      .toThrow(expect.objectContaining({ code: "duplicate_material" }));
+    expect(dial()).toBe(0);
+    expect(shelfBalanceOn(f.db, partId, START_DATE, lotId)).toBe(-1_000);
+    expect(correctCompletion(f.handle, f.ctx, { completionId, materials: [change] }).corrections[0]?.qtyMilli).toBe(2_000);
+    expect(dial()).toBe(10);
+  });
+
   it("writes nothing for an unchanged quantity", () => {
     const { partId, occurrenceId } = scenario(f, 5_000);
     const done = completeOccurrence(f.handle, f.ctx, {
@@ -1047,6 +1215,7 @@ describe("equipment replacement inside a completion", () => {
   });
 
   it("creates the new unit, retires the old one and repoints the plans", () => {
+    f.clock.advanceToLocal("2026-01-05T09:00", TZ);
     const partId = f.addPart({ name: "Filter" });
     f.tx((tx) => purchase(tx, f.ctx, { partId, qtyMilli: 5_000 }));
     const oldAssetId = f.addAsset({ name: "Ventilation unit 2014", category: "hvac" });
@@ -1065,7 +1234,6 @@ describe("equipment replacement inside a completion", () => {
     const occurrenceId = f.addOccurrence({ planId, assetId: oldAssetId, title: "Change the filter" });
 
     // A completion from before the swap, which must never be rewritten.
-    f.clock.advanceToLocal("2026-01-05T09:00", TZ);
     const past = completeOccurrence(f.handle, f.ctx, {
       requestId: "req-past",
       occurrenceId,

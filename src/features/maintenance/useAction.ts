@@ -58,6 +58,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   reference_page_unavailable: "Only a PDF can supply a page number.",
   completion_request_mismatch: "This confirmation belongs to another task or account. Reopen this task before recording work.",
   completion_account_changed: "The signed-in account changed. Sign back into the account that started this record, then retry.",
+  completion_supply_changed: "A supply changed or was archived. Review the current supply and quantity before recording work.",
   equipment_unavailable: "This equipment is unavailable for new work. Choose another target.",
   procedure_equipment_unavailable: "This equipment is no longer available for new instructions.",
   booking_mismatch: "This booking no longer belongs to this task. Reload before trying again.",

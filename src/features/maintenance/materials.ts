@@ -22,8 +22,23 @@ export interface MaterialLine {
   expectedQtyMilli: number;
   isRequired: boolean;
   source: ExpectedMaterialSource;
-  /** Ledger balance, from `availableMilli` — the number the completion check uses. */
+  /** Today's balance for the initial quantity, narrowed to the previewed lot if applicable. */
   availableMilli: number;
+  lotLabel?: string | null;
+}
+
+/** Search results can suggest an equipment quantity without making it part of the task plan. */
+export interface CompletionSupply extends Pick<MaterialLine,
+  "partId" | "partName" | "spec" | "unit" | "trackingMode" | "availableMilli"> {
+  suggestedQtyMilli: number | null;
+  lotLabel: string | null;
+}
+
+export type CompletionItem = MaterialLine | CompletionSupply;
+
+export function suggestedQuantity(item: CompletionItem): number | null {
+  if ("expectedQtyMilli" in item) return item.expectedQtyMilli;
+  return item.suggestedQtyMilli ?? (item.trackingMode === "discrete" ? 1000 : null);
 }
 
 /** What the user has typed for one line. */
@@ -33,12 +48,9 @@ export interface MaterialDraft {
   resolutionIfShort?: ShortResolution;
 }
 
-/**
- * The form's initial state: use exactly what is expected. `0` is a legitimate value the user may
- * type afterwards ("we expected to use one, we did not"), but it is never the default.
- */
+/** Only required supplies start with a deduction. Optional amounts are explicit choices. */
 export function prefillMaterials(lines: readonly MaterialLine[]): MaterialDraft[] {
-  return lines.map((line) => ({ partId: line.partId, actualQtyMilli: line.expectedQtyMilli }));
+  return lines.map((line) => ({ partId: line.partId, actualQtyMilli: line.isRequired ? line.expectedQtyMilli : 0 }));
 }
 
 export interface MaterialDiffRow {
@@ -64,13 +76,13 @@ export interface MaterialDiffRow {
  * planned), with `expectedQtyMilli = 0`.
  */
 export function diffMaterials(
-  lines: readonly MaterialLine[],
+  lines: readonly CompletionItem[],
   drafts: readonly MaterialDraft[],
 ): MaterialDiffRow[] {
   const byPart = new Map(lines.map((line) => [line.partId, line]));
   return drafts.map((draft) => {
     const line = byPart.get(draft.partId);
-    const expected = line?.expectedQtyMilli ?? 0;
+    const expected = line && "expectedQtyMilli" in line ? line.expectedQtyMilli : 0;
     const available = line?.availableMilli ?? 0;
     const shortfall = draft.actualQtyMilli === 0 ? 0 : Math.max(0, draft.actualQtyMilli - available);
     return {
@@ -86,6 +98,69 @@ export function diffMaterials(
       resolutionIfShort: shortfall > 0 ? (draft.resolutionIfShort ?? null) : null,
     };
   });
+}
+
+/** Keep the original unit with the draft, even if a refresh replaces the task's props. */
+export interface SupplyDraft {
+  item: CompletionItem;
+  quantity: string;
+  resolutionIfShort?: ShortResolution;
+  confirmed?: { availableMilli: number; lotLabel: string | null };
+}
+
+export function addedSupplyDraft(item: CompletionSupply): SupplyDraft {
+  const qty = suggestedQuantity(item);
+  return { item, quantity: qty === null ? "" : String(qty / 1000) };
+}
+
+/** A stock decision covers just the amount and household day that were reviewed. */
+export function changeQuantity(draft: SupplyDraft, quantity: string): SupplyDraft {
+  return { item: draft.item, quantity };
+}
+
+export function reviewSupplies(drafts: readonly SupplyDraft[], dated: boolean) {
+  const parsed = drafts.map(({ item, quantity }) => {
+    const qty = parseQty(quantity);
+    if (qty === null || qty > 1_000_000_000 || (item.trackingMode === "discrete" && qty % 1000 !== 0)) return null;
+    if (qty === 0 && "suggestedQtyMilli" in item) return null;
+    return qty;
+  });
+  const diff = diffMaterials(
+    drafts.map(({ item, confirmed }) => confirmed ? { ...item, ...confirmed } : item),
+    drafts.map(({ item, resolutionIfShort }, index) => ({
+      partId: item.partId, actualQtyMilli: parsed[index] ?? 0, resolutionIfShort,
+    })),
+  );
+  return diff.map((row, index) => {
+    const { item, quantity, confirmed } = drafts[index]!;
+    // The automatic batch choice can change with the quantity. A historical date also needs
+    // its own balance. In both cases wait for the server to check before offering a correction.
+    const suggested = suggestedQuantity(item);
+    const preview = !dated && (!item.lotLabel || row.actualQtyMilli === suggested);
+    const balanceKnown = !!confirmed || preview;
+    const lotLabel = row.actualQtyMilli > 0 && balanceKnown
+      ? (confirmed ? confirmed.lotLabel : item.lotLabel) : null;
+    const isShort = balanceKnown && row.isShort;
+    return {
+      ...row, item, quantity, lotLabel, balanceKnown, isShort,
+      shortfallMilli: isShort ? row.shortfallMilli : 0,
+      invalid: parsed[index] === null,
+      confirmedShort: !!confirmed && isShort,
+      resolutionIfShort: isShort ? row.resolutionIfShort : null,
+    };
+  });
+}
+
+export function submittedSupply(row: ReturnType<typeof reviewSupplies>[number]) {
+  if (row.invalid) throw new Error("Cannot submit a supply without a valid quantity.");
+  return {
+    partId: row.partId,
+    expectedUnit: row.item.unit,
+    expectedTrackingMode: row.item.trackingMode,
+    expectedQtyMilli: "expectedQtyMilli" in row.item ? row.item.expectedQtyMilli : null,
+    actualQtyMilli: row.actualQtyMilli,
+    ...(row.resolutionIfShort ? { resolutionIfShort: row.resolutionIfShort } : {}),
+  };
 }
 
 /** The lines the server would refuse without a resolution (§5.3). */

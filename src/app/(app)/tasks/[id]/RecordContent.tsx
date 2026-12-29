@@ -77,7 +77,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
   const viewerId = session.user.id;
 
   const { db, ctx, settings, today, tz, nowMs } = maintenanceContext(viewerId);
-  const task = loadTaskDetail(db, id);
+  const task = loadTaskDetail(db, id, today);
   if (task === null) return <p role="status">This record is unavailable. It may have been removed. Close this view to continue.</p>;
 
   const sourceFile = task.planId ? readPlanFileCitation(db, task.planId) : null;
@@ -129,6 +129,9 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
   const bookingDate = task.booking === null ? null : bookingDateText(task.booking.status, task.booking.scheduledLocalDate);
   const completeProps = {
     title: task.title,
+    targetLabel: task.target
+      ? [task.target.name, task.target.placeName ?? task.target.context].filter(Boolean).join(" · ")
+      : undefined,
     dueDate: task.dueDate,
     today,
     viewerId,
@@ -200,9 +203,11 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
 
         {task.liveCompletion.materials.length > 0 ? (
           <ul className="mt-3 flex flex-col gap-1 text-sm text-ink-2">
-            {task.liveCompletion.materials.map((line) => (
-              <li key={line.partId} className="vh-tnum">
-                {line.partName}: {formatQty(line.actualQtyMilli, line.unit)}
+            {task.liveCompletion.materials.map((line, index) => (
+              <li key={`${line.partId}-${index}`} className="vh-tnum">
+                <Link href={`/supplies/${encodeURIComponent(line.partId)}`} scroll={false} prefetch={false}
+                  className="font-medium text-accent-text hover:underline">{line.partName}</Link>
+                {": "}{formatQty(line.actualQtyMilli, line.unit)}
                 {line.expectedQtyMilli === null || line.expectedQtyMilli === line.actualQtyMilli
                   ? ""
                   : ` (expected ${formatQty(line.expectedQtyMilli, line.unit)})`}
@@ -573,6 +578,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
           allowRecordLink={canRecordFromToday(task, today)}
           occurrenceId={task.id}
           title={task.title}
+          targetLabel={completeProps.targetLabel}
           dueDate={task.dueDate}
           originalDueDate={task.originalDueDate}
           today={today}

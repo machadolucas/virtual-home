@@ -10,9 +10,7 @@ import { WaitingForMaterialsButton } from "@/features/maintenance/TaskActions";
 /**
  * What this task needs, and whether the shelf actually has it.
  *
- * The balance shown is the ledger sum — the same number the completion transaction checks against
- * — so "enough in stock" here and "insufficient stock" on submit cannot disagree for any reason
- * other than somebody consuming a part in between, which is exactly the case §5.3 handles.
+ * The proposed quantity uses today's stocked lot. Saving rechecks the amount and work date.
  */
 export function MaterialsPanel({
   occurrenceId,
@@ -31,27 +29,25 @@ export function MaterialsPanel({
     return (
       <Panel title="Materials">
         <p className="text-sm text-ink-3">
-          Nothing is expected for this task. If it turns out to need a part, add it on the
-          completion form or to the plan.
+          {open ? "No supplies planned. Use Add supply when recording work if you used a part." : "No supplies were planned."}
         </p>
       </Panel>
     );
   }
 
-  const short = materials.filter((line) => line.availableMilli < line.expectedQtyMilli);
+  const short = materials.filter((line) => line.isRequired && line.availableMilli < line.expectedQtyMilli);
 
   return (
     <Panel
       title="Materials"
-      subtitle="Pre-filled on the completion form; quantities are editable there."
+      subtitle={open ? "Required quantities are filled in. Choose optional supplies only if used." : "Planned amounts and current stock"}
       flush
       footer={
         short.length === 0 ? (
-          "Everything this task needs is in stock."
+          materials.some(line => line.isRequired) ? "Required supplies are in stock." : "All supplies are optional."
         ) : (
           <span className="text-blocked">
-            {short.length} {short.length === 1 ? "part is" : "parts are"} short. The completion form
-            will ask what to do rather than guessing.
+            {short.length} required {short.length === 1 ? "part is" : "parts are"} short.
           </span>
         )
       }
@@ -66,18 +62,19 @@ export function MaterialsPanel({
             >
               <div className="min-w-0">
                 <p className="text-sm text-ink">
-                  {line.partName}
+                  <Link href={`/supplies/${encodeURIComponent(line.partId)}`} prefetch={false} scroll={false}
+                    className="font-medium text-accent-text hover:underline">{line.partName}</Link>
                   {line.isRequired ? "" : " (optional)"}
                 </p>
                 <p className="text-xs text-ink-3">
-                  {[line.spec, describeSource(line.source)]
+                  {[line.spec, describeSource(line.source), line.lotLabel ? `Lot ${line.lotLabel}` : null]
                     .filter((piece): piece is string => piece !== null && piece.length > 0)
                     .join(" · ")}
                 </p>
               </div>
               <p className="vh-tnum flex items-center gap-2 text-sm">
                 <span className="text-ink-2">{formatQty(line.expectedQtyMilli, line.unit)}</span>
-                <Badge tone={enough ? "ok" : "blocked"} size="sm">
+                <Badge tone={enough ? "ok" : line.isRequired ? "blocked" : "neutral"} size="sm">
                   {formatQty(line.availableMilli, line.unit)} in stock
                 </Badge>
               </p>

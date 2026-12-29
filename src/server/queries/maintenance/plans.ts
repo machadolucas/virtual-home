@@ -7,14 +7,13 @@ import {
   completion,
   maintenanceOccurrence,
   maintenancePlan,
-  planMaterial,
   serviceProvider,
   type PlanStatus,
   type Priority,
   type ScheduleKind,
 } from "@/db/schema/maintenance";
 import { procedure, procedureVersion } from "@/db/schema/procedures";
-import { availableMilli } from "@/domain/inventory";
+import { loadPlanMaterials } from "./task";
 import { describeStoredRule, parseRecurrenceRule, type RecurrenceRule } from "@/domain/recurrence";
 import type { LocalDate } from "@/domain/time";
 import type { MaterialLine } from "@/features/maintenance/materials";
@@ -318,38 +317,9 @@ export function loadPlanDetail(db: Db, planId: string): PlanDetail | null {
     cancelReason: row.cancelReason,
     lastCompletion,
     lastCompletedOn: lastCompletion?.completedLocalDate ?? null,
-    materials: loadPlanMaterialLines(db, planId),
+    materials: loadPlanMaterials(db, planId),
     occurrences,
   };
-}
-
-function loadPlanMaterialLines(db: Db, planId: string): MaterialLine[] {
-  return db
-    .select({
-      partId: planMaterial.partId,
-      qtyMilli: planMaterial.qtyMilli,
-      isRequired: planMaterial.isRequired,
-      partName: part.name,
-      spec: part.spec,
-      unit: part.unit,
-      trackingMode: part.trackingMode,
-    })
-    .from(planMaterial)
-    .innerJoin(part, eq(planMaterial.partId, part.id))
-    .where(eq(planMaterial.planId, planId))
-    .orderBy(asc(part.name))
-    .all()
-    .map((row) => ({
-      partId: row.partId,
-      partName: row.partName,
-      spec: row.spec,
-      unit: row.unit,
-      trackingMode: row.trackingMode,
-      expectedQtyMilli: row.qtyMilli,
-      isRequired: row.isRequired,
-      source: "plan" as const,
-      availableMilli: availableMilli(db, row.partId),
-    }));
 }
 
 function safeRule(json: string): RecurrenceRule | null {

@@ -288,14 +288,17 @@ it("labels a fallback air handler and locates its documented position", async ()
   state.dispose();
 });
 
-it("keeps the deliberate pinned step and writes completion only after a distinct review and confirm", async () => {
+it.each([false, true])("keeps the pinned step and waits for confirmation (optional supply %s)", async optional => {
   const writes: unknown[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
     if (init?.method === "PATCH") {
       writes.push(JSON.parse(String(init.body)));
       return Response.json({ completionId: "recorded-once" });
     }
-    if (input.includes("?task=")) return Response.json(detail);
+    if (input.includes("?task=")) return Response.json(optional ? { ...detail, materials: [{
+      partId: "seal", partName: "Seal", spec: null, unit: "pcs", trackingMode: "discrete",
+      expectedQtyMilli: 1000, availableMilli: -1000, isRequired: false, source: "plan",
+    }] } : detail);
     return Response.json({ target, tasks: [task], lastWork: null, parts: [] });
   }));
   const actions = { locate: vi.fn(), openPinned: vi.fn(), tell: vi.fn(), exit: vi.fn() };
@@ -318,7 +321,7 @@ it("keeps the deliberate pinned step and writes completion only after a distinct
   click("Record completion now");
   await vi.waitFor(() => expect(actions.tell).toHaveBeenCalledWith("Maintenance completion recorded."));
   expect(writes).toEqual([{ kind: "complete", occurrenceId: task.id, requestId: expect.any(String),
-    confirmed: true, outcome: "done", materials: [] }]);
+    confirmed: true, outcome: "done", materials: optional ? [{ partId: "seal", actualQtyMilli: 0 }] : [] }]);
   expect(actions.openPinned).toHaveBeenLastCalledWith(null);
   state.dispose();
 });

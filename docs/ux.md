@@ -416,6 +416,15 @@ one, because every convenient shortcut is a way to write a lie. So, concretely:
 
 - **Record work…** on a due or ready task opens its completion form. The task title opens the full record.
   History and stock change only when the user confirms the completion.
+- **Add supply** opens a search inside Record work. Supplies saved for the equipment appear
+  first, with their saved amount when it is unambiguous. Edit or remove an added supply
+  without changing the plan. Required supplies start with the planned quantity. Optional
+  supplies start at zero and have a shortcut for the suggested amount.
+- For a tracked supply, the app looks for a single lot with enough stock on the work date.
+  It prefers an open lot, then earlier expiry and purchase dates. It does not combine lots
+  or open kits. Later deliveries cannot cover earlier work, and later recorded uses still
+  count against the available quantity. Changing the date or amount clears the stock
+  adjustment choice. The receipt links back to each supply.
 - **A schedule anchor is not a completion.** Plan setup and the plan page say so in words; History
   shows no row for it, and the task header spells out where the next date came from
   (`anchorWording`).

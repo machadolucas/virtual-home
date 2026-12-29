@@ -15,7 +15,7 @@
  * Every function takes a `tx` that is already inside `writeTx()` (AGENTS.md rule 3); the top-level
  * entry points that open their own transaction live in `completion.ts` and `condition.ts`.
  */
-import { and, desc, eq, isNull, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, lte, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { newId } from "@/db/ids";
 import {
@@ -87,9 +87,8 @@ export function getStock(tx: Db, partId: string): StockLevel {
 }
 
 /**
- * The authoritative availability number used by the completion transaction (§5.1 step 5a): a plain
- * SUM over the ledger, optionally narrowed to one lot. Deliberately *not* the view's
- * `effective_milli` — the completion check must not depend on the wall clock.
+ * All recorded movements, including future receipts. For physical use on a task use
+ * `completionStock`, which takes the work date and the household's current date.
  */
 export function availableMilli(tx: Db, partId: string, lotId?: string | null): number {
   const where =
@@ -122,6 +121,92 @@ export function shelfBalancesOn(tx: Db, partId: string, day: LocalDate) {
 export function shelfBalanceOn(tx: Db, partId: string, day: LocalDate, lotId?: string | null): number {
   const balances = shelfBalancesOn(tx, partId, day);
   return lotId ? balances.lots.get(lotId) ?? 0 : balances.totalMilli;
+}
+
+/** A backdated deduction changes every subsequent day's balance. Reserve the lowest balance
+ * through today, including any dip between two receipts. Days with no movements need no rows. */
+function completionBalances(tx: Db, partId: string, day: LocalDate, today: LocalDate) {
+  const opening = shelfBalancesOn(tx, partId, day);
+  const lots = new Map<string | null, number>(opening.lots);
+  let unassigned = opening.totalMilli;
+  for (const balance of lots.values()) unassigned -= balance;
+  lots.set(null, unassigned);
+  if (day === today) return { lots, totalMilli: opening.totalMilli };
+
+  const movements = tx.select({
+    day: stockTransaction.occurredLocalDate,
+    lotId: stockTransaction.lotId,
+    qty: sql<number>`sum(${stockTransaction.qtyMilli})`,
+  }).from(stockTransaction)
+    .where(and(eq(stockTransaction.partId, partId), gt(stockTransaction.occurredLocalDate, day),
+      lte(stockTransaction.occurredLocalDate, today)))
+    .groupBy(stockTransaction.occurredLocalDate, stockTransaction.lotId)
+    .orderBy(stockTransaction.occurredLocalDate).all();
+  const running = new Map(lots);
+  let total = opening.totalMilli;
+  let lowest = total;
+  let previous = day;
+  for (const movement of movements) {
+    // Sample the whole shelf once per day, after all that day's lots have moved.
+    if (movement.day !== previous) lowest = Math.min(lowest, total);
+    previous = movement.day;
+    total += movement.qty;
+    const balance = (running.get(movement.lotId) ?? 0) + movement.qty;
+    running.set(movement.lotId, balance);
+    lots.set(movement.lotId, Math.min(lots.get(movement.lotId) ?? 0, balance));
+  }
+  return { lots, totalMilli: Math.min(lowest, total) };
+}
+
+function requirePartLot(tx: Db, partId: string, lotId: string): PartLotRow {
+  const lot = tx.select().from(partLot).where(eq(partLot.id, lotId)).get();
+  if (!lot) throw new NotFoundError("part_lot", lotId);
+  if (lot.partId !== partId) {
+    throw new ValidationError("lot_part_mismatch", "the lot belongs to a different part", {
+      lotId, lotPartId: lot.partId, partId,
+    });
+  }
+  return lot;
+}
+
+/** Preview and commit use the same one-lot decision. A whole-shelf count can lower the
+ * available total without naming the affected lot, so both limits apply. */
+export function completionStock(
+  tx: Db,
+  part: Pick<PartRow, "id" | "tracksLots">,
+  qtyMilli: number,
+  day: LocalDate,
+  today: LocalDate = day,
+  options: { lotId?: string | null; reserved?: ReadonlyMap<string | null, number> } = {},
+): { lotId: string | null; lotLabel: string | null; availableMilli: number } {
+  // The small clock-skew allowance for "now" must never unlock tomorrow's delivery.
+  const cutoff = day > today ? today : day;
+  const balances = completionBalances(tx, part.id, cutoff, today);
+  let total = balances.totalMilli;
+  if (options.reserved) for (const amount of options.reserved.values()) total -= amount;
+  const named = (lot: PartLotRow) => ({
+    lotId: lot.id,
+    lotLabel: lot.label,
+    availableMilli: Math.min(total, balances.lots.get(lot.id) ?? 0),
+  });
+  if (options.lotId != null) return named(requirePartLot(tx, part.id, options.lotId));
+  if (!part.tracksLots) return { lotId: null, lotLabel: null, availableMilli: total };
+
+  const candidates = tx.select().from(partLot).where(eq(partLot.partId, part.id)).all()
+    .filter(lot => !options.reserved?.has(lot.id) && (!lot.purchasedOn || lot.purchasedOn <= cutoff))
+    .sort(compareLots)
+    .map(named);
+  // Unlabelled purchases are valid, but cannot stand in for the sum of several labelled lots.
+  const unassigned = {
+    lotId: null,
+    lotLabel: null,
+    availableMilli: Math.min(total, Math.max(0, balances.lots.get(null) ?? 0)),
+  };
+  const choices = [...candidates, unassigned];
+  const choice = choices.find(row => row.availableMilli > 0 && row.availableMilli >= qtyMilli)
+    ?? choices.find(row => row.availableMilli > 0)
+    ?? unassigned;
+  return qtyMilli === 0 ? { ...choice, lotId: null, lotLabel: null } : choice;
 }
 
 /** Most recent ledger rows for a part, newest first. */
@@ -351,17 +436,7 @@ export function recordTransaction(
   }
 
   const lotId = input.lotId ?? null;
-  if (lotId !== null) {
-    const lot = tx.select().from(partLot).where(eq(partLot.id, lotId)).get();
-    if (!lot) throw new NotFoundError("part_lot", lotId);
-    if (lot.partId !== partRow.id) {
-      throw new ValidationError("lot_part_mismatch", "the lot belongs to a different part", {
-        lotId,
-        lotPartId: lot.partId,
-        partId: partRow.id,
-      });
-    }
-  }
+  if (lotId !== null) requirePartLot(tx, partRow.id, lotId);
 
   const storagePlaceId = input.storagePlaceId ?? (input.leaveStorageUnset ? null : partRow.defaultStoragePlaceId);
   if (storagePlaceId !== null) {
@@ -610,14 +685,32 @@ export interface SetEstimateResult {
   lot: PartLotRow;
   /** The delta row; `null` when the ledger already matched the new percentage. */
   transaction: StockTransactionRow | null;
-  /** What the UI now displays, in thousandths. Equals the lot's ledger sum after this call. */
+  /** Today's signed physical balance, even if the dial has reached its 0% or 100% limit. */
   remainingMilli: number;
 }
 
+function estimatedPercentage(remainingMilli: number, initialQtyMilli: number): number {
+  return Math.min(100, Math.max(0, Math.round((remainingMilli / initialQtyMilli) * 100)));
+}
+
+function writeEstimate(tx: Db, ctx: DomainContext, lotId: string, estimatePct: number, now: number): PartLotRow {
+  return tx.update(partLot)
+    .set({ estimatePct, updatedAtMs: now, updatedBy: ctx.actorUserId })
+    .where(eq(partLot.id, lotId)).returning().get();
+}
+
+/** Recompute the display after a completion, correction or void. The ledger movement has
+ * already happened, so never issue a second adjustment for the rounded percentage. */
+export function refreshLotEstimate(tx: Db, ctx: DomainContext, lotId: string, now: number): void {
+  const lot = tx.select().from(partLot).where(eq(partLot.id, lotId)).get();
+  if (!lot?.initialQtyMilli || getPart(tx, lot.partId).trackingMode !== "estimated") return;
+  const balance = shelfBalanceOn(tx, lot.partId, localDateOf(now, ctx.tz), lotId);
+  writeEstimate(tx, ctx, lotId, estimatedPercentage(balance, lot.initialQtyMilli), now);
+}
+
 /**
- * The "estimated remaining for liquids" dial. `estimate_pct` is the authoritative number for
- * `tracking_mode = 'estimated'` parts, so we write the **implied delta** into the ledger as well:
- * that keeps `SUM(qty_milli)` equal to the displayed remaining rather than letting the two drift.
+ * Adjust the lot on the day the estimate was made. Later movements still count toward
+ * today's remaining amount. Receipts after today cannot alter the current estimate.
  */
 export function setEstimate(
   tx: Db,
@@ -654,9 +747,12 @@ export function setEstimate(
     );
   }
 
-  const remainingMilli = Math.round((lot.initialQtyMilli * estimatePct) / 100);
-  const current = availableMilli(tx, lot.partId, lot.id);
-  const delta = remainingMilli - current;
+  const now = ctx.clock.now();
+  const today = localDateOf(now, ctx.tz);
+  const occurredAtMs = input.occurredAtMs ?? now;
+  const day = localDateOf(occurredAtMs, ctx.tz);
+  const measured = Math.round((lot.initialQtyMilli * estimatePct) / 100);
+  const delta = measured - shelfBalanceOn(tx, lot.partId, day, lot.id);
 
   const transaction =
     delta === 0
@@ -667,16 +763,15 @@ export function setEstimate(
           qtyMilli: delta,
           kind: "estimate_update",
           reason: "estimate_update",
-          occurredAtMs: input.occurredAtMs,
+          occurredAtMs,
           notes: input.notes ?? `estimate set to ${estimatePct}%`,
         });
 
-  const updated = tx
-    .update(partLot)
-    .set({ estimatePct, updatedAtMs: ctx.clock.now(), updatedBy: ctx.actorUserId })
-    .where(eq(partLot.id, lot.id))
-    .returning()
-    .get();
+  const remainingMilli = day === today ? measured : shelfBalanceOn(tx, lot.partId, today, lot.id);
+  const currentPct = day === today ? estimatePct : estimatedPercentage(remainingMilli, lot.initialQtyMilli);
+  const updated = day > today || (transaction === null && lot.estimatePct === currentPct)
+    ? lot
+    : writeEstimate(tx, ctx, lot.id, currentPct, now);
 
   return { lot: updated, transaction, remainingMilli };
 }
@@ -867,18 +962,16 @@ export function loadOccurrenceLike(tx: Db, occurrenceId: string): OccurrenceLike
  * purchased earliest, else any. Returns `null` when the part has no lots at all.
  */
 export function pickLot(tx: Db, partId: string): PartLotRow | null {
-  const lots = tx.select().from(partLot).where(eq(partLot.partId, partId)).all();
-  if (lots.length === 0) return null;
-  const open = lots.filter((lot) => lot.isOpen);
-  const pool = open.length > 0 ? open : lots;
-  const sorted = [...pool].sort((a, b) => {
-    const ax = a.expiresOn ?? "9999-12-31";
-    const bx = b.expiresOn ?? "9999-12-31";
-    if (ax !== bx) return ax < bx ? -1 : 1;
-    const ap = a.purchasedOn ?? "9999-12-31";
-    const bp = b.purchasedOn ?? "9999-12-31";
-    if (ap !== bp) return ap < bp ? -1 : 1;
-    return a.id < b.id ? -1 : 1;
-  });
-  return sorted[0] ?? null;
+  return tx.select().from(partLot).where(eq(partLot.partId, partId)).all().sort(compareLots)[0] ?? null;
+}
+
+function compareLots(a: PartLotRow, b: PartLotRow): number {
+  if (a.isOpen !== b.isOpen) return a.isOpen ? -1 : 1;
+  const ax = a.expiresOn ?? "9999-12-31";
+  const bx = b.expiresOn ?? "9999-12-31";
+  if (ax !== bx) return ax < bx ? -1 : 1;
+  const ap = a.purchasedOn ?? "9999-12-31";
+  const bp = b.purchasedOn ?? "9999-12-31";
+  if (ap !== bp) return ap < bp ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }

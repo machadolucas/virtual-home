@@ -13,6 +13,7 @@ import { ValidationError, ConflictError, NotFoundError } from "@/domain/errors";
 import {
   adjustStockTake,
   availableMilli,
+  completionStock,
   explodeKit,
   expectedMaterialsFor,
   getStock,
@@ -27,7 +28,7 @@ import {
   shelfBalanceOn,
   undoExplode,
 } from "@/domain/inventory";
-import { makeFixture, type Fixture } from "./fixtures-inventory";
+import { makeFixture, START_DATE, type Fixture } from "./fixtures-inventory";
 
 describe("inventory ledger", () => {
   let f: Fixture;
@@ -322,6 +323,29 @@ describe("inventory ledger", () => {
       expect(result.lot.estimatePct).toBe(50);
     });
 
+    it("reconciles an earlier estimate on its own date and leaves an unchanged dial alone", () => {
+      const partId = f.addPart({ name: "Oil", trackingMode: "estimated", unit: "ml", tracksLots: true });
+      const lotId = f.addLot(partId, { initialQtyMilli: 10_000 });
+      const estimate = f.tx(tx => {
+        purchase(tx, f.ctx, { partId, lotId, qtyMilli: 10_000, occurredAtMs: instantOf("2026-06-07", "12:00", f.tz) });
+        recordTransaction(tx, f.ctx, { partId, lotId, qtyMilli: -3_000, kind: "consumption",
+          reason: "maintenance_consumption", occurredAtMs: instantOf("2026-06-09", "09:00", f.tz) });
+        purchase(tx, f.ctx, { partId, lotId, qtyMilli: 5_000, occurredAtMs: instantOf("2026-06-11", "12:00", f.tz) });
+        return setEstimate(tx, f.ctx, { lotId, estimatePct: 50, occurredAtMs: instantOf("2026-06-08", "11:00", f.tz) });
+      });
+      expect(estimate.transaction?.qtyMilli).toBe(-5_000);
+      expect(estimate.remainingMilli).toBe(2_000);
+      expect(estimate.lot.estimatePct).toBe(20);
+      f.clock.advance(500);
+      const same = f.tx(tx => setEstimate(tx, f.ctx, { lotId, estimatePct: 20 }));
+      expect(same.transaction).toBeNull();
+      expect(same.lot).toEqual(estimate.lot);
+      const empty = f.tx(tx => setEstimate(tx, f.ctx, { lotId, estimatePct: 0 }));
+      expect(empty.transaction?.qtyMilli).toBe(-2_000);
+      expect(empty.remainingMilli).toBe(0);
+      expect(availableMilli(f.db, partId, lotId)).toBe(5_000);
+    });
+
     it("refuses a percentage on a discrete part and an out-of-range value", () => {
       const discrete = f.addPart({ name: "AAA", tracksLots: true });
       const discreteLot = f.addLot(discrete, { initialQtyMilli: 4_000 });
@@ -362,6 +386,71 @@ describe("inventory ledger", () => {
         tx.select().from(stockTransaction).where(eq(stockTransaction.id, original.id)).get(),
       );
       expect(reread?.qtyMilli).toBe(4_000);
+    });
+  });
+
+  describe("completionStock", () => {
+    it("uses the household day, including same-day noon receipts and excluding future ones", () => {
+      const id = f.addPart({ name: "AA" });
+      const part = { id, tracksLots: false };
+      f.tx(tx => {
+        purchase(tx, f.ctx, { partId: id, qtyMilli: 1_000, occurredAtMs: instantOf(START_DATE, "12:00", f.tz) });
+        purchase(tx, f.ctx, { partId: id, qtyMilli: 5_000, occurredAtMs: instantOf("2026-06-11", "00:01", f.tz) });
+        expect(availableMilli(tx, id)).toBe(6_000);
+        expect(completionStock(tx, part, 1_000, START_DATE).availableMilli).toBe(1_000);
+        expect(completionStock(tx, part, 1_000, "2026-06-09", START_DATE).availableMilli).toBe(0);
+        expect(completionStock(tx, part, 1_000, "2026-06-11", START_DATE).availableMilli).toBe(1_000);
+      });
+    });
+
+    it("prefers an open stocked lot, then a single lot that can cover the full amount", () => {
+      const id = f.addPart({ name: "Filters", tracksLots: true });
+      const part = { id, tracksLots: true };
+      f.addLot(id, { label: "Empty", expiresOn: "2026-07-01" });
+      const future = f.addLot(id, { label: "In transit", expiresOn: "2026-08-01" });
+      const open = f.addLot(id, { label: "Opened" });
+      const sealed = f.addLot(id, { label: "Box", isOpen: false, expiresOn: "2026-09-01" });
+      f.tx(tx => {
+        purchase(tx, f.ctx, { partId: id, lotId: future, qtyMilli: 9_000, occurredAtMs: instantOf("2026-06-11", "12:00", f.tz) });
+        purchase(tx, f.ctx, { partId: id, lotId: open, qtyMilli: 1_000 });
+        purchase(tx, f.ctx, { partId: id, lotId: sealed, qtyMilli: 2_000 });
+        expect(completionStock(tx, part, 1_000, START_DATE)).toEqual({
+          lotId: open, lotLabel: "Opened", availableMilli: 1_000,
+        });
+        expect(completionStock(tx, part, 2_000, START_DATE)).toEqual({
+          lotId: sealed, lotLabel: "Box", availableMilli: 2_000,
+        });
+        // A single line never draws from two different lots, even with ample combined stock.
+        expect(completionStock(tx, part, 3_000, START_DATE).availableMilli).toBe(1_000);
+        purchase(tx, f.ctx, { partId: id, qtyMilli: 3_000 });
+        expect(completionStock(tx, part, 3_000, START_DATE)).toEqual({
+          lotId: null, lotLabel: null, availableMilli: 3_000,
+        });
+      });
+    });
+
+    it("reserves later use even when replenished before today, for both the lot and the shelf", () => {
+      const id = f.addPart({ name: "Pads", tracksLots: true });
+      const lotId = f.addLot(id);
+      const part = { id, tracksLots: true };
+      f.tx(tx => {
+        purchase(tx, f.ctx, { partId: id, lotId, qtyMilli: 3_000, occurredAtMs: instantOf("2026-06-06", "12:00", f.tz) });
+        recordTransaction(tx, f.ctx, {
+          partId: id, lotId, qtyMilli: -2_000, kind: "consumption", reason: "maintenance_consumption",
+          occurredAtMs: instantOf("2026-06-08", "11:00", f.tz),
+        });
+        purchase(tx, f.ctx, { partId: id, lotId, qtyMilli: 2_000 });
+        expect(completionStock(tx, part, 1_000, "2026-06-07", START_DATE)).toMatchObject({
+          lotId, availableMilli: 1_000,
+        });
+        // A whole-shelf use with no lot can independently exhaust the physical supply.
+        recordTransaction(tx, f.ctx, {
+          partId: id, qtyMilli: -1_000, kind: "consumption", reason: "maintenance_consumption",
+          occurredAtMs: instantOf("2026-06-09", "11:00", f.tz),
+        });
+        expect(completionStock(tx, part, 1_000, "2026-06-07", START_DATE).availableMilli).toBe(0);
+        expect(completionStock(tx, part, 1_000, START_DATE).availableMilli).toBe(2_000);
+      });
     });
   });
 
