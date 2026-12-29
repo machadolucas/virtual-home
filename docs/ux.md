@@ -810,6 +810,8 @@ Search within that group, open a record and return to the same selection. An una
 ambiguous system link keeps the results empty until you clear the filter or choose another system.
 
 **Select equipment → Add to system** groups the selection in a new or existing active system.
+For a new system, **Also cover** can include the verified rooms of the selected equipment.
+It starts off. Check the rooms before including them, especially for hidden selections.
 Review includes units hidden by the current filter and marks existing members. Additions leave
 other memberships, roles and coverage intact. Open **View system** to see just that group, then
 **All systems** to return to the list. From any current unit, **Connections → Add to system**
@@ -987,8 +989,10 @@ defaults for an unambiguous reading. Confirm once to watch that reading. The rul
 the registry entry through renames and remains on that entry when a connection is repaired.
 An existing rule opens in Settings for review.
 
-In Equipment, choose **Filters → Status or battery → Has battery link**, then **Select N
-shown → Battery reminders**. Review up to 200 direct battery links together. Visible eligible
+In Equipment, choose **Filters → Status or battery → Has battery link**, then **Review
+battery reminders** for the shown units. This also works for low and missing readings.
+To choose individual units, use **Select equipment → Battery reminders**.
+Review up to 200 direct battery links together. Visible eligible
 units start checked and hidden ones start unchecked. Existing and paused rules, shared or
 unmonitored readings and open battery work stay unchanged. The save checks each selected
 link and the household settings again. No reading is needed to set a reminder.

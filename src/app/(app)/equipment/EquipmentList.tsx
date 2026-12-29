@@ -11,6 +11,7 @@ import type { ModelGroup } from "@/server/queries/assets/modelGroups";
 import { bulkRemoveEquipment } from "@/server/actions/assets/bulk";
 import { permanentlyDeleteEquipment } from "@/server/actions/assets/trash";
 import { equipmentMatchReason } from "@/features/assets/searchNames";
+import { directoryRooms } from "@/features/assets/coverageRooms";
 import { ISSUE_LABEL, issueCounts, matchesIssue } from "@/features/assets/equipmentIssues";
 import { SYMBOL_LABEL } from "@/house/model/placementSymbols";
 import { matchesSymbol, symbolOptions, symbolTerms } from "@/features/assets/houseSymbols";
@@ -45,6 +46,7 @@ interface EquipmentListProps {
 
 const SELECTION_LIMIT = 1000;
 const INSTALLATION_DATE_LIMIT = 200;
+const BATTERY_REVIEW_LIMIT = 200;
 
 function replaceDirectoryFilters(previous: EquipmentFilters, next: EquipmentFilters) {
   const url = new URL(window.location.href);
@@ -167,7 +169,10 @@ export function EquipmentList({
   const targetTab = filters.issue === "due" ? "maintenance"
     : filters.issue === "missing" || filters.issue === "unread" || filters.issue === "battery" ? "connections" : null;
   const shownRows = filteredGroups.flatMap((group) => group.rows);
-  const showDateReview = mode === "active" && !selecting && !receipt && filters.issue === "undated" && shownRows.length > 0;
+  const canReviewShown = mode === "active" && !selecting && !receipt && shownRows.length > 0;
+  const showDateReview = canReviewShown && filters.issue === "undated";
+  const showBatteryReview = canReviewShown &&
+    (filters.issue === "battery" || filters.issue === "low" || filters.issue === "unread");
   const differences = mode === "active" && !selecting && !receipt
     ? shownRows.flatMap(row => row.roomDifference ? [row.roomDifference] : []) : [];
   const visibleRows = shownRows.filter((row) => mode === "active" || blockers[row.id] === undefined);
@@ -199,6 +204,7 @@ export function EquipmentList({
     setSystemReview({
       accountId,
       systems,
+      rooms: directoryRooms(rows),
       rows: rows.map(({ id, name, locationPath, houseSymbol }) => ({
         id, name, locationPath, houseSymbol, hidden: !visibleIds.has(id),
       })),
@@ -208,6 +214,15 @@ export function EquipmentList({
   function reviewCategory(rows: EquipmentListRow[], opener: HTMLElement) {
     confirmReturnFocus.current = opener;
     setCategoryReview(rows.map(row => ({ ...row, hidden: !visibleIds.has(row.id) })));
+  }
+
+  function reviewBatteries(equipment: EquipmentListRow[], opener: HTMLElement) {
+    const rows = equipment.flatMap(row => row.battery ? [{
+      id: row.id, name: row.name, locationPath: row.locationPath, hidden: !visibleIds.has(row.id),
+    }] : []);
+    if (!rows.length || rows.length > BATTERY_REVIEW_LIMIT) return;
+    confirmReturnFocus.current = opener;
+    setBatteryReview({ accountId, omitted: equipment.length - rows.length, rows });
   }
 
   function reviewDates(equipment: EquipmentListRow[], opener: HTMLElement) {
@@ -424,12 +439,8 @@ export function EquipmentList({
                   </Button>
                 )}
                 {mode === "active" && withBattery.length > 0 && (
-                  <Button size="sm" className="min-h-11 flex-1 md:min-h-9" disabled={pending || withBattery.length > 200}
-                    onClick={event => {
-                      confirmReturnFocus.current = event.currentTarget;
-                      setBatteryReview({ accountId, omitted: selectedRows.length - withBattery.length,
-                        rows: withBattery.map(({ id, name, locationPath }) => ({ id, name, locationPath, hidden: !visibleIds.has(id) })) });
-                    }}>
+                  <Button size="sm" className="min-h-11 flex-1 md:min-h-9" disabled={pending || withBattery.length > BATTERY_REVIEW_LIMIT}
+                    onClick={event => reviewBatteries(selectedRows, event.currentTarget)}>
                     Battery reminders ({withBattery.length})
                   </Button>
                 )}
@@ -452,7 +463,7 @@ export function EquipmentList({
               {mode === "active" && selectedRows.length > SYSTEM_MEMBER_LIMIT && (
                 <p role="status" className="w-full text-xs text-ink-2">
                   Select up to {SYSTEM_MEMBER_LIMIT} units to add to a system.
-                  {withBattery.length > 200 && " Review up to 200 battery links at once."}
+                  {withBattery.length > BATTERY_REVIEW_LIMIT && ` Review up to ${BATTERY_REVIEW_LIMIT} battery links at once.`}
                   {undated.length > INSTALLATION_DATE_LIMIT && ` Fill up to ${INSTALLATION_DATE_LIMIT} installation dates at once.`}
                 </p>
               )}
@@ -483,8 +494,18 @@ export function EquipmentList({
         )}
       </div>
 
-      {(shortcuts.length > 0 || differences.length > 0 || showDateReview) && (
+      {(shortcuts.length > 0 || differences.length > 0 || showDateReview || showBatteryReview) && (
         <div role="group" aria-label="Equipment checks" className="-my-1 flex flex-wrap gap-1.5 sm:gap-2">
+          {showBatteryReview && (shownRows.length <= BATTERY_REVIEW_LIMIT ? (
+            <Button size="sm" variant="secondary" className="h-auto min-h-11 max-w-full whitespace-normal px-2 md:min-h-9" disabled={pending}
+              onClick={event => reviewBatteries(shownRows, event.currentTarget)}>
+              Review battery reminders for {shownRows.length} shown
+            </Button>
+          ) : (
+            <p role="status" className="text-sm text-ink-2">
+              Search by room or filter by model to review up to {BATTERY_REVIEW_LIMIT} battery links at once.
+            </p>
+          ))}
           {showDateReview && (shownRows.length <= INSTALLATION_DATE_LIMIT ? (
             <Button size="sm" variant="secondary" className="min-h-11 px-2 md:min-h-9" disabled={pending}
               onClick={event => reviewDates(shownRows, event.currentTarget)}>
@@ -684,7 +705,7 @@ export function EquipmentList({
         onCancel={() => setBatteryReview(null)}
         onSaved={() => {
           setBatteryReview(null);
-          finishSelection();
+          finishSelection(selecting ? selectionToggle.current : searchInput.current);
         }} />}
 
       {categoryReview && (

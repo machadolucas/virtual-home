@@ -24,7 +24,7 @@ import { ALIGNMENT_ATTEMPT_RETENTION_MS } from "@/server/alignment-attempts/rete
 import { writeTx, type DbHandle } from "@/db/client";
 import { haControlCommand } from "@/db/schema/ha";
 import {
-  idempotencyKey, PART_CREATE_RECEIPT_PREFIX, ENDPOINT_CREATE_RECEIPT_PREFIX, EQUIPMENT_CREATE_RECEIPT_PREFIX,
+  idempotencyKey, BATTERY_BATCH_RECEIPT_PREFIX, PART_CREATE_RECEIPT_PREFIX, ENDPOINT_CREATE_RECEIPT_PREFIX, EQUIPMENT_CREATE_RECEIPT_PREFIX,
   EQUIPMENT_FROM_FILE_RECEIPT_PREFIX, PLAN_FROM_FILE_RECEIPT_PREFIX, MANUAL_SHARE_RECEIPT_PREFIX,
   SERVICE_RECORD_RECEIPT_PREFIX, PURCHASE_RECEIPT_PREFIX, SHOPPING_REQUEST_RECEIPT_PREFIX,
   SUPPLIER_CREATE_RECEIPT_PREFIX, SUPPLIER_EDIT_RECEIPT_PREFIX, SYSTEM_ROUTES_RECEIPT_PREFIX, SYSTEM_SAVE_RECEIPT_PREFIX,
@@ -83,6 +83,7 @@ export function runHousekeeping(input: HousekeepingInput): HousekeepingResult {
         lt(idempotencyKey.createdAtMs, now - idempotencyRetentionMs),
         notLike(idempotencyKey.key, `${SYSTEM_SAVE_RECEIPT_PREFIX}%`),
         notLike(idempotencyKey.key, `${SYSTEM_ROUTES_RECEIPT_PREFIX}%`),
+        notLike(idempotencyKey.key, `${BATTERY_BATCH_RECEIPT_PREFIX}%`),
         notLike(idempotencyKey.key, `${PART_CREATE_RECEIPT_PREFIX}%`),
         notLike(idempotencyKey.key, `${ENDPOINT_CREATE_RECEIPT_PREFIX}%`),
         notLike(idempotencyKey.key, `${EQUIPMENT_CREATE_RECEIPT_PREFIX}%`),

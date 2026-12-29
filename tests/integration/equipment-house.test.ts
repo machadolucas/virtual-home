@@ -9,6 +9,7 @@ import {
 import { saveHouseRooms } from "@/server/actions/assets/roomDifferences";
 import { houseGroupCandidates } from "@/server/queries/assets/houseGroups";
 import { systemEquipmentOptions } from "@/server/queries/assets/systems";
+import { directoryRooms } from "@/features/assets/coverageRooms";
 import { equipmentRoomDifferences } from "@/server/queries/assets/roomDifferences";
 import { equipmentHouseDestinations, equipmentHouseSymbols, legacyEquipmentHouseHref, systemHouseData } from "@/server/queries/equipmentHouse";
 import { listEquipment } from "@/server/queries/assets/list";
@@ -259,6 +260,7 @@ describe("suggesting equipment rooms for system coverage", () => {
       tx.insert(location).values([
         { id: "level", parentId: "site", kind: "floor", slug: "upper", name: "Upper", modelNodeId: "floor", modelRevisionId: "rev", ...audit },
         { id: "upper-room", parentId: "level", kind: "room", slug: "upper-room", name: "Workshop", modelNodeId: "r-l-b", modelRevisionId: "rev", ...audit },
+        { id: "yard", parentId: "site", kind: "zone", slug: "yard", name: "Yard", ...audit },
       ]).run();
       tx.update(asset).set({ locationId: null }).where(inArray(asset.id, ["old-model", "old-revision", "partial", "pending"])).run();
       const base = { ...audit, name: "Sensor", category: "other", status: "installed", locationId: "room" } as const;
@@ -267,15 +269,29 @@ describe("suggesting equipment rooms for system coverage", () => {
         { ...base, id: "software", category: "software" },
         { ...base, id: "replaced", replacedByAssetId: "room-only" },
         { ...base, id: "level-only", locationId: null },
+        { ...base, id: "yard-light", locationId: "yard" },
       ]).run();
+      tx.insert(assetPlacement).values({ id: "pin-yard", assetId: "yard-light", placementKind: "body",
+        modelRevisionId: "rev", modelNodeId: "r-l-a", posX: 1, posY: 0, posZ: 1, ...audit }).run();
       tx.insert(assetPlacement).values({ id: "pin-level", assetId: "level-only", placementKind: "body",
         modelRevisionId: "rev", modelNodeId: "floor", posX: 1, posY: 0, posZ: 1, ...audit }).run();
     });
-    const rooms = () => Object.fromEntries(systemEquipmentOptions(db).filter(row => row.coverageRoomId)
-      .map(row => [row.id, row.coverageRoomId]));
+    const options = { nowMs: 2000, batteryThresholdPct: 20, batteryStaleHours: 24 };
+    const directory = () => listEquipment(db, options).groups.flatMap(group => group.rows);
+    const rooms = () => {
+      const verified = Object.fromEntries(systemEquipmentOptions(db).filter(row => row.coverageRoomId)
+        .map(row => [row.id, row.coverageRoomId]));
+      const offered = directoryRooms(directory()).selection.coverageSources;
+      expect(Object.fromEntries(offered.map(row => [row.assetId, row.locationId]))).toEqual(verified);
+      return verified;
+    };
     expect(rooms()).toEqual({ "room-only": "room", placed: "room", "legacy-room": "upper-room", "both-rooms": "room" });
+    expect(directoryRooms(directory()).labels.sort()).toEqual(["Site · Workshop", "Upper · Workshop"]);
+    expect(directoryRooms(directory().filter(row => row.id === "yard-light")).labels).toEqual([]);
     expect(systemEquipmentOptions(db, ["unknown", "placed", "placed"])).toMatchObject([{ id: "placed", coverageRoomId: "room" }]);
     expect(systemEquipmentOptions(db, [])).toEqual([]);
+    writeTx(db, tx => tx.update(asset).set({ locationId: "upper-room" }).where(eq(asset.id, "placed")).run());
+    expect(rooms()).toHaveProperty("placed", "upper-room");
     writeTx(db, tx => tx.update(asset).set({ locationId: "level" }).where(eq(asset.id, "placed")).run());
     expect(rooms()).not.toHaveProperty("placed");
     writeTx(db, tx => tx.update(location).set({ needsReconciliation: true }).where(eq(location.id, "room")).run());

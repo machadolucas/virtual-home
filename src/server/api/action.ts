@@ -1,7 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import { and, eq, gte } from "drizzle-orm";
-import { SYSTEM_ROUTES_RECEIPT_PREFIX, SYSTEM_SAVE_RECEIPT_PREFIX } from "@/db/schema/system";
+import { BATTERY_BATCH_RECEIPT_PREFIX, SYSTEM_ROUTES_RECEIPT_PREFIX, SYSTEM_SAVE_RECEIPT_PREFIX } from "@/db/schema/system";
 import { getDb, writeTx } from "@/db/client";
 import { idempotencyKey, PART_CREATE_RECEIPT_PREFIX, ENDPOINT_CREATE_RECEIPT_PREFIX, EQUIPMENT_CREATE_RECEIPT_PREFIX, EQUIPMENT_FROM_FILE_RECEIPT_PREFIX, PLAN_FROM_FILE_RECEIPT_PREFIX, PURCHASE_RECEIPT_PREFIX, MANUAL_SHARE_RECEIPT_PREFIX, SERVICE_RECORD_RECEIPT_PREFIX, SHOPPING_REQUEST_RECEIPT_PREFIX, SUPPLIER_CREATE_RECEIPT_PREFIX, SUPPLIER_EDIT_RECEIPT_PREFIX } from "@/db/schema";
 import { log } from "@/server/log";
@@ -27,11 +27,10 @@ const REPLAY_WINDOW_MS = 86_400_000;
 export const DEVICE_LINK_RECEIPT_PREFIX = "equipment.connect-device:";
 export const EQUIPMENT_REPLACE_RECEIPT_PREFIX = "equipment.replace:";
 export const INSTALLATION_DATES_RECEIPT_PREFIX = "equipment.installation-dates:";
-export const BATTERY_BATCH_RECEIPT_PREFIX = "equipment.battery-reminders:";
 export const SUPPLY_MATCHES_RECEIPT_PREFIX = "equipment.supply-matches:";
 export const HOUSE_ROOMS_RECEIPT_PREFIX = "equipment.use-house-rooms:";
 export const HA_BULK_IMPORT_RECEIPT_PREFIX = "equipment.import-ha-devices:";
-export { SYSTEM_ROUTES_RECEIPT_PREFIX, SYSTEM_SAVE_RECEIPT_PREFIX };
+export { BATTERY_BATCH_RECEIPT_PREFIX, SYSTEM_ROUTES_RECEIPT_PREFIX, SYSTEM_SAVE_RECEIPT_PREFIX };
 
 /**
  * Server-action wrapper: requires a session, validates input with zod, and (when the input carries

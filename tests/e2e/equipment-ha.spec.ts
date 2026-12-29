@@ -2062,6 +2062,49 @@ test("open the equipment list of a mapped room directly from search", async ({ p
   await expect(page.getByRole("link", { name: /^Room B\b/ })).toHaveAttribute("href", /^\/house\?sel=room:/);
 });
 
+test("cover verified rooms for equipment selected across directory filters", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment" });
+  const prefix = `Room group ${info.project.name} ${Date.now()}`;
+  for (const room of ["Room A", "Room B"]) {
+    const response = await page.request.get("/api/search", { params: { q: room, kind: "rooms" } });
+    const data = await response.json() as { groups: { hits: { id: string; label: string }[] }[] };
+    const place = data.groups.flatMap(group => group.hits).find(hit => hit.label === room)!;
+    await page.goto(`/equipment/new?location=${encodeURIComponent(place.id)}`);
+    const form = page.getByRole("dialog", { name: "New equipment from " + room, exact: true });
+    const name = `${prefix} ${room}`;
+    await form.getByRole("textbox", { name: /^Name/ }).first().fill(name);
+    await form.getByRole("button", { name: "Add the equipment", exact: true }).click();
+    await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  }
+  await page.goto("/equipment");
+  const search = page.getByRole("searchbox", { name: "Filter equipment" });
+  await search.fill(prefix);
+  await page.getByRole("button", { name: "Select 2 shown", exact: true }).click();
+  await search.fill(prefix + " Room B");
+  await page.getByRole("button", { name: "Add to system", exact: true }).click();
+  const review = page.getByRole("dialog", { name: "Add to system" });
+  const create = review.getByText("New system", { exact: true });
+  if (await create.isVisible()) await create.click();
+  const cover = review.getByRole("checkbox", { name: "Also cover 2 equipment rooms" });
+  await expect(cover).not.toBeChecked();
+  await expect(review).toContainText("Hidden by the filter");
+  await cover.click();
+  await review.getByRole("textbox", { name: /^Name/ }).fill(prefix);
+  await review.getByRole("combobox", { name: /^Kind/ }).click();
+  await page.getByRole("option", { name: "Electrical" }).click();
+  await info.attach("directory-rooms", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await review.getByRole("button", { name: "Create system" }).click();
+  await page.getByRole("link", { name: "View system", exact: true }).click();
+  await page.getByRole("button", { name: "Edit " + prefix, exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit " + prefix, exact: true });
+  await editor.getByRole("tab", { name: /Coverage/ }).click();
+  await expect(editor.getByRole("checkbox", { name: /^Room A/ }).first()).toBeChecked();
+  await expect(editor.getByRole("checkbox", { name: /^Room B/ }).first()).toBeChecked();
+});
+
 test("compare assigned and marked rooms and preserve the choice across an older edit", async ({ page }, info) => {
   page.setDefaultTimeout(10_000);
   await disableServiceWorkerRegistration(page);
@@ -3031,6 +3074,15 @@ test("review selected battery links once and leave existing reminders in place",
   await filters.getByRole("combobox", { name: "Status or battery" }).click();
   await page.getByRole("option", { name: "Has battery link (2)", exact: true }).click();
   await filters.getByRole("button", { name: "Show 2 records" }).click();
+  await search.fill(name + " 1");
+  const direct = page.getByRole("button", { name: "Review battery reminders for 1 shown", exact: true });
+  await direct.click();
+  const shown = page.getByRole("dialog", { name: "Battery reminders", exact: true });
+  await expect(shown.getByRole("checkbox", { name: name + " 1", exact: true })).toBeChecked();
+  await expect(shown.getByRole("checkbox", { name: name + " 2", exact: true })).toHaveCount(0);
+  await shown.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(direct).toBeFocused();
+  await search.fill(name);
   const select = page.getByRole("button", { name: "Select 2 shown", exact: true });
   await select.click();
   await search.fill(name + " 1");
@@ -3049,8 +3101,7 @@ test("review selected battery links once and leave existing reminders in place",
   await review.getByRole("button", { name: "Turn on 2 reminders" }).click();
   await expect(review).toBeHidden();
   await search.fill(name);
-  await select.click();
-  await open.click();
+  await page.getByRole("button", { name: "Review battery reminders for 2 shown", exact: true }).click();
   await expect(review).toContainText("No new reminders available");
   await expect(review.getByText("Reminder already on", { exact: true })).toHaveCount(2);
   await expect(review.getByRole("button", { name: /Turn on/ })).toHaveCount(0);

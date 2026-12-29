@@ -18,6 +18,7 @@ export interface SystemReview {
   systems: (SystemChoice & { memberCount?: number })[];
   rows: { id: string; name: string; locationPath: string | null; houseSymbol: PlacementSymbol | null; hidden: boolean; reference?: string }[];
   expectedImport?: ImportSystemReviewInput;
+  rooms?: ReturnType<typeof equipmentRooms>;
   expectedHouseGroup?: {
     accountId: string;
     group: string;
@@ -38,7 +39,7 @@ const messages = {
   system_name_taken: "An active system already uses that name. Choose it or enter another name.",
   ha_link_account_changed: "The signed-in account changed. Return to the account that imported this equipment.",
   ha_import_unavailable: "This import has changed or expired. Review the units in Equipment before grouping them.",
-  equipment_changed: "A selected unit or its House symbol changed. Refresh the list and choose again.",
+  equipment_changed: "A selected unit, room or House symbol changed. Refresh the list and choose again.",
   system_changed: "That system changed. Refresh to see the current list or choose another system.",
   system_full: `A system can have up to ${SYSTEM_MEMBER_LIMIT} units. Choose another system or select fewer units.`,
 };
@@ -48,7 +49,7 @@ function units(count: number) {
 }
 
 export function AddToSystemDialog({
-  review: { accountId, systems, rows, expectedImport, expectedHouseGroup },
+  review: { accountId, systems, rows, expectedImport, expectedHouseGroup, rooms: directoryRooms },
   picker,
   returnFocusRef,
   onCancel,
@@ -65,7 +66,7 @@ export function AddToSystemDialog({
   const formId = useId();
   const [choosing, setChoosing] = useState(Boolean(picker && !picker.reviewAll));
   const [coverRooms, setCoverRooms] = useState(false);
-  const rooms = picker?.rooms;
+  const rooms = picker?.rooms ?? directoryRooms;
   const step = useRef<HTMLDivElement>(null);
   const sameName = picker ? matchingSystems(systems, picker.name) : [];
   const fixed = picker?.destinationId;

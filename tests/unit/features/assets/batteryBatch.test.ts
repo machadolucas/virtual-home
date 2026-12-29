@@ -7,6 +7,7 @@ import {
   haEntityState, haReview, householdSetting, idempotencyKey, maintenanceOccurrence,
 } from "@/db/schema";
 import { resolveRule } from "@/domain/condition";
+import { runHousekeeping } from "@/worker/jobs/housekeeping";
 import { readBatteryBatch, saveBatteryBatch } from "@/server/actions/ha/batteryBatch";
 import type { BatteryBatchReview } from "@/server/queries/assets/batteryBatch";
 import { expectRefusal, makeWorld, seedAsset, teardown, unwrap, type World } from "../inventory/actionSetup";
@@ -190,6 +191,22 @@ it.each(["name", "identity", "link", "hidden", "defaults", "global", "paused"] a
     expect(db.select().from(idempotencyKey).all()).toEqual([]);
   },
 );
+
+it("confirms a day-old batch without restoring a removed reminder", async () => {
+  const { db } = world.handle;
+  const row = source("sensor");
+  const input = submission(unwrap(await review([row])));
+  const receipt = unwrap(await saveBatteryBatch(input));
+  const saved = db.select().from(idempotencyKey).get()!;
+  writeTx(db, tx => tx.delete(conditionRule).where(eq(conditionRule.haEntityRegistryId, row.registryId)).run());
+  runHousekeeping({ handle: world.handle, checkpoint: false, clock: { now: () => saved.createdAtMs + 25 * 3_600_000 } });
+  expect(unwrap(await saveBatteryBatch(input))).toEqual(receipt);
+  expect(db.select().from(conditionRule).all()).toEqual([]);
+  expect(db.select().from(auditLog).all()).toHaveLength(1);
+  const fresh = submission(unwrap(await review([row])));
+  expect(unwrap(await saveBatteryBatch({ ...fresh, requestId: "new-review" }))).toEqual(receipt);
+  expect(db.select().from(conditionRule).all()).toHaveLength(1);
+});
 
 it("binds the receipt to account and exact payload without undoing later pauses", async () => {
   const { db } = world.handle;

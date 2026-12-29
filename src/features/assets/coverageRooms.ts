@@ -33,6 +33,22 @@ export function equipmentRooms(
   };
 }
 
+/** Use the frozen directory selection, including any units still checked outside the filter. */
+export function directoryRooms(rows: readonly {
+  id: string; locationId: string | null; locationPath: string | null; canCoverRoom?: boolean;
+}[]) {
+  const places = new Map<string, string>();
+  const assets = rows.flatMap(row => {
+    if (!row.canCoverRoom || !row.locationId || !row.locationPath) return [];
+    places.set(row.locationId, row.locationPath);
+    return [{ value: row.id, coverageRoomId: row.locationId }];
+  });
+  return equipmentRooms(
+    { memberAssetIds: rows.map(row => row.id), locationIds: [] }, assets,
+    [...places].map(([value, label]) => ({ value, label, hint: "" })),
+  );
+}
+
 /** Only this draft's shortcuts depend on the selected units. Already saved coverage
  * and manually chosen rooms are independent, including when a member is removed. */
 export function keepEquipmentRooms(draft: Selection, memberAssetIds: string[], undo = false) {

@@ -24,6 +24,8 @@ import { equipmentSearchNames } from "./searchNames";
 import type { EquipmentSearchNames } from "@/features/assets/searchNames";
 import type { PlacementSymbol } from "@/house/model/placementSymbols";
 import { equipmentDirectoryLocationId, equipmentHouseData } from "../equipmentHouse";
+import { mappedHouseLocations } from "../houseLocations";
+import { equipmentPlaceParent } from "./equipmentChoices";
 import { equipmentRoomDifferences, type RoomDifference } from "./roomDifferences";
 
 export interface EquipmentListRow {
@@ -43,6 +45,8 @@ export interface EquipmentListRow {
   productCode?: string | null;
   isVirtual: boolean;
   locationId: string | null;
+  /** The effective location is a verified room that can be offered for system coverage. */
+  canCoverRoom?: boolean;
   locationName: string | null;
   mappedKind: "room" | "floor" | null;
   /** `floor > room` trail, for grouping. */
@@ -131,10 +135,11 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       locationId: location.id,
       locationName: location.name,
       locationKind: location.kind,
-      parentLocationId: location.parentId,
+      parentName: equipmentPlaceParent.name,
     })
     .from(asset)
     .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
+    .leftJoin(equipmentPlaceParent, eq(equipmentPlaceParent.id, location.parentId))
     .where(and(
       options.includeHistoric === true
         ? undefined
@@ -154,9 +159,11 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
   const differences = equipmentRoomDifferences(tx, rows.filter(row =>
     row.assignedLocationId && row.locationKind === "room" && destinations.get(row.id)?.selection.kind === "equipment"
   ).map(row => row.id));
-  const parentNames = new Map(
-    tx.select({ id: location.id, name: location.name }).from(location).all().map((r) => [r.id, r.name]),
-  );
+  // Match systemEquipmentOptions and its save-time check. An assigned room wins even
+  // when the Locate link points to a marker in a different room.
+  const roomIds = new Set(rows.flatMap(row =>
+    row.locationId && row.locationKind === "room" ? [row.locationId] : []));
+  const rooms = mappedHouseLocations(tx, [...roomIds]);
 
   // Link state and count per asset.
   const links = new Map<string, { worst: HaLinkState | null; count: number }>();
@@ -247,8 +254,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
     const reading = registryId === undefined ? undefined : states.get(registryId);
     const link = links.get(row.id);
     const work = tasks.get(row.id);
-    const parentName =
-      row.parentLocationId === null ? null : (parentNames.get(row.parentLocationId) ?? null);
+    const parentName = row.parentName;
     return {
       id: row.id,
       searchNames: names.get(row.id),
@@ -266,6 +272,8 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       productCode: row.productCode,
       isVirtual: row.isVirtual,
       locationId: row.locationId,
+      canCoverRoom: row.status === "installed" && !row.replacedByAssetId && !row.isVirtual && row.category !== "software" &&
+        row.locationId && rooms.get(row.locationId)?.selection.kind === "room" ? true : undefined,
       locationName: row.locationName,
       mappedKind,
       locationPath:

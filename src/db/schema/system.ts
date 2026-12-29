@@ -67,6 +67,8 @@ export const ENDPOINT_CREATE_RECEIPT_PREFIX = "house.endpoint-create:";
 /** Confirm committed systems, membership and route edits even after the underlying rows change. */
 export const SYSTEM_SAVE_RECEIPT_PREFIX = "system.save:";
 export const SYSTEM_ROUTES_RECEIPT_PREFIX = "system.routes:";
+/** Confirming an earlier setup must not recreate reminders removed by the household. */
+export const BATTERY_BATCH_RECEIPT_PREFIX = "equipment.battery-reminders:";
 
 /** A saved supply stays confirmable when the originating work draft loses its reply. */
 export const PART_CREATE_RECEIPT_PREFIX = "supplies.part-create:";
