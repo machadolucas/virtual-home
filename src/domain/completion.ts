@@ -50,6 +50,7 @@ import {
   markCompleted,
   openOccurrenceOfPlan,
   reopenAfterVoid,
+  reopenReview,
   successorBlockers,
   writeOccurrenceEvent,
 } from "@/domain/occurrence";
@@ -676,6 +677,8 @@ export function completeOccurrenceInTx(
 
 export interface VoidCompletionInput {
   completionId: string;
+  occurrenceId?: string;
+  expectedSuccessorId?: string | null;
   reason: string;
   /** Idempotency key for the void itself, recorded on the `audit_log` row. */
   requestId: string;
@@ -683,6 +686,7 @@ export interface VoidCompletionInput {
 
 export interface VoidCompletionResult {
   completion: CompletionRow;
+  cancelledOccurrenceId?: string;
   /** The mirror rows written to restore the balance. */
   reversals: StockTransactionRow[];
   idempotentReplay: boolean;
@@ -708,8 +712,15 @@ export function voidCompletion(
       .where(and(eq(auditLog.requestId, input.requestId), eq(auditLog.action, "completion_voided")))
       .get();
     if (replay) {
+      if (replay.entityId !== input.completionId || replay.entityTable !== "completion" ||
+          replay.actorUserId !== ctx.actorUserId || replay.actorKind !== ctx.actorKind) {
+        throw new ConflictError("void_request_mismatch");
+      }
       const row = tx.select().from(completion).where(eq(completion.id, replay.entityId)).get();
       if (!row) throw new NotFoundError("completion", replay.entityId);
+      if (row.voidReason !== input.reason || (input.occurrenceId !== undefined && row.occurrenceId !== input.occurrenceId)) {
+        throw new ConflictError("void_request_mismatch");
+      }
       return { completion: row, reversals: [], idempotentReplay: true };
     }
 
@@ -721,6 +732,24 @@ export function voidCompletion(
         completionId: row.id,
         voidedAtMs: row.voidedAtMs,
       });
+    }
+
+    // Match the exact task from the receipt, even for an old browser tab. The lineage
+    // and progress checks in reopenAfterVoid run under this same write lock.
+    const task = loadOccurrence(tx, row.occurrenceId);
+    if ((input.occurrenceId !== undefined && input.occurrenceId !== row.occurrenceId) ||
+        task.completionId !== row.id || task.status !== "completed" || task.planId !== row.planId) {
+      throw new ConflictError("completion_task_mismatch");
+    }
+    const { blocked, successor } = reopenReview(tx, ctx, task.id);
+    if (blocked) {
+      throw new ConflictError(blocked, undefined, {
+        occurrenceId: successor?.id ?? task.id,
+        ...(blocked === "successor_touched" && successor ? { blockers: successorBlockers(tx, successor) } : {}),
+      });
+    }
+    if (input.expectedSuccessorId !== undefined && (successor?.id ?? null) !== input.expectedSuccessorId) {
+      throw new ConflictError("schedule_changed");
     }
 
     // 4. Mirror every stock row of the completion. `reverses_transaction_id IS NULL` skips the
@@ -743,6 +772,7 @@ export function voidCompletion(
         partId: original.partId,
         lotId: original.lotId,
         storagePlaceId: original.storagePlaceId,
+        leaveStorageUnset: original.storagePlaceId === null ? true : undefined,
         qtyMilli: -original.qtyMilli,
         kind: "correction",
         reason: "completion_voided",
@@ -782,7 +812,7 @@ export function voidCompletion(
       requestId: input.requestId,
     });
 
-    return { completion: voided, reversals, idempotentReplay: false };
+    return { completion: voided, reversals, idempotentReplay: false, cancelledOccurrenceId: successor?.id };
   });
 }
 
@@ -799,6 +829,7 @@ export interface CorrectionMaterialInput {
 
 export interface CorrectCompletionInput {
   completionId: string;
+  occurrenceId?: string;
   notes?: string | null;
   effortMinutes?: number | null;
   outcome?: CompletionOutcome;
@@ -856,6 +887,9 @@ export function correctCompletion(
       throw new ConflictError("already_voided", "a voided completion cannot be corrected", {
         completionId: row.id,
       });
+    }
+    if (input.occurrenceId !== undefined && input.occurrenceId !== row.occurrenceId) {
+      throw new ConflictError("completion_task_mismatch");
     }
 
     const changes: Record<string, [unknown, unknown]> = {};
@@ -1017,13 +1051,16 @@ function recomputeSchedule(
   if (row.planId === null) return null;
   const now = ctx.clock.now();
   const plan = loadPlan(tx, row.planId);
+  // A later skip or explicit schedule reset can retain the same last completion.
+  // Its anchor is independent of changes to the earlier receipt.
+  if (plan.lastCompletionId !== row.id || plan.scheduleAnchorSource !== "completion") return null;
   const rule = parseRecurrenceRule(plan.recurrenceJson);
   const closed = loadOccurrence(tx, row.occurrenceId);
   const anchor = anchorForCompletion(rule, closed, completedLocalDate);
 
   // The anchor only follows a correction to the *latest* completion; correcting an older one
   // rewrites history, not the schedule.
-  if (plan.lastCompletionId === row.id && plan.scheduleAnchorDate !== anchor.date) {
+  if (plan.scheduleAnchorDate !== anchor.date) {
     tx.update(maintenancePlan)
       .set({
         scheduleAnchorDate: anchor.date,
@@ -1053,7 +1090,7 @@ function recomputeSchedule(
       note = {};
     }
   }
-  if (note.generatedByCompletionId !== row.id) return null;
+  if (note?.generatedByCompletionId !== row.id) return null;
 
   const next = computeNextDue(rule, anchor, now, ctx.tz);
   if (next === null || next.dueDate === successor.dueDate) return null;

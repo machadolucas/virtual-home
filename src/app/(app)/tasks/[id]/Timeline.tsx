@@ -1,9 +1,11 @@
+import Link from "next/link";
 import { Panel } from "@/ui";
 import type { OccurrenceEventKind } from "@/db/schema/maintenance";
 import { formatDate, formatInstant } from "@/features/maintenance/dueDate";
 import type { HouseholdMember } from "@/server/queries/maintenance/context";
 import type { HistoryEntry, TaskEvent } from "@/server/queries/maintenance/task";
 import { formatQty } from "@/features/maintenance/materials";
+import { closureNote, recordedOutcome, recordedWhen, recordedWho } from "@/features/maintenance/recordedWork";
 
 /**
  * Wording for the typed domain timeline (`occurrence_event`).
@@ -66,8 +68,8 @@ export function Timeline({
                 {formatDate(event.fromDueDate)} → {formatDate(event.toDueDate)}
               </p>
             ) : null}
-            {event.reason !== null ? (
-              <p className="text-xs text-ink-2">{event.reason}</p>
+            {event.reason && event.reason !== event.kind ? (
+              <p className="text-xs text-ink-2">{closureNote(event.kind, event.reason)}</p>
             ) : null}
           </li>
         ))}
@@ -121,19 +123,18 @@ export function PlanHistory({
             {entry.kind === "completion" ? (
               <>
                 <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
-                  <span
-                    className={
-                      entry.completion.voidedAtMs === null
-                        ? "font-medium text-ink"
-                        : "font-medium text-ink-3 line-through"
-                    }
+                  <Link
+                    href={`/history/completions/${encodeURIComponent(entry.completion.id)}`}
+                    prefetch={false}
+                    scroll={false}
+                    className="font-medium text-accent-text underline-offset-4 hover:underline"
                   >
-                    Done {formatDate(entry.date)}
-                  </span>
+                    {recordedOutcome(entry.completion.outcome, entry.completion.voidedAtMs)} · {recordedWhen(
+                      entry.completion.precision, entry.completion.completedLocalDate, entry.completion.completedAtMs, tz,
+                    )}
+                  </Link>
                   <span className="text-xs text-ink-3">
-                    {entry.completion.performedByProviderName ??
-                      members.find((m) => m.id === entry.completion.performedByUserId)?.name ??
-                      "unknown"}
+                    {recordedWho(members, entry.completion.performedByUserId, entry.completion.performedByProviderName, entry.completion.recordedBy)}
                   </span>
                   {entry.completion.isReplacement ? (
                     <span className="text-xs text-ink-2">unit replaced</span>
@@ -161,15 +162,17 @@ export function PlanHistory({
             ) : (
               <>
                 <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
-                  <span className="font-medium text-ink-2">
-                    {entry.status === "cancelled" ? "Cancelled" : "Skipped"}
-                  </span>
-                  <span className="vh-tnum text-xs text-ink-3">
-                    was due {formatDate(entry.dueDate)}
-                  </span>
+                  <Link
+                    href={`/tasks/${encodeURIComponent(entry.occurrenceId)}`}
+                    prefetch={false}
+                    scroll={false}
+                    className="font-medium text-accent-text underline-offset-4 hover:underline"
+                  >
+                    {entry.status === "cancelled" ? "Cancelled" : "Skipped"} · due {formatDate(entry.dueDate)}
+                  </Link>
                 </p>
                 <p className="text-xs text-ink-3">
-                  {entry.reason ?? "No reason recorded"} — no work was recorded.
+                  {closureNote(entry.status, entry.reason) ?? "No work was recorded."}
                 </p>
               </>
             )}

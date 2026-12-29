@@ -17,6 +17,10 @@ vi.mock("next/cache", () => ({
   revalidateTag: () => undefined,
 }));
 vi.mock("@/server/auth/session", () => ({
+  requireFreshSession: async () => {
+    const { currentUser } = await import("./harness");
+    return { user: { id: currentUser() } };
+  },
   requireSession: async () => {
     const { currentUser } = await import("./harness");
     return { user: { id: currentUser() } };

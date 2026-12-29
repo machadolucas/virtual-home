@@ -7,15 +7,16 @@
  * lives here — duplicating a guard in the UI layer is how the two drift apart.
  */
 import { isActiveMember } from "@/domain/memberAccess";
+import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { writeTx, type Db } from "@/db/client";
 import { maintenanceOccurrence } from "@/db/schema/maintenance";
-import { block, loadOccurrence, postpone, reopen, skip, snooze, unblock, type DomainCtx } from "@/domain/occurrence";
+import { block, loadOccurrence, openOccurrenceOfPlan, postpone, reopen, skip, snooze, unblock, type DomainCtx } from "@/domain/occurrence";
 import { ensureRecipientStates, recipientsFor } from "@/domain/notify/recipients";
 import { ConflictError, ValidationError } from "@/domain/errors";
 import { addDaysLocal, compareLocalDate, instantOf } from "@/domain/time";
-import { action } from "@/server/api/action";
+import { action, freshAction } from "@/server/api/action";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
 import {
   domainCall,
@@ -155,17 +156,23 @@ export const unblockTask = action(
  * cancelled; a successor somebody has already worked on refuses the reopen rather than being
  * deleted.
  */
-export const reopenTask = action(
-  z.object({ occurrenceId: id, idempotencyKey: idempotencyKey.optional() }),
+export const reopenTask = freshAction(
+  z.object({ occurrenceId: id, expectedSuccessorId: id.nullish(), idempotencyKey: idempotencyKey.optional() }),
   async (input, session) => {
     const { handle, ctx } = maintenanceContext(session.user.id);
-    const planId = domainCall("reopen", () =>
+    const { planId, successorId } = domainCall("reopen", () =>
       writeTx(handle.db, (tx) => {
+        const { planId } = loadOccurrence(tx, input.occurrenceId);
+        const successorId = planId ? openOccurrenceOfPlan(tx, planId)?.id ?? null : null;
+        if (input.expectedSuccessorId !== undefined && input.expectedSuccessorId !== successorId) {
+          throw new ConflictError("schedule_changed");
+        }
         reopen(tx, ctx, input.occurrenceId);
-        return loadOccurrence(tx, input.occurrenceId).planId;
+        return { planId, successorId };
       }),
     );
     revalidateMaintenance(input.occurrenceId, planId ?? undefined);
+    if (successorId) revalidatePath(`/tasks/${successorId}`);
     return { occurrenceId: input.occurrenceId };
   },
 );

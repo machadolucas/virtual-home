@@ -20,7 +20,7 @@ import {
 } from "@/domain/completion";
 import { instantOf } from "@/domain/time";
 import { HttpError } from "@/server/api/handler";
-import { defineOperation as action } from "@/server/operations/core";
+import { defineOperation as action, revalidatePath } from "@/server/operations/core";
 import { maintenanceContext } from "@/server/queries/maintenance/context";
 import {
   domainCall,
@@ -196,6 +196,7 @@ export const voidTaskCompletion = action(
   z.object({
     completionId: id,
     occurrenceId: id,
+    expectedSuccessorId: id.nullish(),
     reason: reason,
     requestId: z.string().min(8).max(128),
   }),
@@ -204,11 +205,14 @@ export const voidTaskCompletion = action(
     const result = domainCall("void", () =>
       voidCompletion(handle, ctx, {
         completionId: input.completionId,
+        occurrenceId: input.occurrenceId,
+        expectedSuccessorId: input.expectedSuccessorId,
         reason: input.reason,
         requestId: input.requestId,
       }),
     );
-    revalidateMaintenance(input.occurrenceId, result.completion.planId ?? undefined);
+    revalidateMaintenance(result.completion.occurrenceId, result.completion.planId ?? undefined);
+    if (result.cancelledOccurrenceId) revalidatePath(`/tasks/${result.cancelledOccurrenceId}`);
     return {
       completionId: result.completion.id,
       reversals: result.reversals.length,
@@ -245,6 +249,7 @@ export const correctTaskCompletion = action(
     const result = domainCall("correct", () =>
       correctCompletion(handle, ctx, {
         completionId: input.completionId,
+        occurrenceId: input.occurrenceId,
         notes: input.notes ?? undefined,
         effortMinutes: input.effortMinutes ?? undefined,
         outcome: input.outcome,
@@ -262,7 +267,8 @@ export const correctTaskCompletion = action(
         requestId: input.idempotencyKey ?? null,
       }),
     );
-    revalidateMaintenance(input.occurrenceId, result.completion.planId ?? undefined);
+    revalidateMaintenance(result.completion.occurrenceId, result.completion.planId ?? undefined);
+    if (result.regeneratedSuccessor) revalidatePath(`/tasks/${result.regeneratedSuccessor.occurrenceId}`);
     return {
       completionId: result.completion.id,
       corrections: result.corrections.length,

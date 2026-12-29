@@ -24,6 +24,7 @@ import {
   stockTransaction,
 } from "@/db/schema";
 import { ConflictError, ValidationError } from "@/domain/errors";
+import { loadOccurrence, loadPlan, reopenReview, skip } from "@/domain/occurrence";
 import { instantOf } from "@/domain/time";
 import { availableMilli, purchase, stockHistory } from "@/domain/inventory";
 import {
@@ -529,6 +530,82 @@ describe("voidCompletion", () => {
 
   afterEach(() => {
     f.close();
+  });
+
+  it("keeps all later work, reminders and stock when undo is requested on an old receipt", () => {
+    const { partId, planId, occurrenceId } = scenario(f, 5_000);
+    const finish = (id: string) => completeOccurrence(f.handle, f.ctx, {
+      requestId: newId(), occurrenceId: id, completedAtMs: f.clock.now(),
+      materials: [{ partId, actualQtyMilli: 1_000 }],
+    });
+    const first = finish(occurrenceId);
+    f.clock.advanceToLocal("2026-07-10T09:00", TZ);
+    const second = finish(first.next!.id);
+    const db = f.handle.db;
+    const before = () => ({
+      plan: loadPlan(db, planId),
+      occurrences: db.select().from(maintenanceOccurrence).all(),
+      receipts: db.select().from(completion).all(),
+      ledger: stockHistory(db, partId, 20),
+      recipients: db.select().from(notificationRecipientState).all(),
+      audit: db.select().from(auditLog).all(),
+    });
+    const snapshot = before();
+    expect(reopenReview(db, f.ctx, occurrenceId)).toMatchObject({
+      blocked: "schedule_changed", successor: { id: second.next!.id },
+    });
+    expect(() => voidCompletion(f.handle, f.ctx, {
+      requestId: "void-old-receipt", reason: "Wrong receipt", completionId: first.completion.id,
+    })).toThrow("schedule_changed");
+    expect(before()).toEqual(snapshot);
+  });
+
+  it("keeps an intervening skip when correcting or voiding an earlier date and restores it on a later undo", () => {
+    const { planId, occurrenceId } = scenario(f, 5_000);
+    const first = completeOccurrence(f.handle, f.ctx, {
+      requestId: newId(), occurrenceId, completedAtMs: f.clock.now(),
+    });
+    const skipped = f.tx(tx => skip(tx, f.ctx, first.next!.id));
+    const anchor = { lastCompletionId: first.completion.id, scheduleAnchorSource: "skipped_due_date",
+      scheduleAnchorDate: first.next!.dueDate };
+    const db = f.handle.db;
+    expect(loadPlan(db, planId)).toMatchObject(anchor);
+    correctCompletion(f.handle, f.ctx, {
+      completionId: first.completion.id, completedAtMs: instantOf("2026-06-08", "11:00", TZ),
+    });
+    expect(loadPlan(db, planId)).toMatchObject(anchor);
+    expect(() => voidCompletion(f.handle, f.ctx, {
+      requestId: newId(), reason: "Wrong cycle", completionId: first.completion.id,
+    })).toThrow("schedule_changed");
+    f.clock.advanceToLocal("2026-09-10T09:00", TZ);
+    const latest = completeOccurrence(f.handle, f.ctx, {
+      requestId: newId(), occurrenceId: skipped.next!.id, completedAtMs: f.clock.now(),
+    });
+    voidCompletion(f.handle, f.ctx, {
+      requestId: newId(), reason: "Wrong date", completionId: latest.completion.id,
+      expectedSuccessorId: latest.next!.id,
+    });
+    expect(loadPlan(db, planId)).toMatchObject(anchor);
+    expect(loadOccurrence(db, latest.next!.id).closeReason).toBe("superseded_by_void");
+  });
+
+  it("checks the receipt, the reviewed follow-up and the account that confirmed an undo", () => {
+    const { occurrenceId } = scenario(f, 5_000);
+    const closed = completeOccurrence(f.handle, f.ctx, {
+      requestId: newId(), occurrenceId, completedAtMs: f.clock.now(),
+    });
+    const undo = { completionId: closed.completion.id, requestId: newId(), occurrenceId,
+      reason: "Wrong task", expectedSuccessorId: closed.next!.id };
+    expect(() => voidCompletion(f.handle, f.ctx, { ...undo, expectedSuccessorId: null })).toThrow("schedule_changed");
+    expect(() => voidCompletion(f.handle, f.ctx, { ...undo, occurrenceId: closed.next!.id })).toThrow("completion_task_mismatch");
+    expect(() => correctCompletion(f.handle, f.ctx, { completionId: closed.completion.id, occurrenceId: closed.next!.id,
+      notes: "Wrong receipt" })).toThrow("completion_task_mismatch");
+    expect(voidCompletion(f.handle, f.ctx, undo).idempotentReplay).toBe(false);
+    expect(voidCompletion(f.handle, f.ctx, undo).idempotentReplay).toBe(true);
+    for (const change of [{ completionId: newId() }, { reason: "Another reason" }, { occurrenceId: newId() }]) {
+      expect(() => voidCompletion(f.handle, f.ctx, { ...undo, ...change })).toThrow("void_request_mismatch");
+    }
+    expect(() => voidCompletion(f.handle, { ...f.ctx, actorUserId: f.marja.id }, undo)).toThrow("void_request_mismatch");
   });
 
   // §9 item 45.

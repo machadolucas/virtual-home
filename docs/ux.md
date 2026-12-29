@@ -429,8 +429,13 @@ one, because every convenient shortcut is a way to write a lie. So, concretely:
   Closing a reschedule keeps the draft on the task. Loading a newer booking explicitly replaces
   the reviewed details if another member has changed the appointment.
 - **A recovered condition reading closes nothing.** §6.5's three choices are the only way out.
-- **A void is a visible correction**, not a deletion: History keeps the row, struck through, with
-  the reason.
+- **Receipt actions → Void this completion** shows which follow-up would be cancelled. The
+  original entry stays in History with the reason. Earlier work links to the recorded outcome
+  and uses the original date precision.
+- **Reopen** and **Void** can cancel only the untouched follow-up that the selected entry
+  generated. If the schedule moved on, the unit was replaced, the follow-up has activity or
+  the relationship cannot be verified, the receipt explains why. A link opens the current task.
+  The server checks again before restoring the previous schedule and reversing any stock changes.
 - **An approximate anchor never gets an exact overdue count** — the wording becomes "estimated
   overdue" rather than "overdue by 47 days".
 

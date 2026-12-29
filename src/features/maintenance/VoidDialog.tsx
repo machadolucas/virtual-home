@@ -1,14 +1,5 @@
 "use client";
-/**
- * Void a completion.
- *
- * Nothing is deleted (§5.4): the completion row and its material lines stay, every stock movement
- * is reversed by a mirror row, the task reopens, and the plan's anchor reverts to the previous
- * real completion. History then reads "completed 12 Jun, voided 14 Jun by Lucas (wrong task)".
- *
- * If the follow-up task this completion generated has already been worked on, the server refuses
- * (`successor_touched`) instead of quietly cancelling work someone is standing in front of.
- */
+/** The server rechecks the receipt and follow-up inside the void transaction. */
 import { useState } from "react";
 import { Undo2 } from "lucide-react";
 import { Button, Dialog, Field, Textarea } from "@/ui";
@@ -21,9 +12,8 @@ export interface VoidDialogProps {
   onOpenChange: (open: boolean) => void;
   completionId: string;
   occurrenceId: string;
-  completedLocalDate: string;
-  /** Set when the completion generated a follow-up task, so the dialog can say so up front. */
-  successorDueDate: string | null;
+  receipt: string;
+  successor: { id: string; title: string; dueDate: string } | null;
 }
 
 export function VoidDialog({
@@ -31,25 +21,26 @@ export function VoidDialog({
   onOpenChange,
   completionId,
   occurrenceId,
-  completedLocalDate,
-  successorDueDate,
+  receipt,
+  successor,
 }: VoidDialogProps) {
   const [reason, setReason] = useState("");
   const { run, pending, failure, requestKey } = useAction(voidTaskCompletion, {
     success: "Completion voided. The task is open again.",
+    inlineErrors: true,
     onDone: () => onOpenChange(false),
   });
 
   return (
     <Dialog
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => { if (!pending) onOpenChange(next); }}
       size="sm"
       title="Void this completion"
-      description="Undoes the record without erasing it. The stock that was consumed is put back with a matching correction, this task opens again, and the schedule goes back to the previous real completion."
+      description="This reopens the task and reverses any stock changes. The original entry stays in History."
       footer={
         <>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+          <Button variant="ghost" disabled={pending} onClick={() => onOpenChange(false)}>
             Keep it
           </Button>
           <Button
@@ -61,6 +52,7 @@ export function VoidDialog({
               void run({
                 completionId,
                 occurrenceId,
+                expectedSuccessorId: successor?.id ?? null,
                 reason: reason.trim(),
                 requestId: requestKey,
               })
@@ -72,17 +64,12 @@ export function VoidDialog({
       }
     >
       <div className="flex flex-col gap-3">
-        <p className="text-sm text-ink-2">
-          Recorded as done on {formatDate(completedLocalDate)}.
-          {successorDueDate !== null ? (
-            <>
-              {" "}
-              The follow-up task due {formatDate(successorDueDate)} will be cancelled — unless
-              somebody has already started it, in which case this will be refused and you should
-              handle that task first.
-            </>
-          ) : null}
-        </p>
+        <p className="text-sm font-medium">{receipt}</p>
+        {successor && (
+          <p className="break-words text-sm text-ink-2">
+            This will also cancel the follow-up “{successor.title}” due {formatDate(successor.dueDate)}.
+          </p>
+        )}
         <Field
           label="Why"
           required
@@ -92,6 +79,8 @@ export function VoidDialog({
             <Textarea
               id={id}
               rows={2}
+              disabled={pending}
+              maxLength={500}
               value={reason}
               aria-describedby={describedBy}
               aria-invalid={invalid}
@@ -102,7 +91,7 @@ export function VoidDialog({
           )}
         </Field>
         {failure !== null ? (
-          <p className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
+          <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
             {messageFor(failure)}
           </p>
         ) : null}
@@ -113,13 +102,14 @@ export function VoidDialog({
 
 /** The button plus its confirm dialog, for a server component to drop in. */
 export function VoidCompletionButton(props: Omit<VoidDialogProps, "open" | "onOpenChange">) {
-  const [open, setOpen] = useState(false);
+  // A refresh while the reason is being typed must never substitute a different follow-up.
+  const [reviewed, setReviewed] = useState<typeof props | null>(null);
   return (
     <>
-      <Button variant="danger" size="sm" icon={<Undo2 aria-hidden="true" />} onClick={() => setOpen(true)}>
+      <Button variant="danger" size="sm" icon={<Undo2 aria-hidden="true" />} onClick={() => setReviewed(props)}>
         Void this completion
       </Button>
-      {open ? <VoidDialog {...props} open onOpenChange={setOpen} /> : null}
+      {reviewed && <VoidDialog {...reviewed} open onOpenChange={(open) => { if (!open) setReviewed(null); }} />}
     </>
   );
 }

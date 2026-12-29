@@ -163,6 +163,11 @@ work, document unlink/report deletion, provider archive, plan cancellation, draf
 immutable validated payload, target snapshots and a 30-minute expiry. Their approval links open
 Settings → AI connections; the global alert button also surfaces pending requests.
 
+For `maintenance.void` and `maintenance.correct`, supply the occurrence ID belonging to the
+receipt. A void request identifies the follow-up that would be cancelled, if any. Void requests
+and date corrections include the current open follow-up in the approval checks. Prepare a new
+request if the task changes or the earlier request predates these checks.
+
 An app approval checks the connection again, compares captured targets, reruns domain validation,
 and commits the result and request outcome once. A changed record requires a new request. Rejecting
 or expiring a request changes no domain record. `request_status` only reads requests created by that

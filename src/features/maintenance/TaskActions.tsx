@@ -417,14 +417,17 @@ export function UnblockButton({ occurrenceId }: { occurrenceId: string }) {
 }
 
 /** Reopen a skipped or cancelled task inside the reopen window. */
-export function ReopenButton({ occurrenceId }: { occurrenceId: string }) {
+export function ReopenButton({ occurrenceId, expectedSuccessorId }: {
+  occurrenceId: string;
+  expectedSuccessorId: string | null;
+}) {
   const { run, pending } = useAction(reopenTask, { success: "Task reopened." });
   return (
     <Button
       variant="secondary"
       loading={pending}
       icon={<RotateCcw aria-hidden="true" />}
-      onClick={() => void run({ occurrenceId })}
+      onClick={() => void run({ occurrenceId, expectedSuccessorId })}
     >
       Reopen
     </Button>

@@ -11,6 +11,7 @@ import { HardHat, MapPin } from "lucide-react";
 import { Avatar, Badge, Panel, StatusBadge, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { requireSessionPage } from "@/server/auth/session";
+import { reopenReview, type ReopenReview } from "@/domain/occurrence";
 import { addDaysLocal, instantOf, localTimeOf } from "@/domain/time";
 import {
   relativeDue,
@@ -50,6 +51,15 @@ const closedTaskLabel = {
   cancelled: "Cancelled",
 } as const;
 
+const undoReasons: Record<NonNullable<ReopenReview["blocked"]>, string> = {
+  successor_touched: "The follow-up already has activity.",
+  schedule_changed: "The schedule has changed since this task closed.",
+  plan_cancelled: "The plan was cancelled.",
+  not_reopenable: "An earlier task replaced this follow-up.",
+  reopen_window_expired: "The time limit for reopening has passed.",
+  replacement_recorded: "The equipment was replaced as part of this work.",
+};
+
 /**
  * The task page — and on a phone, *the* screen: instructions, materials, photos, completion.
  *
@@ -66,7 +76,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
   const session = await requireSessionPage(`/tasks/${id}`);
   const viewerId = session.user.id;
 
-  const { db, settings, today, tz, nowMs } = maintenanceContext(viewerId);
+  const { db, ctx, settings, today, tz, nowMs } = maintenanceContext(viewerId);
   const task = loadTaskDetail(db, id);
   if (task === null) return <p role="status">This record is unavailable. It may have been removed. Close this view to continue.</p>;
 
@@ -78,6 +88,33 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
   const timing = relativeDue(task.dueDate, today, { approximate: task.approximateAnchor });
   const closedLabel = closedTaskLabel[task.status];
   const open = closedLabel === null;
+  const review = open ? null : reopenReview(db, ctx, task.id);
+  const successor = review?.successor
+    ? { id: review.successor.id, title: review.successor.title, dueDate: review.successor.dueDate }
+    : null;
+  const undoDetails = (
+    <>
+      {successor && (
+        <Link
+          href={`/tasks/${encodeURIComponent(successor.id)}`}
+          prefetch={false}
+          scroll={false}
+          className="mt-2 block break-words py-2 text-sm font-medium text-accent-text underline-offset-4 hover:underline"
+        >
+          {review?.blocked && review.blocked !== "successor_touched" ? "Current task" : "Follow-up"}
+          {" · "}{successor.title} · due {formatDate(successor.dueDate)}
+        </Link>
+      )}
+      {review?.blocked && (
+        <p className="mt-2 text-sm text-ink-2">
+          {task.status === "completed" ? "This completion cannot be voided." : "This task cannot be reopened."}
+          {" "}{review.blocked === "schedule_changed" && task.source === "condition"
+            ? "The condition has changed since this task closed."
+            : undoReasons[review.blocked]}
+        </p>
+      )}
+    </>
+  );
   const reason = closureNote(task.status, task.closeReason);
   const window = describeWindow(task.windowStartDate, task.windowEndDate, today);
   const assignees =
@@ -106,6 +143,10 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
     assetName: task.target?.kind === "asset" ? task.target.name : null,
   };
 
+  const when = task.liveCompletion && recordedWhen(
+    task.liveCompletion.precision, task.liveCompletion.completedLocalDate, task.liveCompletion.completedAtMs, tz,
+  );
+  const outcome = task.liveCompletion && recordedOutcome(task.liveCompletion.outcome, task.liveCompletion.voidedAtMs);
   const recordedWork = task.liveCompletion === null ? null : (
     <div id={`completion-${task.liveCompletion.id}`} tabIndex={-1} role="region" aria-label="Work receipt">
       <Panel
@@ -114,18 +155,11 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
             ? "Recorded work"
             : "Recorded work, then voided"
         }
-        subtitle={
-          task.liveCompletion.voidedAtMs === null
-            ? undefined
-            : "Kept on purpose: a void is a visible correction, not a deletion."
-        }
       >
         <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
           <div>
             <dt className="text-ink-3">When</dt>
-            <dd className="vh-tnum text-ink">
-              {recordedWhen(task.liveCompletion.precision, task.liveCompletion.completedLocalDate, task.liveCompletion.completedAtMs, tz)}
-            </dd>
+            <dd className="vh-tnum text-ink">{when}</dd>
           </div>
           <div>
             <dt className="text-ink-3">Who</dt>
@@ -144,7 +178,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
           <div>
             <dt className="text-ink-3">Outcome</dt>
             <dd className="text-ink">
-              {recordedOutcome(task.liveCompletion.outcome, task.liveCompletion.voidedAtMs)}
+              {outcome}
               {task.liveCompletion.stockResolution === "none" ||
               task.liveCompletion.stockResolution === "sufficient"
                 ? ""
@@ -185,6 +219,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
             {task.liveCompletion.notes}
           </p>
         ) : null}
+        {task.status === "completed" && undoDetails}
         <div className="mt-3 flex flex-wrap items-start justify-between gap-2">
           <Link
             href={`/history/completions/${encodeURIComponent(task.liveCompletion.id)}`}
@@ -198,9 +233,14 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
             <summary className="cursor-pointer rounded px-2 py-3 text-ink-2">Receipt actions</summary>
             <div className="flex flex-col items-start gap-2 pb-2">
               <AddToProject entityKind="completion" entityId={task.liveCompletion.id} label="Add receipt to project" />
-              {task.liveCompletion.voidedAtMs === null && (
-                <VoidCompletionButton completionId={task.liveCompletion.id} occurrenceId={task.id}
-                  completedLocalDate={task.liveCompletion.completedLocalDate} successorDueDate={null} />
+              {task.status === "completed" && task.liveCompletion.voidedAtMs === null && review?.blocked === null && (
+                <VoidCompletionButton
+                  key={task.liveCompletion.id}
+                  completionId={task.liveCompletion.id}
+                  occurrenceId={task.id}
+                  receipt={`${outcome} · ${when}`}
+                  successor={successor}
+                />
               )}
             </div>
           </details>
@@ -574,12 +614,12 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
           {reason && <p className="mt-1 whitespace-pre-wrap text-sm text-ink-2">{reason}</p>}
           {task.status === "skipped" || task.status === "cancelled" ? (
             <div className="mt-3">
-              <ReopenButton occurrenceId={task.id} />
-              {task.plan !== null && (
-                <p className="mt-2 text-xs text-ink-3">
-                  If there is a follow-up task, reopening cancels it. If someone has started the
-                  follow-up, this task stays closed.
-                </p>
+              {undoDetails}
+              {review?.blocked === null && (
+                <>
+                  {successor && <p className="mb-2 text-sm text-ink-2">Reopening will cancel this follow-up.</p>}
+                  <ReopenButton occurrenceId={task.id} expectedSuccessorId={successor?.id ?? null} />
+                </>
               )}
             </div>
           ) : null}

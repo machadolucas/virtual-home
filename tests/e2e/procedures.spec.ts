@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Request } from "@playwright/test";
 import { login, nextClientIp, openContext } from "./fixtures";
-import { openGaugeTask, openProcedureTask } from "./helpers/procedureTask";
+import { openGaugeTask, openProcedureTask, publishGaugeProcedure } from "./helpers/procedureTask";
 import { disableServiceWorkerRegistration } from "./helpers/house";
 
 test("published procedures open for reading and tasks keep the version they started with", async ({ page }) => {
@@ -458,4 +458,59 @@ test("a completion-only draft survives record eviction and keeps its retry ID", 
   await dialog.getByRole("button", { name: "Discard draft", exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(draft).toHaveCount(0);
+});
+
+test("the receipt protects a follow-up when someone starts the next procedure", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  const title = `Gauge cycle ${info.project.name}`;
+  await publishGaugeProcedure(page, title);
+  await page.goto("/tasks/new");
+  const editor = page.getByRole("dialog", { name: "Add work", exact: true });
+  await editor.getByLabel(/^What needs doing/).fill(`${title} every 3 months`);
+  await editor.getByRole("button", { name: /^Repeat every 3 months/ }).click();
+  await editor.getByRole("button", { name: "Whole property" }).click();
+  await editor.getByRole("button", { name: "Adjust repeat or add details" }).click();
+  await editor.getByRole("combobox", { name: "Instructions", exact: true }).click();
+  await page.getByRole("option", { name: `${title} v1`, exact: true }).click();
+  await editor.getByRole("button", { name: "Create the plan" }).click();
+  const plan = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
+  await plan.locator('a[href^="/tasks/"]:visible').first().click();
+  const task = page.getByRole("dialog", { name: "Task", exact: true });
+  const finish = task.getByRole("button", { name: "Complete…", exact: true });
+  const followup = task.getByRole("link", { name: new RegExp(`^Follow-up · ${title} · due`) });
+  const record = async () => {
+    await finish.click();
+    await page.getByRole("dialog", { name: "Record work" }).getByRole("button", { name: "Record completion", exact: true }).click();
+    await expect(followup).toBeVisible();
+  };
+  await record();
+  const original = new URL(page.url()).pathname;
+  const actions = task.getByText("Receipt actions", { exact: true });
+  const undo = task.getByRole("button", { name: "Void this completion", exact: true });
+  await actions.press("Enter");
+  await undo.click();
+  const dialog = page.getByRole("dialog", { name: "Void this completion" });
+  await expect(dialog).toContainText(`cancel the follow-up “${title}” due`);
+  await dialog.getByLabel(/^Why/).fill("Recorded on the wrong day");
+  await info.attach("procedure-undo", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await dialog.getByRole("button", { name: "Void the completion", exact: true }).click();
+  await expect(finish).toBeVisible();
+  await record();
+  const nextPath = await followup.getAttribute("href");
+  expect(nextPath).toMatch(/^\/tasks\/[0-9a-f-]+$/);
+  expect(nextPath).not.toBe(original);
+  await followup.click();
+  await expect(page).toHaveURL(nextPath!);
+  // Both tasks have the same title and procedure while the previous sheet slides out.
+  const next = task.locator(`[data-record-scope="${nextPath}"]`);
+  await next.getByRole("button", { name: /^Check the cover/ }).click();
+  await next.getByRole("button", { name: "Step done", exact: true }).click();
+  await expect(next.getByText("1 of 2 steps")).toBeVisible();
+  await page.goto(original);
+  await expect(task.getByText(/This completion cannot be voided/)).toBeVisible();
+  await expect(followup).toBeVisible();
+  await actions.press("Enter");
+  await expect(undo).toHaveCount(0);
+  await expect(task.getByRole("button", { name: "Add receipt to project" })).toBeVisible();
 });

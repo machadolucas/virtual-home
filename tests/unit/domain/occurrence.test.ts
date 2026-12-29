@@ -11,6 +11,7 @@ import { writeTx } from "@/db/client";
 import { newId } from "@/db/ids";
 import { asset } from "@/db/schema/assets";
 import { auditLog } from "@/db/schema/household";
+import { project, projectLink } from "@/db/schema/infrastructure";
 import {
   completion,
   maintenanceOccurrence,
@@ -38,6 +39,7 @@ import {
   postpone,
   reopen,
   reopenAfterVoid,
+  reopenReview,
   seedPlanSchedule,
   skip,
   snooze,
@@ -537,6 +539,218 @@ describe("booking", () => {
 });
 
 describe("reopen", () => {
+  function finish(w: TestWorld, occurrenceId: string, completedLocalDate = "2027-01-04") {
+    const { planId } = loadOccurrence(w.handle.db, occurrenceId);
+    const completedAtMs = instantOf(completedLocalDate, "09:00", TZ);
+    const completionId = makeCompletion(w, { occurrenceId, planId, completedLocalDate, completedAtMs });
+    const { next } = tx(w, t => markCompleted(t, w.ctx, {
+      occurrenceId, completionId, completedLocalDate, completedAtMs,
+    }));
+    return { occurrenceId, completionId, next };
+  }
+
+  function undo(w: TestWorld, receipt: ReturnType<typeof finish>) {
+    tx(w, t => {
+      t.update(completion).set({ voidedAtMs: w.clock.now(), voidedBy: w.lucas.id, voidReason: "Mistake" })
+        .where(eq(completion.id, receipt.completionId)).run();
+      reopenAfterVoid(t, w.ctx, receipt.occurrenceId);
+    });
+  }
+
+  it("protects the current task from older completions and restores the actual predecessor despite backdating", () => {
+    const w = open("2027-01-04T10:00:00Z");
+    const db = w.handle.db;
+    const planId = makePlan(w, { rule: SIX_MONTHS, anchorDate: "2026-07-04" });
+    const first = finish(w, tx(w, t => createOccurrenceForPlan(t, w.ctx, planId))!.id);
+    const second = finish(w, first.next!.id, "2026-12-29");
+    const third = finish(w, second.next!.id);
+    const plan = loadPlan(db, planId);
+    expect(reopenReview(db, w.ctx, first.occurrenceId)).toMatchObject({
+      blocked: "schedule_changed", successor: { id: third.next!.id },
+    });
+    expectCode(() => undo(w, first), "schedule_changed");
+    expect(loadPlan(db, planId)).toEqual(plan);
+    expect(openOccurrenceOfPlan(db, planId)?.id).toBe(third.next!.id);
+    expect(db.select().from(completion).where(isNull(completion.voidedAtMs)).all()).toHaveLength(3);
+
+    undo(w, third);
+    expect(loadPlan(db, planId)).toMatchObject({
+      scheduleAnchorDate: "2026-12-29", scheduleAnchorSource: "completion", lastCompletionId: second.completionId,
+    });
+    undo(w, second);
+    expect(loadPlan(db, planId).lastCompletionId).toBe(first.completionId);
+    undo(w, first);
+    expect(loadPlan(db, planId)).toMatchObject({
+      scheduleAnchorDate: "2026-07-04", scheduleAnchorSource: "baseline_exact", lastCompletionId: null,
+    });
+  });
+
+  it("keeps skipped dates separate from the last real completion and refuses older skips and superseded tasks", () => {
+    const w = open("2027-01-04T10:00:00Z");
+    const db = w.handle.db;
+    const planId = makePlan(w, { rule: SIX_MONTHS, anchorDate: "2026-07-04" });
+    const first = finish(w, tx(w, t => createOccurrenceForPlan(t, w.ctx, planId))!.id);
+    const skipped = first.next!;
+    const next = tx(w, t => skip(t, w.ctx, skipped.id)).next!;
+    expectCode(() => undo(w, first), "schedule_changed");
+    const third = tx(w, t => skip(t, w.ctx, next.id)).next!;
+    expect(reopenReview(db, w.ctx, skipped.id)).toMatchObject({
+      blocked: "schedule_changed", successor: { id: third.id },
+    });
+    expectCode(() => tx(w, t => reopen(t, w.ctx, skipped.id)), "schedule_changed");
+    tx(w, t => reopen(t, w.ctx, next.id));
+    expectCode(() => tx(w, t => reopen(t, w.ctx, third.id)), "not_reopenable");
+    expect(openOccurrenceOfPlan(db, planId)?.id).toBe(next.id);
+    const later = finish(w, next.id);
+    undo(w, later);
+    expect(loadPlan(db, planId)).toMatchObject({
+      scheduleAnchorSource: "skipped_due_date", scheduleAnchorDate: skipped.dueDate,
+      lastCompletionId: first.completionId,
+    });
+  });
+
+  it("checks the latest skip event even if another task has the same due date", () => {
+    const w = open("2027-01-04T10:00:00Z");
+    const db = w.handle.db;
+    const planId = makePlan(w, { rule: SIX_MONTHS, anchorDate: "2026-07-04" });
+    const first = tx(w, t => createOccurrenceForPlan(t, w.ctx, planId))!;
+    const second = tx(w, t => skip(t, w.ctx, first.id)).next!;
+    tx(w, t => postpone(t, w.ctx, second.id, first.dueDate));
+    const third = tx(w, t => skip(t, w.ctx, second.id)).next!;
+    expectCode(() => tx(w, t => reopen(t, w.ctx, first.id)), "schedule_changed");
+    expect(openOccurrenceOfPlan(db, planId)?.id).toBe(third.id);
+    expect(reopenReview(db, w.ctx, second.id).blocked).toBeNull();
+  });
+
+  it("refuses a manually generated task after resume, a reseed, or a cancelled plan", () => {
+    const w = open("2027-01-04T10:00:00Z");
+    const db = w.handle.db;
+    const planId = makePlan(w, { rule: SIX_MONTHS, anchorDate: "2026-07-04", status: "paused" });
+    const task = makeOccurrence(w, { planId, dueDate: "2027-01-04" });
+    const receipt = finish(w, task);
+    expect(reopenReview(db, w.ctx, task)).toEqual({ blocked: null, successor: null });
+    const created = tx(w, t => {
+      t.update(maintenancePlan).set({ status: "active" }).where(eq(maintenancePlan.id, planId)).run();
+      return createOccurrenceForPlan(t, w.ctx, planId);
+    });
+    expectCode(() => undo(w, receipt), "schedule_changed");
+    expect(openOccurrenceOfPlan(db, planId)?.id).toBe(created!.id);
+    const current = finish(w, created!.id);
+    tx(w, t => seedPlanSchedule(t, w.ctx, planId, { kind: "user_chosen", date: "2027-01-04" }));
+    expectCode(() => undo(w, current), "schedule_changed");
+    tx(w, t => cancelPlan(t, w.ctx, planId));
+    expectCode(() => undo(w, current), "plan_cancelled");
+    expectCode(() => tx(w, t => reopen(t, w.ctx, current.next!.id)), "plan_cancelled");
+    expect(openOccurrenceOfPlan(db, planId)).toBeNull();
+  });
+
+  it("requires a matching generation note and refuses a replacement receipt", () => {
+    const w = open("2027-01-04T10:00:00Z");
+    const planId = makePlan(w, { rule: SIX_MONTHS, anchorDate: "2026-07-04" });
+    const receipt = finish(w, tx(w, t => createOccurrenceForPlan(t, w.ctx, planId))!.id);
+    tx(w, t => t.update(maintenanceOccurrence).set({ generationNoteJson: "null" })
+      .where(eq(maintenanceOccurrence.id, receipt.next!.id)).run());
+    expectCode(() => undo(w, receipt), "schedule_changed");
+    tx(w, t => t.update(completion).set({ isReplacement: true }).where(eq(completion.id, receipt.completionId)).run());
+    expect(reopenReview(w.handle.db, w.ctx, receipt.occurrenceId).blocked).toBe("replacement_recorded");
+    expectCode(() => undo(w, receipt), "replacement_recorded");
+  });
+
+  it("does not restore work against a plan moved to new equipment", () => {
+    const w = open("2027-01-04T10:00:00Z");
+    const planId = makePlan(w, { rule: SIX_MONTHS, anchorDate: "2026-07-04" });
+    const original = tx(w, t => createOccurrenceForPlan(t, w.ctx, planId))!;
+    const assetId = makeAsset(w);
+    tx(w, t => t.update(maintenancePlan).set({ assetId }).where(eq(maintenancePlan.id, planId)).run());
+    const receipt = finish(w, original.id);
+    expectCode(() => undo(w, receipt), "schedule_changed");
+    expect(openOccurrenceOfPlan(w.handle.db, planId)).toMatchObject({ id: receipt.next!.id, assetId });
+  });
+
+  it.each(["booking", "blocked", "postponed", "snoozed", "assignment", "project"])("rechecks a successor after a new %s change", change => {
+    const w = open("2027-01-04T10:00:00Z");
+    const db = w.handle.db;
+    const planId = makePlan(w, { rule: SIX_MONTHS, anchorDate: "2026-07-04" });
+    const receipt = finish(w, tx(w, t => createOccurrenceForPlan(t, w.ctx, planId))!.id);
+    const next = receipt.next!;
+    expect(reopenReview(db, w.ctx, receipt.occurrenceId).blocked).toBeNull();
+    tx(w, t => {
+      if (change === "blocked") block(t, w.ctx, next.id, "Awaiting parts");
+      if (change === "assignment") {
+        t.update(maintenanceOccurrence).set({ assignmentMode: "user", assigneeUserId: w.lucas.id })
+          .where(eq(maintenanceOccurrence.id, next.id)).run();
+      }
+      if (change === "project") {
+        const projectId = newId();
+        const at = w.clock.now();
+        t.insert(project).values({ id: projectId, name: "Service", kind: "repair", createdAtMs: at, updatedAtMs: at }).run();
+        t.insert(projectLink).values({ id: newId(), projectId, entityKind: "occurrence", entityId: next.id }).run();
+      }
+      if (change === "postponed") postpone(t, w.ctx, next.id, "2027-07-16");
+      if (change === "snoozed") {
+        ensureRecipientStates(t, w.workerCtx, next);
+        snooze(t, w.ctx, next.id, w.lucas.id, instantOf("2027-07-16", "09:00", TZ));
+      }
+      if (change === "booking") {
+        const providerId = newId();
+        const id = newId();
+        const at = w.clock.now();
+        t.insert(serviceProvider).values({ id: providerId, name: "HVAC", createdAtMs: at, updatedAtMs: at }).run();
+        t.insert(serviceBooking).values({ id, occurrenceId: next.id, providerId, status: "confirmed",
+          requestedAtMs: at, createdAtMs: at, updatedAtMs: at }).run();
+        t.update(maintenanceOccurrence).set({ serviceBookingId: id }).where(eq(maintenanceOccurrence.id, next.id)).run();
+      }
+    });
+    const before = loadOccurrence(db, next.id);
+    expect(reopenReview(db, w.ctx, receipt.occurrenceId)).toEqual({ blocked: "successor_touched", successor: before });
+    expectCode(() => undo(w, receipt), "successor_touched");
+    expect(openOccurrenceOfPlan(db, planId)).toEqual(before);
+  });
+
+  it("restores manual work and one-off deadlines without generating more work", () => {
+    const w = open("2027-01-04T10:00:00Z");
+    const db = w.handle.db;
+    const manual = makeOccurrence(w, { dueDate: "2027-01-04" });
+    undo(w, finish(w, manual));
+    expect(loadOccurrence(db, manual).status).toBe("due");
+    const planId = makePlan(w, { rule: { v: 1, kind: "one_off" }, anchorDate: "2027-03-01" });
+    const once = tx(w, t => createOccurrenceForPlan(t, w.ctx, planId))!;
+    const receipt = finish(w, once.id);
+    expect(reopenReview(db, w.ctx, once.id)).toEqual({ blocked: null, successor: null });
+    undo(w, receipt);
+    expect(openOccurrenceOfPlan(db, planId)).toMatchObject({ id: once.id, dueDate: "2027-03-01" });
+    expect(loadPlan(db, planId).lastCompletionId).toBeNull();
+  });
+
+  it.each(["completed", "recovered", "newer"])("honours the condition history when voiding work (%s)", state => {
+    const w = open("2027-01-04T10:00:00Z");
+    const db = w.handle.db;
+    const assetId = makeOccurrenceAsset(w);
+    const ruleId = insertConditionRule(w, assetId);
+    const episodeId = insertEpisode(w, ruleId, assetId);
+    const task = tx(w, t => createConditionOccurrence(t, w.workerCtx, {
+      conditionRuleId: ruleId, conditionEpisodeId: episodeId, assetId, title: "Replace battery",
+      dueDate: "2027-01-04", assignmentMode: "shared", assigneeUserId: null, priority: "normal",
+    }));
+    const receipt = finish(w, task.id);
+    const episode = tx(w, t => t.update(conditionEpisode).set({
+      occurrenceId: task.id, closedAtMs: w.clock.now(), closeReason: state === "recovered" ? "recovered" : "completed",
+    }).where(eq(conditionEpisode.id, episodeId)).returning().get());
+    if (state === "newer") {
+      tx(w, t => t.insert(conditionEpisode).values({
+        id: newId(), ruleId, assetId, haEntityRegistryId: episode.haEntityRegistryId,
+        openedAtMs: w.clock.now() + 1, openLocalDate: "2027-01-04", createdAtMs: w.clock.now() + 1,
+      }).run());
+      expectCode(() => undo(w, receipt), "schedule_changed");
+      expect(loadOccurrence(db, task.id).status).toBe("completed");
+    } else {
+      undo(w, receipt);
+      expect(loadOccurrence(db, task.id).status).toBe("due");
+    }
+    const saved = db.select().from(conditionEpisode).where(eq(conditionEpisode.id, episodeId)).get();
+    expect(saved).toEqual(state === "completed" ? { ...episode, closedAtMs: null, closeReason: null } : episode);
+  });
+
   // 34
   it("cancels an untouched successor and refuses when the successor has progress", () => {
     const w = open("2026-04-20T10:00:00Z");

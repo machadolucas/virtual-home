@@ -10,7 +10,7 @@ import path from "node:path";
 import { eq } from "drizzle-orm";
 import { testDb,seedUser } from "../helpers/db";
 import { setDbForTests,writeTx,type DbHandle } from "@/db/client";
-import { asset,stockTransaction,attachment } from "@/db/schema";
+import { asset,stockTransaction,attachment,maintenanceOccurrence } from "@/db/schema";
 import { mcpConnection,mcpMutation,mcpRequest } from "@/db/schema/mcp";
 import { createConnection,rotateConnectionToken,authenticateMcp,assertConnection,type McpIdentity } from "@/server/mcp/auth";
 import { mutate,decideRequest,requestStatus } from "@/server/mcp/mutations";
@@ -225,6 +225,37 @@ describe("MCP binary uploads",()=>{
 });
 
 describe("consequential action approval",()=>{
+  it("reviews the exact task a void would cancel and refuses a changed follow-up", () => {
+    const assetId = equipment();
+    const created = write("plans.create", { plan: { target: `asset:${assetId}`, title: "Check ventilation",
+      scheduleFormKind: "interval_from_completion", rule: { v: 1, kind: "interval_from_completion", every: 6, unit: "month" },
+      assignmentMode: "shared", priority: "normal", requiresProfessional: false, materials: [], status: "active" },
+      seed: { kind: "start_now" } });
+    const planId = (created.result as { planId: string }).planId;
+    const task = handle.db.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.planId, planId)).get()!;
+    const record = mutate(identity, { operation: "maintenance.complete", arguments: { occurrenceId: task.id,
+      requestId: randomUUID(), completedAt: { mode: "now" } }, requestKey: randomUUID() }, true).data;
+    decideRequest(String(record.requestId), actor, "approve");
+    const rows = () => handle.db.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.planId, planId)).all();
+    const closed = rows().find(row => row.id === task.id)!;
+    const child = rows().find(row => row.id !== task.id)!;
+    const prepare = (occurrenceId: string) => mutate(identity, { operation: "maintenance.void",
+      arguments: { occurrenceId, completionId: closed.completionId, reason: "Wrong date", requestId: randomUUID() },
+      requestKey: randomUUID() }, true).data;
+    expect(() => prepare(child.id)).toThrow("completion_task_mismatch");
+    const requestId = String(prepare(task.id).requestId);
+    const request = handle.db.select().from(mcpRequest).where(eq(mcpRequest.id, requestId)).get()!;
+    expect(JSON.parse(request.payloadJson).arguments.expectedSuccessorId).toBe(child.id);
+    expect(request.summary).toContain(child.title);
+    expect(request.summary).toContain(child.dueDate);
+    writeTx(handle.db, tx => tx.update(maintenanceOccurrence).set({ title: "Updated work" })
+      .where(eq(maintenanceOccurrence.id, child.id)).run());
+    expect(() => decideRequest(requestId, actor, "approve")).toThrow("A target changed since this request");
+    expect(rows().find(row => row.id === task.id)?.status).toBe("completed");
+    decideRequest(String(prepare(task.id).requestId), actor, "approve");
+    expect(rows().find(row => row.id === child.id)?.closeReason).toBe("superseded_by_void");
+  });
+
   it("invalidates completion approval when plan materials or nested material stock change",()=>{
     const assetId=equipment();
     const supply=write("supplies.create",{name:"Fixture material",trackingMode:"discrete",unit:"pcs"});const partId=String((supply.result as {partId:string}).partId);

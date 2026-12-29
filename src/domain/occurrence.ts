@@ -13,10 +13,14 @@
  *    row or touches `plan.last_completion_id`;
  *  - rule 4, all calendar maths goes through `time.ts` with an injected clock.
  */
-import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { z } from "zod";
 import type { Db } from "@/db/client";
 import { newId } from "@/db/ids";
 import { asset } from "@/db/schema/assets";
+import { attachmentLink } from "@/db/schema/attachments";
+import { conditionEpisode } from "@/db/schema/ha";
+import { projectLink } from "@/db/schema/infrastructure";
 import {
   HOUSEHOLD_SETTING_ID,
   auditLog,
@@ -25,6 +29,7 @@ import {
 } from "@/db/schema/household";
 import {
   OCCURRENCE_OPEN_STATUSES,
+  SCHEDULE_ANCHOR_SOURCES,
   completion,
   maintenanceOccurrence,
   maintenancePlan,
@@ -277,10 +282,12 @@ interface GenerationNote {
   note?: string;
 }
 
-function readGenerationNote(occ: OccurrenceRow): GenerationNote {
-  if (!occ.generationNoteJson) return {};
+function readObject(json: string | null): Record<string, unknown> {
+  if (!json) return {};
   try {
-    return JSON.parse(occ.generationNoteJson) as GenerationNote;
+    const value: unknown = JSON.parse(json);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    return value as Record<string, unknown>;
   } catch {
     return {};
   }
@@ -658,19 +665,38 @@ export function markCompleted(
 /** What stops a successor occurrence from being cancelled by a reopen or a void. */
 export function successorBlockers(tx: Db, occ: OccurrenceRow): string[] {
   const blockers: string[] = [];
+  if (occ.serviceBookingId !== null) blockers.push("booking");
+  if (occ.blockedReason !== null) blockers.push("blocked");
+  if (occ.dueDate !== occ.originalDueDate) blockers.push("postponed");
+  // A task-specific assignment could be lost if the next task were generated afresh.
+  if (occ.planId !== null) {
+    const plan = loadPlan(tx, occ.planId);
+    if (occ.assigneeUserId !== plan.assigneeUserId || occ.assignmentMode !== plan.assignmentMode) {
+      blockers.push("assignment");
+    }
+  }
+  const project = tx.select({ id: projectLink.id }).from(projectLink)
+    .where(and(eq(projectLink.entityKind, "occurrence"), eq(projectLink.entityId, occ.id))).get();
+  if (project) blockers.push("project");
+  const attachment = tx.select({ id: attachmentLink.id }).from(attachmentLink)
+    .where(and(eq(attachmentLink.entityKind, "occurrence"), eq(attachmentLink.entityId, occ.id))).get();
+  if (attachment) blockers.push("attachment");
+  const snoozed = tx.select({ id: notificationRecipientState.id }).from(notificationRecipientState)
+    .where(and(eq(notificationRecipientState.occurrenceId, occ.id), eq(notificationRecipientState.state, "snoozed"))).get();
+  if (snoozed) blockers.push("snoozed");
   const progress = tx
     .select({ id: occurrenceProgressItem.id })
     .from(occurrenceProgressItem)
     .where(eq(occurrenceProgressItem.occurrenceId, occ.id))
-    .all();
-  if (progress.length > 0) blockers.push("progress");
+    .get();
+  if (progress) blockers.push("progress");
 
   const live = tx
     .select({ id: completion.id })
     .from(completion)
     .where(and(eq(completion.occurrenceId, occ.id), isNull(completion.voidedAtMs)))
-    .all();
-  if (live.length > 0) blockers.push("completion");
+    .get();
+  if (live) blockers.push("completion");
 
   const acted = tx
     .select({ id: notificationActionEvent.id })
@@ -682,8 +708,8 @@ export function successorBlockers(tx: Db, occ: OccurrenceRow): string[] {
         ne(notificationActionEvent.appliedEffect, "noop"),
       ),
     )
-    .all();
-  if (acted.length > 0) blockers.push("notification_action");
+    .get();
+  if (acted) blockers.push("notification_action");
 
   return blockers;
 }
@@ -694,14 +720,6 @@ function cancelSuccessor(
   successor: OccurrenceRow,
   closeReason: string,
 ): void {
-  const blockers = successorBlockers(tx, successor);
-  if (blockers.length > 0) {
-    throw new ConflictError(
-      "successor_touched",
-      `the successor occurrence has been worked on (${blockers.join(", ")}) — handle it first`,
-      { occurrenceId: successor.id, blockers },
-    );
-  }
   const now = ctx.clock.now();
   tx.update(maintenanceOccurrence)
     .set({
@@ -729,43 +747,148 @@ function cancelSuccessor(
   });
 }
 
-/**
- * Move the plan's anchor back to the most recent **non-voided** completion, or — when there is
- * none — to the anchor that generated the occurrence being reopened (the pre-existing baseline).
- * Never invents an anchor and never leaves `last_completion_id` pointing at voided work.
- */
-function revertPlanAnchor(tx: Db, ctx: DomainCtx, plan: PlanRow, reopened: OccurrenceRow): void {
-  const rule = parseRecurrenceRule(plan.recurrenceJson);
-  const previous = tx
-    .select({ completion, dueDate: maintenanceOccurrence.dueDate })
-    .from(completion)
-    .innerJoin(maintenanceOccurrence, eq(maintenanceOccurrence.id, completion.occurrenceId))
-    .where(
-      and(
-        eq(completion.planId, plan.id),
-        isNull(completion.voidedAtMs),
-        ne(completion.occurrenceId, reopened.id),
-      ),
-    )
-    .orderBy(desc(completion.completedLocalDate), desc(completion.completedAtMs))
-    .all()[0];
+export interface ReopenReview {
+  blocked: "successor_touched" | "schedule_changed" | "plan_cancelled" | "not_reopenable"
+    | "reopen_window_expired" | "replacement_recorded" | null;
+  /** Even a blocked review identifies the current task so the user can inspect it. */
+  successor: OccurrenceRow | null;
+}
 
-  let anchorDate: LocalDate | null;
-  let anchorSource: AnchorSource;
-  let lastCompletionId: string | null;
-  if (previous) {
-    anchorDate = isCompletionAnchored(rule)
-      ? previous.completion.completedLocalDate
-      : previous.dueDate;
-    anchorSource = "completion";
-    lastCompletionId = previous.completion.id;
-  } else {
-    const note = readGenerationNote(reopened);
-    anchorDate = note.anchorDate ?? null;
-    anchorSource = note.anchorSource ?? "none";
-    lastCompletionId = null;
+const priorSchedule = z.object({
+  scheduleAnchorDate: z.string().refine(isValidLocalDate).nullable(),
+  scheduleAnchorSource: z.enum(SCHEDULE_ANCHOR_SOURCES),
+  lastCompletionId: z.string().min(1).nullable(),
+});
+type PriorSchedule = z.infer<typeof priorSchedule>;
+
+interface ReopenDecision extends ReopenReview {
+  restore?: { plan: PlanRow; previous: PriorSchedule };
+  reopenEpisodeId?: string;
+  blockers?: string[];
+}
+
+/**
+ * Use the transition that advanced this schedule. A later receipt can be backdated and the
+ * previous scheduling input could have been a skip or a new baseline, even with live receipts.
+ */
+function scheduleBeforeCompletion(tx: Db, planId: string, completionId: string) {
+  const change = tx.select({ json: auditLog.changesJson }).from(auditLog)
+    .where(and(eq(auditLog.entityTable, "maintenance_plan"), eq(auditLog.entityId, planId),
+      eq(auditLog.action, "updated"),
+      sql`case when json_valid(${auditLog.changesJson}) then
+        json_extract(${auditLog.changesJson}, '$.lastCompletionId[1]') end = ${completionId}`))
+    // A later undo can move the pointer to this ID again. The first move is the completion.
+    .orderBy(asc(auditLog.id)).get();
+  const changes = readObject(change?.json ?? null);
+  const before = (value: unknown) => Array.isArray(value) ? value[0] : undefined;
+  return {
+    scheduleAnchorDate: before(changes.scheduleAnchorDate),
+    scheduleAnchorSource: before(changes.scheduleAnchorSource),
+    lastCompletionId: before(changes.lastCompletionId),
+  };
+}
+
+function conditionReview(tx: Db, occ: OccurrenceRow): ReopenDecision {
+  const changed = { blocked: "schedule_changed", successor: null } as const;
+  if (occ.conditionRuleKey === null) return changed;
+  const other = tx.select().from(maintenanceOccurrence)
+    .where(and(eq(maintenanceOccurrence.conditionRuleKey, occ.conditionRuleKey),
+      inArray(maintenanceOccurrence.status, [...OCCURRENCE_OPEN_STATUSES]))).get();
+  if (other) return { ...changed, successor: other };
+  if (occ.conditionEpisodeId !== null) {
+    const episode = tx.select().from(conditionEpisode).where(eq(conditionEpisode.id, occ.conditionEpisodeId)).get();
+    if (!episode || episode.ruleId !== occ.conditionRuleId ||
+      (episode.occurrenceId !== null && episode.occurrenceId !== occ.id)) return changed;
+    const latest = tx.select({ id: conditionEpisode.id }).from(conditionEpisode)
+      .where(and(eq(conditionEpisode.ruleId, episode.ruleId),
+        eq(conditionEpisode.haEntityRegistryId, episode.haEntityRegistryId)))
+      .orderBy(desc(conditionEpisode.openedAtMs), desc(conditionEpisode.id)).get();
+    if (latest?.id !== episode.id) return changed;
+    // A telemetry recovery remains a fact even when the work recorded afterwards is voided.
+    if (occ.status === "completed" && episode.closeReason === "completed") {
+      return { blocked: null, successor: null, reopenEpisodeId: episode.id };
+    }
+  }
+  return { blocked: null, successor: null };
+}
+
+function decideReopen(tx: Db, ctx: DomainCtx, occ: OccurrenceRow, afterVoid: boolean): ReopenDecision {
+  const successor = occ.planId === null || isOpen(occ) ? null : openOccurrenceOfPlan(tx, occ.planId);
+  const changed = { blocked: "schedule_changed", successor } as const;
+  if (isOpen(occ)) return { blocked: "not_reopenable", successor };
+  if (occ.status !== "completed" && occ.closedAtMs !== null) {
+    const expires = addDaysLocal(localDateOf(occ.closedAtMs, ctx.tz), loadHousehold(tx).reopenWindowDays);
+    if (compareLocalDate(expires, localDateOf(ctx.clock.now(), ctx.tz)) < 0) {
+      return { blocked: "reopen_window_expired", successor };
+    }
+  }
+  const plan = occ.planId === null ? null : loadPlan(tx, occ.planId);
+  if (plan?.status === "cancelled") return { blocked: "plan_cancelled", successor };
+  // A cancelled follow-up was superseded by an undo. It cannot displace the restored task.
+  if (occ.status === "cancelled" && plan) return { blocked: "not_reopenable", successor };
+
+  const receipt = occ.completionId === null ? null :
+    tx.select().from(completion).where(eq(completion.id, occ.completionId)).get();
+  if (occ.status === "completed") {
+    if (!receipt || receipt.occurrenceId !== occ.id || receipt.planId !== occ.planId ||
+      (receipt.voidedAtMs !== null) !== afterVoid) return changed;
+    if (receipt.isReplacement) return { blocked: "replacement_recorded", successor };
+  }
+  if (occ.source === "condition") return plan ? changed : conditionReview(tx, occ);
+  if (!plan) return { blocked: null, successor: null };
+  // An equipment swap or plan edit can retarget future work without changing a receipt.
+  if ((occ.assetId && occ.assetId !== plan.assetId) || (occ.systemId && occ.systemId !== plan.systemId) ||
+      (occ.locationId && occ.locationId !== plan.locationId)) return changed;
+
+  // The event records a specific child, including a deliberate null for a paused or one-off plan.
+  // An unrelated task generated on resume must never be treated as that child.
+  const event = tx.select({ detail: occurrenceEvent.detailJson }).from(occurrenceEvent)
+    .where(and(eq(occurrenceEvent.occurrenceId, occ.id), eq(occurrenceEvent.kind, receipt ? "completed" : "skipped")))
+    .orderBy(desc(occurrenceEvent.atMs), desc(occurrenceEvent.id)).get();
+  const detail = readObject(event?.detail ?? null);
+  if (detail.successorOccurrenceId !== (successor?.id ?? null) || (successor && successor.source !== "plan")) {
+    return changed;
   }
 
+  let previous: unknown;
+  if (receipt) {
+    const expected = anchorForCompletion(parseRecurrenceRule(plan.recurrenceJson), occ, receipt.completedLocalDate);
+    if (detail.completionId !== receipt.id || plan.lastCompletionId !== receipt.id ||
+      plan.scheduleAnchorSource !== "completion" || plan.scheduleAnchorDate !== expected.date ||
+      (successor && readObject(successor.generationNoteJson).generatedByCompletionId !== receipt.id)) {
+      return changed;
+    }
+    previous = scheduleBeforeCompletion(tx, plan.id, receipt.id);
+  } else {
+    if (plan.scheduleAnchorSource !== "skipped_due_date" || plan.scheduleAnchorDate !== occ.dueDate) return changed;
+    // Older skip events stored only the successor. A skip leaves lastCompletionId untouched.
+    const note = readObject(occ.generationNoteJson);
+    previous = detail.previousSchedule ?? {
+      scheduleAnchorDate: note.anchorDate,
+      scheduleAnchorSource: note.anchorSource,
+      lastCompletionId: plan.lastCompletionId,
+    };
+  }
+  const parsed = priorSchedule.safeParse(previous);
+  if (!parsed.success) return changed;
+  const { lastCompletionId } = parsed.data;
+  if (!receipt && plan.lastCompletionId !== lastCompletionId) return changed;
+  if (lastCompletionId !== null && !tx.select({ id: completion.id }).from(completion)
+    .where(and(eq(completion.id, lastCompletionId), eq(completion.planId, plan.id),
+      ne(completion.occurrenceId, occ.id), isNull(completion.voidedAtMs))).get()) return changed;
+  const blockers = successor ? successorBlockers(tx, successor) : [];
+  if (blockers.length > 0) return { blocked: "successor_touched", successor, blockers };
+  return { blocked: null, successor, restore: { plan, previous: parsed.data } };
+}
+
+/** Read-only preview. Both mutations repeat this decision while holding the write lock. */
+export function reopenReview(tx: Db, ctx: DomainCtx, occurrenceId: string): ReopenReview {
+  const { blocked, successor } = decideReopen(tx, ctx, loadOccurrence(tx, occurrenceId), false);
+  return { blocked, successor };
+}
+
+function revertPlanAnchor(tx: Db, ctx: DomainCtx, plan: PlanRow, previous: PriorSchedule): void {
+  const { scheduleAnchorDate: anchorDate, scheduleAnchorSource: anchorSource, lastCompletionId } = previous;
   const now = ctx.clock.now();
   tx.update(maintenancePlan)
     .set({
@@ -792,45 +915,49 @@ function revertPlanAnchor(tx: Db, ctx: DomainCtx, plan: PlanRow, reopened: Occur
 
 /** Reopen an occurrence whose completion was just voided (§5.4 steps 3, 6, 7). */
 export function reopenAfterVoid(tx: Db, ctx: DomainCtx, occurrenceId: string): void {
+  applyReopen(tx, ctx, occurrenceId, true);
+}
+
+function applyReopen(tx: Db, ctx: DomainCtx, occurrenceId: string, afterVoid: boolean): void {
   const occ = loadOccurrence(tx, occurrenceId);
-  if (isOpen(occ)) {
-    throw new ConflictError("occurrence_already_open", `occurrence is ${occ.status}`, {
-      status: occ.status,
+  if (afterVoid ? occ.status !== "completed" : occ.status !== "skipped" && occ.status !== "cancelled") {
+    throw new ConflictError("not_reopenable", "This task cannot be reopened.", { status: occ.status });
+  }
+  const decision = decideReopen(tx, ctx, occ, afterVoid);
+  const { blocked, successor, restore, reopenEpisodeId } = decision;
+  if (blocked) {
+    throw new ConflictError(blocked, "This task can no longer be reopened safely.", {
+      occurrenceId: successor?.id ?? occ.id,
+      blockers: decision.blockers,
     });
   }
-
-  if (occ.planId !== null) {
-    const successor = openOccurrenceOfPlan(tx, occ.planId);
-    if (successor) cancelSuccessor(tx, ctx, successor, "superseded_by_void");
-  }
-
-  const reopened = reopenRow(tx, ctx, occ, "completion_voided");
+  if (successor) cancelSuccessor(tx, ctx, successor, afterVoid ? "superseded_by_void" : "superseded_by_reopen");
+  const reopened = reopenRow(tx, ctx, occ);
   rearmRecipientStates(tx, ctx, reopened, "reopened");
-
-  if (occ.planId !== null) revertPlanAnchor(tx, ctx, loadPlan(tx, occ.planId), reopened);
+  if (restore) revertPlanAnchor(tx, ctx, restore.plan, restore.previous);
+  if (reopenEpisodeId) {
+    tx.update(conditionEpisode).set({ closedAtMs: null, closeReason: null })
+      .where(eq(conditionEpisode.id, reopenEpisodeId)).run();
+  }
 
   writeOccurrenceEvent(tx, ctx, {
     occurrenceId: occ.id,
-    kind: "completion_voided",
+    kind: afterVoid ? "completion_voided" : "reopened",
     fromStatus: occ.status,
     toStatus: reopened.status,
-    reason: "completion_voided",
+    reason: afterVoid ? "completion_voided" : null,
   });
   writeAuditLog(tx, ctx, {
     entityTable: "maintenance_occurrence",
     entityId: occ.id,
     action: "reopened",
-    summary: `Reopened "${occ.title}" after its completion was voided`,
+    summary: afterVoid
+      ? `Reopened "${occ.title}" after its completion was voided`
+      : `Reopened "${occ.title}" (was ${occ.status})`,
   });
 }
 
-/** Shared "put this occurrence back into the open world" update. */
-function reopenRow(
-  tx: Db,
-  ctx: DomainCtx,
-  occ: OccurrenceRow,
-  reason: string,
-): OccurrenceRow {
+function reopenRow(tx: Db, ctx: DomainCtx, occ: OccurrenceRow): OccurrenceRow {
   const now = ctx.clock.now();
   const today = localDateOf(now, ctx.tz);
   const status: OccurrenceStatus = compareLocalDate(occ.dueDate, today) <= 0 ? "due" : "pending";
@@ -846,7 +973,6 @@ function reopenRow(
     })
     .where(eq(maintenanceOccurrence.id, occ.id))
     .run();
-  void reason;
   return { ...occ, status, completionId: null, closedAtMs: null, closeReason: null };
 }
 
@@ -1057,8 +1183,14 @@ export function skip(
   clearRecipients(tx, ctx, occ.id, "skipped");
 
   let next: OccurrenceRow | null = null;
+  let previousSchedule: PriorSchedule | null = null;
   if (occ.planId !== null) {
     const plan = loadPlan(tx, occ.planId);
+    previousSchedule = {
+      scheduleAnchorDate: plan.scheduleAnchorDate,
+      scheduleAnchorSource: plan.scheduleAnchorSource,
+      lastCompletionId: plan.lastCompletionId,
+    };
     const anchor: Anchor = { date: occ.dueDate, source: "skipped_due_date" };
     tx.update(maintenancePlan)
       .set({
@@ -1078,7 +1210,7 @@ export function skip(
     fromStatus: occ.status,
     toStatus: "skipped",
     reason: reason ?? null,
-    detail: { successorOccurrenceId: next?.id ?? null },
+    detail: { successorOccurrenceId: next?.id ?? null, previousSchedule },
   });
   writeAuditLog(tx, ctx, {
     entityTable: "maintenance_occurrence",
@@ -1189,47 +1321,7 @@ export function unblock(tx: Db, ctx: DomainCtx, occurrenceId: string): void {
  * cancelled; a successor that has been worked on refuses the reopen (never deleted).
  */
 export function reopen(tx: Db, ctx: DomainCtx, occurrenceId: string): void {
-  const occ = loadOccurrence(tx, occurrenceId);
-  if (occ.status !== "skipped" && occ.status !== "cancelled") {
-    throw new ConflictError("not_reopenable", `cannot reopen a ${occ.status} occurrence`, {
-      status: occ.status,
-    });
-  }
-  const settings = loadHousehold(tx);
-  const now = ctx.clock.now();
-  const today = localDateOf(now, ctx.tz);
-  if (occ.closedAtMs !== null) {
-    const closedDate = localDateOf(occ.closedAtMs, ctx.tz);
-    if (compareLocalDate(addDaysLocal(closedDate, settings.reopenWindowDays), today) < 0) {
-      throw new ConflictError(
-        "reopen_window_expired",
-        `closed more than ${settings.reopenWindowDays} days ago`,
-        { closedAtMs: occ.closedAtMs },
-      );
-    }
-  }
-
-  if (occ.planId !== null) {
-    const successor = openOccurrenceOfPlan(tx, occ.planId);
-    if (successor) cancelSuccessor(tx, ctx, successor, "superseded_by_reopen");
-  }
-
-  const reopened = reopenRow(tx, ctx, occ, "reopened");
-  rearmRecipientStates(tx, ctx, reopened, "reopened");
-  if (occ.planId !== null) revertPlanAnchor(tx, ctx, loadPlan(tx, occ.planId), reopened);
-
-  writeOccurrenceEvent(tx, ctx, {
-    occurrenceId: occ.id,
-    kind: "reopened",
-    fromStatus: occ.status,
-    toStatus: reopened.status,
-  });
-  writeAuditLog(tx, ctx, {
-    entityTable: "maintenance_occurrence",
-    entityId: occ.id,
-    action: "reopened",
-    summary: `Reopened "${occ.title}" (was ${occ.status})`,
-  });
+  applyReopen(tx, ctx, occurrenceId, false);
 }
 
 // ---------------------------------------------------------------------------------------------

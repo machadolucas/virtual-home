@@ -5,7 +5,8 @@ import { z } from "zod";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { mcpMutation, mcpRequest } from "@/db/schema/mcp";
 import { writeAudit,expectedMaterialsFor } from "@/domain/inventory";
-import { maintenanceOccurrence } from "@/db/schema/maintenance";
+import { completion, maintenanceOccurrence } from "@/db/schema/maintenance";
+import { openOccurrenceOfPlan, reopenReview, successorBlockers } from "@/domain/occurrence";
 import { userContext } from "@/server/queries/settings/household";
 import { publish, EVENT_TOPICS } from "@/server/events/outbox";
 import { HttpError } from "@/server/api/handler";
@@ -28,6 +29,11 @@ function stable(value: unknown): string {
 type Snapshot = { table:string; id:string; hash:string; label?:string };
 function dependencies(kind:string,id:string):unknown {
   const {db,sqlite}=getDb();
+  if(kind==="schedule_followup"){
+    const receipt=db.select({planId:completion.planId}).from(completion).where(eq(completion.id,id)).get();
+    const task=receipt?.planId ? openOccurrenceOfPlan(db,receipt.planId) : null;
+    return task ? {task,blockers:successorBlockers(db,task)} : null;
+  }
   if(kind==="stock_dependencies")return {
     part:sqlite.prepare("SELECT * FROM part WHERE id=?").get(id),
     stock:sqlite.prepare("SELECT * FROM stock_transaction WHERE part_id=? ORDER BY id").all(id),
@@ -60,6 +66,10 @@ function snapshotTargets(args: Record<string,unknown>,operation:string): Snapsho
     }
   }
   captureNested(args);
+  if(operation==="maintenance.void" || (operation==="maintenance.correct" && args.completedDate!==undefined)){
+    const id=String(args.completionId);
+    targets.push({table:"schedule_followup",id,hash:hashSecret(stable(dependencies("schedule_followup",id)))});
+  }
   if(operation==="projects.delete"&&typeof args.id==="string") {
     const row=sqlite.prepare("SELECT * FROM project WHERE id=?").get(args.id) as Record<string,unknown>|undefined;
     if(!row)throw new HttpError(404,"target_not_found");
@@ -92,7 +102,7 @@ function snapshotTargets(args: Record<string,unknown>,operation:string): Snapsho
 function assertSnapshots(snapshots: Snapshot[]) {
   const allowed=new Set([...Object.values(targetFields),"part_stock","service_document","attachment_link"]);
   for(const s of snapshots) {
-    if(["stock_dependencies","occurrence_dependencies","completion_dependencies"].includes(s.table)){
+    if(["stock_dependencies","occurrence_dependencies","completion_dependencies","schedule_followup"].includes(s.table)){
       if(hashSecret(stable(dependencies(s.table,s.id)))!==s.hash)throw new HttpError(409,"request_target_changed","A target changed since this request. Ask the agent to prepare a new request.");
       continue;
     }
@@ -156,9 +166,26 @@ export function mutate(identity:McpIdentity,raw:unknown,pending=false) {
     const id=randomUUID(); let result:Record<string,unknown>;
     if(pending) {
       const now=Date.now();
+      let summary=`${current.name}: ${op.description}`;
+      if(input.operation==="maintenance.void" || input.operation==="maintenance.correct"){
+        const receipt=tx.select().from(completion).where(eq(completion.id,String(args.completionId))).get();
+        if(!receipt)throw new HttpError(404,"target_not_found");
+        if(receipt.occurrenceId!==args.occurrenceId)throw new HttpError(409,"completion_task_mismatch");
+        if(receipt.voidedAtMs!==null)throw new HttpError(409,"already_voided");
+        if(input.operation==="maintenance.void"){
+          const review=reopenReview(tx,userContext({user:{id:current.userId}},tx),receipt.occurrenceId);
+          if(review.blocked)throw new HttpError(409,review.blocked);
+          const child=review.successor;
+          if(args.expectedSuccessorId!==undefined && args.expectedSuccessorId!==(child?.id??null)){
+            throw new HttpError(409,"schedule_changed");
+          }
+          args.expectedSuccessorId=child?.id??null;
+          if(child)summary+=` This will cancel the follow-up “${child.title}” due ${child.dueDate}.`;
+        }
+      }
       tx.insert(mcpRequest).values({id,connectionId:current.connectionId,operation:input.operation,
         payloadJson:JSON.stringify({arguments:args,expectedRevision:input.expectedRevision,snapshots:snapshotTargets(args,input.operation)}),
-        summary:`${current.name}: ${op.description}`,createdAtMs:now,expiresAtMs:now+30*60_000}).run();
+        summary,createdAtMs:now,expiresAtMs:now+30*60_000}).run();
       result={requestId:id,status:"pending_approval",expiresAtMs:now+30*60_000,href:`/settings/ai-connections#request-${id}`};
       publish(tx,[{topic:EVENT_TOPICS.alertChanged,entityKey:`mcp:${id}`,payload:{requestId:id,status:"pending"}}]);
     } else {
@@ -195,6 +222,10 @@ export function decideRequest(requestId:string,userId:string,decision:"approve"|
     let result:unknown=null;
     if(decision==="approve") {
       const saved=JSON.parse(request.payloadJson) as {arguments:Record<string,unknown>;snapshots:Snapshot[];expectedRevision?:z.infer<typeof revision>};
+      if((request.operation==="maintenance.void" || (request.operation==="maintenance.correct" && saved.arguments.completedDate!==undefined)) &&
+          !saved.snapshots.some(s=>s.table==="schedule_followup")){
+        throw new HttpError(409,"request_target_changed","Prepare this request again to review the current follow-up.");
+      }
       assertSnapshots(saved.snapshots);
       assertRevision({operation:request.operation,arguments:saved.arguments,expectedRevision:saved.expectedRevision,requestKey:request.id});
       const executed=op.run(saved.arguments,{user:{id:userId}}); result=executed.data; paths=executed.paths;
