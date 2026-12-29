@@ -106,6 +106,8 @@ export default async function HomeAssistantDevicesPage({
           areaName: area.areaName,
           devices: area.devices.map((device) => ({
             deviceId: device.deviceId,
+            adoption: device.adoption,
+            firstSeenMs: device.firstSeenMs,
             ignored: ignoredKeys.has(`device:${device.deviceId}`),
             name: device.name,
             nameByUser: device.nameByUser,

@@ -3666,6 +3666,56 @@ test("select available Home Assistant search matches across areas without losing
   await expect(page.getByRole("checkbox", { name: /for bulk import$/, checked: true })).toHaveCount(0);
 });
 
+test("adopt devices by room after checking duplicates and unplaced units, then group the receipt", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/home-assistant" });
+  const key = haFixtureKey(info.project.name);
+  const suggestions = page.getByRole("region", { name: "Suggested imports" });
+  const start = suggestions.getByRole("button", { name: /^Review \d+ devices in Room B · Lighting/ });
+  await expect(start).toBeVisible();
+  await info.attach("guided-start", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  await suggestions.getByRole("button", { name: /^See all / }).click();
+  await suggestions.getByRole("button", { name: /^Check links/ }).click();
+  await expect(suggestions.getByRole("button", { name: new RegExp("^Check equipment for Twin " + key + "-kit ·") })).toHaveCount(2);
+  await suggestions.getByRole("button", { name: /^Choose room/ }).click();
+  const manual = suggestions.getByRole("button", { name: new RegExp("^Set up Porch " + key + " spare") });
+  await manual.press("Enter");
+  const single = page.getByRole("dialog", { name: "Porch " + key + " spare", exact: true });
+  await expect(single).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(manual).toBeFocused();
+  await suggestions.getByRole("button", { name: /^By room/ }).click();
+  await expect(suggestions.getByRole("button", { name: /Twin/ })).toHaveCount(0);
+  await start.press("Enter");
+  const review = page.getByRole("dialog", { name: "Review equipment" });
+  await expect(review).toContainText("manuals, supplies and maintenance");
+  await expect(review).not.toContainText("Twin ");
+  await expect(review).not.toContainText(" spare");
+  await expect(review.getByLabel("Category for Porch " + key + " north", { exact: true })).toHaveValue("electrical");
+  // All viewport fixtures share a room. Only adopt this project's pair.
+  const others = review.getByRole("button", { name: new RegExp("^Remove (?!Porch " + key + " ).+ from selection$") });
+  for (let n = await others.count(); n > 0; n--) await others.first().click();
+  await expect(review.getByText("Room B", { exact: true })).toHaveCount(2);
+  await info.attach("guided-review", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  await review.getByRole("button", { name: "Import 2", exact: true }).click();
+  await expect(review).toBeHidden();
+  await expect(page.getByText("2 added to Equipment", { exact: true })).toBeVisible();
+  await expect(suggestions).toHaveCount(0);
+  await page.getByRole("button", { name: "Add 2 to system", exact: true }).click();
+  const organize = page.getByRole("dialog", { name: "Add to system", exact: true });
+  await expect(organize).toContainText("Porch " + key + " north");
+  await expect(organize).toContainText("Porch " + key + " south");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Dismiss import summary" }).click();
+  await expect(suggestions).toBeVisible();
+  await page.getByRole("searchbox", { name: "Search devices" }).fill("Porch " + key);
+  await expect(suggestions).toHaveCount(0);
+  await expect(page.getByText("Already Porch " + key + " north", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 test("choose a monitored battery reading, keep its identity and reopen the saved rule", async ({ page }, info) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });

@@ -3,7 +3,9 @@ import { addressSearch, addressLabel } from "./addressSearch";
 import { and, asc, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { normaliseSearchText, searchTerms } from "@/features/search/terms";
-import { importOwners, importReadings, importReviewKey, isUnifiOnlyDevice, possibleEquipment, type PossibleEquipment } from "./importReview";
+import { adoptionIndex, type Adoption } from "./adoption";
+import { ignoredImportDevices, importCatalog, importOwners, importReadings, importReviewKey,
+  isUnifiOnlyDevice, possibleEquipment, type PossibleEquipment } from "./importReview";
 import {
   asset,
   assetHaLink,
@@ -13,7 +15,6 @@ import {
   haEntityRename,
   haEntityState,
   haFloor,
-  haReview,
   location,
   locationMapping,
 } from "@/db/schema";
@@ -47,6 +48,8 @@ export interface RegistryEntityRow {
 
 export interface RegistryDeviceRow {
   deviceId: string;
+  firstSeenMs: number;
+  adoption?: Adoption;
   name: string | null;
   nameByUser: string | null;
   manufacturer: string | null;
@@ -173,8 +176,7 @@ export function browseRegistry(
   tx: Db,
   options: RegistryBrowseOptions,
 ): RegistryBrowseResult {
-  const ignoredDevices = new Set(tx.select({ registryId: haReview.registryId }).from(haReview)
-    .where(and(eq(haReview.kind, "device"), eq(haReview.ignored, true))).all().map(row => row.registryId));
+  const ignoredDevices = ignoredImportDevices(tx);
   const devices = tx
     .select()
     .from(haDevice)
@@ -223,7 +225,9 @@ export function browseRegistry(
   }
 
   const linkedByDevice = importOwners(tx);
-  const possibleByDevice = possibleEquipment(tx);
+  const catalog = importCatalog(tx);
+  const possibleByDevice = possibleEquipment(tx, catalog);
+  const adoptionFor = adoptionIndex(tx, catalog, reviewReadings);
   const typed = searchTerms(options.query);
   const exact = addressSearch(tx, typed);
   const terms = typed.map(term => exact?.typed === term ? exact.address : term);
@@ -297,9 +301,12 @@ export function browseRegistry(
     }
 
     const mapping = device.areaId === null ? undefined : mappings.get(device.areaId);
+    const adoption = owners.length || ignoredDevices.has(device.deviceId) ? undefined : adoptionFor(device.deviceId, possible);
 
     rows.push({
       deviceId: device.deviceId,
+      firstSeenMs: device.firstSeenMs,
+      ...(adoption && { adoption }),
       name: device.name,
       nameByUser: device.nameByUser,
       manufacturer: device.manufacturer,

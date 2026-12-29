@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { adoptionGroups, adoptionPicks } from "@/app/(app)/settings/home-assistant/adoptionGroups";
 import { browserEntity } from "@/app/(app)/home-assistant/browserEntity";
 import { isBatteryPercentage } from "@/features/assets/equipmentEntityRole";
 import type { RegistryEntityRow } from "@/server/queries/ha/registry";
@@ -19,6 +20,45 @@ function pick(index: number): PickedDevice {
 function reading(domain: string, registryId: string) {
   return { domain, registryId, entityId: domain + "." + registryId } as BrowserEntity;
 }
+
+describe("suggested imports", () => {
+  const ready = (i: number): BrowserDevice => ({ ...pick(i).device, name: "Light " + i, owners: [],
+    linkedAssetId: null, suggestedLocationName: "Room", firstSeenMs: i, adoption: "ready" });
+  const floor = (devices: BrowserDevice[]) => [{ floorName: "Downstairs", floorId: "lower",
+    areas: [{ areaId: "hall", areaName: "Hall", devices }] }];
+  it("keeps suggestions in one request, groups by room identity, and leaves binding decisions explicit", () => {
+    const devices = Array.from({ length: 51 }, (_, i) => ready(i));
+    devices.push({ ...ready(52), suggestedLocationId: "different" });
+    const entities = Object.fromEntries(devices.map((row, i) => [row.deviceId,
+      [{ ...reading("light", "bulb" + i), liveness: "live" as const }]]));
+    const { batches } = adoptionGroups(floor(devices), entities);
+    expect(batches.map(row => [row.devices.length, row.latest])).toEqual([[1, 52], [1, 50], [50, 49]]);
+    const large = batches[2]!;
+    expect(large.type).toBe("Lighting");
+    const picks = [...adoptionPicks(large, entities).values()];
+    const chunks = importChunks("owner", picks, "request");
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]?.input.devices[0]).toMatchObject({ guided: "ready", category: "electrical", entities: [], mappedLocationId: "room" });
+    expect(needsReview(picks[0]!, { ...ready(0), adoption: "check" })).toBe(true);
+    expect(needsReview(picks[0]!, ready(0))).toBe(false);
+  });
+  it("separates decisions and never treats an ambiguous or unavailable device as ready", () => {
+    const possible = { id: "unit", name: "Fixture", room: "Room" };
+    const { batches, check, place } = adoptionGroups(floor([ready(1),
+      { ...ready(2), adoption: "match", possible }, { ...ready(3), adoption: "check" },
+      { ...ready(4), adoption: "place", suggestedLocationId: null }, { ...ready(5), ignored: true },
+      { ...ready(6), linkedAssetId: "old" }, { ...ready(7), entryType: "service" },
+      { ...ready(8), possible }, { ...ready(9), suggestedLocationSource: "suggested" },
+    ]), {});
+    expect(batches.map(b => b.status)).toEqual(["match", "ready"]);
+    expect(batches.flatMap(b => b.devices.map(row => row.deviceId))).toEqual(["device2", "device1"]);
+    expect(check.map(row => row.deviceId)).toEqual(["device3"]);
+    expect(place.map(row => row.deviceId)).toEqual(["device4"]);
+    const suggested = [...adoptionPicks(batches[0]!, {}).values()][0]!;
+    expect(suggested.guided).toBe("match");
+    expect(suggested.matchChoice).toBeUndefined();
+  });
+});
 
 describe("Home Assistant reading payloads", () => {
   const reading = {

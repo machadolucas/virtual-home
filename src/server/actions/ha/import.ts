@@ -25,7 +25,9 @@ import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import { userContext } from "@/server/queries/settings/household";
 import { readAreaMappings } from "@/server/queries/ha/registry";
 import { importReceiptKey, importSystemReview, importSystemReviewInput, type ImportedUnit } from "@/server/queries/ha/importSystemReview";
-import { importOwners, importReadings, importReviewKey, importTargets, isUnifiOnlyDevice, possibleEquipment } from "@/server/queries/ha/importReview";
+import { adoptionIndex } from "@/server/queries/ha/adoption";
+import { ignoredImportDevices, importCatalog, importOwners, importReadings, importReviewKey,
+  importTargets, isUnifiOnlyDevice, possibleEquipment } from "@/server/queries/ha/importReview";
 import { importDeviceInput, importDevicesInput } from "./schemas";
 
 /**
@@ -232,8 +234,12 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
       const mappings = readAreaMappings(tx);
       const ids = selection.devices.map(device => device.deviceId);
       const owners = importOwners(tx, ids);
-      const possibleByDevice = possibleEquipment(tx);
+      const ignoredDevices = ignoredImportDevices(tx);
+      const catalog = importCatalog(tx);
+      const possibleByDevice = possibleEquipment(tx, catalog);
       const readings = importReadings(tx, ids);
+      const guidedIds = selection.devices.filter(row => row.guided).map(row => row.deviceId);
+      const adoptionFor = guidedIds.length ? adoptionIndex(tx, catalog, readings, guidedIds) : undefined;
       const devices = new Map(tx.select().from(haDevice).where(inArray(haDevice.deviceId, ids)).all()
         .map(row => [row.deviceId, row]));
       const saved: ImportResult = { createdCount: 0, skipped: [] };
@@ -243,6 +249,13 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
       for (const selectedDevice of selection.devices) {
         const { deviceId } = selectedDevice;
         const device = devices.get(deviceId);
+        const possible = possibleByDevice.get(deviceId);
+        const ignored = ignoredDevices.has(deviceId);
+        if (selectedDevice.guided && (ignored || owners.has(deviceId)
+          || selectedDevice.guided !== adoptionFor?.(deviceId, possible))) {
+          skipped.push({ deviceId, reason: "ha_import_changed" });
+          continue;
+        }
         if (!device) {
           skipped.push({ deviceId, reason: "not_in_registry" });
           continue;
@@ -256,7 +269,7 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
           continue;
         }
         const options = readings.get(deviceId) ?? [];
-        if (isHaIgnored(tx, "device", deviceId) || selectedDevice.entities.some(entity =>
+        if (ignored || selectedDevice.entities.some(entity =>
           options.some(row => row.registryId === entity.registryId && row.ignored))) {
           skipped.push({ deviceId, reason: "ignored" });
           continue;
@@ -271,7 +284,6 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
         // guess, and applying it to a batch would turn a guess into recorded fact.
         const mapping = device.areaId === null ? undefined : mappings.get(device.areaId);
         const mappedLocationId = !isVirtual && mapping?.source === "confirmed" ? mapping.locationId : null;
-        const possible = possibleByDevice.get(deviceId);
         if (selectedDevice.deviceKey !== importReviewKey(device, [], readings, possible)
           || !!selectedDevice.matchChoice !== !!possible
           || selectedDevice.mappedLocationId !== mappedLocationId) {

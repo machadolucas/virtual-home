@@ -1074,10 +1074,123 @@ describe("importHaDevice", () => {
         source: "confirmed", createdAtMs: 1, updatedAtMs: 1 }).run();
     });
     const { deviceId, registryId } = seedDevice({ areaId });
-    const current = (query = "") => browseRegistry(db, { query, includeHidden: true, hideDead: false }).groups
+    const current = (query = "", includeIgnored = false) => browseRegistry(db, { query, includeHidden: true, hideDead: false, includeIgnored }).groups
       .flatMap(floor => floor.areas.flatMap(area => area.devices)).find(device => device.deviceId === deviceId)!;
     return { db, assetId, areaId, deviceId, registryId, current };
   }
+
+  function guidedUnit() {
+    const unit = possibleUnit();
+    writeTx(unit.db, tx => {
+      tx.update(haEntity).set({ domain: "fan", entityId: "fan.unit", liveState: "on", liveAtMs: 42 }).run();
+      tx.update(haDevice).set({ firstSeenMs: 10, nameByUser: "Bench fan" }).run();
+    });
+    const choose = (guided: "ready" | "match", matchChoice?: "existing" | "separate") => ({
+      ...batch(unit.deviceId), devices: [{ ...bulkChoice(unit.deviceId), guided, matchChoice }],
+    });
+    const changed = { createdCount: 0, skipped: [{ deviceId: unit.deviceId, reason: "ha_import_changed" }] };
+    return { ...unit, choose, changed };
+  }
+
+  it("only guides a real device with measured primary hardware and a current confirmed room", () => {
+    const { db, current, registryId, deviceId } = guidedUnit();
+    expect(current()).toMatchObject({ firstSeenMs: 10, adoption: "match" });
+    writeTx(db, tx => tx.update(locationMapping).set({ source: "suggested" }).run());
+    expect(current().adoption).toBe("place");
+    writeTx(db, tx => {
+      tx.update(locationMapping).set({ source: "confirmed" }).run();
+      tx.update(location).set({ needsReconciliation: true }).where(eq(location.id, world.locationId)).run();
+    });
+    expect(current().adoption).toBe("place");
+    writeTx(db, tx => {
+      tx.update(location).set({ needsReconciliation: false }).where(eq(location.id, world.locationId)).run();
+      tx.update(haArea).set({ removedAtMs: 50 }).run();
+    });
+    expect(current().adoption).toBe("place");
+    writeTx(db, tx => tx.update(haArea).set({ removedAtMs: null }).run());
+    for (const target of [{ kind: "entity" as const, registryId }, { kind: "device" as const, registryId: deviceId }]) {
+      writeTx(db, tx => changeHaReview(tx, world.user.id, [target], true));
+      expect(current("", true).adoption).toBeUndefined();
+      writeTx(db, tx => changeHaReview(tx, world.user.id, [target], false));
+      expect(current().adoption).toBe("match");
+    }
+    writeTx(db, tx => tx.update(haDevice).set({ entryType: "service" }).run());
+    expect(current().adoption).toBeUndefined();
+    writeTx(db, tx => tx.update(haDevice).set({ entryType: null, disabledBy: "user" }).run());
+    expect(current().adoption).toBeUndefined();
+    writeTx(db, tx => tx.update(haDevice).set({ disabledBy: null, name: null, nameByUser: null }).run());
+    expect(current().adoption).toBeUndefined();
+  });
+
+  it("requires a fresh explicit decision on a guided match, with no automatic reading links", async () => {
+    const { db, choose, changed, current, assetId } = guidedUnit();
+    expect(unwrap(await importHaDevices(choose("match")))).toEqual(changed);
+    expect(unwrap(await importHaDevices(choose("ready", "existing")))).toEqual(changed);
+    const stale = choose("match", "existing");
+    writeTx(db, tx => tx.update(asset).set({ name: "Revised unit" }).run());
+    expect(unwrap(await importHaDevices(stale))).toEqual(changed);
+    const retry = choose("match", "existing");
+    const result = unwrap(await importHaDevices(retry));
+    expect(result).toEqual({ createdCount: 0, linkedCount: 1, skipped: [] });
+    expect(current().adoption).toBeUndefined();
+    expect(db.select().from(assetHaLink).all()).toMatchObject([{ assetId, linkKind: "device", role: "primary" }]);
+    writeTx(db, tx => tx.update(haEntity).set({ liveState: "unavailable" }).run());
+    expect(unwrap(await importHaDevices(retry))).toEqual(result);
+  });
+
+  it("keeps uncertain same-room units out of quick creation even with an ignored twin outside search", async () => {
+    const { db, choose, changed, current, areaId, assetId } = guidedUnit();
+    const twin = seedDevice({ areaId });
+    writeTx(db, tx => {
+      tx.update(haDevice).set({ nameByUser: "Wall fan" }).where(eq(haDevice.deviceId, twin.deviceId)).run();
+      tx.update(haEntity).set({ domain: "fan", entityId: "fan.wall", liveState: "off", liveAtMs: 42 })
+        .where(eq(haEntity.registryId, twin.registryId)).run();
+      changeHaReview(tx, world.user.id, [{ kind: "device", registryId: twin.deviceId }], true);
+    });
+    expect(current("Bench fan").possible).toBeUndefined();
+    expect(current("Bench fan").adoption).toBe("check");
+    expect(unwrap(await importHaDevices(choose("ready")))).toEqual(changed);
+    writeTx(db, tx => changeHaReview(tx, world.user.id, [{ kind: "device", registryId: twin.deviceId }], false));
+    unwrap(await importHaDevice({ deviceId: twin.deviceId, existingAssetId: assetId, category: "other", name: "Wall fan" }));
+    expect(current().adoption).toBe("ready");
+    const input = choose("ready");
+    writeTx(db, tx => tx.update(assetHaLink).set({ linkState: "missing" }).run());
+    expect(current().adoption).toBe("check");
+    expect(unwrap(await importHaDevices(input))).toEqual(changed);
+    writeTx(db, tx => tx.update(assetHaLink).set({ linkState: "active" }).run());
+    expect(unwrap(await importHaDevices(choose("ready")))).toEqual({ createdCount: 1, skipped: [] });
+  });
+
+  it("rechecks liveness, names, mapping and new collisions without binding changing values or blocking manual review", async () => {
+    const { db, current, choose, deviceId, changed } = guidedUnit();
+    writeTx(db, tx => tx.update(asset).set({ modelName: null }).run());
+    expect(current().adoption).toBe("ready");
+    const original = choose("ready");
+    const retry = () => importHaDevices({ ...original, idempotencyKey: newId() });
+    writeTx(db, tx => tx.update(haEntity).set({ liveRestored: true }).run());
+    expect(current().adoption).toBeUndefined();
+    expect(unwrap(await retry())).toEqual(changed);
+    writeTx(db, tx => tx.update(haEntity).set({ liveRestored: false, liveState: "unavailable" }).run());
+    expect(unwrap(await retry())).toEqual(changed);
+    writeTx(db, tx => {
+      tx.update(haEntity).set({ liveState: "off", liveAtMs: 55 }).run();
+      tx.update(locationMapping).set({ source: "suggested" }).run();
+    });
+    expect(unwrap(await retry())).toEqual(changed);
+    writeTx(db, tx => {
+      tx.update(locationMapping).set({ source: "confirmed" }).run();
+      tx.update(haDevice).set({ nameByUser: "New name" }).run();
+    });
+    expect(unwrap(await retry())).toEqual(changed);
+    writeTx(db, tx => {
+      tx.update(haDevice).set({ nameByUser: "Bench fan" }).run();
+      tx.update(asset).set({ name: "BÉNCH  FAN" }).run();
+    });
+    expect(current().reviewKey).toBe(original.devices[0]!.deviceKey);
+    expect(current().adoption).toBe("check");
+    expect(unwrap(await retry())).toEqual(changed);
+    expect(unwrap(await importHaDevices(batch(deviceId)))).toEqual({ createdCount: 1, skipped: [] });
+  });
 
   it("rechecks the room used to rank equipment before applying an existing link", async () => {
     const { db, assetId, deviceId } = possibleUnit();

@@ -7,6 +7,7 @@ export type PickedDevice = {
   readings: { registryId: string; address: string; role: HaLinkRole }[];
   changed?: boolean;
   matchChoice?: "existing" | "separate";
+  guided?: "ready" | "match";
   reference?: string;
 };
 
@@ -59,6 +60,7 @@ export function chooseReading(item: PickedDevice, entity: BrowserEntity, role: H
 
 export function needsReview(item: PickedDevice, current: BrowserDevice | undefined) {
   return !!item.changed || !!current && (item.device.reviewKey !== current.reviewKey ||
+    (item.guided !== undefined && item.guided !== current.adoption) ||
     confirmedRoom(item.device) !== confirmedRoom(current) || !!current.ignored || !!current.linkedAssetId);
 }
 
@@ -66,7 +68,8 @@ export function importChunks(accountId: string, picks: PickedDevice[], key: stri
   const chunks = [];
   for (let i = 0; i < picks.length; i += 50) {
     const rows = picks.slice(i, i + 50);
-    const devices = rows.map(({ device, category, readings, matchChoice }) => ({
+    const devices = rows.map(({ device, category, readings, matchChoice, guided }) => ({
+      ...(guided && { guided }),
       ...(matchChoice && { matchChoice }),
       deviceId: device.deviceId, deviceKey: device.reviewKey, mappedLocationId: confirmedRoom(device),
       category, entities: readings.map(({ registryId, role }) => ({ registryId, role })),

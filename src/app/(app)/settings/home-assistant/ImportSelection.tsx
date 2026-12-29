@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useImperativeHandle, useRef, useState, type RefObject } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronRight, X } from "lucide-react";
 import { ASSET_CATEGORIES, type AssetCategory } from "@/db/schema";
@@ -56,9 +56,11 @@ function Summary({ result }: { result: ImportProgress }) {
 }
 
 export const ImportSelection = memo(function ImportSelection({
-  accountId, selected, current, registry, entities, busy, filtering, onBusy, onChange, onUnconfirmed,
+  accountId, selected, current, registry, entities, busy, filtering, onBusy, onChange, onUnconfirmed, startReview, onReceipt,
 }: {
   accountId: string;
+  startReview: RefObject<(() => void) | null>;
+  onReceipt: (active: boolean) => void;
   selected: Map<string, PickedDevice>;
   current: Map<string, BrowserDevice>;
   registry: ReadonlyMap<string, BrowserDevice>;
@@ -90,6 +92,12 @@ export const ImportSelection = memo(function ImportSelection({
   const links = picks.length - decisions.length - creating.size;
   const outside = picks.filter(row => !current.has(row.device.deviceId)).length;
   const locked = busy || !!uncertain;
+  useImperativeHandle(startReview, () => () => {
+    lastFocusedDevice.current = null;
+    setOpen(true);
+  }, []);
+  const receiptShown = !picks.length && !!result;
+  useEffect(() => onReceipt(receiptShown), [onReceipt, receiptShown]);
 
   function nextDecision() {
     const previous = picks.findIndex(row => row.device.deviceId === lastFocusedDevice.current);
@@ -187,7 +195,9 @@ export const ImportSelection = memo(function ImportSelection({
           {uncertain ? "Confirm import" : `Import ${picks.length}`}
         </Button>
       </>}>
-      <p className="mb-3 text-xs leading-5">Whole devices include supported readings and controls. Only confirmed rooms are filled in.</p>
+      <p className="mb-3 text-xs leading-5">{picks.some(row => row.guided) &&
+        "Each new unit gets a record for manuals, supplies and maintenance. "}
+        Whole devices include supported readings and controls. Only confirmed rooms are filled in.</p>
       {outside > 0 && <div className="mb-3 flex flex-wrap items-center justify-between gap-1 rounded-md bg-surface-2 p-2">
         <p>{outside} outside this view</p>
         {!locked && <Button size="sm" className="max-md:min-h-11"
@@ -207,7 +217,7 @@ export const ImportSelection = memo(function ImportSelection({
           const title = deviceTitle(device);
           const room = confirmedRoom(device) ? device.suggestedLocationName : null;
           const stale = !uncertain && changed.has(row);
-          const reload = stale && latest && !latest.linkedAssetId && !latest.ignored &&
+          const reload = stale && latest && !latest.linkedAssetId && !latest.ignored && (!row.guided || latest.adoption === row.guided) &&
             needsReview({ ...row, changed: false }, latest) ? latest : undefined;
           const actionId = `${reviewId}-action-${index}`;
           const infoId = `${reviewId}-info-${index}`;
@@ -236,6 +246,7 @@ export const ImportSelection = memo(function ImportSelection({
               {reload && <Button id={actionId} aria-describedby={description} size="sm" className="max-md:min-h-11"
                 disabled={busy} onClick={() => changeOne(id, {
                   device: reload, reference: deviceReference(reload, entities[id] ?? []),
+                  ...(row.guided && { guided: row.guided }),
                   category: suggestedCategory(reload, entities[id] ?? []), readings: [],
                 })}>Reload device</Button>}
             </div>}

@@ -12,6 +12,11 @@ type Owner = { id: string; name: string; wholeDevice: boolean };
 type Device = typeof haDevice.$inferSelect;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
+export function ignoredImportDevices(tx: Db) {
+  return new Set(tx.select({ registryId: haReview.registryId }).from(haReview)
+    .where(and(eq(haReview.kind, "device"), eq(haReview.ignored, true))).all().map(row => row.registryId));
+}
+
 /** Sharing by just one reading counts too. Never pick an arbitrary first owner of shared hardware. */
 export function importOwners(tx: Db, deviceIds?: string[]) {
   const source = sql<string | null>`coalesce(${assetHaLink.haDeviceId}, ${haEntity.deviceId})`;
@@ -76,9 +81,10 @@ export function isUnifiOnlyDevice(device: Pick<Device, "identifiersJson">, readi
 
 export type PossibleEquipment = { id: string; name: string; room: string; roomId: string };
 
-function uniqueProducts<T extends { manufacturer: string | null; model: string | null; roomId: string }>(rows: T[]) {
+function uniqueProducts<T extends { manufacturer: string | null; model: string | null; roomId: string | null }>(rows: T[]) {
   const unique = new Map<string, T | null>();
   for (const row of rows) {
+    if (row.roomId === null) continue;
     const product = productKey(row.manufacturer, row.model);
     if (!product) continue;
     const key = JSON.stringify([row.roomId, product]);
@@ -87,33 +93,47 @@ function uniqueProducts<T extends { manufacturer: string | null; model: string |
   return unique;
 }
 
-/** A hint only. Count siblings before filters, including ignored devices and units already linked.
- * Never confuse a search with evidence that the hardware is unique. */
-export function possibleEquipment(tx: Db) {
-  const pairs = new Map<string, PossibleEquipment>();
-  const units = uniqueProducts(tx.select({
+/** Share one complete catalog between the conservative shortcut and the existing product hint.
+ * Keep unplaced equipment in the catalog even though it can never be a positive room match. */
+export function importCatalog(tx: Db) {
+  const units = tx.select({
     id: asset.id, name: asset.name, room: location.name, roomId: location.id,
     manufacturer: asset.manufacturer, model: asset.modelName,
     links: sql<number>`count(${assetHaLink.id})`,
+    missing: sql<number>`count(case when ${assetHaLink.linkState} = 'missing' then 1 end)`,
+    primaryDeviceId: sql<string | null>`max(case when ${assetHaLink.linkState} in ('active','renamed')
+      and ${assetHaLink.role} = 'primary' then ${assetHaLink.haDeviceId} end)`,
   }).from(asset)
-    .innerJoin(location, eq(location.id, equipmentDirectoryLocationId))
+    .leftJoin(location, and(eq(location.id, equipmentDirectoryLocationId),
+      eq(location.kind, "room"), eq(location.needsReconciliation, false)))
     .leftJoin(assetHaLink, eq(assetHaLink.assetId, asset.id))
-    .where(and(inArray(asset.status, ["installed", "planned"]), isNull(asset.replacedByAssetId),
-      eq(asset.isVirtual, false), eq(location.kind, "room"), eq(location.needsReconciliation, false)))
-    .groupBy(asset.id).all());
-  if (!units.size) return pairs;
-  const devices = uniqueProducts(tx.select({
+    .where(and(inArray(asset.status, ["installed", "planned"]), isNull(asset.replacedByAssetId), eq(asset.isVirtual, false)))
+    .groupBy(asset.id).all();
+  const devices = tx.select({
     id: haDevice.deviceId, manufacturer: haDevice.manufacturer, model: haDevice.model,
-    disabled: haDevice.disabledBy, roomId: locationMapping.locationId,
+    name: haDevice.name, nameByUser: haDevice.nameByUser, areaId: haDevice.areaId,
+    disabled: haDevice.disabledBy, roomId: location.id,
   }).from(haDevice)
-    .innerJoin(haArea, eq(haArea.areaId, haDevice.areaId))
-    .innerJoin(locationMapping, eq(locationMapping.haId, haArea.areaId))
-    .where(and(eq(locationMapping.haKind, "area"), eq(locationMapping.source, "confirmed"),
-      isNull(haArea.removedAtMs), isNull(haDevice.removedAtMs), sql`coalesce(${haDevice.entryType}, '') <> 'service'`))
-    .all());
+    .leftJoin(haArea, and(eq(haArea.areaId, haDevice.areaId), isNull(haArea.removedAtMs)))
+    .leftJoin(locationMapping, and(eq(locationMapping.haId, haArea.areaId),
+      eq(locationMapping.haKind, "area"), eq(locationMapping.source, "confirmed")))
+    .leftJoin(location, and(eq(location.id, locationMapping.locationId),
+      eq(location.kind, "room"), eq(location.needsReconciliation, false)))
+    .where(and(isNull(haDevice.removedAtMs), sql`coalesce(${haDevice.entryType}, '') <> 'service'`))
+    .all();
+  return { units, devices };
+}
+
+/** A hint only. Count siblings before filters, including ignored devices and units already linked.
+ * Never confuse a search with evidence that the hardware is unique. */
+export function possibleEquipment(tx: Db, catalog = importCatalog(tx)) {
+  const pairs = new Map<string, PossibleEquipment>();
+  const units = uniqueProducts(catalog.units);
+  if (!units.size) return pairs;
+  const devices = uniqueProducts(catalog.devices);
   for (const [key, unit] of units) {
     const device = devices.get(key);
-    if (!unit || unit.links || !device || device.disabled) continue;
+    if (!unit || unit.roomId === null || unit.room === null || unit.links || !device || device.disabled) continue;
     pairs.set(device.id, { id: unit.id, name: unit.name, room: unit.room, roomId: unit.roomId });
   }
   return pairs;

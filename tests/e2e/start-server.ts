@@ -432,13 +432,23 @@ async function seedHaImportDevices(handle: DbHandle): Promise<void> {
             domain: "switch", name: "Probe switch", liveState: "on", liveAtMs: at, firstSeenMs: at, lastSeenMs: at }).run();
         }
       }
+      for (const side of ["north", "south", "spare"]) {
+        const id = `guide-${viewport}-${side}`;
+        tx.insert(haDevice).values({
+          deviceId: id, name: `Porch ${viewport} ${side}`, areaId: room && side !== "spare" ? "fixture-display-area" : null,
+          manufacturer: "Demo", model: "Entry", firstSeenMs: at, lastSeenMs: at,
+        }).run();
+        tx.insert(haEntity).values({ deviceId: id, registryId: id + "-entity", entityId: `light.guide_${viewport}_${side}`,
+          domain: "light", platform: "demo", liveState: "off", liveRestored: false, liveAtMs: at,
+          firstSeenMs: at, lastSeenMs: at }).run();
+      }
       for (const suffix of ["", "_backup"]) {
         const id = `paired-${viewport}${suffix}`;
         const entityId = `light.twins_${viewport}${suffix}`;
         tx.insert(haDevice).values({ deviceId: id, name: `Twin ${viewport}-kit`, areaId: room ? "fixture-display-area" : null,
           firstSeenMs: at, lastSeenMs: at }).run();
         tx.insert(haEntity).values({ deviceId: id, registryId: id + "-entity", entityId,
-          domain: "light", liveState: "off", liveRestored: false, liveAtMs: at, firstSeenMs: at, lastSeenMs: at }).run();
+          domain: "light", platform: "demo", liveState: "off", liveRestored: false, liveAtMs: at, firstSeenMs: at, lastSeenMs: at }).run();
       }
       for (const kind of ["light", "climate"]) {
         const id = `review-${viewport}-${kind}`;

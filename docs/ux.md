@@ -1513,6 +1513,15 @@ replacements in **Connections**. If several units need attention, expand the cou
 choose one. This list stays visible across device searches and filters, even when a device
 has disappeared from Home Assistant. Room-specific imports omit this shortcut.
 
+On an unfiltered visit, **Suggested imports** offers devices with useful readings
+from the last Home Assistant snapshot. Open a room group to review up to 50 at
+once. Review only selects the devices. **Import** saves them. Matches need an
+explicit link or separate-unit choice. No individual reading role is assumed.
+After saving, **Add to system** can group those units. Dismiss the receipt for
+the next suggestion. In **See all**, check similar records under **Check links**
+and use **Choose room** to place a device without a confirmed area mapping.
+Search and the full list still include devices outside these suggestions.
+
 Narrow the list by Home Assistant area and link status. **Available** includes
 unlinked devices with a **Possible match**. **Linked** shows devices with one
 or more equipment links. With no pending selections, **Group equipment in Systems**

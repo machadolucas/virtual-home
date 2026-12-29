@@ -28,6 +28,7 @@ import { isBatteryPercentage } from "@/features/assets/equipmentEntityRole";
 import { useAction } from "@/features/settings/actionClient";
 import { rankImportTargets, type ImportTarget } from "./importTargets";
 import { ImportSelection } from "./ImportSelection";
+import { Adoption } from "./Adoption";
 import { chooseReading, deviceReference, deviceTitle, duplicateNames, needsReview, suggestedCategory, type PickedDevice } from "./importBatch";
 import { importHaDevice } from "@/server/actions/ha/import";
 
@@ -49,6 +50,8 @@ const NO_LOCATION = "__none";
 const NO_ROLE = "__skip";
 
 export interface BrowserDevice {
+  adoption?: "ready" | "match" | "check" | "place";
+  firstSeenMs?: number;
   ignored?: boolean;
   deviceId: string;
   name: string | null;
@@ -175,6 +178,8 @@ export function RegistryBrowser({
     setVisit(previous => ({ key: (previous?.key ?? 0) + 1, open: true, device, start }));
   }, []);
   const locked = bulkBusy || unconfirmed || !!visit?.resume;
+  const startReview = useRef<(() => void) | null>(null);
+  const [receipt, setReceipt] = useState(false);
   /**
    * The filter values as of *now*, read at the moment the debounced push fires.
    *
@@ -444,6 +449,16 @@ export function RegistryBrowser({
           {filtering ? "Updating…" : remaining ? `Showing ${shown} of ${visibleDeviceCount} devices` : `${visibleDeviceCount} shown`}
         </span>
       </div>
+      {!destination && !query && !filtering && !area && view === "all" && !extraFilters &&
+        !selected.size && !locked && !receipt && (
+        <Adoption groups={groups} entities={entitiesByDevice} openDevice={openDevice}
+          canLink={targetIds.size > 0}
+          review={picks => {
+            if (!picks.size || !startReview.current) return;
+            setSelected(picks);
+            startReview.current();
+          }} />
+      )}
       {view === "possible" && visibleDeviceCount > 0 && <p className="text-sm text-ink-2">
         Same make and model in a confirmed room. Review each match before linking.
       </p>}
@@ -503,6 +518,7 @@ export function RegistryBrowser({
         </FilteringContext.Provider>
       )}
       {!destination && <ImportSelection accountId={accountId} selected={selected} current={visible} registry={registry}
+        startReview={startReview} onReceipt={setReceipt}
         entities={entitiesByDevice} onChange={setSelected} busy={bulkBusy} filtering={filtering || !!visit?.resume} onUnconfirmed={setUnconfirmed}
         onBusy={handleBulkBusy} />}
     </div>
@@ -750,7 +766,7 @@ type ImportDialogProps = {
 };
 
 type ImportStart = { mode: "new" | "existing"; targetId?: string };
-type OpenDevice = (button: HTMLButtonElement, device: BrowserDevice, start: ImportStart) => void;
+export type OpenDevice = (button: HTMLButtonElement, device: BrowserDevice, start: ImportStart) => void;
 type ImportVisit = { key: number; device: BrowserDevice; start: ImportStart; open: boolean; resume?: BrowserDevice };
 
 function ImportActions({ device, referenceId, possible, hasTargets, disabled, openDevice }: {
