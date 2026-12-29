@@ -7,6 +7,7 @@ import { ASSET_CATEGORIES, type AssetCategory } from "@/db/schema";
 import { CATEGORY_LABEL, HA_LINK_ROLE_LABEL } from "@/features/assets/labels";
 import { IgnoreButton } from "@/features/ha/ReviewControls";
 import { importHaDevices } from "@/server/actions/ha/import";
+import { ImportedSystem } from "./ImportedSystem";
 import { Button, IconButton, Sheet } from "@/ui";
 import type { BrowserDevice, BrowserEntity } from "./RegistryBrowser";
 import {
@@ -85,7 +86,11 @@ export function ImportSelection({
   function edit(next: Map<string, PickedDevice>) {
     if (busy) return;
     if (!next.size) setOpen(false);
-    setLast(null);
+    // Keep confirmed chunks during a correction in the same review. Clearing an
+    // uncertain save ends that review without implying the import was complete.
+    setLast(result && !uncertain && result.confirmed?.length
+      ? { picks: next, outcome: { ...result, failure: undefined, remaining: [...next.values()] } }
+      : null);
     onUnconfirmed(false);
     onChange(next);
   }
@@ -104,7 +109,7 @@ export function ImportSelection({
     try {
       const chunks = uncertain ?? importChunks(accountId, picks,
         globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`);
-      const outcome = await saveChunks(chunks, importHaDevices, setDone, uncertain ? result ?? undefined : undefined);
+      const outcome = await saveChunks(chunks, importHaDevices, setDone, result ?? undefined);
       const next = new Map(outcome.remaining.map(row => [row.device.deviceId, row]));
       setLast({ picks: next, outcome });
       onUnconfirmed(!!outcome.uncertain);
@@ -123,6 +128,7 @@ export function ImportSelection({
     <div className="sticky bottom-1 z-10 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-line-strong bg-surface px-3 py-2 shadow-pop">
       {noPicks && result ? <>
         <Summary result={result} />
+        <ImportedSystem accountId={accountId} result={result} current={current} filtering={filtering} />
         <IconButton ref={returnTo} label="Dismiss import summary" icon={<X />} onClick={() => setLast(null)} />
       </> : <>
         <div className="min-w-0 flex-1 text-sm">

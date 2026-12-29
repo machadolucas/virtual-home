@@ -58,6 +58,8 @@ import {
   memberAccess,
   location,
   locationMapping,
+  system,
+  systemAsset,
   user,
   userNotifyDevice,
 } from "@/db/schema";
@@ -80,7 +82,8 @@ import {
   decideLocationMapping,
   refreshMappingSuggestions,
 } from "@/server/actions/ha/mappings";
-import { importHaDevice, importHaDevices } from "@/server/actions/ha/import";
+import { importHaDevice, importHaDevices, reviewImportedEquipment } from "@/server/actions/ha/import";
+import { addSystemMembers, upsertSystem } from "@/server/actions/assets/systems";
 import { changeHaReview, ignoredHaItems } from "@/server/services/haReview";
 import {
   deleteConditionRule,
@@ -894,9 +897,142 @@ describe("importHaDevice", () => {
     const saved = unwrap(await importHaDevices(retry));
     expect(saved).toEqual({ createdCount: 0, linkedCount: 1, skipped: [] });
     expect(unwrap(await importHaDevices(retry))).toEqual(saved);
+    const review = unwrap(await reviewImportedEquipment({
+      accountId: world.user.id, requestIds: [retry.idempotencyKey], expectedCount: 1,
+    }));
+    expect(review.rows).toEqual([{ id: assetId, name: "Handwritten name", deviceId,
+      locationPath: "Example House · Autotalli", houseSymbol: null }]);
     expect(db.select().from(asset).all()).toMatchObject([{ id: assetId, category: "hvac", name: "Handwritten name" }]);
     expect(db.select().from(assetHaLink).all()).toHaveLength(2);
     expect(current().possible).toBeUndefined();
+  });
+
+  it("reviews only confirmed equipment across chunks, including hidden results and later shared devices", async () => {
+    const { db } = world.handle;
+    const first = seedDevice(), skipped = seedDevice(), second = seedDevice();
+    const one = batch(first.deviceId, skipped.deviceId), two = batch(second.deviceId);
+    writeTx(db, tx => tx.update(haDevice).set({ removedAtMs: nowMs() }).where(eq(haDevice.deviceId, skipped.deviceId)).run());
+    const result = unwrap(await importHaDevices(one));
+    expect(result).toEqual({ createdCount: 1, skipped: [{ deviceId: skipped.deviceId, reason: "removed_in_ha" }] });
+    expect(unwrap(await importHaDevices(one))).toEqual(result);
+    unwrap(await importHaDevices(two));
+    const original = importOwners(db);
+    const a = original.get(first.deviceId)![0]!.id, b = original.get(second.deviceId)![0]!.id;
+    const other = seedAsset(world, { name: "Another owner" });
+    unwrap(await importHaDevice({ deviceId: first.deviceId, existingAssetId: other, name: "Another owner",
+      category: "other", review: reviewFor(first.deviceId, other) }));
+    const systemId = newId();
+    writeTx(db, tx => {
+      tx.update(haEntity).set({ hiddenBy: "user" }).where(eq(haEntity.deviceId, second.deviceId)).run();
+      tx.update(asset).set({ name: "User label" }).where(eq(asset.id, a)).run();
+      tx.update(assetHaLink).set({ linkState: "renamed" }).where(eq(assetHaLink.assetId, a)).run();
+      tx.insert(system).values({ id: systemId, name: "Office", kind: "other",
+        createdAtMs: nowMs(), updatedAtMs: nowMs(), createdBy: world.user.id, updatedBy: world.user.id }).run();
+      tx.insert(systemAsset).values([{ systemId, assetId: other }, { systemId, assetId: a }]).run();
+    });
+    const input = { accountId: world.user.id, requestIds: [two.idempotencyKey, one.idempotencyKey], expectedCount: 2 };
+    const before = db.select().from(auditLog).all();
+    expect(unwrap(await reviewImportedEquipment(input))).toEqual({
+      rows: [
+        { id: b, deviceId: second.deviceId, name: "Parmair MAC 120", locationPath: null, houseSymbol: null },
+        { id: a, deviceId: first.deviceId, name: "User label", locationPath: null, houseSymbol: null },
+      ],
+      systems: [{ id: systemId, name: "Office", kind: "other", memberCount: 2, memberAssetIds: [a] }],
+    });
+    expect(db.select().from(auditLog).all()).toEqual(before);
+    for (const patch of [
+      { requestIds: [one.idempotencyKey, one.idempotencyKey] },
+      { requestIds: [one.idempotencyKey, newId()] },
+      { expectedCount: 1 }, { expectedCount: 3 },
+    ]) expect(expectRefusal(await reviewImportedEquipment({ ...input, ...patch }))).toBe("ha_import_unavailable");
+    expect(expectRefusal(await reviewImportedEquipment({ ...input, expectedCount: 201 }))).toBe("invalid_request");
+    const member = seedUser(world.handle, { username: "another-member", name: "Other Member" });
+    mocks.userId.current = member.id;
+    expect(expectRefusal(await reviewImportedEquipment(input))).toBe("ha_link_account_changed");
+    expect(expectRefusal(await reviewImportedEquipment({ ...input, accountId: member.id }))).toBe("ha_import_unavailable");
+    mocks.userId.current = null;
+    expect(expectRefusal(await reviewImportedEquipment(input))).toBe("unauthorized");
+  });
+
+  it("rechecks the full approved import on both grouping writes and skips current members", async () => {
+    const { db } = world.handle;
+    const first = seedDevice(), second = seedDevice(), other = seedAsset(world);
+    const request = batch(first.deviceId, second.deviceId);
+    unwrap(await importHaDevices(request));
+    const expectedImport = { accountId: world.user.id, requestIds: [request.idempotencyKey], expectedCount: 2 };
+    const ids = unwrap(await reviewImportedEquipment(expectedImport)).rows.map(row => row.id);
+    const create = (list: string[]) => upsertSystem({
+      name: "Test import", kind: "other", expectedImport, members: list.map(assetId => ({ assetId })),
+    });
+    expect(expectRefusal(await create([ids[0]!]))).toBe("ha_import_unavailable");
+    expect(expectRefusal(await create([ids[0]!, other]))).toBe("ha_import_unavailable");
+    const { systemId } = unwrap(await upsertSystem({ name: "Existing", kind: "other", members: [{ assetId: ids[0] }] }));
+    const add = (assetIds: string[]) => addSystemMembers({ systemId, assetIds, expectedImport, idempotencyKey: newId() });
+    expect(expectRefusal(await add([other]))).toBe("ha_import_unavailable");
+    const member = seedUser(world.handle, { username: "group-member", name: "Other Member" });
+    mocks.userId.current = member.id;
+    expect(expectRefusal(await add(ids))).toBe("ha_link_account_changed");
+    expect(expectRefusal(await create(ids))).toBe("ha_link_account_changed");
+    mocks.userId.current = world.user.id;
+    writeTx(db, tx => tx.update(assetHaLink).set({ linkState: "retired" }).where(eq(assetHaLink.assetId, ids[0]!)).run());
+    expect(expectRefusal(await create(ids))).toBe("ha_import_unavailable");
+    expect(expectRefusal(await add([ids[1]!]))).toBe("ha_import_unavailable");
+    expect(db.select().from(system).all()).toHaveLength(1);
+    expect(db.select().from(systemAsset).all()).toHaveLength(1);
+    writeTx(db, tx => tx.update(assetHaLink).set({ linkState: "active" }).where(eq(assetHaLink.assetId, ids[0]!)).run());
+    expect(unwrap(await add([ids[1]!]))).toEqual({ systemId, addedCount: 1 });
+    expect(unwrap(await create(ids)).systemId).not.toBe(systemId);
+  });
+
+  it("keeps earlier receipt counts replayable without guessing their units or using expired or damaged receipts", async () => {
+    const { db } = world.handle;
+    const request = batch(seedDevice().deviceId);
+    const result = unwrap(await importHaDevices(request));
+    const input = { accountId: world.user.id, requestIds: [request.idempotencyKey], expectedCount: 1 };
+    const row = db.select().from(idempotencyKey).get()!;
+    const receipt = JSON.parse(row.responseJson) as { payload: string; units: unknown[] };
+    const legacy = JSON.stringify({ payload: receipt.payload, result });
+    writeTx(db, tx => tx.update(idempotencyKey).set({ responseJson: legacy }).run());
+    expect(unwrap(await importHaDevices(request))).toEqual(result);
+    expect(expectRefusal(await reviewImportedEquipment(input))).toBe("ha_import_unavailable");
+    for (const responseJson of ["{", JSON.stringify({ ...receipt, units: [] }),
+      JSON.stringify({ ...receipt, result: { ...result, createdCount: 2 } })]) {
+      writeTx(db, tx => tx.update(idempotencyKey).set({ responseJson }).run());
+      expect(expectRefusal(await reviewImportedEquipment(input))).toBe("ha_import_unavailable");
+    }
+    writeTx(db, tx => tx.update(idempotencyKey)
+      .set({ responseJson: row.responseJson, createdAtMs: nowMs() - 86_400_001 }).run());
+    expect(expectRefusal(await reviewImportedEquipment(input))).toBe("ha_import_unavailable");
+  });
+
+  it("requires the same active association for every unit even if a link was repaired in place", async () => {
+    const { db } = world.handle;
+    const first = seedDevice(), second = seedDevice(), replacement = seedDevice();
+    const request = batch(first.deviceId, second.deviceId);
+    unwrap(await importHaDevices(request));
+    const input = { accountId: world.user.id, requestIds: [request.idempotencyKey], expectedCount: 2 };
+    const link = db.select().from(assetHaLink).where(eq(assetHaLink.haDeviceId, first.deviceId)).get()!;
+    const refused = async () => expect(expectRefusal(await reviewImportedEquipment(input))).toBe("ha_import_unavailable");
+    writeTx(db, tx => tx.update(assetHaLink).set({ haDeviceId: replacement.deviceId }).where(eq(assetHaLink.id, link.id)).run());
+    await refused();
+    writeTx(db, tx => tx.update(assetHaLink).set({ haDeviceId: first.deviceId, linkState: "retired" }).where(eq(assetHaLink.id, link.id)).run());
+    await refused();
+    writeTx(db, tx => {
+      tx.update(assetHaLink).set({ linkState: "active" }).where(eq(assetHaLink.id, link.id)).run();
+      tx.update(haDevice).set({ removedAtMs: nowMs() }).where(eq(haDevice.deviceId, first.deviceId)).run();
+    });
+    await refused();
+    writeTx(db, tx => {
+      tx.update(haDevice).set({ removedAtMs: null }).where(eq(haDevice.deviceId, first.deviceId)).run();
+      tx.update(asset).set({ status: "lost" }).where(eq(asset.id, link.assetId)).run();
+    });
+    await refused();
+    writeTx(db, tx => {
+      tx.update(asset).set({ status: "installed" }).where(eq(asset.id, link.assetId)).run();
+      tx.delete(assetHaLink).where(eq(assetHaLink.id, link.id)).run();
+      tx.insert(assetHaLink).values({ ...link, id: newId() }).run();
+    });
+    await refused();
   });
 
   it("lets a reviewed device stay separate without changing the existing unit", async () => {

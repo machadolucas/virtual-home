@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { isHaIgnored } from "@/server/services/haReview";
 import { revalidatePath } from "next/cache";
 import { and, eq, inArray } from "drizzle-orm";
-import { getDb, writeTx, type Db } from "@/db/client";
+import { getDb, readTx, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
 import {
   ASSET_CATEGORIES,
@@ -18,12 +18,13 @@ import {
 } from "@/db/schema";
 import { NotFoundError, ValidationError } from "@/domain/errors";
 import { resolveAlert, writeAudit } from "@/domain/inventory";
-import { action, HA_BULK_IMPORT_RECEIPT_PREFIX } from "@/server/api/action";
+import { action } from "@/server/api/action";
 import { HttpError } from "@/server/api/handler";
 import { insertDeviceLink, insertEntityLink } from "@/server/actions/assets/linkWrites";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import { userContext } from "@/server/queries/settings/household";
 import { readAreaMappings } from "@/server/queries/ha/registry";
+import { importReceiptKey, importSystemReview, importSystemReviewInput, type ImportedUnit } from "@/server/queries/ha/importSystemReview";
 import { importOwners, importReadings, importReviewKey, importTargets, isUnifiOnlyDevice, possibleEquipment } from "@/server/queries/ha/importReview";
 import { importDeviceInput, importDevicesInput } from "./schemas";
 
@@ -211,7 +212,7 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 export const importHaDevices = action(importDevicesInput, async ({ requestId, selection }, session) => {
   const userId = session.user.id;
   if (selection.accountId !== userId) throw new HttpError(403, "ha_link_account_changed");
-  const key = HA_BULK_IMPORT_RECEIPT_PREFIX + digest([userId, requestId]);
+  const key = importReceiptKey(userId, requestId);
   const payload = digest(selection);
   const { db } = getDb();
   const result = mapDomainErrors(() =>
@@ -234,6 +235,7 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
       const devices = new Map(tx.select().from(haDevice).where(inArray(haDevice.deviceId, ids)).all()
         .map(row => [row.deviceId, row]));
       const saved: ImportResult = { createdCount: 0, skipped: [] };
+      const units: ImportedUnit[] = [];
       const { skipped } = saved;
 
       for (const selectedDevice of selection.devices) {
@@ -306,7 +308,7 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
           })
           .run();
 
-        insertDeviceLink(tx, ctx, {
+        const linkId = insertDeviceLink(tx, ctx, {
           assetId, deviceId, role: "primary", atMs: at,
           importedTitle: existing ? undefined : device.nameByUser ?? device.name ?? undefined,
         });
@@ -328,12 +330,13 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
             `with ${selectedDevice.entities.length} entity link(s) ` +
             `in a bulk import of ${selection.devices.length}`,
         });
+        units.push({ assetId, deviceId, linkId });
         if (existing) saved.linkedCount = (saved.linkedCount ?? 0) + 1;
         else saved.createdCount += 1;
       }
 
       tx.insert(idempotencyKey).values({
-        key, userId, createdAtMs: at, responseJson: JSON.stringify({ payload, result: saved }),
+        key, userId, createdAtMs: at, responseJson: JSON.stringify({ payload, result: saved, units }),
       }).run();
       return saved;
     }),
@@ -343,6 +346,14 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
   if (result.linkedCount) revalidatePath("/equipment/[assetId]", "page");
   revalidatePath("/settings/home-assistant");
   return result;
+});
+
+/** Load the precise saved units and current system choices only when the member asks to group them. */
+export const reviewImportedEquipment = action(importSystemReviewInput, async (input, session) => {
+  if (input.accountId !== session.user.id) throw new HttpError(403, "ha_link_account_changed");
+  const review = readTx(getDb().db, tx => importSystemReview(tx, input, nowMs()));
+  if (!review) throw new HttpError(409, "ha_import_unavailable");
+  return review;
 });
 
 /** Does this asset already hold the `primary` role? The partial unique index allows exactly one. */

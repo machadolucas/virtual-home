@@ -83,6 +83,8 @@ type Receipt = { ok: true; data: { createdCount: number; linkedCount?: number; s
 export type ImportProgress = {
   created: number;
   linked?: number;
+  // Keep the reviewed device references with the receipts that can resolve their saved equipment.
+  confirmed?: { requestId: string; devices: { deviceId: string; reference: string }[] }[];
   skipped: { device: BrowserDevice; reason: string }[];
   remaining: PickedDevice[];
   failure?: string;
@@ -100,8 +102,10 @@ export async function saveChunks(
   const result: ImportProgress = {
     created: previous?.created ?? 0,
     ...(previous?.linked && { linked: previous.linked }),
+    ...(previous?.confirmed && { confirmed: [...previous.confirmed] }),
     skipped: [...(previous?.skipped ?? [])],
-    remaining: (previous?.remaining ?? []).filter(row => row.changed),
+    // Only an exact replay omits changed rows from its input. An edited retry supplies a fresh selection.
+    remaining: previous?.uncertain ? previous.remaining.filter(row => row.changed) : [],
   };
   for (const [index, chunk] of chunks.entries()) {
     let reply: Receipt;
@@ -117,13 +121,23 @@ export async function saveChunks(
       if (reply.error === "internal" || (index === 0 && previous?.uncertain)) result.uncertain = remaining;
       return result;
     }
+    const requestId = chunk.input.idempotencyKey;
+    if (result.confirmed?.some(receipt => receipt.requestId === requestId)) continue;
     const skipped = new Map(reply.data.skipped.map(item => [item.deviceId, item.reason]));
     result.created += reply.data.createdCount;
     if (reply.data.linkedCount) result.linked = (result.linked ?? 0) + reply.data.linkedCount;
+    const devices: { deviceId: string; reference: string }[] = [];
     for (const row of chunk.rows) {
       const reason = skipped.get(row.device.deviceId);
       if (reason === "ha_import_changed") result.remaining.push({ ...row, changed: true });
-      else if (reason) result.skipped.push({ device: row.device, reason });
+      else if (reason !== undefined) result.skipped.push({ device: row.device, reason });
+      else devices.push({ deviceId: row.device.deviceId, reference: row.reference ?? deviceReference(row.device, []) });
+    }
+    // Keep the counts for the summary, but never offer an incomplete or ambiguous batch for grouping.
+    if (devices.length && devices.length === reply.data.createdCount + (reply.data.linkedCount ?? 0)
+      && devices.length + reply.data.skipped.length === chunk.rows.length
+      && new Set(devices.map(device => device.deviceId)).size === devices.length) {
+      (result.confirmed ??= []).push({ requestId, devices });
     }
     progress(result.created + (result.linked ?? 0) + result.skipped.length + result.remaining.length);
   }

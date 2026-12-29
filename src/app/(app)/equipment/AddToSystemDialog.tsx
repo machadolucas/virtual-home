@@ -6,12 +6,14 @@ import { useRecordActivity } from "@/features/records/RecordActivity";
 import { useAction } from "@/features/settings/actionClient";
 import { addSystemMembers, upsertSystem } from "@/server/actions/assets/systems";
 import type { SystemChoice } from "@/server/queries/assets/systemChoices";
+import type { ImportSystemReviewInput } from "@/server/queries/ha/importSystemReview";
 import { Button, Dialog, Field, Input, SegmentedControl, Select } from "@/ui";
 
 export interface SystemReview {
   /** A record sends only its own matching member ID and the total size of each system. */
   systems: (SystemChoice & { memberCount?: number })[];
-  rows: { id: string; name: string; locationPath: string | null; houseSymbol: PlacementSymbol | null; hidden: boolean }[];
+  rows: { id: string; name: string; locationPath: string | null; houseSymbol: PlacementSymbol | null; hidden: boolean; reference?: string }[];
+  expectedImport?: ImportSystemReviewInput;
 }
 
 export interface SystemReceipt {
@@ -21,6 +23,8 @@ export interface SystemReceipt {
 }
 
 const messages = {
+  ha_link_account_changed: "The signed-in account changed. Return to the account that imported this equipment.",
+  ha_import_unavailable: "This import has changed or expired. Review the units in Equipment before grouping them.",
   equipment_changed: "A selected unit or its House symbol changed. Refresh the list and choose again.",
   system_changed: "That system is no longer active. Choose another system or create one.",
   system_full: `A system can have up to ${SYSTEM_MEMBER_LIMIT} units. Choose another system or select fewer units.`,
@@ -31,7 +35,7 @@ function units(count: number) {
 }
 
 export function AddToSystemDialog({
-  review: { systems, rows },
+  review: { systems, rows, expectedImport },
   returnFocusRef,
   onCancel,
   onSaved,
@@ -75,12 +79,12 @@ export function AddToSystemDialog({
     if (creating) {
       create.run({
         name: name.trim(), kind,
-        expectedSymbols,
+        expectedSymbols, expectedImport,
         members: rows.map(row => ({ assetId: row.id })),
         idempotencyKey: create.idempotencyKey,
       });
     } else {
-      add.run({ systemId, assetIds: additions.map(row => row.id), expectedSymbols, idempotencyKey: add.idempotencyKey });
+      add.run({ systemId, assetIds: additions.map(row => row.id), expectedSymbols, expectedImport, idempotencyKey: add.idempotencyKey });
     }
   }
 
@@ -172,7 +176,7 @@ export function AddToSystemDialog({
             <li key={row.id} className="px-3 py-2 [overflow-wrap:anywhere]">
               <span className="font-medium text-ink">{row.name}</span>
               <span className="block text-xs leading-5 text-ink-2">
-                {[row.locationPath, row.houseSymbol && SYMBOL_LABEL[row.houseSymbol],
+                {[row.locationPath, row.houseSymbol && SYMBOL_LABEL[row.houseSymbol], row.reference,
                   row.hidden && "Hidden by the filter", members.has(row.id) && "Already in system"]
                   .filter(Boolean).join(" · ")}
               </span>

@@ -433,6 +433,8 @@ test("review a room across filters and confirm a saved batch after a lost respon
   });
   await sheet.getByRole("button", { name: "Import 2", exact: true }).click();
   await expect(sheet.getByText(/No confirmation came back/)).toBeVisible();
+  const organize = page.getByRole("button", { name: "Add 2 to system", exact: true });
+  await expect(organize).toHaveCount(0);
   await expect(lighting).toBeDisabled();
   await expect(sheet.getByRole("button", { name: /Ignore selected/ })).toHaveCount(0);
   await sheet.getByRole("button", { name: "Confirm import" }).click();
@@ -442,6 +444,31 @@ test("review a room across filters and confirm a saved batch after a lost respon
   expect(requests[0]).toBe(requests[1]);
   await expect(page.getByText(`Already ${lamp}`, { exact: true })).toHaveCount(1);
   await expect(page.getByText(`Already ${climate}`, { exact: true })).toHaveCount(1);
+  await search.fill(climate);
+  await expect(page.getByText(`Already ${lamp}`, { exact: true })).toHaveCount(0);
+  await expect(organize).toBeInViewport();
+  await organize.click();
+  const group = page.getByRole("dialog", { name: "Add to system" });
+  await expect(group.getByText("2 units selected · 1 hidden by the filter")).toBeVisible();
+  const rows = group.getByRole("listitem");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.filter({ hasText: lamp })).toContainText("Hidden by the filter");
+  await expect(rows.filter({ hasText: climate })).not.toContainText("Hidden by the filter");
+  await group.getByRole("button", { name: "Cancel" }).click();
+  await expect(organize).toBeFocused();
+  await organize.click();
+  await expect(group).toBeVisible();
+  const create = group.getByText("New system", { exact: true });
+  if (await create.isVisible()) await create.click();
+  const title = `Imported equipment ${viewport}`;
+  await group.getByRole("textbox", { name: /^Name/ }).fill(title);
+  await group.getByRole("combobox", { name: /^Kind/ }).click();
+  await page.getByRole("option", { name: "Electrical", exact: true }).click();
+  await info.attach("imported-system", { body: await page.screenshot(), contentType: "image/png" });
+  await group.getByRole("button", { name: "Create system" }).click();
+  await expect(page.getByText(`Added 2 to ${title}.`, { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "View system" }).click();
+  await expect(page.getByRole("button", { name: `Edit ${title}` })).toBeVisible();
 });
 
 test("same-name devices show a distinct reading before and during review", async ({ page }, info) => {

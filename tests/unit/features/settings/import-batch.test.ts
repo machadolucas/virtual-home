@@ -60,6 +60,8 @@ describe("reviewing Home Assistant devices", () => {
     expect(first.remaining).toHaveLength(53);
     expect(first.remaining[0]?.changed).toBe(true);
     expect(first.uncertain).toHaveLength(2);
+    expect(first.confirmed).toHaveLength(1);
+    expect(first.confirmed?.[0]?.devices).toHaveLength(48);
     const again = await saveChunks(first.uncertain!, async input => {
       keys.push(input.idempotencyKey);
       return { ok: true, data: { createdCount: input.devices.length, skipped: [] } };
@@ -69,6 +71,49 @@ describe("reviewing Home Assistant devices", () => {
     expect(again.remaining).toEqual([{ ...pick(0), changed: true }]);
     expect(again.skipped).toEqual([{ device: pick(1).device, reason: "already_linked" }]);
     expect(again.uncertain).toBeUndefined();
+    expect(again.confirmed?.map(row => row.requestId)).toEqual([
+      "bulk-example-run-0", "bulk-example-run-1", "bulk-example-run-2",
+    ]);
+    expect(again.confirmed?.flatMap(row => row.devices.map(device => device.deviceId)))
+      .toEqual(Array.from({ length: 100 }, (_, i) => `device${i + 2}`));
+    expect(first.confirmed).toHaveLength(1);
+  });
+
+  it("carries confirmed links and additions through an edited retry without relisting changed or skipped devices", async () => {
+    const rows = [
+      { ...pick(1), reference: "light.a" }, { ...pick(2), matchChoice: "existing" as const, reference: "light.b" },
+      pick(3), pick(4),
+    ];
+    const first = await saveChunks(importChunks("owner", rows, "first"), async () => ({
+      ok: true, data: { createdCount: 1, linkedCount: 1, skipped: [
+        { deviceId: "device3", reason: "ha_import_changed" }, { deviceId: "device4", reason: "ignored" },
+      ] },
+    }), () => {});
+    expect(first.confirmed).toEqual([{ requestId: "bulk-first-0", devices: [
+      { deviceId: "device1", reference: "light.a" }, { deviceId: "device2", reference: "light.b" },
+    ] }]);
+    expect(first.remaining).toEqual([{ ...pick(3), changed: true }]);
+    const retry = importChunks("owner", [pick(3)], "edited");
+    const saved = await saveChunks(retry, async () => ({ ok: true, data: { createdCount: 1, skipped: [] } }), () => {}, first);
+    expect(saved).toEqual({
+      created: 2, linked: 1, skipped: [{ device: pick(4).device, reason: "ignored" }], remaining: [],
+      confirmed: [first.confirmed![0], { requestId: "bulk-edited-0", devices: [
+        { deviceId: "device3", reference: "Device …device3" },
+      ] }],
+    });
+    const replay = await saveChunks(retry, async () => ({ ok: true, data: { createdCount: 1, skipped: [] } }), () => {}, saved);
+    expect(replay).toEqual(saved);
+  });
+
+  it("withholds follow-up keys for skipped-only batches and inconsistent successful counts", async () => {
+    const chunks = importChunks("owner", [pick(1), pick(2)], "run");
+    const allSkipped = await saveChunks(chunks, async () => ({ ok: true, data: {
+      createdCount: 0, skipped: [{ deviceId: "device1", reason: "ignored" }, { deviceId: "device2", reason: "already_linked" }],
+    } }), () => {});
+    expect(allSkipped.confirmed).toBeUndefined();
+    const mismatch = await saveChunks(chunks, async () => ({ ok: true, data: { createdCount: 1, skipped: [] } }), () => {});
+    expect(mismatch.created).toBe(1);
+    expect(mismatch.confirmed).toBeUndefined();
   });
 
   it("keeps all uncommitted choices editable after a definite refusal", async () => {

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ASSET_DOCUMENT_ROLES } from "@/features/assets/labels";
 import { SYSTEM_LOCATION_LIMIT, SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { PLACEMENT_SYMBOLS } from "@/house/model/placementSymbols";
+import { importSystemReviewInput } from "@/server/queries/ha/importSystemReview";
 import {
   ASSET_CATEGORIES,
   ASSET_STATUSES,
@@ -260,6 +261,7 @@ export const setLinkStateInput = z.object({
 });
 
 export const upsertSystemInput = z.object({
+  expectedImport: importSystemReviewInput.optional(),
   systemId: z.string().min(1).nullable().optional(),
   idempotencyKey: z.string().min(8).max(200).optional(),
   expectedSymbols,
@@ -285,6 +287,7 @@ export const upsertSystemInput = z.object({
 });
 
 export const addSystemMembersInput = z.object({
+  expectedImport: importSystemReviewInput.optional(),
   systemId: z.string().min(1),
   assetIds: selectedEquipmentIds,
   expectedSymbols,

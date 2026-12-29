@@ -979,6 +979,11 @@ it never silently replaces another primary entity. Status / reading also holds a
 measurements such as temperature, humidity and illuminance. These are measurement types already
 provided by HA, not separate link roles. Power and battery level retain their specialized roles.
 Selected rows in the HA bulk importer expose entity role controls before import.
+After a bulk import, **Add N to system** opens an optional review of the units actually
+created or linked, including those outside the current search. A lost reply must be
+confirmed before grouping. Skipped devices stay out. The original account, receipts,
+links and active units are checked both when opening the review and when saving.
+Expired or changed imports can be organized from Equipment.
 
 
 ### Equipment contacts

@@ -10,6 +10,7 @@ import { writeAudit } from "@/domain/inventory";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { action, freshAction } from "@/server/api/action";
 import { equipmentHouseSymbols } from "@/server/queries/equipmentHouse";
+import { verifiedImportAssetIds } from "@/server/queries/ha/importSystemReview";
 import { userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import { addSystemMembersInput, deleteSystemInput, upsertSystemInput, type UpsertSystemInput } from "./schemas";
@@ -40,6 +41,20 @@ function requireReviewedSymbols(tx: Db, ids: string[], review: UpsertSystemInput
   if (ids.some(id => expected.get(id) !== (symbols.get(id) ?? null))) throw new ConflictError("equipment_changed");
 }
 
+function requireImportedEquipment(
+  tx: Db, accountId: string, review: UpsertSystemInput["expectedImport"], ids: string[],
+  members?: ReadonlyMap<string, string | null>,
+): void {
+  if (!review) return;
+  if (accountId !== review.accountId) throw new ConflictError("ha_link_account_changed");
+  const verified = verifiedImportAssetIds(tx, review, nowMs());
+  const submitted = new Set(ids);
+  if (!verified || ids.some(id => !verified.includes(id)) ||
+    verified.some(id => !submitted.has(id) && !members?.has(id))) {
+    throw new ConflictError("ha_import_unavailable");
+  }
+}
+
 function revalidateSystems(): void {
   revalidatePath("/equipment/systems");
   revalidatePath("/equipment");
@@ -66,6 +81,8 @@ export const upsertSystem = action(upsertSystemInput, async (input, session) => 
       }
 
       const ids = input.members.map((member) => member.assetId);
+      if (before && input.expectedImport) throw new ConflictError("ha_import_unavailable");
+      requireImportedEquipment(tx, session.user.id, input.expectedImport, ids);
       if (new Set(ids).size !== ids.length) {
         throw new ValidationError("duplicate_member", "a unit can only be listed once in a system");
       }
@@ -147,6 +164,7 @@ export const addSystemMembers = action(addSystemMembersInput, async (input, sess
       requireCurrentEquipment(tx, assetIds);
       requireReviewedSymbols(tx, assetIds, input.expectedSymbols);
       const roles = memberRoles(tx, systemId);
+      requireImportedEquipment(tx, session.user.id, input.expectedImport, assetIds, roles);
       const additions = assetIds.filter((assetId) => !roles.has(assetId));
       if (additions.length === 0) return 0;
       if (roles.size + additions.length > SYSTEM_MEMBER_LIMIT) throw new ConflictError("system_full");
