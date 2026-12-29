@@ -9,19 +9,14 @@ import {
   BUCKET_LABEL,
   groupMappings,
   matchReasonText,
-  type MappingRow,
+  type MappingLocation,
+  type ReviewedMappingRow,
 } from "@/features/settings/mapping";
 import { useAction } from "@/features/settings/actionClient";
 import {
   decideLocationMapping,
   refreshMappingSuggestions,
 } from "@/server/actions/ha/mappings";
-
-export interface LocationChoice {
-  value: string;
-  label: string;
-  hint?: string;
-}
 
 /**
  * HA area/floor -> app location, decided by a person.
@@ -33,11 +28,15 @@ export interface LocationChoice {
 export function MappingsTable({
   rows,
   locations,
+  accountId,
 }: {
-  rows: readonly MappingRow[];
-  locations: readonly LocationChoice[];
+  rows: readonly ReviewedMappingRow[];
+  locations: readonly MappingLocation[];
+  accountId: string;
 }) {
   const groups = groupMappings(rows);
+  const occupied = new Map(rows.flatMap(row =>
+    row.haKind === "area" && row.locationId && row.source === "confirmed" ? [[row.locationId, row] as const] : []));
 
   if (rows.length === 0) {
     return (
@@ -67,7 +66,8 @@ export function MappingsTable({
           </div>
           <ul className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
             {group.rows.map((row) => (
-              <MappingRowView key={`${row.haKind}:${row.haId}`} row={row} locations={locations} />
+              <MappingRowView key={JSON.stringify([accountId, row.sourceKey, row.decisionKey])}
+                row={row} locations={locations} accountId={accountId} occupied={occupied} />
             ))}
           </ul>
         </div>
@@ -114,113 +114,97 @@ function RefreshButton() {
   );
 }
 
-function MappingRowView({
-  row,
-  locations,
-}: {
-  row: MappingRow;
-  locations: readonly LocationChoice[];
+function MappingRowView({ row, locations, accountId, occupied }: {
+  row: ReviewedMappingRow;
+  locations: readonly MappingLocation[];
+  accountId: string;
+  occupied: ReadonlyMap<string, ReviewedMappingRow>;
 }) {
   const router = useRouter();
-  const [choice, setChoice] = useState(row.locationId ?? "");
+  const floor = row.haKind === "floor";
+  const decided = row.source === "confirmed" || row.source === "rejected";
+  const current = locations.find(item => item.value === row.locationId);
+  const [editing, setEditing] = useState(!decided);
+  const [choice, setChoice] = useState(current);
   const call = useAction(decideLocationMapping, {
-    successTitle: "Mapping updated",
-    onSuccess: () => router.refresh(),
+    showErrorToast: false,
+    successTitle: "Room matches updated",
+    messages: {
+      account_changed: "The account changed. Check the latest matches before continuing.",
+      mapping_changed: "This match changed. Refresh to see the current decision.",
+      mapping_location_changed: "This location changed. Refresh and choose again.",
+      mapping_location_kind: "Choose a floor for a floor or a room or zone for an area.",
+      mapping_location_taken: "Another area already uses that location. Refresh to check the match.",
+    },
+    onSuccess: () => { setEditing(false); router.refresh(); },
   });
+  const eligible = (item: MappingLocation) => floor ? item.kind === "floor" : item.kind === "room" || item.kind === "zone";
+  const taken = !floor && choice ? occupied.get(choice.value) : undefined;
+  const other = taken && taken.haId !== row.haId ? taken : null;
+  const inactive = !!row.haFloorId && row.haFloorName === null;
+  const compatible = choice && eligible(choice);
+  const unchanged = current && choice?.value === current.value;
+  const locked = call.pending || !!call.error;
+
+  function decide(decision: "confirm" | "reject" | "clear") {
+    const target = decision === "clear" ? undefined : choice;
+    if (locked || inactive || (decision !== "clear" && !target)) return;
+    call.run({
+      haKind: row.haKind, haId: row.haId, decision, locationId: target?.value,
+      review: { accountId, sourceKey: row.sourceKey, decisionKey: row.decisionKey, locationKey: target?.reviewKey ?? null },
+    });
+  }
 
   return (
-    <li className="flex flex-col gap-2 px-3 py-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge tone="neutral" size="sm">
-          {row.haKind === "floor" ? "HA floor" : "HA area"}
-        </Badge>
-        <span className="text-sm font-semibold text-ink">{row.haName}</span>
-        {row.haFloorName === null ? null : (
-          <span className="text-xs text-ink-3">on {row.haFloorName}</span>
-        )}
-        {row.deviceCount === 0 ? (
-          <span className="text-xs text-ink-3">no devices</span>
-        ) : (
-          <span className="vh-tnum text-xs text-ink-2">{row.deviceCount} device(s)</span>
-        )}
-        {row.locationName === null ? null : (
-          <span className="text-xs text-ink-2">
-            → <span className="font-medium text-ink">{row.locationName}</span>
-          </span>
-        )}
+    <li className="min-w-0 space-y-2 px-3 py-2 [overflow-wrap:anywhere]">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+          <span className="text-sm font-semibold text-ink">{row.haName}</span>
+          <span className="text-xs text-ink-2">{floor ? "HA floor" : [
+            row.haFloorName, `${row.deviceCount} ${row.deviceCount === 1 ? "device" : "devices"}`,
+          ].filter(Boolean).join(" · ")}</span>
+          {current && (decided || !editing) && <span className="text-xs text-ink-2">
+            {row.source === "rejected" ? "Rejected" : "→"} <strong>{current.label}</strong> · {current.hint}
+          </span>}
+        </div>
+        {decided && !inactive && <Button variant="ghost" size="sm" className="min-h-11 shrink-0 text-accent-text sm:min-h-9"
+          disabled={call.pending} aria-expanded={editing}
+          aria-label={`${editing ? "Cancel change to" : "Change"} the mapping for ${row.haName}`}
+          onClick={() => { setChoice(current); call.reset(); setEditing(!editing); }}>
+          {editing ? "Cancel" : "Change"}
+        </Button>}
       </div>
-
-      <p className="text-xs leading-5 text-ink-3">{matchReasonText(row)}</p>
-
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="flex min-w-52 flex-1 flex-col gap-1">
-          <span className="sr-only">Location for {row.haName}</span>
-          <Select
-            ariaLabel={`Location for ${row.haName}`}
-            value={choice}
-            onValueChange={setChoice}
-            placeholder="Choose a location…"
-            options={locations}
-            selectSize="sm"
-          />
-        </label>
-        {/* One trio of these per HA area or floor, so the accessible name has to carry the row. */}
-        <Button
-          size="sm"
-          variant="primary"
-          loading={call.pending}
-          disabled={choice === ""}
-          icon={<Check aria-hidden="true" />}
-          aria-label={`Confirm the mapping for ${row.haName}`}
-          onClick={() =>
-            call.run({
-              haKind: row.haKind,
-              haId: row.haId,
-              locationId: choice,
-              decision: "confirm",
-            })
-          }
-        >
-          Confirm
-        </Button>
-        <Button
-          size="sm"
-          variant="secondary"
-          loading={call.pending}
-          disabled={choice === "" && row.locationId === null}
-          icon={<X aria-hidden="true" />}
-          aria-label={`Reject the mapping for ${row.haName}`}
-          onClick={() =>
-            call.run({
-              haKind: row.haKind,
-              haId: row.haId,
-              locationId: choice === "" ? row.locationId : choice,
-              decision: "reject",
-            })
-          }
-        >
-          Reject
-        </Button>
-        {row.id === null ? null : (
-          <Button
-            size="sm"
-            variant="ghost"
-            loading={call.pending}
-            aria-label={`Start over on the mapping for ${row.haName}`}
-            onClick={() =>
-              call.run({ haKind: row.haKind, haId: row.haId, decision: "clear" })
-            }
-          >
-            Start over
-          </Button>
-        )}
-      </div>
-
-      {call.error === null ? null : (
-        <p role="alert" className="text-sm font-medium text-overdue">
-          {call.error}
-        </p>
-      )}
+      {inactive && <p className="text-sm text-ink-2">The Home Assistant floor is unavailable. Check it before changing this area.</p>}
+      {editing && !inactive && <>
+        {row.matchReason && <p className="text-xs text-ink-2">{matchReasonText(row)}</p>}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="min-w-0 basis-full sm:min-w-48 sm:flex-1">
+            <Select ariaLabel={`Location for ${row.haName}`} value={compatible ? choice.value : ""}
+              disabled={locked} selectSize="sm" className="min-h-11 sm:min-h-9"
+              onValueChange={value => setChoice(locations.find(item => item.value === value))}
+              placeholder={floor ? "Choose a floor" : "Choose a room or zone"}
+              options={locations.filter(eligible).map(item => ({ value: item.value, label: `${item.label} · ${item.hint}` }))} />
+          </div>
+          <Button size="sm" variant="primary" className="min-h-11 sm:min-h-9"
+            disabled={locked || !compatible || !!other || (unchanged && row.source === "confirmed")}
+            icon={<Check aria-hidden="true" />} aria-label={`Confirm the mapping for ${row.haName}`}
+            onClick={() => decide("confirm")}>Confirm</Button>
+          {(choice || row.source === "suggested") && <Button size="sm" variant="secondary" className="min-h-11 sm:min-h-9"
+            disabled={locked || !choice || (unchanged && row.source === "rejected")}
+            icon={<X aria-hidden="true" />} aria-label={`Reject the mapping for ${row.haName}`}
+            onClick={() => decide("reject")}>Reject</Button>}
+          {row.id && <Button size="sm" variant="ghost" className="min-h-11 sm:min-h-9"
+            disabled={locked} aria-label={`Start over on the mapping for ${row.haName}`}
+            onClick={() => decide("clear")}>Start over</Button>}
+        </div>
+        {choice && !compatible && <p className="text-sm text-ink-2">The existing choice of {choice.label} is unavailable for this type of match.</p>}
+        {other && <p className="text-sm text-ink-2">Already matched to {other.haName}. Change that match first or choose another location.</p>}
+        {call.error && <div className="flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-sm font-medium text-overdue">{call.error}</p>
+          <Button variant="secondary" size="sm" className="min-h-11 sm:min-h-9"
+            onClick={() => { setChoice(current); call.reset(); router.refresh(); }}>Refresh matches</Button>
+        </div>}
+      </>}
     </li>
   );
 }

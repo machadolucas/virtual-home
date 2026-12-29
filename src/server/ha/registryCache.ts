@@ -1233,6 +1233,7 @@ export function suggestLocationMappings(handle: DbHandle, nowMs: number): Locati
     const byName = new Map<string, string[]>();
     const byFloorName = new Map<string, string[]>();
     for (const row of locations) {
+      if (row.kind !== "floor" && row.kind !== "room" && row.kind !== "zone") continue;
       const keys = new Set([normaliseName(row.name), normaliseName(row.slug)]);
       for (const key of keys) {
         if (key.length === 0) continue;

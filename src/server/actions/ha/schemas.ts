@@ -4,12 +4,24 @@ import { ASSET_CATEGORIES, CONDITION_RULE_KINDS, HA_LINK_ROLES, PRIORITIES } fro
 
 /** Input shapes for the Home Assistant settings actions. */
 
+const mappingKey = z.string().regex(/^[a-f0-9]{64}$/);
+
 export const decideMappingInput = z.object({
   haKind: z.enum(["area", "floor"]),
   haId: z.string().min(1),
-  /** Required for `confirm`; ignored for `reject`. */
+  /** Older clients can reject the saved choice without resending the location. */
   locationId: z.string().min(1).nullable().optional(),
   decision: z.enum(["confirm", "reject", "clear"]),
+  review: z.strictObject({
+    accountId: z.string().min(1).max(240),
+    sourceKey: mappingKey,
+    decisionKey: mappingKey.nullable(),
+    locationKey: mappingKey.nullable(),
+  }).optional(),
+}).refine(value => !value.review || (value.decision === "clear"
+  ? value.locationId == null && value.review.locationKey === null
+  : value.locationId != null && value.review.locationKey !== null), {
+  message: "Review the chosen location before deciding the mapping.",
 });
 
 const entitySelections = z

@@ -1,13 +1,15 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { getDb, writeTx } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
 import { location, locationMapping } from "@/db/schema";
-import { NotFoundError, ValidationError } from "@/domain/errors";
+import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { writeAudit } from "@/domain/inventory";
 import { action } from "@/server/api/action";
+import { HttpError } from "@/server/api/handler";
+import { currentMappingReview, mappingIdentity } from "@/server/queries/ha/mappings";
 import { suggestLocationMappings } from "@/server/ha/registryCache";
 import { userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
@@ -27,8 +29,9 @@ export const decideLocationMapping = action(decideMappingInput, async (input, se
   const { db } = getDb();
   mapDomainErrors(() =>
     writeTx(db, (tx) => {
+      const { review } = input;
+      if (review && review.accountId !== session.user.id) throw new HttpError(403, "account_changed");
       const ctx = userContext(session, tx);
-      const at = nowMs();
       const existing = tx
         .select()
         .from(locationMapping)
@@ -37,12 +40,38 @@ export const decideLocationMapping = action(decideMappingInput, async (input, se
         )
         .get();
 
+      if (review) {
+        const current = currentMappingReview(tx, input, existing, input.locationId ?? null);
+        if (!current || current.sourceKey !== review.sourceKey) throw new ConflictError("mapping_changed");
+        if (input.decision !== "clear") {
+          if (!current.selected || current.selected.reviewKey !== review.locationKey) {
+            throw new ConflictError("mapping_location_changed");
+          }
+          const desired = input.decision === "confirm" ? "confirmed" : "rejected";
+          // A lost response can be confirmed without changing the last decision or its author.
+          if (existing?.source === desired && existing.locationId === current.selected.value) return;
+          if (input.decision === "confirm") {
+            const kind = current.selected.kind;
+            if (input.haKind === "floor" ? kind !== "floor" : kind !== "room" && kind !== "zone") {
+              throw new ValidationError("mapping_location_kind", "Choose a floor for a floor or a room or zone for an area.");
+            }
+            if (input.haKind === "area" && tx.select({ id: locationMapping.id }).from(locationMapping)
+              .where(and(eq(locationMapping.haKind, "area"), eq(locationMapping.source, "confirmed"),
+                eq(locationMapping.locationId, current.selected.value), ne(locationMapping.haId, input.haId))).get()) {
+              throw new ConflictError("mapping_location_taken");
+            }
+          }
+        } else if (!existing) return;
+        if (current.decisionKey !== review.decisionKey) throw new ConflictError("mapping_changed");
+      }
+
+      const at = Math.max(nowMs(), (existing?.updatedAtMs ?? 0) + 1);
       if (input.decision === "clear") {
         if (!existing) return;
         tx.delete(locationMapping).where(eq(locationMapping.id, existing.id)).run();
         writeAudit(tx, ctx, {
           entityTable: "location_mapping",
-          entityId: existing.id,
+          entityId: mappingIdentity(input),
           action: "deleted",
           summary: `mapping for ${input.haKind} ${input.haId} cleared`,
         });

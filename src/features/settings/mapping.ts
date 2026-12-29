@@ -9,7 +9,7 @@
  *
  * Pure and React-free.
  */
-import type { LocationMappingSource } from "@/db/schema";
+import type { LocationKind, LocationMappingSource } from "@/db/schema";
 
 /** One row of the mapping table, already joined by the query layer. */
 export interface MappingRow {
@@ -28,6 +28,19 @@ export interface MappingRow {
   confidence: number | null;
   matchReason: string | null;
   decidedAtMs: number | null;
+}
+
+export interface ReviewedMappingRow extends MappingRow {
+  sourceKey: string;
+  decisionKey: string | null;
+}
+
+export interface MappingLocation {
+  value: string;
+  label: string;
+  hint: string;
+  kind: LocationKind;
+  reviewKey: string;
 }
 
 export type MappingBucket = "undecided" | "suggested" | "confirmed" | "rejected";
@@ -65,15 +78,14 @@ export const BUCKET_LABEL: Record<MappingBucket, string> = {
 export const BUCKET_BLURB: Record<MappingBucket, string> = {
   suggested:
     "The names matched exactly. Confirm to let new equipment from this area default to that location, or reject to keep them apart.",
-  undecided:
-    "No mapping and no suggestion. Equipment imported from these areas will have no location until you pick one.",
-  confirmed: "In effect: new equipment from this area defaults to this location.",
-  rejected: "Deliberately not mapped. Nothing will suggest this pairing again.",
+  undecided: "Choose a floor for a Home Assistant floor or a room or zone for an area.",
+  confirmed: "Area matches set a default location for future imports. Existing equipment stays where it is.",
+  rejected: "These pairings stay excluded from suggestions until you change them.",
 };
 
-export interface MappingGroup {
+export interface MappingGroup<T extends MappingRow = MappingRow> {
   bucket: MappingBucket;
-  rows: MappingRow[];
+  rows: T[];
 }
 
 /**
@@ -81,17 +93,19 @@ export interface MappingGroup {
  * device count descending, then by name. Device count first because an area with 30 devices is the
  * one worth deciding about, and an empty area is noise.
  */
-export function groupMappings(rows: readonly MappingRow[]): MappingGroup[] {
-  const byBucket = new Map<MappingBucket, MappingRow[]>();
+export function groupMappings<T extends MappingRow>(rows: readonly T[]): MappingGroup<T>[] {
+  const byBucket = new Map<MappingBucket, T[]>();
   for (const row of rows) {
     const bucket = bucketOf(row);
-    byBucket.set(bucket, [...(byBucket.get(bucket) ?? []), row]);
+    const group = byBucket.get(bucket) ?? [];
+    group.push(row);
+    byBucket.set(bucket, group);
   }
-  const out: MappingGroup[] = [];
+  const out: MappingGroup<T>[] = [];
   for (const bucket of BUCKET_ORDER) {
     const group = byBucket.get(bucket);
     if (!group || group.length === 0) continue;
-    out.push({ bucket, rows: [...group].sort(compareMappingRows) });
+    out.push({ bucket, rows: group.sort(compareMappingRows) });
   }
   return out;
 }

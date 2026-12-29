@@ -90,7 +90,7 @@ import {
   setConditionRuleEnabled,
   upsertConditionRule,
 } from "@/server/actions/ha/rules";
-import { listLocationMappings } from "@/server/queries/ha/mappings";
+import { listLocationMappings, listMappingLocations } from "@/server/queries/ha/mappings";
 import { importOwners, importTargets } from "@/server/queries/ha/importReview";
 import { browseRegistry, listLinkableEntities, readDeviceEntities } from "@/server/queries/ha/registry";
 import {
@@ -460,6 +460,131 @@ describe("location mappings", () => {
     });
     return areaId;
   }
+
+  function reviewed(haId: string, decision: "confirm" | "reject" | "clear", targetId = world.locationId) {
+    const { db } = world.handle;
+    const locations = listMappingLocations(db);
+    const row = listLocationMappings(db, locations).find(item => item.haId === haId)!;
+    const choice = decision === "clear" ? null : locations.find(item => item.value === targetId)!;
+    return {
+      haKind: row.haKind, haId, decision, locationId: choice?.value,
+      review: {
+        accountId: world.user.id, sourceKey: row.sourceKey, decisionKey: row.decisionKey,
+        locationKey: choice?.reviewKey ?? null,
+      },
+    };
+  }
+
+  function seedFloor() {
+    const floorId = newId(), targetId = newId();
+    writeTx(world.handle.db, (tx) => {
+      tx.insert(haFloor).values({ floorId, name: "Upper", level: 1, lastSeenMs: 1 }).run();
+      tx.insert(location).values({
+        id: targetId, kind: "floor", name: "Upper", slug: "upper", parentId: world.propertyId,
+        floorLevel: 1, createdAtMs: 1, updatedAtMs: 1,
+      }).run();
+    });
+    return { floorId, targetId };
+  }
+
+  it("allows identical reviewed retries without rewriting decisions or adding audit entries", async () => {
+    const { db } = world.handle;
+    const area = seedArea("Autotalli");
+    unwrap(await refreshMappingSuggestions({}));
+    for (const decision of ["confirm", "reject", "clear"] as const) {
+      const request = reviewed(area, decision);
+      unwrap(await decideLocationMapping(request));
+      const saved = db.select().from(locationMapping).all();
+      expect(saved.map(row => row.source)).toEqual(decision === "clear" ? [] : [decision === "confirm" ? "confirmed" : "rejected"]);
+      const audits = db.select().from(auditLog).all();
+      unwrap(await decideLocationMapping(request));
+      expect(db.select().from(locationMapping).all()).toEqual(saved);
+      expect(db.select().from(auditLog).all()).toEqual(audits);
+    }
+  });
+
+  it("protects the reviewed decision through changes, clears and recreation", async () => {
+    const area = seedArea("Garage");
+    const confirm = reviewed(area, "confirm"), reject = reviewed(area, "reject");
+    unwrap(await decideLocationMapping(confirm));
+    expect(expectRefusal(await decideLocationMapping(reject))).toBe("mapping_changed");
+    const clear = reviewed(area, "clear");
+    unwrap(await decideLocationMapping({ haKind: "area", haId: area, decision: "reject" }));
+    expect(expectRefusal(await decideLocationMapping(clear))).toBe("mapping_changed");
+    expect(expectRefusal(await decideLocationMapping(confirm))).toBe("mapping_changed");
+    unwrap(await decideLocationMapping(reviewed(area, "clear")));
+    expect(expectRefusal(await decideLocationMapping(confirm))).toBe("mapping_changed");
+    unwrap(await decideLocationMapping(reviewed(area, "confirm")));
+    expect(expectRefusal(await decideLocationMapping(clear))).toBe("mapping_changed");
+    expect(world.handle.db.select().from(locationMapping).get()?.source).toBe("confirmed");
+  });
+
+  it("rejects incomplete reviews and a change of signed-in account on all decisions", async () => {
+    const area = seedArea("Garage");
+    const input = reviewed(area, "confirm");
+    expect(expectRefusal(await decideLocationMapping({ ...input, locationId: null }))).toBe("invalid_request");
+    expect(expectRefusal(await decideLocationMapping({ ...input, decision: "clear" }))).toBe("invalid_request");
+    expect(expectRefusal(await decideLocationMapping({ ...input, review: { ...input.review, sourceKey: "" } }))).toBe("invalid_request");
+    unwrap(await decideLocationMapping(input));
+    mocks.userId.current = seedUser(world.handle, { username: "other-member", name: "Other Member" }).id;
+    for (const decision of ["confirm", "reject", "clear"] as const) {
+      expect(expectRefusal(await decideLocationMapping(reviewed(area, decision)))).toBe("account_changed");
+    }
+    expect(world.handle.db.select().from(locationMapping).get()?.source).toBe("confirmed");
+  });
+
+  it("checks source identity, name, presence and parent without blocking normal syncs", async () => {
+    const { db } = world.handle;
+    const area = seedArea("Garage"), other = seedArea("Garage");
+    const { floorId } = seedFloor();
+    const input = reviewed(area, "confirm");
+    expect(expectRefusal(await decideLocationMapping({ ...input, haId: other }))).toBe("mapping_changed");
+    writeTx(db, tx => tx.update(haArea).set({ lastSeenMs: nowMs() + 1 }).run());
+    unwrap(await decideLocationMapping(input));
+    const clear = reviewed(area, "clear");
+    writeTx(db, tx => tx.update(haArea).set({ floorId }).run());
+    expect(expectRefusal(await decideLocationMapping(clear))).toBe("mapping_changed");
+    const moved = reviewed(area, "clear");
+    writeTx(db, tx => tx.update(haFloor).set({ name: "Renamed" }).run());
+    expect(expectRefusal(await decideLocationMapping(moved))).toBe("mapping_changed");
+    writeTx(db, tx => tx.update(haFloor).set({ removedAtMs: nowMs() }).run());
+    expect(expectRefusal(await decideLocationMapping(reviewed(area, "clear")))).toBe("mapping_changed");
+    writeTx(db, tx => tx.update(haArea).set({ floorId: null, name: "Workshop" }).run());
+    expect(expectRefusal(await decideLocationMapping(clear))).toBe("mapping_changed");
+    const renamed = reviewed(area, "reject");
+    writeTx(db, tx => tx.update(haArea).set({ removedAtMs: nowMs() }).run());
+    expect(expectRefusal(await decideLocationMapping(renamed))).toBe("mapping_changed");
+    expect(db.select().from(locationMapping).get()?.source).toBe("confirmed");
+  });
+
+  it("rechecks the selected location, its parent and the location behind a saved decision", async () => {
+    const { db } = world.handle;
+    const area = seedArea("Garage");
+    const input = reviewed(area, "confirm");
+    writeTx(db, tx => tx.update(location).set({ name: "Renamed" }).where(eq(location.id, world.propertyId)).run());
+    expect(expectRefusal(await decideLocationMapping(input))).toBe("mapping_location_changed");
+    unwrap(await decideLocationMapping(reviewed(area, "confirm")));
+    const clear = reviewed(area, "clear"), reject = reviewed(area, "reject");
+    writeTx(db, tx => tx.update(location).set({ name: "Workshop" }).where(eq(location.id, world.locationId)).run());
+    expect(expectRefusal(await decideLocationMapping(reject))).toBe("mapping_location_changed");
+    expect(expectRefusal(await decideLocationMapping(clear))).toBe("mapping_changed");
+    expect(db.select().from(locationMapping).get()?.source).toBe("confirmed");
+  });
+
+  it("guards incompatible locations, changed floor levels and competing area confirmations", async () => {
+    const first = seedArea("Garage"), second = seedArea("Workshop");
+    const { floorId, targetId } = seedFloor();
+    expect(expectRefusal(await decideLocationMapping(reviewed(first, "confirm", world.propertyId)))).toBe("mapping_location_kind");
+    expect(expectRefusal(await decideLocationMapping(reviewed(floorId, "confirm")))).toBe("mapping_location_kind");
+    const floor = reviewed(floorId, "confirm", targetId);
+    writeTx(world.handle.db, tx => tx.update(haFloor).set({ level: 2 }).run());
+    expect(expectRefusal(await decideLocationMapping(floor))).toBe("mapping_changed");
+    unwrap(await decideLocationMapping(reviewed(floorId, "confirm", targetId)));
+    const competing = reviewed(second, "confirm");
+    unwrap(await decideLocationMapping(reviewed(first, "confirm")));
+    expect(expectRefusal(await decideLocationMapping(competing))).toBe("mapping_location_taken");
+    expect(world.handle.db.select().from(locationMapping).all()).toHaveLength(2);
+  });
 
   it("lists an HA area with no decision as undecided", () => {
     seedArea("Autotalli");

@@ -1,8 +1,11 @@
 import "server-only";
-import { asc, eq, isNull } from "drizzle-orm";
+import { createHash } from "node:crypto";
+import { and, asc, eq, inArray, isNull, max } from "drizzle-orm";
+import { alias } from "drizzle-orm/sqlite-core";
 import type { Db } from "@/db/client";
 import {
   asset,
+  auditLog,
   conditionRule,
   haArea,
   haEntity,
@@ -11,116 +14,113 @@ import {
   locationMapping,
   part,
 } from "@/db/schema";
-import type { MappingRow } from "@/features/settings/mapping";
+import type { MappingLocation, MappingRow, ReviewedMappingRow } from "@/features/settings/mapping";
 import { deviceCountsByArea } from "./registry";
 
-/**
- * Every HA area and floor in the cache, left-joined to its mapping decision.
- *
- * The list is driven by the *cache*, not by the mapping table, so an area nobody has decided about
- * still appears (as `undecided`). Driving it from `location_mapping` would hide exactly the rows
- * that need attention.
- */
-export function listLocationMappings(tx: Db): MappingRow[] {
-  const deviceCounts = deviceCountsByArea(tx);
+type Mapping = typeof locationMapping.$inferSelect;
+type Identity = Pick<MappingRow, "haKind" | "haId">;
+type Source = Pick<MappingRow, "haKind" | "haId" | "haName" | "haFloorId" | "haFloorName"> & {
+  floorLevel: number | null;
+};
 
-  const floorNames = new Map(
-    tx
-      .select({ floorId: haFloor.floorId, name: haFloor.name })
+const key = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
+export const mappingIdentity = ({ haKind, haId }: Identity) => `${haKind}:${haId}`;
+
+/** Include the parent in the picker review. Two floors can both have a room called Hall. */
+export function listMappingLocations(tx: Db, ids?: string[]): MappingLocation[] {
+  const parent = alias(location, "mapping_parent");
+  return tx.select({
+    value: location.id, label: location.name, kind: location.kind, updated: location.updatedAtMs,
+    parentId: location.parentId, parentName: parent.name, parentKind: parent.kind,
+    model: location.modelRevisionId, node: location.modelNodeId, stale: location.needsReconciliation,
+  }).from(location).leftJoin(parent, eq(parent.id, location.parentId))
+    .where(ids ? inArray(location.id, ids) : undefined)
+    .orderBy(asc(location.sortOrder), asc(location.name), asc(location.id)).all()
+    .map(row => ({
+      value: row.value, label: row.label, kind: row.kind, hint: row.parentName ?? row.kind, reviewKey: key(row),
+    }));
+}
+
+/** Ignore registry heartbeat timestamps. A name, parent, level or availability change matters. */
+function sources(tx: Db, only?: Identity): Source[] {
+  const rows: Source[] = [];
+  if (!only || only.haKind === "floor") {
+    const floors = tx.select({ haId: haFloor.floorId, haName: haFloor.name, floorLevel: haFloor.level })
       .from(haFloor)
-      .all()
-      .map((row) => [row.floorId, row.name]),
-  );
-
-  const decisions = new Map<
-    string,
-    {
-      id: string;
-      locationId: string;
-      locationName: string;
-      source: MappingRow["source"];
-      confidence: number | null;
-      matchReason: string | null;
-      decidedAtMs: number | null;
-    }
-  >();
-  for (const row of tx
-    .select({
-      id: locationMapping.id,
-      haKind: locationMapping.haKind,
-      haId: locationMapping.haId,
-      locationId: location.id,
-      locationName: location.name,
-      source: locationMapping.source,
-      confidence: locationMapping.confidence,
-      matchReason: locationMapping.matchReason,
-      decidedAtMs: locationMapping.decidedAtMs,
-    })
-    .from(locationMapping)
-    .innerJoin(location, eq(location.id, locationMapping.locationId))
-    .all()) {
-    decisions.set(`${row.haKind}:${row.haId}`, {
-      id: row.id,
-      locationId: row.locationId,
-      locationName: row.locationName,
-      source: row.source,
-      confidence: row.confidence,
-      matchReason: row.matchReason,
-      decidedAtMs: row.decidedAtMs,
-    });
+      .where(and(isNull(haFloor.removedAtMs), only && eq(haFloor.floorId, only.haId)))
+      .orderBy(asc(haFloor.level), asc(haFloor.name)).all();
+    for (const floor of floors) rows.push({ haKind: "floor", ...floor, haFloorId: null, haFloorName: null });
   }
-
-  const rows: MappingRow[] = [];
-
-  for (const floor of tx
-    .select()
-    .from(haFloor)
-    .where(isNull(haFloor.removedAtMs))
-    .orderBy(asc(haFloor.level), asc(haFloor.name))
-    .all()) {
-    const decision = decisions.get(`floor:${floor.floorId}`);
-    rows.push({
-      id: decision?.id ?? null,
-      haKind: "floor",
-      haId: floor.floorId,
-      haName: floor.name,
-      haFloorId: null,
-      haFloorName: null,
-      deviceCount: 0,
-      locationId: decision?.locationId ?? null,
-      locationName: decision?.locationName ?? null,
-      source: decision?.source ?? null,
-      confidence: decision?.confidence ?? null,
-      matchReason: decision?.matchReason ?? null,
-      decidedAtMs: decision?.decidedAtMs ?? null,
-    });
+  if (!only || only.haKind === "area") {
+    const areas = tx.select({
+      haId: haArea.areaId, haName: haArea.name, haFloorId: haArea.floorId,
+      haFloorName: haFloor.name, floorLevel: haFloor.level,
+    }).from(haArea)
+      .leftJoin(haFloor, and(eq(haFloor.floorId, haArea.floorId), isNull(haFloor.removedAtMs)))
+      .where(and(isNull(haArea.removedAtMs), only && eq(haArea.areaId, only.haId)))
+      .orderBy(asc(haArea.name)).all();
+    for (const area of areas) rows.push({ haKind: "area", ...area });
   }
-
-  for (const area of tx
-    .select()
-    .from(haArea)
-    .where(isNull(haArea.removedAtMs))
-    .orderBy(asc(haArea.name))
-    .all()) {
-    const decision = decisions.get(`area:${area.areaId}`);
-    rows.push({
-      id: decision?.id ?? null,
-      haKind: "area",
-      haId: area.areaId,
-      haName: area.name,
-      haFloorId: area.floorId,
-      haFloorName: area.floorId === null ? null : (floorNames.get(area.floorId) ?? null),
-      deviceCount: deviceCounts.get(area.areaId) ?? 0,
-      locationId: decision?.locationId ?? null,
-      locationName: decision?.locationName ?? null,
-      source: decision?.source ?? null,
-      confidence: decision?.confidence ?? null,
-      matchReason: decision?.matchReason ?? null,
-      decidedAtMs: decision?.decidedAtMs ?? null,
-    });
-  }
-
   return rows;
+}
+
+// The row disappears on clear. Remember its last deletion by stable HA identity so an old
+// "not mapped" review cannot silently recreate a decision someone has since cleared.
+function lastClears(tx: Db, only?: Identity) {
+  return new Map(tx.select({ source: auditLog.entityId, last: max(auditLog.id) }).from(auditLog)
+    .where(and(eq(auditLog.entityTable, "location_mapping"), eq(auditLog.action, "deleted"),
+      only && eq(auditLog.entityId, mappingIdentity(only))))
+    .groupBy(auditLog.entityId).all().map(row => [row.source, row.last]));
+}
+
+function reviewKeys(source: Source, decision: Mapping | undefined, target: MappingLocation | undefined,
+  clears: ReadonlyMap<string, string | null>) {
+  const lastClear = clears.get(mappingIdentity(source));
+  return {
+    sourceKey: key(source),
+    decisionKey: decision ? key([decision, target?.reviewKey]) : lastClear ? key(["cleared", lastClear]) : null,
+  };
+}
+
+/** Re-read only the source and up to two locations inside the decision transaction. */
+export function currentMappingReview(tx: Db, identity: Identity, decision: Mapping | undefined, choice: string | null) {
+  const source = sources(tx, identity)[0];
+  if (!source || (source.haFloorId !== null && source.haFloorName === null)) return null;
+  const ids = new Set([decision?.locationId, choice].filter((id): id is string => !!id));
+  const places = ids.size ? listMappingLocations(tx, [...ids]) : [];
+  return {
+    ...reviewKeys(source, decision, places.find(place => place.value === decision?.locationId),
+      decision ? new Map() : lastClears(tx, identity)),
+    selected: places.find(place => place.value === choice),
+  };
+}
+
+/** Drive the list from the registry so undecided areas and floors are visible too. */
+export function listLocationMappings(tx: Db, locations = listMappingLocations(tx)): ReviewedMappingRow[] {
+  const deviceCounts = deviceCountsByArea(tx);
+  const places = new Map(locations.map(row => [row.value, row]));
+  const decisions = new Map(tx.select().from(locationMapping).all().map(row => [mappingIdentity(row), row]));
+  const clears = lastClears(tx);
+  return sources(tx).map(source => {
+    const decision = decisions.get(mappingIdentity(source));
+    const place = decision ? places.get(decision.locationId) : undefined;
+    return {
+      ...reviewKeys(source, decision, place, clears),
+      id: decision?.id ?? null,
+      haKind: source.haKind,
+      haId: source.haId,
+      haName: source.haName,
+      haFloorId: source.haFloorId,
+      haFloorName: source.haFloorName,
+      deviceCount: source.haKind === "area" ? deviceCounts.get(source.haId) ?? 0 : 0,
+      locationId: decision?.locationId ?? null,
+      locationName: place?.label ?? null,
+      source: decision?.source ?? null,
+      confidence: decision?.confidence ?? null,
+      matchReason: decision?.matchReason ?? null,
+      decidedAtMs: decision?.decidedAtMs ?? null,
+    };
+  });
 }
 
 export interface ConditionRuleListRow {

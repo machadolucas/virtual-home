@@ -590,6 +590,43 @@ test("link a late registry reading by friendly name, with optional details and a
   await expect(more.getByRole("button", { name: "Create and link" })).toBeDisabled();
 });
 
+test("review a confirmed room match without clearing a newer decision", async ({ page, context }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await page.route("**/api/events?view=activity", route => route.abort());
+  await login(page, "lucas", { next: "/settings/home-assistant" });
+  const change = "Change the mapping for Display area";
+  const picker = "Location for Display area";
+  const confirm = "Confirm the mapping for Display area";
+  const edit = page.getByRole("button", { name: change });
+  await expect(page.getByRole("combobox", { name: picker })).toHaveCount(0);
+  await edit.click();
+  await expect(page.getByRole("combobox", { name: picker })).toContainText("Room B");
+  await expect(page.getByRole("button", { name: confirm })).toBeDisabled();
+  const other = await context.newPage();
+  try {
+    await other.goto("/settings/home-assistant");
+    await other.getByRole("button", { name: change }).click();
+    await other.getByRole("combobox", { name: picker }).click();
+    await expect(other.getByRole("option", { name: /^Lower floor/ })).toHaveCount(0);
+    await other.getByRole("option", { name: /^Room A/ }).click();
+    await other.getByRole("button", { name: confirm }).click();
+    await expect(other.getByRole("button", { name: change })).toBeVisible();
+    await page.bringToFront();
+    await page.getByRole("button", { name: "Start over on the mapping for Display area" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "This match changed" })).toBeVisible();
+    await info.attach("mapping-review", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+    await page.getByRole("button", { name: "Refresh matches" }).click();
+    await edit.click();
+    await expect(page.getByRole("combobox", { name: picker })).toContainText("Room A");
+    await page.getByRole("combobox", { name: picker }).click();
+    await page.getByRole("option", { name: /^Room B/ }).click();
+    await page.getByRole("button", { name: confirm }).click();
+    await expect(edit).toBeVisible();
+  } finally { await other.close(); }
+});
+
 test("review a room across filters and confirm a saved batch after a lost response", async ({ page }, info) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
@@ -2465,6 +2502,9 @@ test("choose a monitored battery reading, keep its identity and reopen the saved
   await create.click();
   await expect(dialog).toBeHidden();
   const toggle = page.getByRole("switch", { name: `Switch off ${title}` });
+  const createdRule = page.locator("li[id^=rule-]").filter({ has: toggle });
+  await expect(createdRule).toContainText("At or below 10% for 120 min (default)");
+  await expect(createdRule).toContainText("Clears at or above 30% (default)");
   await toggle.click();
   await expect(page.getByRole("switch", { name: `Switch on ${title}` })).toBeVisible();
   const edit = page.getByRole("button", { name: `Edit ${title}` });
@@ -2522,6 +2562,18 @@ test("review selected battery links once and leave existing reminders in place",
   await review.getByRole("link", { name: name + " 1", exact: true }).click();
   const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
   await expect(unit.getByRole("link", { name: /Manage Low battery/ })).toBeVisible();
+  await unit.getByRole("link", { name: /Manage Low battery/ }).click();
+  await expect(page).toHaveURL(/#rule-/);
+  const reading = `sensor.paired_cell_${key}_1`;
+  const row = page.locator("li" + new URL(page.url()).hash);
+  await expect(row).toContainText(reading);
+  const filterRules = page.getByRole("searchbox", { name: "Filter reminder rules" });
+  await filterRules.fill("unmatched-rule");
+  await expect(page.getByText("No matching rules.")).toBeVisible();
+  await filterRules.fill(`enabled ${reading}`);
+  await expect(row).toBeVisible();
+  await expect(page.locator("li[id^=rule-]")).toHaveCount(1);
+  await page.getByRole("button", { name: "Clear filter", exact: true }).click();
 });
 
 test("start a reminder directly from a connected battery and manage its saved rule", async ({ page }, info) => {
@@ -2558,15 +2610,36 @@ test("start a reminder directly from a connected battery and manage its saved ru
   await expect(start).toHaveCount(0);
   await expect(reminders).toContainText("This reading");
   await info.attach("battery-active", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  const origin = new URL(page.url()).pathname;
   await manage.click();
-  await expect(page).toHaveURL(/\/settings\/home-assistant#rule-[0-9a-f-]+$/);
+  await expect(page).toHaveURL(url => url.pathname === "/settings/home-assistant" &&
+    url.searchParams.get("section") === "rules" && url.searchParams.get("fromEquipment") === origin.split("/").at(-1)
+    && /^#rule-[0-9a-f-]+$/.test(url.hash));
+  await expect(page.locator("#device-import, #ha-rooms")).toHaveCount(0);
   const row = page.locator("li" + new URL(page.url()).hash);
   await expect(row).toContainText(reading);
   await expect(row.getByRole("switch")).toBeChecked();
+  await expect(row).toContainText("Household defaults · At or below 15% for 120 min. Clears at or above 30% for 360 min.");
   await expect(row).toBeInViewport();
   await expect(page.locator("header").first()).toBeInViewport();
   await info.attach("battery-managed", { body: await page.screenshot(), contentType: "image/png" });
+  await row.locator("summary").filter({ hasText: "Task details" }).click();
+  await expect(row.getByText(/Title template/)).toBeVisible();
   await expect(page.getByRole("button", { name: `Edit Low battery · ${title}` })).toBeVisible();
+  const full = await page.request.get("/settings/home-assistant");
+  const focused = await page.request.get(page.url());
+  expect(full.ok() && focused.ok()).toBe(true);
+  const sizes = { full: (await full.body()).length, rules: (await focused.body()).length };
+  await info.attach("settings-response-bytes", { body: JSON.stringify(sizes), contentType: "application/json" });
+  expect(sizes.rules).toBeLessThan(sizes.full);
+  await page.getByRole("link", { name: `Back to ${title}` }).click();
+  await expect(page).toHaveURL(url => url.pathname === origin && url.searchParams.get("tab") === "connections");
+  await expect(manage).toBeVisible();
+  await unit.getByRole("link", { name: "All rules", exact: true }).click();
+  await expect(page.locator("#ha-rules")).toBeInViewport();
+  await page.getByRole("link", { name: "All Home Assistant settings" }).click();
+  await expect(page.locator("#device-import")).toBeVisible();
+  await expect(page.locator("#ha-rooms")).toBeVisible();
 });
 
 test("reuse an active system by name while keeping a reviewed selection", async ({ page }, info) => {

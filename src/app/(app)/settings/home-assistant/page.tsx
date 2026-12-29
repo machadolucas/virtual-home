@@ -8,7 +8,6 @@ import { equipmentDirectoryHref } from "../../equipment/new/links";
 import { PageHeader } from "@/ui/shell";
 import type { IntegrationState } from "@/db/schema";
 import { pageContext } from "@/server/queries/settings/household";
-import { listLocationOptions } from "@/server/queries/assets/list";
 import { listEquipmentChoices } from "@/server/queries/assets/equipmentChoices";
 import { importTargets } from "@/server/queries/ha/importReview";
 import { listPartOptions } from "@/server/queries/inventory/list";
@@ -16,7 +15,7 @@ import {
   browseRegistry,
   readEntitiesByDevice,
 } from "@/server/queries/ha/registry";
-import { listConditionRules, listLocationMappings } from "@/server/queries/ha/mappings";
+import { listConditionRules, listLocationMappings, listMappingLocations } from "@/server/queries/ha/mappings";
 import { readIntegrationStatus, workerAlive } from "@/server/ha/status";
 import { formatAge, isoOf } from "@/features/settings/format";
 import { loadEnv } from "@/env";
@@ -51,12 +50,14 @@ export default async function HomeAssistantSettingsPage({
   // machine go" moment.
   const showDead = firstValue(params["dead"]) === "1";
 
-  const { db, household, nowMs } = pageContext();
-  const locations = listLocationOptions(db).map((location) => ({
-    value: location.id,
-    label: location.name,
-    hint: location.parentName ?? location.kind,
-  }));
+  const context = pageContext();
+  if (params.section === "rules" && params.importLocation === undefined) {
+    return <RuleSettings context={context} accountId={session.user.id} focused
+      origin={typeof params.fromEquipment === "string" ? params.fromEquipment : undefined} />;
+  }
+  const { db, nowMs } = context;
+  const mappingLocations = listMappingLocations(db);
+  const locations = mappingLocations.map(({ value, label, hint }) => ({ value, label, hint }));
   const requested = params.importLocation;
   const destination = locations.find(entry => entry.value === requested);
   if (requested !== undefined && !destination) {
@@ -270,32 +271,10 @@ export default async function HomeAssistantSettingsPage({
         title={<span id="ha-rooms" className="scroll-mt-24" tabIndex={-1}>Room matches</span>}
         subtitle="Confirm a match once to place new equipment in that room and group it in the 3D view."
       >
-        <MappingsTable rows={listLocationMappings(db)} locations={locations} />
+        <MappingsTable accountId={session.user.id} rows={listLocationMappings(db, mappingLocations)} locations={mappingLocations} />
       </Panel>
 
-      <Panel
-        title={<span id="ha-rules" className="scroll-mt-24" tabIndex={-1}>Reminder rules</span>}
-        subtitle="Choose when a reading needs attention and when to clear the reminder."
-      >
-        <RulesPanel
-          rules={listConditionRules(db)}
-          assets={listEquipmentChoices(db)
-            .filter(unit => unit.status === "installed" || unit.status === "planned")
-            .map(unit => ({ value: unit.id, label: unit.name, hint: unit.locationName ?? undefined }))}
-          accountId={session.user.id}
-          parts={listPartOptions(db, { excludeKits: true }).map((part) => ({
-            value: part.id,
-            label: part.name,
-            hint: part.spec ?? part.unit,
-          }))}
-          householdDefaults={{
-            thresholdPct: household.batteryThresholdPct,
-            clearPct: household.batteryClearPct,
-            sustainMinutes: household.batterySustainMinutes,
-            clearSustainMinutes: household.batteryClearSustainMinutes,
-          }}
-        />
-      </Panel>
+      <RuleSettings context={context} accountId={session.user.id} />
 
       <p className="text-xs leading-5 text-ink-3">
         <Badge tone="neutral" size="sm">
@@ -355,5 +334,50 @@ function Detail({
         <dd className="max-w-prose text-xs leading-5 text-ink-3">{children}</dd>
       )}
     </div>
+  );
+}
+
+/** Equipment shortcuts skip the device importer and its full registry payload. */
+function RuleSettings({ context, accountId, focused, origin }: {
+  context: ReturnType<typeof pageContext>; accountId: string; focused?: boolean; origin?: string;
+}) {
+  const { db, household } = context;
+  const units = listEquipmentChoices(db);
+  const from = origin ? units.find(unit => unit.id === origin) : undefined;
+  return (
+    <>
+      {focused && <PageHeader eyebrow="Settings" title="Home Assistant" actions={<>
+        {from && <Link prefetch={false} href={`/equipment/${encodeURIComponent(from.id)}?tab=connections`}
+          className={buttonClasses({ variant: "secondary", size: "sm" })}>
+          <span className="max-w-56 truncate">Back to {from.name}</span>
+        </Link>}
+        <Link prefetch={false} href="/settings/home-assistant" className={buttonClasses({ variant: "secondary", size: "sm" })}>
+          All Home Assistant settings
+        </Link>
+      </>} />}
+      <Panel
+        title={<span id="ha-rules" className="scroll-mt-24" tabIndex={-1}>Reminder rules</span>}
+        subtitle="Choose when a reading needs attention and when to clear the reminder."
+      >
+        <RulesPanel
+          rules={listConditionRules(db)}
+          assets={units
+            .filter(unit => unit.status === "installed" || unit.status === "planned")
+            .map(unit => ({ value: unit.id, label: unit.name, hint: unit.locationName ?? undefined }))}
+          accountId={accountId}
+          parts={listPartOptions(db, { excludeKits: true }).map((part) => ({
+            value: part.id,
+            label: part.name,
+            hint: part.spec ?? part.unit,
+          }))}
+          householdDefaults={{
+            thresholdPct: household.batteryThresholdPct,
+            clearPct: household.batteryClearPct,
+            sustainMinutes: household.batterySustainMinutes,
+            clearSustainMinutes: household.batteryClearSustainMinutes,
+          }}
+        />
+      </Panel>
+    </>
   );
 }

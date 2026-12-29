@@ -907,8 +907,19 @@ reading" call for different actions.
 
 ### 10.5 HA link states are not all failures
 
+**Room matches** shows suggestions and undecided areas first. Confirmed and rejected
+matches have a compact row. Choose **Change** to revise one. Floor choices show floors,
+and areas offer rooms and zones. **Start over** clears a decision. A change in another
+tab requires a fresh review. Changing an area sets the location for future imports and
+leaves existing equipment in place.
+
+**Manage** and **All rules** in Equipment open reminder rules directly, skipping the device
+importer. Return to the unit’s Connections tab or open **All Home Assistant settings**.
+
 **Reminder rules** in Home Assistant settings use household battery levels and times by
-default. Choose one reading to search the registry by device, room, name or address.
+default. Filter saved rules by name, address, equipment, supply or status. Expand **Task
+details** to check the title template and fallback supply. Choose **New rule** and one
+reading to search the registry by device, room, name or address.
 For low-battery rules the search lists the monitored level of each eligible device. A low
 reading without a linked unit raises a warning. A task needs equipment for its history.
 An enabled rule for a single reading takes priority over equipment and whole-house rules.

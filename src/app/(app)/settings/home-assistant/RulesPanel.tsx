@@ -6,6 +6,7 @@ import { Pencil, Plus, Trash2 } from "lucide-react";
 import { CONDITION_RULE_KINDS, PRIORITIES, type ConditionRuleKind } from "@/db/schema";
 import { Badge, Button, Dialog, Field, IconButton, Input, Select, Switch } from "@/ui";
 import { useAction } from "@/features/settings/actionClient";
+import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 import {
   deleteConditionRule,
   setConditionRuleEnabled,
@@ -161,6 +162,13 @@ export function RulesPanel({
   };
 }) {
   const pathname = usePathname();
+  const [query, setQuery] = useState("");
+  const terms = searchTerms(query);
+  const visible = rules.filter(rule => matchesSearchTerms(terms, [
+    rule.name, rule.entityId, rule.assetName, rule.defaultPartName, rule.titleTemplate,
+    rule.scope === "all_batteries" ? "every battery" : null,
+    KIND_LABEL[rule.kind as ConditionRuleKind] ?? rule.kind, rule.enabled ? "enabled" : "paused disabled",
+  ]));
   useLayoutEffect(() => {
     // Keep the app header and navigation fixed. Browser hash scrolling can
     // move hidden-overflow ancestors as well as the actual Settings page.
@@ -182,13 +190,52 @@ export function RulesPanel({
         These household defaults apply wherever a battery rule leaves a field blank.
       </p>
 
+      <div className="flex flex-wrap items-center gap-2">
+        <RuleDialog
+          assets={assets}
+          accountId={accountId}
+          defaults={householdDefaults}
+          parts={parts}
+          triggerLabel="New rule"
+          onCreated={() => setQuery("")}
+          initial={{
+            name: "Low battery",
+            kind: "low_battery",
+            scope: "all_batteries",
+            assetId: "",
+            assetLabel: "",
+            haEntityRegistryId: "",
+            entityLabel: "",
+            thresholdPct: "",
+            clearThresholdPct: "",
+            sustainMinutes: "",
+            clearSustainMinutes: "",
+            defaultPartId: "",
+            priority: "normal",
+            titleTemplate: "Replace battery: {{asset}}",
+            enabled: true,
+          }}
+        />
+        <span className="text-xs text-ink-3">
+          Turning off a rule stops its alerts. Existing tasks stay open.
+        </span>
+      </div>
+      {(rules.length > 1 || query) && <div className="flex flex-wrap items-center gap-2">
+        <Input type="search" value={query} onChange={event => setQuery(event.target.value)}
+          aria-label="Filter reminder rules" placeholder="Rule, equipment, reading or supply"
+          className="min-h-11 min-w-0 flex-1 sm:min-h-9" />
+        {query && <Button variant="ghost" size="sm" onClick={() => setQuery("")}>Clear filter</Button>}
+      </div>}
+      {query && <p role="status" className="text-sm text-ink-2">
+        {visible.length ? `${visible.length} of ${rules.length} rules` : "No matching rules."}
+      </p>}
       {rules.length === 0 ? (
         <p className="text-sm text-ink-3">
           No rules yet. Add one to turn low readings into tasks for linked equipment.
         </p>
-      ) : (
+      ) : visible.length === 0 ? null : (
         <ul className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
-          {rules.map((rule) => (
+          {visible.map((rule) => (
             <li key={rule.id} id={`rule-${rule.id}`} tabIndex={-1}
               className="flex scroll-mt-24 flex-col gap-1.5 px-3 py-3 focus:bg-surface-2 target:bg-surface-2 [overflow-wrap:anywhere]">
               <div className="flex flex-wrap items-center gap-2">
@@ -253,47 +300,20 @@ export function RulesPanel({
                   </span>
                 </p>
               )}
-              <p className="text-xs leading-5 text-ink-3">
-                Opens “{rule.titleTemplate}” at {rule.priority} priority
-                {rule.defaultPartName === null
-                  ? ", with no part on the line unless the unit declares one"
-                  : `, consuming ${rule.defaultPartName} when the unit declares nothing`}
-                .
-              </p>
+              <details className="text-xs leading-5 text-ink-2">
+                <summary className="min-h-11 cursor-pointer py-3 font-medium text-accent-text sm:min-h-8 sm:py-1.5">
+                  Task details · {rule.priority} priority{rule.defaultPartName && ` · ${rule.defaultPartName}`}
+                </summary>
+                <p>Title template · {rule.titleTemplate}</p>
+                <p>{rule.defaultPartName === null
+                  ? "Uses supplies configured for this task on the equipment."
+                  : `If the task has no other supplies, it uses one unit of ${rule.defaultPartName}.`}</p>
+              </details>
             </li>
           ))}
         </ul>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <RuleDialog
-          assets={assets}
-          accountId={accountId}
-          defaults={householdDefaults}
-          parts={parts}
-          triggerLabel="New rule"
-          initial={{
-            name: "Low battery",
-            kind: "low_battery",
-            scope: "all_batteries",
-            assetId: "",
-            assetLabel: "",
-            haEntityRegistryId: "",
-            entityLabel: "",
-            thresholdPct: "",
-            clearThresholdPct: "",
-            sustainMinutes: "",
-            clearSustainMinutes: "",
-            defaultPartId: "",
-            priority: "normal",
-            titleTemplate: "Replace battery: {{asset}}",
-            enabled: true,
-          }}
-        />
-        <span className="text-xs text-ink-3">
-          Turning off a rule stops its alerts. Existing tasks stay open.
-        </span>
-      </div>
     </div>
   );
 }
@@ -321,6 +341,7 @@ interface RuleDraft {
 
 function RuleDialog({
   initial,
+  onCreated,
   defaults,
   assets,
   accountId,
@@ -329,6 +350,7 @@ function RuleDialog({
   iconOnly = false,
 }: {
   initial: RuleDraft;
+  onCreated?: () => void;
   assets: readonly RuleChoice[];
   accountId: string;
   defaults: HouseholdDefaults;
@@ -347,6 +369,7 @@ function RuleDialog({
     successTitle: editing ? "Rule saved" : "Rule created",
     onSuccess: () => {
       setOpen(false);
+      if (!editing) onCreated?.();
       router.refresh();
     },
   });
@@ -796,33 +819,28 @@ interface HouseholdDefaults {
 function ruleSummary(rule: RuleView, defaults: HouseholdDefaults): string {
   const kind = rule.kind as ConditionRuleKind;
   const copy = KIND_COPY[kind] ?? KIND_COPY.low_battery;
-
-  const level = (value: number | null, fallback: number): string =>
-    value === null
-      ? copy.usesHouseholdDefaults
-        ? `${fallback} ${copy.unit} (household default)`
-        : "no level set"
-      : `${value} ${copy.unit}`.trim();
-
-  const minutes = (value: number | null, fallback: number): string =>
-    value === null
-      ? copy.usesHouseholdDefaults
-        ? `${fallback} min (household default)`
-        : "no minimum"
-      : `${value} min`;
-
-  const sustain = minutes(rule.sustainMinutes, defaults.sustainMinutes);
-  const clearSustain = minutes(rule.clearSustainMinutes, defaults.clearSustainMinutes);
+  if (kind === "low_battery") {
+    const allDefaults = rule.thresholdPct === null && rule.clearThresholdPct === null &&
+      rule.sustainMinutes === null && rule.clearSustainMinutes === null;
+    const value = (setting: number | null, fallback: number, unit: string) =>
+      `${setting ?? fallback}${unit}${setting === null && !allDefaults ? " (default)" : ""}`;
+    const low = value(rule.thresholdPct, defaults.thresholdPct, "%");
+    const clear = value(rule.clearThresholdPct, defaults.clearPct, "%");
+    const sustain = value(rule.sustainMinutes, defaults.sustainMinutes, " min");
+    const recovery = value(rule.clearSustainMinutes, defaults.clearSustainMinutes, " min");
+    return `${allDefaults ? "Household defaults · " : ""}At or below ${low} for ${sustain}. Clears at or above ${clear} for ${recovery}.`;
+  }
+  const minutes = (value: number | null) => value === null ? "no minimum" : `${value} min`;
+  const sustain = minutes(rule.sustainMinutes);
+  const clearSustain = minutes(rule.clearSustainMinutes);
 
   if (kind === "unavailable_device") {
     return `Opens when it stops reporting for ${sustain}, clears once it reports again for ${clearSustain}.`;
   }
 
-  const low = level(rule.thresholdPct, defaults.thresholdPct);
-  const clear = level(rule.clearThresholdPct, defaults.clearPct);
-  if (kind === "low_battery") {
-    return `At or below ${low} for ${sustain}, clears at or above ${clear} for ${clearSustain}.`;
-  }
+  const level = (value: number | null) => value === null ? "no level set" : `${value} ${copy.unit}`.trim();
+  const low = level(rule.thresholdPct);
+  const clear = level(rule.clearThresholdPct);
   const direction = kind === "threshold_above" ? "Above" : "Below";
   return `${direction} ${low} for ${sustain}, clears at ${clear} for ${clearSustain}.`;
 }

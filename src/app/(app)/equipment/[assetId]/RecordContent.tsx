@@ -659,7 +659,7 @@ export default async function EquipmentDetailPage({
 
           {reminders.length > 0 && (
             <Panel title="Battery reminders" actions={
-              <Link href="/settings/home-assistant#ha-rules" prefetch={false} scroll={false}
+              <Link href={{ pathname: "/settings/home-assistant", query: { section: "rules", fromEquipment: asset.id }, hash: "ha-rules" }} prefetch={false} scroll={false}
                 className="inline-flex min-h-11 items-center text-sm text-accent-text hover:underline">All rules</Link>
             }>
               <ul aria-label="Battery reminders" className="divide-y divide-line">
@@ -692,7 +692,7 @@ export default async function EquipmentDetailPage({
                         <p className="text-xs text-ink-2">Fallback supply · {selectedRule.defaultPartName}</p>
                       )}
                       {selectedRule ? (
-                        <Link href={{ pathname: "/settings/home-assistant", hash: "rule-" + selectedRule.id }}
+                        <Link href={{ pathname: "/settings/home-assistant", query: { section: "rules", fromEquipment: asset.id }, hash: "rule-" + selectedRule.id }}
                           prefetch={false} scroll={false} className="inline-flex min-h-11 items-center text-sm text-accent-text hover:underline">
                           {rule ? "Manage" : "Off · Review"} {selectedRule.name}
                         </Link>
@@ -716,7 +716,7 @@ export default async function EquipmentDetailPage({
               <ul className="divide-y divide-line">
                 {separateRules.map(rule => (
                   <li key={rule.id} className="py-2 text-sm [overflow-wrap:anywhere]">
-                    <Link href={{ pathname: "/settings/home-assistant", hash: "rule-" + rule.id }} prefetch={false} scroll={false}
+                    <Link href={{ pathname: "/settings/home-assistant", query: { section: "rules", fromEquipment: asset.id }, hash: "rule-" + rule.id }} prefetch={false} scroll={false}
                       className="inline-flex min-h-11 items-center text-accent-text hover:underline">{rule.name}</Link>
                     <p className="text-xs text-ink-2">
                       {rule.kind === "low_battery" ? rule.enabled ? "On · Equipment rule" : "Off"

@@ -8,7 +8,7 @@
 import { searchRecords } from "@/server/queries/search";
 import { equipmentSearchNames } from "@/server/queries/assets/searchNames";
 import { readFileSync } from "node:fs";
-import { asset, auditLog, appAlert } from "@/db/schema";
+import { asset, auditLog, appAlert, location } from "@/db/schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -658,6 +658,17 @@ describe("location mapping suggestions", () => {
       "basement",
       "ground",
     ]);
+  });
+
+  it("does not offer a property or building as a room match", () => {
+    const places = seedLocations(handle);
+    writeTx(handle.db, tx => {
+      tx.update(location).set({ name: "Kitchen" }).where(eq(location.id, places.property)).run();
+      tx.update(location).set({ name: "Bedroom" }).where(eq(location.id, places.building)).run();
+    });
+    const suggestions = suggestLocationMappings(handle, T0 + 1_000);
+    expect(suggestions.some(row => row.haId === "kitchen")).toBe(true);
+    expect(suggestions.some(row => row.haId === "bedroom")).toBe(false);
   });
 
   it("leaves an existing decision alone, including a rejection", () => {
