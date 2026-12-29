@@ -432,6 +432,9 @@ export const createPlan = action(
           if (!listPlanTargets(tx, ref).length) {
             throw new ValidationError(ref.assetId ? "equipment_unavailable" : "plan_target_unavailable", "Choose another target for this work.");
           }
+        } else if (ref.systemId !== null && !activePlanTarget(tx, ref)) {
+          // A parked draft can outlive a system, whether selected from the picker or the system page.
+          throw new ValidationError("plan_target_unavailable", "Choose another target for this work.");
         } else if (input.expectedEquipmentStatus && ref.assetId !== null) {
           const unit = tx.select({ status: asset.status }).from(asset).where(eq(asset.id, ref.assetId)).get();
           if (unit?.status !== input.expectedEquipmentStatus) throw new ValidationError("equipment_unavailable", "Choose another target for this work.");
@@ -602,7 +605,7 @@ export const updatePlan = action(
 );
 
 /** Match the saved target's active state in resolveTargets, using only its primary key inside the write. */
-function activeSetupTarget(db: Db, ref: TargetRef): boolean {
+function activePlanTarget(db: Db, ref: TargetRef): boolean {
   if (ref.assetId !== null) return db.select({ status: asset.status }).from(asset).where(eq(asset.id, ref.assetId)).get()?.status === "installed";
   if (ref.systemId !== null) return db.select({ status: system.status }).from(system).where(eq(system.id, ref.systemId)).get()?.status === "active";
   return ref.locationId !== null && !!db.select({ id: location.id }).from(location).where(eq(location.id, ref.locationId)).get();
@@ -625,7 +628,7 @@ export const seedPlan = action(
       writeTx(handle.db, (tx) => {
         const plan = loadPlan(tx, input.planId);
         const firstStart = plan.scheduleAnchorSource === "none" && plan.scheduleAnchorDate === null && input.seed.kind !== "ask_later";
-        if ((input.expectedStart || firstStart) && !activeSetupTarget(tx, plan)) {
+        if ((input.expectedStart || firstStart) && !activePlanTarget(tx, plan)) {
           throw new ConflictError("plan_start_target_inactive", "Choose an active target before starting the schedule.");
         }
         if (input.expectedStart) {

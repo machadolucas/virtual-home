@@ -3,6 +3,9 @@ import { requireSessionPage } from "@/server/auth/session";
 import { pageContext } from "@/server/queries/settings/household";
 import { listLocationOptions } from "@/server/queries/assets/list";
 import { listSystems, systemEquipmentOptions } from "@/server/queries/assets/systems";
+import { equipmentHouseDestinations } from "@/server/queries/equipmentHouse";
+import { mappedHouseLocations } from "@/server/queries/houseLocations";
+import { readSystemWork } from "@/server/queries/maintenance/systemWork";
 import { ASSET_STATUS_LABEL, CATEGORY_LABEL } from "@/features/assets/labels";
 import { equipmentPlace } from "./place";
 import { SystemsView } from "./SystemsView";
@@ -11,7 +14,10 @@ export const metadata: Metadata = { title: "Systems" };
 
 export default async function SystemsPage() {
   await requireSessionPage("/equipment/systems");
-  const { db } = pageContext();
+  const { db, today } = pageContext();
+  const systems = listSystems(db);
+  const units = equipmentHouseDestinations(db, systems.flatMap(system => system.members.map(member => member.assetId)));
+  const places = mappedHouseLocations(db, [...new Set(systems.flatMap(system => system.declaredLocations.map(place => place.id)))]);
   const assets = systemEquipmentOptions(db).map((unit) => ({
     value: unit.id,
     label: unit.name,
@@ -28,5 +34,6 @@ export default async function SystemsPage() {
     hint: [place.parentName, place.kind].filter(Boolean).join(" · "),
   }));
 
-  return <SystemsView systems={listSystems(db)} assets={assets} locations={locations} />;
+  return <SystemsView systems={systems} assets={assets} locations={locations}
+    units={units} places={places} work={readSystemWork(db, systems, today)} />;
 }

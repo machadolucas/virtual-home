@@ -3,7 +3,10 @@
 import { useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, Network } from "lucide-react";
+import type { Route } from "next";
+import { ArrowLeft, ChevronRight, MapPin, Network } from "lucide-react";
+import type { EquipmentHouseDestination } from "@/server/queries/equipmentHouse";
+import type { SystemWork } from "@/server/queries/maintenance/systemWork";
 import { Badge, EmptyState, Panel, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import type { SystemMember, SystemRow } from "@/server/queries/assets/systems";
@@ -11,6 +14,7 @@ import { ASSET_STATUS_LABEL, SYSTEM_KIND_LABEL, SYSTEM_STATUS_LABEL } from "@/fe
 import type { PickerOption } from "./SystemPicker";
 import { DeleteSystemButton, SystemDialog } from "./SystemsEditor";
 import { equipmentPlace } from "./place";
+import { SystemMaintenance } from "./SystemMaintenance";
 
 function memberDetails(member: SystemMember) {
   return [
@@ -20,10 +24,13 @@ function memberDetails(member: SystemMember) {
   ].filter(Boolean).join(" · ");
 }
 
-export function SystemsView({ systems, assets, locations }: {
+export function SystemsView({ systems, assets, locations, units, places, work }: {
   systems: SystemRow[];
   assets: PickerOption[];
   locations: PickerOption[];
+  units: ReadonlyMap<string, EquipmentHouseDestination>;
+  places: ReadonlyMap<string, { href: string }>;
+  work: ReadonlyMap<string, SystemWork>;
 }) {
   // The intercepted hub can remain mounted through a query-only navigation.
   // Read its live filter, keeping the previous scope behind an open member record.
@@ -41,17 +48,17 @@ export function SystemsView({ systems, assets, locations }: {
       <PageHeader
         eyebrow="Equipment"
         title="Systems"
-        description="Group equipment across rooms and schedule maintenance for the whole system."
+        description={last === undefined ? "Group equipment across rooms and schedule maintenance for the whole system." : undefined}
         actions={
           <>
-            <Link href="/equipment" className={buttonClasses({ variant: "secondary" })}>
+            <Link href="/equipment" className={`${buttonClasses({ variant: "secondary" })} min-h-11 sm:min-h-9`}>
               <ArrowLeft aria-hidden="true" className="size-4" />
               All equipment
             </Link>
             {last === undefined ? (
               <SystemDialog assets={assets} locations={locations} />
             ) : (
-              <Link href="/equipment/systems" className={buttonClasses({ variant: "secondary" })}>
+              <Link href="/equipment/systems" className={`${buttonClasses({ variant: "secondary" })} min-h-11 sm:min-h-9`}>
                 All systems
               </Link>
             )}
@@ -70,6 +77,8 @@ export function SystemsView({ systems, assets, locations }: {
       )}
       {focused.map((system) => {
         const memberAssetIds = system.members.map((member) => member.assetId);
+        const activity = work.get(system.id) ?? { tasks: [], schedules: [] };
+        const overview = last === undefined;
         const historical = system.members.filter((member) => !current.has(member.assetId)).map((member) => ({
           value: member.assetId,
           label: member.assetName,
@@ -104,15 +113,35 @@ export function SystemsView({ systems, assets, locations }: {
                     locationIds: system.declaredLocations.map((location) => location.id),
                   }}
                 />
-                <DeleteSystemButton systemId={system.id} systemName={system.name} memberCount={memberAssetIds.length} />
+                {overview && (
+                  <Link href={`/equipment/systems?system=${encodeURIComponent(system.id)}`}
+                    aria-label={`Open ${system.name}`} className={`${buttonClasses({ variant: "secondary", size: "sm" })} min-h-11 sm:min-h-8`}>
+                    Open <ChevronRight className="size-4" aria-hidden="true" />
+                  </Link>
+                )}
               </>
             }
+            footer={!overview && (
+              <div className="flex justify-end">
+                <DeleteSystemButton systemId={system.id} systemName={system.name} memberCount={memberAssetIds.length} />
+              </div>
+            )}
           >
+            {!overview && <SystemMaintenance systemId={system.id} active={system.status === "active"} work={activity} />}
             <dl className="grid gap-3 border-b border-line pb-3 text-sm [overflow-wrap:anywhere] sm:grid-cols-2">
               <div>
                 <dt className="text-xs font-medium text-ink-3">Serves</dt>
                 <dd className="mt-1 text-ink-2">
-                  {system.declaredLocations.map((location) => location.name).join(", ") || "Coverage not specified"}
+                  {system.declaredLocations.length === 0 ? "Coverage not specified" : system.declaredLocations.map((location, i) => {
+                    const destination = places.get(location.id);
+                    return <span key={location.id}>
+                      {i > 0 && ", "}
+                      {!overview && destination ? (
+                        <Link href={destination.href as Route} prefetch={false} title="Show in House"
+                          className="text-accent-text underline decoration-line-strong underline-offset-2">{location.name}</Link>
+                      ) : location.name}
+                    </span>;
+                  })}
                 </dd>
               </div>
               <div>
@@ -122,22 +151,43 @@ export function SystemsView({ systems, assets, locations }: {
                 </dd>
               </div>
             </dl>
-            <h3 className="mt-3 text-xs font-medium text-ink-3">Equipment ({memberAssetIds.length})</h3>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3">
+              <h3 className="font-medium">Equipment ({memberAssetIds.length})</h3>
+              {overview && (activity.tasks.length > 0 || activity.schedules.length > 0) && (
+                <span>Whole system · {activity.tasks.length} open · {activity.schedules.length} {activity.schedules.length === 1 ? "schedule" : "schedules"}</span>
+              )}
+            </div>
             {memberAssetIds.length === 0 ? (
               <p className="mt-1 text-sm text-ink-2">Edit this system to add equipment.</p>
             ) : (
               <ul className="mt-1 grid list-none gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
-                {system.members.map((member) => (
-                  <li key={member.assetId} className="min-w-0">
+                {(overview ? system.members.slice(0, 3) : system.members).map((member) => {
+                  const unit = !overview && units.get(member.assetId);
+                  return <li key={member.assetId} className="flex min-w-0 items-center gap-1">
                     <Link
                       href={`/equipment/${member.assetId}`}
-                      className="block rounded-md py-2 text-sm text-accent-text [overflow-wrap:anywhere] hover:bg-surface-2"
+                      prefetch={false}
+                      className="min-w-0 flex-1 rounded-md py-2 text-sm text-accent-text [overflow-wrap:anywhere] hover:bg-surface-2"
                     >
                       <span className="underline decoration-line-strong underline-offset-2">{member.assetName}</span>
                       <span className="block text-xs leading-5 text-ink-3">{memberDetails(member)}</span>
                     </Link>
+                    {unit && <Link href={unit.href as Route} prefetch={false} title={unit.label}
+                      aria-label={`${unit.label} for ${member.assetName}`}
+                      className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-accent-text hover:bg-surface-2">
+                      <MapPin aria-hidden="true" className="size-4" />
+                      {unit.selection.kind === "equipment" ? "Locate" : "Room"}
+                    </Link>}
+                  </li>;
+                })}
+                {overview && memberAssetIds.length > 3 && (
+                  <li className="col-span-full">
+                    <Link href={`/equipment/systems?system=${encodeURIComponent(system.id)}`}
+                      className="inline-flex min-h-11 items-center text-sm text-accent-text hover:underline">
+                      Show all {memberAssetIds.length} equipment records
+                    </Link>
                   </li>
-                ))}
+                )}
               </ul>
             )}
           </Panel>

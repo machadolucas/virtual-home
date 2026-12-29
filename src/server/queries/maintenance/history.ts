@@ -18,7 +18,7 @@ import {
   HISTORY_TYPES,
   type HistoryType,
 } from "@/features/maintenance/historyTypes";
-import { resolveTargets, targetOf, type TaskTarget } from "./targets";
+import { parseTargetValue, resolveTargets, targetOf, type TaskTarget } from "./targets";
 
 // Declared in `src/features/maintenance/historyTypes.ts` so the filter control (a client
 // component) can import the list without pulling this `server-only` module into the browser.
@@ -442,15 +442,18 @@ export interface HistoryTargetOption {
   hint: string;
 }
 
-export function loadHistoryTargets(db: Db): HistoryTargetOption[] {
+export function loadHistoryTargets(db: Db, selected: string | null = null): HistoryTargetOption[] {
   const refs = db
-    .select({
+    .selectDistinct({
       assetId: maintenanceOccurrence.assetId,
       systemId: maintenanceOccurrence.systemId,
       locationId: maintenanceOccurrence.locationId,
     })
     .from(maintenanceOccurrence)
     .all();
+  // A link from a newly created system can be valid before there is any work to show.
+  const requested = selected && parseTargetValue(selected);
+  if (requested) refs.push(requested);
   const targets = resolveTargets(db, refs);
   return [...targets.values()]
     .map((target) => ({

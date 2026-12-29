@@ -599,6 +599,14 @@ Review includes units hidden by the current filter and marks existing members. A
 other memberships, roles and coverage intact. Open **View system** to see just that group, then
 **All systems** to return to the list. An equipment record’s Connections tab links to the same group.
 
+Open a system for its full equipment list. **Locate** goes to a verified marker in House and
+**Room** goes to the room when only that is known. A system’s declared coverage stays separate
+from each unit’s location. The system page also shows its own open tasks and recurring schedules.
+Choose **Add work** or **Schedule maintenance** on an active system to preselect the group.
+The task and supply totals apply once to the whole system. Each system has separate drafts.
+Tasks keep their original target if a schedule moves later. **View system** returns to the
+group from either a task or a plan.
+
 In **Systems → Edit**, change the name or status under Details. Search Equipment by name, room, manufacturer, model or category.
 Use Coverage for places served even if the equipment is elsewhere. Each tab counts its selection.
 Bulk changes affect only the visible matches. **Selected only** helps review the result before Save.

@@ -42,7 +42,7 @@ import { EXTRACTOR_VERSION } from "@/server/documents/text";
 import { readSourceSchedules } from "@/server/queries/maintenance/sourceSchedules";
 import { readPlanFileCitation, readScheduleFileStart } from "@/server/queries/maintenance/planFile";
 import { procedureReferenceEditorValue, procedureReferenceInput } from "@/features/maintenance/procedureReferenceInput";
-import { asset, system } from "@/db/schema/assets";
+import { asset, system, systemAsset } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
 import { registerRevision } from "@/server/house-model/revision";
 import { FIXTURE_DIR, loadManifest } from "../../house/glb";
@@ -90,6 +90,7 @@ import {
   startProcedureDraft,
 } from "@/server/actions/maintenance/procedures";
 import { bookProfessional, createProvider, updateBooking } from "@/server/actions/maintenance/bookings";
+import { postponeTask } from "@/server/actions/maintenance/occurrence";
 import { addConsumable, makeAsset, makeOccurrence, makePart, makePlan, makeWorld, type TestWorld } from "../../domain/fixtures";
 import {
   clearTestDb,
@@ -974,6 +975,77 @@ describe("recurring schedules from a file", () => {
     expect(expectOk(await createPlan(withMaterials)).firstOccurrenceId).toBeTruthy();
     expect(db.select().from(planMaterial).all()).toHaveLength(1);
     expect(db.select().from(planFileCitation).all()).toHaveLength(1);
+  });
+});
+
+describe("work for a whole system", () => {
+  const systemId = "ventilation";
+  const target = `system:${systemId}`;
+  beforeEach(() => {
+    writeTx(world.handle.db, tx => tx.insert(system).values({
+      id: systemId, name: "Ventilation", kind: "ventilation", createdAtMs: clock.now(), updatedAtMs: clock.now(),
+    }).run());
+  });
+
+  it("creates one task with one total supply quantity and refreshes Systems after a date change", async () => {
+    const { db } = world.handle;
+    const members = [makeAsset(world), makeAsset(world)];
+    writeTx(db, tx => tx.insert(systemAsset).values(members.map(assetId => ({ systemId, assetId }))).run());
+    const partId = makePart(world, { trackingMode: "measured", unit: "l" });
+    const request = {
+      plan: planFields("", {
+        target, scheduleFormKind: "one_off", rule: { v: 1, kind: "one_off" },
+        materials: [{ partId, qtyMilli: 2500, isRequired: true }],
+      }),
+      seed: { kind: "user_chosen", date: "2026-09-30" }, idempotencyKey: "whole-system-task",
+    };
+    const refresh = vi.mocked(revalidatePath).mockClear();
+    const created = expectOk(await createPlan(request));
+    expect(refresh).toHaveBeenCalledWith("/equipment/systems");
+    expect(expectOk(await createPlan(request))).toEqual(created);
+    const snapshot = { systemId, assetId: null, locationId: null };
+    expect(db.select().from(maintenancePlan).all()).toMatchObject([{ id: created.planId, ...snapshot }]);
+    expect(db.select().from(planMaterial).all()).toMatchObject([{ planId: created.planId, partId, qtyMilli: 2500 }]);
+    expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([
+      { id: created.firstOccurrenceId, ...snapshot, dueDate: "2026-09-30" },
+    ]);
+    refresh.mockClear();
+    expectOk(await postponeTask({ occurrenceId: created.firstOccurrenceId, newDueDate: "2026-10-01" }));
+    expect(refresh).toHaveBeenCalledWith("/equipment/systems");
+    expect(db.select().from(completion).all()).toHaveLength(0);
+    expect(db.select().from(stockTransaction).all()).toHaveLength(0);
+  });
+
+  it("refuses a parked system choice after decommissioning or deletion and permits an explicit new target", async () => {
+    const { db } = world.handle;
+    const unit = makeAsset(world);
+    expect(listPlanTargets(db).map(option => option.value)).toContain(target);
+    const request = { plan: planFields("", { target }), seed: { kind: "start_now" }, idempotencyKey: "parked-system" };
+    writeTx(db, tx => tx.update(system).set({ status: "decommissioned" }).where(eq(system.id, systemId)).run());
+    expect(listPlanTargets(db).map(option => option.value)).not.toContain(target);
+    expect(expectFail(await createPlan(request)).error).toBe("plan_target_unavailable");
+    writeTx(db, tx => tx.delete(system).where(eq(system.id, systemId)).run());
+    expect(expectFail(await createPlan(request)).error).toBe("plan_target_unavailable");
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(0);
+    expect(db.select().from(maintenanceOccurrence).all()).toHaveLength(0);
+    expectOk(await createPlan({ ...request, plan: planFields(unit) }));
+    expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([{ assetId: unit, systemId: null }]);
+  });
+
+  it("retains a deferred system schedule and rechecks its target before starting it", async () => {
+    const { db } = world.handle;
+    const { planId } = expectOk(await createPlan({ plan: planFields("", { target }), seed: { kind: "ask_later" } }));
+    expect(loadPlanDetail(db, planId)).toMatchObject({ systemId, status: "paused", needsSetup: true });
+    const start = { planId, expectedStart: { target, rule: SIX_MONTHS }, seed: { kind: "first_due_date", date: "2026-10-31" } };
+    writeTx(db, tx => tx.update(system).set({ status: "decommissioned" }).where(eq(system.id, systemId)).run());
+    expect(expectFail(await seedPlan(start)).error).toBe("plan_start_target_inactive");
+    expect(loadPlanDetail(db, planId)).toMatchObject({ systemId, status: "paused", needsActiveTargetForSetup: true });
+    expect(db.select().from(maintenanceOccurrence).all()).toHaveLength(0);
+    writeTx(db, tx => tx.update(system).set({ status: "active" }).where(eq(system.id, systemId)).run());
+    expectOk(await seedPlan(start));
+    expectOk(await updatePlan({ planId, expectedTarget: target, plan: planFields(makeAsset(world)) }));
+    expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([{ systemId, assetId: null, dueDate: "2026-10-31" }]);
+    expect(db.select().from(completion).all()).toHaveLength(0);
   });
 });
 

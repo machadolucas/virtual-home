@@ -219,10 +219,11 @@ export function DeleteSystemButton({
         <Button
           variant="ghost"
           size="sm"
+          className="min-h-11 sm:min-h-8"
           aria-label={`Delete ${systemName}`}
           icon={<Trash2 aria-hidden="true" />}
         >
-          Delete
+          Delete system
         </Button>
       }
       title={`Delete ${systemName}?`}

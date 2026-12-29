@@ -54,7 +54,7 @@ export default async function HistoryPage(props: {
   }
   const filters = parseHistoryFilters(params);
   const listQuery = historyFilterQuery(search);
-  const targets = filters.completionId ? [] : loadHistoryTargets(db);
+  const targets = filters.completionId ? [] : loadHistoryTargets(db, filters.target);
   const members = loadMembers(db, { includeInactive: true });
   const rows = loadHistory(db, filters).map((row) => {
     const badge = TYPE_BADGE[row.type];

@@ -177,6 +177,12 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
                 {plan.target.context !== null ? (
                   <span className="text-xs text-ink-3">{plan.target.context}</span>
                 ) : null}
+                {plan.target.kind === "system" && <Link
+                  href={`/equipment/systems?system=${encodeURIComponent(plan.target.id)}`}
+                  className={buttonClasses({ variant: "secondary", size: "sm" })}
+                >
+                  View system
+                </Link>}
                 {plan.target.locatable && <Link
                   href={(plan.target.locateHref) as Route}
                   className={buttonClasses({ variant: "secondary", size: "sm" })}

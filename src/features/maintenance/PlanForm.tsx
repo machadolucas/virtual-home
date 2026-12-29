@@ -108,7 +108,7 @@ export interface PlanFormProps {
   taskEntry?: boolean;
   procedureStart?: ProcedureStart;
   fileStart?: ScheduleFileStart & { fromEquipmentId?: string; expectedAccountId: string };
-  unavailableEquipment?: boolean;
+  unavailableTarget?: "equipment" | "system";
   planId?: string;
   savedTargetName?: string;
   savedRule?: RecurrenceRule;
@@ -172,7 +172,7 @@ export function PlanForm({
   taskEntry = false,
   procedureStart,
   fileStart,
-  unavailableEquipment = false,
+  unavailableTarget,
   planId,
   savedTargetName,
   savedRule,
@@ -210,7 +210,7 @@ export function PlanForm({
   const [seedOptionsOpen, setSeedOptionsOpen] = useState(false);
   const showOptions = !taskEntry || optionsOpen;
   const [choice, setChoice] = useState<TargetChoice>(() => {
-    if (!creating || initial?.target || unavailableEquipment) return { value: initial?.target ?? "" };
+    if (!creating || initial?.target || unavailableTarget) return { value: initial?.target ?? "" };
     if (fileStart?.fromEquipmentId) {
       // Only the unit whose document was opened can carry over. Even one
       // remaining link could be a different unit after an edit.
@@ -343,7 +343,7 @@ export function PlanForm({
           setUnconfirmedFileSave(null);
         }
       }
-      if (result.error === "equipment_unavailable" || fileStart && result.error === "plan_target_unavailable") {
+      if (result.error === "equipment_unavailable" || result.error === "plan_target_unavailable") {
         setUnavailableTargets(previous => previous.includes(target) ? previous : [...previous, target]);
       }
       if (result.error === "plan_linked_equipment_changed" && choice.inferredId) {
@@ -366,7 +366,11 @@ export function PlanForm({
       if (fileStart) setUnconfirmedFileSave({ input });
       throw error;
     }
-  }, { refresh: false, inlineErrors: Boolean(procedureStart || fileStart) });
+  }, {
+    refresh: false,
+    inlineErrors: Boolean(procedureStart || fileStart),
+    reviewFailure: failure => failure.error === "plan_target_unavailable",
+  });
   const update = useAction(updatePlan, { success: "Plan saved.", inlineErrors: true });
   const review = targetReview(update.failure);
   const seed = useAction(seedPlan, { success: "Starting point recorded. No completion was logged.", onDone: onSaved, inlineErrors: setupOnly });
@@ -416,12 +420,33 @@ export function PlanForm({
     ...linkedTargets.map(option => ({ ...option, hint: [fileHint, option.hint].filter(Boolean).join(" · ") })),
     ...targetOptions.filter(option => !linkedValues.has(option.value)),
   ] : targetOptions;
+  let targetHelp = selectedTarget?.hint || (creating ? undefined : "Choose the equipment, system or place this plan is for.");
+  if (choice.inferredId && target) {
+    const reason = fileStart?.fromEquipmentId ? "Selected from equipment" : fileStart ? "Selected from this file"
+      : "Selected from the files cited in these instructions";
+    targetHelp = [reason, selectedTarget?.hint].filter(Boolean).join(" · ");
+  } else if (!target && (unavailableTarget || chosenTarget)) {
+    let subject = "This target";
+    if (chosenTarget.startsWith("system:") || (!chosenTarget && unavailableTarget === "system")) {
+      subject = "This system";
+    } else if (procedureStart?.sourceEquipment && (!chosenTarget || chosenTarget === `asset:${procedureStart.sourceEquipment.id}`)) {
+      subject = procedureStart.sourceEquipment.name;
+    } else if (!chosenTarget || chosenTarget.startsWith("asset:")) {
+      subject = "This equipment";
+    }
+    targetHelp = `${subject} is unavailable for new work. Choose another target.`;
+  } else if (!target && linkedTargets.length > 1) {
+    targetHelp = fileStart ? `${linkedTargets.length} units are linked to this file. They appear first in the list.`
+      : `${linkedTargets.length} units share a file with these instructions. They appear first in the list.`;
+  } else if (target.startsWith("system:")) {
+    targetHelp = [selectedTarget?.hint, "Each task covers the whole system."].filter(Boolean).join(" · ");
+  }
   function chooseVersion(version: PublishedVersion | null) {
     setInstructionVersion(version);
     setLatestKnownVersion(version);
     if (choice.reviewIds) {
       setChoice({ value: "", reviewIds: version?.linkedEquipmentIds ?? [] });
-    } else if (choice.inferredId || (!choice.value && !unavailableEquipment)) {
+    } else if (choice.inferredId || (!choice.value && !unavailableTarget)) {
       const next = linkedChoice(version?.linkedEquipmentIds, eligibleTargets);
       setChoice(choice.inferredId && next.value !== choice.value
         ? { value: "", reviewIds: version?.linkedEquipmentIds ?? [] } : next);
@@ -902,17 +927,7 @@ export function PlanForm({
             id={`${optionsId}-target`}
             className="min-w-0 [overflow-wrap:anywhere]"
             required
-            help={choice.inferredId && target
-              ? [fileStart?.fromEquipmentId ? "Selected from equipment" : fileStart ? "Selected from this file"
-                : "Selected from the files cited in these instructions", selectedTarget?.hint].filter(Boolean).join(" · ")
-              : !target && (unavailableEquipment || chosenTarget)
-              ? procedureStart?.sourceEquipment && (!chosenTarget || chosenTarget === `asset:${procedureStart.sourceEquipment.id}`)
-                ? `${procedureStart.sourceEquipment.name} is unavailable for new work. Choose another target.`
-                : "This equipment is unavailable for new work. Choose another target."
-              : !target && linkedTargets.length > 1
-                ? fileStart ? `${linkedTargets.length} units are linked to this file. They appear first in the list.`
-                  : `${linkedTargets.length} units share a file with these instructions. They appear first in the list.`
-                : selectedTarget?.hint || (creating ? undefined : "Choose the equipment, system or place this plan is for.")}
+            help={targetHelp}
           >
             {({ id, describedBy }) =>
               targetOptions.length === 0 && !taskEntry ? (
@@ -1207,7 +1222,7 @@ export function PlanForm({
         <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
           {alreadySaved ? <>This draft already created a schedule with different details. <Link className="text-accent-text underline" scroll={false} href={`/plans/${encodeURIComponent(alreadySaved)}`}>Open the saved schedule</Link></>
             : failure.error === "plan_linked_account_changed" ? "Sign back into the account that opened this work."
-            : fileStart && failure.error === "plan_target_unavailable" ? "This target is unavailable for new work. Choose another."
+            : failure.error === "plan_target_unavailable" ? "Choose another target. Your other entries are kept."
             : fileStart && failure.error === "plan_file_unavailable" ? "The source file is no longer available. Your draft is kept."
             : fileStart && failure.error === "plan_file_page_unavailable" ? "This page is unavailable. Open the source file to review its pages."
             : fileStart && failure.error === "plan_file_account_changed" ? "Sign back into the account that opened this schedule before saving it."

@@ -60,6 +60,7 @@ export function revalidateMaintenance(occurrenceId?: string, planId?: string): v
   revalidatePath("/today");
   revalidatePath("/history");
   revalidatePath("/plans");
+  revalidatePath("/equipment/systems");
   if (occurrenceId !== undefined) revalidatePath(`/tasks/${occurrenceId}`);
   if (planId !== undefined) revalidatePath(`/plans/${planId}`);
 }

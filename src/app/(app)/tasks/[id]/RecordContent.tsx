@@ -311,6 +311,12 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
                   {task.target.context !== null ? (
                     <span className="text-xs text-ink-3">{task.target.context}</span>
                   ) : null}
+                  {task.target.kind === "system" && <Link
+                    href={`/equipment/systems?system=${encodeURIComponent(task.target.id)}`}
+                    className={buttonClasses({ variant: "secondary", size: "sm" })}
+                  >
+                    View system
+                  </Link>}
                   {task.target.locatable && <Link
                     href={(task.target.locateHref) as Route}
                     className={buttonClasses({ variant: "secondary", size: "sm" })}
