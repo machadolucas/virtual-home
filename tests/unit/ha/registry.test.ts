@@ -285,7 +285,7 @@ describe("selectCanonicalBatteryEntities", () => {
     expect(selection.canonicalByDevice.get("dev_hub")).toBe("reg_numeric");
   });
 
-  it("hard-excludes a mislabelled entity whose state is a real non-numeric value", () => {
+  it.each(["AAA", "0x10", "150"])("excludes a battery candidate reporting %s", (state) => {
     const candidates = [
       normalizeEntity({
         entity_id: "sensor.weird_battery",
@@ -296,7 +296,7 @@ describe("selectCanonicalBatteryEntities", () => {
       }),
     ];
     const stateMap = indexStates([
-      { entity_id: "sensor.weird_battery", state: "AAA", attributes: {} },
+      { entity_id: "sensor.weird_battery", state, attributes: {} },
     ]);
     const selection = selectCanonicalBatteryEntities(candidates, stateMap);
     expect(selection.canonicalByDevice.has("dev_weird")).toBe(false);
@@ -332,7 +332,14 @@ describe("classifyBatteryReading", () => {
       ["unavailable", "unavailable"],
       ["none", "unknown"],
       ["", "empty"],
+      ["  ", "empty"],
       ["AAA", "non_numeric"],
+      ["12 volts", "non_numeric"],
+      ["0x10", "non_numeric"],
+      ["0b1", "non_numeric"],
+      ["1e1", "non_numeric"],
+      ["Infinity", "non_numeric"],
+      ["100.01", "out_of_range"],
     ] as const) {
       const reading = classifyBatteryReading(raw, fresh, now, 24);
       expect(reading.valid).toBe(false);
@@ -357,6 +364,7 @@ describe("classifyBatteryReading", () => {
     });
     // 0 % is a real reading and must survive; the rule is only that *invalid* is never 0.
     expect(classifyBatteryReading("0", fresh, now, 24)).toMatchObject({ valid: true, value: 0 });
+    expect(classifyBatteryReading("100.0", fresh, now, 24)).toMatchObject({ valid: true, value: 100 });
   });
 
   it("rejects impossible percentages instead of clamping them", () => {

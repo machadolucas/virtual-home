@@ -2,6 +2,7 @@ import { ListFilter, X } from "lucide-react";
 import { ASSET_CATEGORIES, type AssetCategory } from "@/db/schema";
 import { CATEGORY_LABEL, SYSTEM_KIND_LABEL } from "@/features/assets/labels";
 import { symbolFilterLabel } from "@/features/assets/houseSymbols";
+import { ISSUE_LABEL, type EquipmentIssue } from "@/features/assets/equipmentIssues";
 import type { SystemChoice } from "@/server/queries/assets/systemChoices";
 import { Button, Field, Popover, PopoverClose, Select } from "@/ui";
 
@@ -9,9 +10,10 @@ export interface EquipmentFilters {
   category: AssetCategory | "";
   systemId: string;
   symbol: string;
+  issue: EquipmentIssue | "";
 }
 
-export const ALL_EQUIPMENT: EquipmentFilters = { category: "", systemId: "", symbol: "" };
+export const ALL_EQUIPMENT: EquipmentFilters = { category: "", systemId: "", symbol: "", issue: "" };
 export const UNGROUPED = "__ungrouped";
 
 interface FilterProps {
@@ -21,8 +23,9 @@ interface FilterProps {
   onChange: (filters: EquipmentFilters) => void;
 }
 
-export function EquipmentFilterMenu({ filters, systems, symbols, shown, onChange }: FilterProps & {
+export function EquipmentFilterMenu({ filters, systems, symbols, issues, shown, onChange }: FilterProps & {
   symbols: { value: string; label: string }[];
+  issues: { value: EquipmentIssue; count: number }[];
 }) {
   const count = Object.values(filters).filter(Boolean).length;
   return (
@@ -42,6 +45,20 @@ export function EquipmentFilterMenu({ filters, systems, symbols, shown, onChange
         </Button>
       }
     >
+      {issues.length > 0 && (
+        <Field label="Needs attention">
+          {({ id }) => (
+            <Select id={id} value={filters.issue || "__all"}
+              options={[
+                { value: "__all", label: "Any status" },
+                ...issues.map(({ value, count }) => ({ value, label: `${ISSUE_LABEL[value]} (${count})` })),
+              ]}
+              onValueChange={value => onChange({
+                ...filters, issue: issues.find(item => item.value === value)?.value ?? "",
+              })} />
+          )}
+        </Field>
+      )}
       <Field label="Category">
         {({ id }) => (
           <Select
@@ -98,6 +115,13 @@ export function ActiveEquipmentFilters({ filters, systems, onChange, shown, sele
     : systems.find((item) => item.id === filters.systemId)?.name ?? "Unavailable system";
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
+      {filters.issue && (
+        <Button size="sm" className="min-w-0 max-w-full" onClick={() => onChange({ ...filters, issue: "" })}
+          aria-label={`Clear status filter, ${ISSUE_LABEL[filters.issue]}`}
+          iconTrailing={<X aria-hidden="true" className="size-3.5 shrink-0" />}>
+          <span className="truncate">{ISSUE_LABEL[filters.issue]}</span>
+        </Button>
+      )}
       {filters.category && (
         <Button size="sm" onClick={() => onChange({ ...filters, category: "" })}
           aria-label={`Clear category filter, ${CATEGORY_LABEL[filters.category]}`}

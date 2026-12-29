@@ -53,6 +53,16 @@ describe("batteryDisplay — never 0 % for a missing reading", () => {
     }
   });
 
+  it("never displays a partial number, non-decimal or impossible percentage as a level", () => {
+    for (const rawState of ["12 volts", "12%", "0x10", "0b1", "1e1", "Infinity", "-1", "100.01", "150"]) {
+      const result = batteryDisplay(input({ rawState }));
+      expect(result, rawState).toMatchObject({
+        state: "unknown", status: "unknown", label: "Battery unknown", reason: "non_numeric",
+      });
+      expect(result).not.toHaveProperty("percent");
+    }
+  });
+
   it("case-folds the non-values, because integrations are inconsistent", () => {
     expect(batteryDisplay(input({ rawState: "Unavailable" })).state).toBe("unknown");
     expect(batteryDisplay(input({ rawState: "UNKNOWN" })).state).toBe("unknown");
@@ -82,6 +92,15 @@ describe("batteryDisplay — thresholds", () => {
     const result = batteryDisplay(input({ rawState: "82.4" }));
     expect(result.state === "value" && result.percent).toBe(82);
     expect(result.label).toBe("82 %");
+  });
+
+  it("retains the fraction when rounding would put a healthy reading at the low threshold", () => {
+    expect(batteryDisplay(input({ rawState: " 15.01 " }))).toMatchObject({
+      state: "value", percent: 15.01, low: false, status: "ok", label: "15.01 %",
+    });
+    expect(batteryDisplay(input({ rawState: "15.0" }))).toMatchObject({
+      state: "value", percent: 15, low: true, status: "due", label: "15 %",
+    });
   });
 });
 

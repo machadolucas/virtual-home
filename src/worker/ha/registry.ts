@@ -9,6 +9,7 @@
  * References: docs/design-notes/domain-scheduling-inventory.md §6.2 (battery selection),
  * §6.3 (reading validity), §7.1 (cache columns), §7.2 (identity precedence).
  */
+import { parseBatteryPercentage } from "@/domain/batteryPercentage";
 import { productIdentifier } from "@/domain/productKey";
 import type {
   HaAreaRegistryEntry,
@@ -425,7 +426,7 @@ const TRANSIENT_STATES = new Set(["unknown", "unavailable", "none", ""]);
 interface Candidate {
   entity: NormalizedEntity;
   deviceId: string;
-  /** True when the latest state parses as a number, i.e. the entity is proven to be a level. */
+  /** True when the latest state is a valid percentage. */
   verified: boolean;
 }
 
@@ -434,9 +435,8 @@ interface Candidate {
  *
  * Candidates: `device_class = battery` and unit `%`, not disabled or hidden, attached to a device.
  * Hard exclusions: `voltage`/`enum` device classes, `V`/`mV` units, `_battery_type` /
- * `_battery_voltage` / `_battery_state` / `_battery_plugged` entity ids, and a latest state that
- * is a real non-numeric value (this is what filters the `"AAA"` battery-type sensor even when it
- * is mislabelled).
+ * `_battery_voltage` / `_battery_state` / `_battery_plugged` entity ids, and readings outside
+ * the percentage range or format (including a mislabelled `"AAA"` battery-type sensor).
  *
  * A state of `unknown`/`unavailable`/missing is *not* a hard exclusion: it is transient, and
  * excluding on it would make the canonical entity flap on every reconnect (each change is
@@ -510,14 +510,13 @@ export function selectCanonicalBatteryEntities(
     const state = stateMap.get(entity.entityId);
     const raw = state?.raw?.trim().toLowerCase();
     const transient = raw === undefined || TRANSIENT_STATES.has(raw);
-    const numeric = state !== undefined && !transient && isNumericState(state.raw);
-    if (!transient && !numeric) {
+    if (!transient && !parseBatteryPercentage(raw).valid) {
       rejected.push({ entity, reason: "non_numeric_state" });
       continue;
     }
 
     const list = byDevice.get(entity.deviceId) ?? [];
-    list.push({ entity, deviceId: entity.deviceId, verified: numeric });
+    list.push({ entity, deviceId: entity.deviceId, verified: !transient });
     byDevice.set(entity.deviceId, list);
   }
 
@@ -546,12 +545,6 @@ function compareCandidates(a: Candidate, b: Candidate): number {
     return a.entity.entityId.length - b.entity.entityId.length;
   }
   return a.entity.identityKey < b.entity.identityKey ? -1 : a.entity.identityKey > b.entity.identityKey ? 1 : 0;
-}
-
-function isNumericState(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) return false;
-  return Number.isFinite(Number(trimmed));
 }
 
 /* --------------------------------------------------------- reading validity */
@@ -600,8 +593,7 @@ export function classifyBatteryReading(
   if (lower === "unknown" || lower === "none") {
     return { valid: false, invalidReason: "unknown", stale };
   }
-  const value = Number(trimmed);
-  if (!Number.isFinite(value)) return { valid: false, invalidReason: "non_numeric", stale };
-  if (value < 0 || value > 100) return { valid: false, invalidReason: "out_of_range", stale };
-  return { valid: true, value, stale };
+  const parsed = parseBatteryPercentage(trimmed);
+  if (!parsed.valid) return { valid: false, invalidReason: parsed.reason, stale };
+  return { valid: true, value: parsed.value, stale };
 }

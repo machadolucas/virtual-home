@@ -10,6 +10,7 @@ import type { SystemChoice } from "@/server/queries/assets/systemChoices";
 import { bulkRemoveEquipment } from "@/server/actions/assets/bulk";
 import { permanentlyDeleteEquipment } from "@/server/actions/assets/trash";
 import { equipmentMatchReason } from "@/features/assets/searchNames";
+import { ISSUE_LABEL, issueCounts, matchesIssue } from "@/features/assets/equipmentIssues";
 import { SYMBOL_LABEL } from "@/house/model/placementSymbols";
 import { matchesSymbol, symbolOptions, symbolTerms } from "@/features/assets/houseSymbols";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
@@ -52,7 +53,7 @@ export function EquipmentList({
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState(ALL_EQUIPMENT);
   const [categoryReview, setCategoryReview] = useState<CategoryReview[] | null>(null);
-  const filtered = Boolean(filters.category || filters.systemId || filters.symbol);
+  const filtered = Boolean(filters.category || filters.systemId || filters.symbol || filters.issue);
   const systemMembers = useMemo(() => {
     if (!filters.systemId) return null;
     if (filters.systemId === UNGROUPED) return new Set(systems.flatMap((item) => item.memberAssetIds));
@@ -93,15 +94,25 @@ export function EquipmentList({
       }),
     [groups, terms, filters.category, filters.systemId, systemMembers],
   );
-  const filteredGroups = useMemo(() => filters.symbol ? matchingGroups.flatMap(group => {
+  const bySymbol = useMemo(() => filters.symbol ? matchingGroups.flatMap(group => {
     const rows = group.rows.filter(row => matchesSymbol(filters.symbol, row.houseSymbol));
     return rows.length ? [{ ...group, rows }] : [];
   }) : matchingGroups, [matchingGroups, filters.symbol]);
+  const issues = useMemo(() => mode === "active"
+    ? issueCounts(bySymbol.flatMap(group => group.rows), filters.issue) : [], [mode, bySymbol, filters.issue]);
+  const filteredGroups = useMemo(() => filters.issue ? bySymbol.flatMap(group => {
+    const rows = group.rows.filter(row => matchesIssue(filters.issue, row));
+    return rows.length ? [{ ...group, rows }] : [];
+  }) : bySymbol, [bySymbol, filters.issue]);
   const symbols = useMemo(() => symbolOptions(
     groups.flatMap(group => group.rows.map(row => row.houseSymbol)),
-    matchingGroups.flatMap(group => group.rows.map(row => row.houseSymbol)),
+    matchingGroups.flatMap(group => group.rows.filter(row => matchesIssue(filters.issue, row)).map(row => row.houseSymbol)),
     filters.symbol,
-  ), [groups, matchingGroups, filters.symbol]);
+  ), [groups, matchingGroups, filters.symbol, filters.issue]);
+  const shortcuts = !filtered && !terms.length && !selecting && !receipt
+    ? issues.filter(({ value }) => value !== "unread") : [];
+  const targetTab = filters.issue === "due" ? "maintenance"
+    : filters.issue === "missing" || filters.issue === "unread" ? "connections" : null;
   const shownRows = filteredGroups.flatMap((group) => group.rows);
   const visibleRows = shownRows.filter((row) => mode === "active" || blockers[row.id] === undefined);
   const visibleSelected = visibleRows.filter((row) => selected.has(row.id)).length;
@@ -248,7 +259,8 @@ export function EquipmentList({
             className="min-h-11 w-full md:min-h-9"
           />
           {mode === "active" && (
-            <EquipmentFilterMenu filters={filters} systems={systems} symbols={symbols} shown={shownRows.length} onChange={changeFilters} />
+            <EquipmentFilterMenu filters={filters} systems={systems} symbols={symbols} issues={issues}
+              shown={shownRows.length} onChange={changeFilters} />
           )}
           <Button
             ref={selectionToggle}
@@ -271,7 +283,7 @@ export function EquipmentList({
             <span className="hidden sm:inline">{selecting ? "Done selecting" : "Select equipment"}</span>
           </Button>
         </div>
-        {filtered && (
+        {mode === "active" && (filtered || (!selecting && terms.length > 0)) && (
           <ActiveEquipmentFilters filters={filters} systems={systems} shown={shownRows.length} onChange={changeFilters}
             selectAll={selecting || !shownRows.length || exceedsLimit || pending ? undefined : () => {
               setReceipt(null);
@@ -379,6 +391,18 @@ export function EquipmentList({
         )}
       </div>
 
+      {shortcuts.length > 0 && (
+        <div role="group" aria-label="Equipment needing attention" className="-my-1 flex flex-wrap gap-1.5 sm:gap-2">
+          {shortcuts.map(({ value, count }) => (
+            <Button key={value} size="sm" variant="secondary" className="min-h-11 px-2 md:min-h-9"
+              aria-label={`${ISSUE_LABEL[value]}, ${count} ${count === 1 ? "unit" : "units"}`}
+              onClick={() => changeFilters({ ...filters, issue: value })}>
+              {ISSUE_LABEL[value]} <span className="vh-tnum rounded bg-surface-2 px-1.5 text-ink-2">{count}</span>
+            </Button>
+          ))}
+        </div>
+      )}
+
       {filteredGroups.length === 0 ? (
         <Panel>
           <div className="flex flex-wrap items-center gap-3">
@@ -429,7 +453,9 @@ export function EquipmentList({
                     </div>
                   ) : null}
                   <Link
-                    href={`/equipment/${row.id}`}
+                    href={targetTab ? `/equipment/${row.id}?tab=${targetTab}` : `/equipment/${row.id}`}
+                    prefetch={false}
+                    scroll={false}
                     aria-disabled={pending || undefined}
                     tabIndex={pending ? -1 : undefined}
                     className={cn(

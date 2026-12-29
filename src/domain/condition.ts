@@ -35,6 +35,7 @@ import {
   type Priority,
   type SignalInvalidReason,
 } from "@/db/schema";
+import { parseBatteryPercentage } from "@/domain/batteryPercentage";
 import { NotFoundError } from "@/domain/errors";
 import { addDaysLocal, instantOf, localDateOf } from "@/domain/time";
 import {
@@ -53,9 +54,6 @@ export type ConditionRuleRow = typeof conditionRule.$inferSelect;
 export type ConditionSignalRow = typeof conditionSignal.$inferSelect;
 export type ConditionEpisodeRow = typeof conditionEpisode.$inferSelect;
 export type HaEntityRow = typeof haEntity.$inferSelect;
-
-/** States HA sends that are never a value — `unknown`/`unavailable` is not 0 % (AGENTS.md rule 8). */
-const NON_VALUES = new Set(["unknown", "unavailable", "none", ""]);
 
 /* -------------------------------------------------------------------------------------------------
  * Rule resolution
@@ -299,23 +297,19 @@ function classify(raw: string): Classified {
   const lowered = trimmed.toLowerCase();
   if (lowered === "unknown") return { valid: false, value: null, reason: "unknown" };
   if (lowered === "unavailable") return { valid: false, value: null, reason: "unavailable" };
-  if (NON_VALUES.has(lowered)) return { valid: false, value: null, reason: "non_numeric" };
-  const parsed = Number.parseFloat(trimmed);
-  if (!Number.isFinite(parsed)) return { valid: false, value: null, reason: "non_numeric" };
-  return { valid: true, value: parsed, reason: null };
+  const parsed = parseBatteryPercentage(trimmed);
+  // condition_signal has one invalid reason for unusable numeric states.
+  if (!parsed.valid) return { valid: false, value: null, reason: "non_numeric" };
+  return { valid: true, value: parsed.value, reason: null };
 }
 
 /** Close only the data-quality incident this reported battery percentage actually supersedes. */
 function resolveFreshBatteryAlert(
   tx: Db,
   registryId: string,
-  rawState: string,
-  value: number | null,
   updatedMs: number,
   now: number,
 ): number {
-  // Historic condition rows used parseFloat, which also accepts prefixes such as "12 volts".
-  if (!rawState.trim() || value === null || Number(rawState) !== value || value < 0 || value > 100) return 0;
   return tx.update(appAlert).set({ resolvedAtMs: now }).where(and(
     eq(appAlert.dedupeKey, `stale_sensor:entity:${registryId}`),
     isNull(appAlert.resolvedAtMs),
@@ -364,7 +358,10 @@ export function reconcileStaleBatteryAlerts(handle: DbHandle, now: number): numb
       )).all();
     let resolved = 0;
     for (const reading of readings) {
-      resolved += resolveFreshBatteryAlert(tx, reading.registryId, reading.rawState, reading.value, reading.updatedMs, now);
+      // Historic rows used parseFloat, so even a stored "valid" state can be a numeric prefix.
+      const parsed = parseBatteryPercentage(reading.rawState);
+      if (!parsed.valid || parsed.value !== reading.value) continue;
+      resolved += resolveFreshBatteryAlert(tx, reading.registryId, reading.updatedMs, now);
     }
     return resolved;
   });
@@ -473,7 +470,7 @@ export function evaluateBatterySignalInTx(
     !input.observedTimestampOnly && entity.removedAtMs === null && input.lastUpdatedMs <= now &&
     (!previous || previous.lastUpdatedMs > now || previous.lastUpdatedMs <= input.lastUpdatedMs)
   ) {
-    resolveFreshBatteryAlert(tx, entity.registryId, input.rawState, value, input.lastUpdatedMs, now);
+    resolveFreshBatteryAlert(tx, entity.registryId, input.lastUpdatedMs, now);
   }
 
   // Canonical-entity dedupe: a device reports one battery level, not three (§6.2).

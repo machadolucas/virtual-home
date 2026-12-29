@@ -106,7 +106,6 @@ export default async function EquipmentDetailPage({
   const nextTask = detail.openTasks[0];
   const manuals = detail.documents.filter(document => document.role === "manual");
   const singleManual = manuals.length === 1 ? manuals[0] : undefined;
-  const hasHomeAssistant = detail.haLinks.some(link => link.linkState === "active" || link.linkState === "renamed");
   const addWork = asset.status === "installed" && (
     <Link href={{ pathname: "/tasks/new", query: { equipment: asset.id } }} scroll={false}
       className={buttonClasses({ variant: "secondary", size: "sm" })}>
@@ -121,6 +120,10 @@ export default async function EquipmentDetailPage({
   );
   const isActiveUnit = asset.status === "installed" || asset.status === "planned";
   const canReplace = asset.replacedByAssetId === null;
+  const missingConnections = isActiveUnit && canReplace
+    ? detail.haLinks.filter(link => link.linkState === "missing").length : 0;
+  const hasHomeAssistant = missingConnections > 0 ||
+    detail.haLinks.some(link => link.linkState === "active" || link.linkState === "renamed");
   const systemReview = isActiveUnit && canReplace ? {
     systems: listSystemChoices(db).map(({ memberAssetIds, ...system }) => ({
       ...system,
@@ -269,7 +272,13 @@ export default async function EquipmentDetailPage({
                   <EquipmentManualCare db={db} accountId={session.user.id} unitId={asset.id}
                     today={today} nowMs={nowMs} tz={household.timezone} />}
                 {hasHomeAssistant && (
-                  <li><EquipmentTabShortcut tab="connections">Home Assistant</EquipmentTabShortcut></li>
+                  <li>
+                    <EquipmentTabShortcut tab="connections">
+                      {missingConnections > 0
+                        ? `Review ${missingConnections} missing ${missingConnections === 1 ? "connection" : "connections"}`
+                        : "Home Assistant"}
+                    </EquipmentTabShortcut>
+                  </li>
                 )}
               </ul>
             </Panel>

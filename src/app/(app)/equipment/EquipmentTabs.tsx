@@ -54,10 +54,22 @@ export function EquipmentTabs({ assetId, children }: { assetId: string; children
   }, [active, href, lastTab, requested]);
 
   useLayoutEffect(() => {
-    if (!active || focusTab.current !== lastTab) return;
+    if (!active) return;
+    const list = tabsRoot.current?.querySelector<HTMLElement>('[role="tablist"]');
+    const tab = list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    // A deep link can open a tab beyond the edge of a phone. Scroll just the strip,
+    // leaving the record at its requested position and preserving alert focus.
+    if (list && tab) {
+      const bounds = list.getBoundingClientRect();
+      const selected = tab.getBoundingClientRect();
+      if (selected.left < bounds.left || selected.right > bounds.right) {
+        list.scrollLeft += selected.left - bounds.left + (selected.width - bounds.width) / 2;
+      }
+    }
+    if (focusTab.current !== lastTab) return;
     focusTab.current = null;
     // The shortcut was in Overview, which has just closed. Focus the new tab.
-    tabsRoot.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+    tab?.focus();
   }, [active, lastTab]);
 
   return (

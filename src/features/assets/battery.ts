@@ -10,6 +10,7 @@
  * path that turns a missing reading into a percentage. Pure and React-free: the list, the detail
  * page and the export all read the same function.
  */
+import { parseBatteryPercentage } from "@/domain/batteryPercentage";
 import type { StatusKind } from "@/ui/status";
 
 /** What the caller has been able to find out about one asset's battery. */
@@ -82,12 +83,15 @@ export function batteryDisplay(input: BatteryInput): BatteryDisplay {
     return { state: "unknown", status: "unknown", label: "Battery unknown", reason: "unknown" };
   }
 
-  const parsed = Number.parseFloat(trimmed);
-  if (!Number.isFinite(parsed)) {
+  const parsed = parseBatteryPercentage(trimmed);
+  if (!parsed.valid) {
     return { state: "unknown", status: "unknown", label: "Battery unknown", reason: "non_numeric" };
   }
 
-  const percent = Math.round(parsed);
+  const low = parsed.value <= thresholdPct;
+  const rounded = Math.round(parsed.value);
+  // Keep the fraction when rounding would contradict the status (e.g. 15.1 % with a 15 % limit).
+  const percent = (rounded <= thresholdPct) === low ? rounded : parsed.value;
   const staleByAge =
     lastUpdatedMs !== null && nowMs - lastUpdatedMs > staleHours * 3_600_000;
   if (input.isStale === true || staleByAge) {
@@ -99,7 +103,6 @@ export function batteryDisplay(input: BatteryInput): BatteryDisplay {
     };
   }
 
-  const low = percent <= thresholdPct;
   return {
     state: "value",
     percent,

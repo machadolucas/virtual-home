@@ -1,3 +1,4 @@
+import { parseBatteryPercentage } from "@/domain/batteryPercentage";
 import { houseReadingDomains, readableEntityName } from "@/domain/haReadings";
 import type { PlacementLinkedEntity } from "./types";
 import {
@@ -133,7 +134,8 @@ function batteryPercent(
   const reading = readEntityState(entities, batteryLink);
   const unit = reading?.unit ?? batteryLink.unit;
   if (!reading?.state.trim() || !batteryLink.entityId.startsWith("sensor.") || (unit && unit !== "%")) return null;
-  return valid(Number(reading.state));
+  const parsed = parseBatteryPercentage(reading.state);
+  return parsed.valid ? parsed.value : null;
 }
 
 function iconOf(link: PlacementLinkedEntity, entity?: EntityState): EquipmentReadingIcon {

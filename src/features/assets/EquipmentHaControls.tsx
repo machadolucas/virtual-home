@@ -47,7 +47,7 @@ export function EquipmentHaControls({ assetId, readingsAccount, accountId = read
   assetId: string;
   readingsAccount?: string;
   accountId?: string | null;
-  children?: (displayed: ReadonlySet<string>) => ReactNode;
+  children?: (displayed: ReadonlySet<string>, controls: ReactNode) => ReactNode;
 }) {
   const active = useRecordActivity();
   const [data, setData] = useState<EquipmentResponse | null>(null);
@@ -84,8 +84,7 @@ export function EquipmentHaControls({ assetId, readingsAccount, accountId = read
   // Connection details should never repeat a cached value beside the refreshing one.
   const displayed = new Set([...(data?.entities ?? []), ...readings].map(row => row.registryId));
   const hideControls = data?.entities.length === 0 && !readings.length && !error;
-  return <>
-    {!hideControls && (
+  const controls = !hideControls && (
     <section aria-label="Home Assistant controls" className="flex flex-col gap-2 rounded-md border border-line p-2">
       <div className="flex items-center justify-between gap-2">
         <h3 className="flex items-center gap-1.5 text-xs font-medium"><SlidersHorizontal className="size-4" aria-hidden="true" />{readings.length ? data?.entities.length ? "Readings and controls" : "Device readings" : "Device controls"}</h3>
@@ -97,9 +96,8 @@ export function EquipmentHaControls({ assetId, readingsAccount, accountId = read
       {readings.length > 0 && !error && <Readings rows={readings} />}
       {data?.entities.map((entity) => <EntityControls key={`${accountId}:${assetId}:${entity.registryId}`} accountId={accountId} entity={entity} base={base} connected={data.connected && !error} refresh={refresh} />)}
     </section>
-    )}
-    {children?.(displayed)}
-  </>;
+  );
+  return children ? children(displayed, controls) : controls;
 }
 
 function EntityControls({ entity, base, connected, refresh, accountId }: {

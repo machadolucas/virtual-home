@@ -38,6 +38,59 @@ test("the equipment card accepts a slow controls read and recovers after a faile
   await expect(panel.getByRole("alert")).toHaveCount(0);
 });
 
+test("review missing connections directly and select plain search results without losing the filter", async ({ page }, info) => {
+  const key = haFixtureKey(info.project.name);
+  const name = `Fixture ${key} energy meter`;
+  const address = `sensor.fixture_${key}_old_power`;
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment" });
+  const search = page.getByRole("searchbox", { name: "Filter equipment" });
+  const unit = page.getByRole("link", { name: new RegExp(`^${name}`) });
+  const record = page.getByRole("dialog", { name: "Equipment", exact: true });
+  const connections = record.getByRole("tabpanel", { name: "Connections" });
+  const shortcut = page.getByRole("button", { name: /^Missing links, \d+ units?$/ });
+  await expect(shortcut).toBeVisible();
+  await info.attach("equipment-attention", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await shortcut.click();
+  await search.fill(name);
+  await expect(unit).toHaveAttribute("href", `/equipment/fixture-repair-${key}?tab=connections`);
+  await unit.click();
+  await expect(connections.getByText("Missing in HA", { exact: true })).toHaveCount(2);
+  await expect(record.getByRole("tab", { name: "Connections" })).toBeInViewport({ ratio: 0.95 });
+  await expect(connections.getByText("Connection from this alert")).toHaveCount(0);
+  const row = connections.getByRole("listitem").filter({ has: page.getByText(address, { exact: true }) });
+  await expect(row.getByRole("button", { name: `Retire ${address}` })).toBeVisible();
+  await expect(row.getByRole("button", { name: `Remove the link to ${address}` })).toBeVisible();
+  await info.attach("equipment-missing", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await row.getByRole("button", { name: "Review replacements" }).click();
+  const review = page.getByRole("dialog", { name: `Repair the link to ${address}` });
+  await expect(review.getByRole("radio")).toHaveCount(2);
+  await review.getByRole("button", { name: "Close", exact: true }).click();
+  await record.getByRole("tab", { name: "Overview" }).click();
+  await record.getByRole("button", { name: "Review 2 missing connections" }).click();
+  await expect(connections).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(record).toBeHidden();
+  await expect(search).toHaveValue(name);
+  await page.getByRole("button", { name: "Clear status filter, Missing links" }).click();
+  await expect(unit).toHaveAttribute("href", `/equipment/fixture-repair-${key}`);
+  // The phone query also matches the seeded phone_webkit unit.
+  const count = key === "phone" ? 2 : 1;
+  await page.getByRole("button", { name: `Select ${count} shown` }).click();
+  await expect(page.getByRole("checkbox", { name: `Select ${name}` })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "Select all filtered" })).toBeChecked();
+  await search.fill("Yard lamp");
+  await expect(page.getByText(new RegExp(`${count} selected · ${count} hidden`))).toBeVisible();
+  await search.fill("");
+  await page.getByRole("button", { name: "Equipment filters", exact: true }).click();
+  const filters = page.getByRole("dialog", { name: "Equipment filters" });
+  await filters.getByRole("combobox", { name: "Needs attention" }).click();
+  await page.getByRole("option", { name: /^Missing links/ }).click();
+  await filters.getByRole("button", { name: /^Show \d+ records?/ }).click();
+  await expect(page.getByRole("checkbox", { name: `Select ${name}` })).toBeChecked();
+  await expect(page.getByRole("link", { name: /^Yard lamp/ })).toHaveCount(0);
+});
+
 test("bulk import readings, link primary, and remove equipment for reimport", async ({ page }, testInfo) => {
   page.setDefaultTimeout(10_000);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });

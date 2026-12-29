@@ -5,7 +5,7 @@ import { useState } from "react";
 import { EquipmentHaControls } from "@/features/assets/EquipmentHaControls";
 import { AddLinkDialog } from "./AddLinkDialog";
 import { RepairLinkDialog } from "./RepairLinkDialog";
-import { Link2, Link2Off } from "lucide-react";
+import { Link2, Link2Off, Trash2 } from "lucide-react";
 import type { HaLinkRole } from "@/db/schema";
 import { Badge, Button, Dialog, IconButton } from "@/ui";
 import { HA_LINK_ROLE_LABEL, LINK_STATE_META } from "@/features/assets/labels";
@@ -45,102 +45,119 @@ interface LinksPanelProps {
 }
 
 export function LinksPanel(props: LinksPanelProps) {
-  return <EquipmentHaControls assetId={props.assetId} readingsAccount={props.accountId}>
-    {displayed => <LinkList {...props} displayed={displayed} />}
+  const { assetId, accountId, links, canAdd, focusedLinkId } = props;
+  // Keep the exact alert row in place across a repair. It can become active while the record is open.
+  const first = [
+    ...links.filter(link => link.id === focusedLinkId),
+    ...links.filter(link => link.linkState === "missing" && link.id !== focusedLinkId),
+  ];
+  const rest = links.filter(link => link.linkState !== "missing" && link.id !== focusedLinkId);
+  return <EquipmentHaControls assetId={assetId} readingsAccount={accountId}>
+    {(displayed, controls) => (
+      <div className="flex flex-col gap-4">
+        {first.length > 0 && <LinkList {...props} links={first} displayed={displayed} />}
+        {controls}
+        {rest.length > 0 && <LinkList {...props} links={rest} displayed={displayed} />}
+        {links.length === 0 && (
+          <p className="text-sm leading-6 text-ink-2">
+            {canAdd ? "Connect a whole device or choose one reading or control." : "No recorded connections."}
+          </p>
+        )}
+        {canAdd && <div className="flex flex-wrap items-center gap-2">
+          <AddLinkDialog key={accountId + ":" + assetId} assetId={assetId} accountId={accountId} links={links} />
+        </div>}
+      </div>
+    )}
   </EquipmentHaControls>;
 }
 
 /** Only missing links need repair. Renames follow the same registry entry. */
-function LinkList({ assetId, canAdd, links, focusedLinkId, accountId, displayed }: LinksPanelProps & {
+function LinkList({ assetId, links, focusedLinkId, accountId, displayed }: LinksPanelProps & {
   displayed: ReadonlySet<string>;
 }) {
-  const ordered = focusedLinkId ? [...links.filter(link => link.id === focusedLinkId), ...links.filter(link => link.id !== focusedLinkId)] : links;
   return (
-    <div className="flex flex-col gap-4">
-      {links.length === 0 ? (
-        <p className="text-sm leading-6 text-ink-2">
-          {canAdd ? "Connect a whole device or choose one reading or control." : "No recorded connections."}
-        </p>
-      ) : (
-        <ul className="flex list-none flex-col divide-y divide-line">
-          {ordered.map((link) => {
-            const meta = LINK_STATE_META[link.linkState];
-            const expected = { accountId, state: link.linkState, targetId: link.haEntityRegistryId ?? link.haDeviceId, changedAtMs: link.linkStateChangedAtMs };
-            // Every row's buttons otherwise read as the same three names to a screen reader, so a
-            // links list is an undifferentiated "Retire this link, Remove this link, Retire this
-            // link…". The entity id is what tells them apart on screen too.
-            const subject = (link.linkState === "missing" ? link.entityIdSnapshot : link.entityId) ??
-              link.entityIdSnapshot ?? link.haDeviceName ?? "this link";
-            return (
-              <li key={link.id} tabIndex={link.id === focusedLinkId ? -1 : undefined}
-                data-record-initial-focus={link.id === focusedLinkId ? "" : undefined}
-                className="flex flex-col gap-1.5 py-3 first:pt-0 last:pb-0">
-                {link.id === focusedLinkId && <p className="text-xs font-medium text-ink-2">Connection from this alert</p>}
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone="neutral" size="sm">
-                    {HA_LINK_ROLE_LABEL[link.role]}
-                  </Badge>
-                  {link.linkState !== "missing" && link.entityName && link.entityName !== subject && <span className="text-sm font-medium [overflow-wrap:anywhere]">{link.entityName}</span>}
-                  <span className="font-mono text-sm text-ink [overflow-wrap:anywhere]">
-                    {subject}
-                  </span>
-                  {link.linkKind === "device" ? (
-                    <Badge tone="neutral" size="sm">
-                      Whole device
-                    </Badge>
-                  ) : null}
-                  <Badge tone={meta.tone} size="sm">
-                    {meta.label}
-                  </Badge>
-                  {!link.haEntityRegistryId || displayed.has(link.haEntityRegistryId)
-                    || !["active", "renamed"].includes(link.linkState) ? null : link.state === null ? (
-                    <span className="text-xs text-ink-3">no reading cached</span>
-                  ) : (
-                    <span className="vh-tnum text-xs text-ink-2">
-                      {link.state}
-                      {link.unitOfMeasurement === null || link.state === "unavailable" || link.state === "unknown" ? "" : ` ${link.unitOfMeasurement}`}
-                    </span>
-                  )}
-                  <span className="ml-auto flex items-center gap-1">
-                    {link.linkState === "active" || link.linkState === "renamed" || link.linkState === "missing" ? (
-                      <SetStateButton
-                        assetId={assetId}
-                        linkId={link.id} expected={expected}
-                        linkState="retired"
-                        label={`Retire ${subject}`}
-                      />
-                    ) : link.linkState === "retired" ? (
-                      <SetStateButton
-                        assetId={assetId}
-                        linkId={link.id} expected={expected}
-                        linkState="active"
-                        label={`Bring ${subject} back`}
-                      />
-                    ) : null}
-                    <UnlinkButton assetId={assetId} linkId={link.id} subject={subject} expected={expected} />
-                  </span>
+    <ul className="flex list-none flex-col divide-y divide-line">
+      {links.map((link) => {
+        const meta = LINK_STATE_META[link.linkState];
+        const expected = { accountId, state: link.linkState, targetId: link.haEntityRegistryId ?? link.haDeviceId, changedAtMs: link.linkStateChangedAtMs };
+        // Every row's buttons otherwise read as the same three names to a screen reader, so a
+        // links list is an undifferentiated "Retire this link, Remove this link, Retire this
+        // link…". The entity id is what tells them apart on screen too.
+        const subject = (link.linkState === "missing" ? link.entityIdSnapshot : link.entityId) ??
+          link.entityIdSnapshot ?? link.haDeviceName ?? "this link";
+        return (
+          <li key={link.id} tabIndex={link.id === focusedLinkId ? -1 : undefined}
+            data-record-initial-focus={link.id === focusedLinkId ? "" : undefined}
+            className="flex flex-col gap-1.5 py-3 first:pt-0 last:pb-0">
+            {link.id === focusedLinkId && <p className="text-xs font-medium text-ink-2">Connection from this alert</p>}
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone="neutral" size="sm">
+                {HA_LINK_ROLE_LABEL[link.role]}
+              </Badge>
+              {link.linkState !== "missing" && link.entityName && link.entityName !== subject && <span className="text-sm font-medium [overflow-wrap:anywhere]">{link.entityName}</span>}
+              <span className="font-mono text-sm text-ink [overflow-wrap:anywhere]">
+                {subject}
+              </span>
+              {link.linkKind === "device" ? (
+                <Badge tone="neutral" size="sm">
+                  Whole device
+                </Badge>
+              ) : null}
+              <Badge tone={meta.tone} size="sm">
+                {meta.label}
+              </Badge>
+              {!link.haEntityRegistryId || displayed.has(link.haEntityRegistryId)
+                || !["active", "renamed"].includes(link.linkState) ? null : link.state === null ? (
+                <span className="text-xs text-ink-3">no reading cached</span>
+              ) : (
+                <span className="vh-tnum text-xs text-ink-2">
+                  {link.state}
+                  {link.unitOfMeasurement === null || link.state === "unavailable" || link.state === "unknown" ? "" : ` ${link.unitOfMeasurement}`}
+                </span>
+              )}
+              {link.linkState !== "missing" && <span className="ml-auto flex items-center gap-1">
+                {link.linkState === "active" || link.linkState === "renamed" ? (
+                  <SetStateButton
+                    assetId={assetId}
+                    linkId={link.id} expected={expected}
+                    linkState="retired"
+                    label={`Retire ${subject}`}
+                  />
+                ) : link.linkState === "retired" ? (
+                  <SetStateButton
+                    assetId={assetId}
+                    linkId={link.id} expected={expected}
+                    linkState="active"
+                    label={`Bring ${subject} back`}
+                  />
+                ) : null}
+                <UnlinkButton assetId={assetId} linkId={link.id} subject={subject} expected={expected} />
+              </span>}
+            </div>
+
+            {link.linkState !== "active" && link.linkState !== "renamed" && (
+              <p className="max-w-prose text-xs leading-5 text-ink-3">{meta.explanation}</p>
+            )}
+
+            {link.linkState === "missing" && (
+              <div className="flex flex-wrap items-center gap-2 max-md:[&_button]:min-h-11">
+                <RepairLinkDialog key={accountId + ":" + link.id}
+                  assetId={assetId} accountId={accountId} linkId={link.id} subject={subject} device={link.linkKind === "device"} />
+                <SetStateButton assetId={assetId} linkId={link.id} expected={expected}
+                  linkState="retired" label={`Retire ${subject}`} />
+                <div className="ml-auto">
+                  <UnlinkButton assetId={assetId} linkId={link.id} subject={subject} expected={expected} />
                 </div>
+              </div>
+            )}
 
-                {link.linkState !== "active" && link.linkState !== "renamed" && (
-                  <p className="max-w-prose text-xs leading-5 text-ink-3">{meta.explanation}</p>
-                )}
-
-                {link.linkState === "missing" && <div><RepairLinkDialog key={accountId + ":" + link.id}
-                  assetId={assetId} accountId={accountId} linkId={link.id} subject={subject} device={link.linkKind === "device"} /></div>}
-
-                {link.notes === null ? null : (
-                  <p className="text-xs leading-5 text-ink-3">{link.notes}</p>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-
-      {canAdd && <div className="flex flex-wrap items-center gap-2">
-        <AddLinkDialog key={accountId + ":" + assetId} assetId={assetId} accountId={accountId} links={links} />
-      </div>}
-    </div>
+            {link.notes === null ? null : (
+              <p className="text-xs leading-5 text-ink-3">{link.notes}</p>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -160,6 +177,12 @@ function SetStateButton({
     window.dispatchEvent(new Event("vh:notifications"));
     router.refresh();
   } });
+  const update = () => call.run({ assetId, linkId, linkState, expected });
+  if (expected.state === "missing") {
+    return <Button aria-label={label} size="sm" variant="ghost" loading={call.pending} onClick={update}>
+      Retire
+    </Button>;
+  }
   return (
     <IconButton
       label={label}
@@ -173,7 +196,7 @@ function SetStateButton({
           <Link2 aria-hidden="true" />
         )
       }
-      onClick={() => call.run({ assetId, linkId, linkState, expected })}
+      onClick={update}
     />
   );
 }
@@ -208,7 +231,7 @@ function UnlinkButton({
           label={`Remove the link to ${subject}`}
           variant="ghost"
           size="sm"
-          icon={<Link2Off aria-hidden="true" />}
+          icon={<Trash2 aria-hidden="true" />}
         />
       }
       title="Remove this link?"

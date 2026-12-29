@@ -192,6 +192,42 @@ describe("evaluateBatterySignal", () => {
     expect(occurrencesOf(f)).toHaveLength(0);
   });
 
+  it("freezes both sustain timers on invalid percentages even after their deadlines", () => {
+    const { entityRegistryId } = batteryScenario(f);
+    const read = (rawState: string) => evaluateBatterySignal(f.handle, f.workerCtx, {
+      entityRegistryId, rawState, lastUpdatedMs: f.clock.now(),
+    });
+    const invalid = ["  ", "12 volts", "0x10", "1e1", "-1", "150", "100.01", "80%"];
+    expect(read(" 15.01 ")).toMatchObject({ action: "dead_band", value: 15.01 });
+    const lowStart = f.clock.now();
+    expect(read("15").action).toBe("below_pending");
+    f.clock.advance(2 * HOUR);
+    for (const rawState of invalid) {
+      expect(read(rawState), rawState).toMatchObject({
+        action: "invalid", value: null,
+        signal: {
+          rawState, isValid: false, invalidReason: "non_numeric", numericValue: null,
+          belowSinceMs: lowStart, aboveSinceMs: null,
+        },
+      });
+    }
+    expect(episodesOf(f)).toHaveLength(0);
+    expect(occurrencesOf(f)).toHaveLength(0);
+
+    expect(read("0")).toMatchObject({ action: "episode_opened", value: 0 });
+    const highStart = f.clock.now();
+    expect(read("30").action).toBe("above_pending");
+    f.clock.advance(6 * HOUR);
+    for (const rawState of invalid) {
+      expect(read(rawState), rawState).toMatchObject({
+        action: "invalid", signal: { belowSinceMs: null, aboveSinceMs: highStart },
+      });
+    }
+    expect(episodesOf(f)).toMatchObject([{ minValue: 0, closedAtMs: null }]);
+    expect(read("100").action).toBe("episode_closed");
+    expect(occurrencesOf(f)).toMatchObject([{ status: "pending" }]);
+  });
+
   // §9 item 72.
   it("a five-minute unavailable blip freezes the sustain clock instead of resetting it", () => {
     const { entityRegistryId } = batteryScenario(f);
@@ -289,6 +325,7 @@ describe("evaluateBatterySignal", () => {
     read("12", incident);
     read("unknown", now);
     read("12 volts", now);
+    read("0x0", now);
     read("125", now);
     read("12", now + HOUR);
     read("12", now, true);
@@ -306,7 +343,7 @@ describe("evaluateBatterySignal", () => {
     const incident = f.clock.now();
     const scenarios = [
       "recovered", "aged", "same_incident", "later_incident", "future", "unavailable", "fallback",
-      "missing_cache", "other_owner", "malformed",
+      "missing_cache", "other_owner", "malformed", "exponent", "inconsistent",
     ];
     const entities = scenarios.map(name => {
       const entityId = `sensor.test_battery_${name}`;
@@ -318,6 +355,12 @@ describe("evaluateBatterySignal", () => {
     });
     f.clock.advance(60 * HOUR);
     const now = f.clock.now();
+    const rawByScenario = new Map([
+      ["unavailable", "unavailable"],
+      ["malformed", "41 volts"],
+      ["exponent", "4.1e1"],
+      ["inconsistent", "42"],
+    ]);
     // Reproduce pre-fix rows: a signal was evaluated but its stale warning remained open.
     for (const { name, entityId, registryId } of entities) {
       let updated = now - MINUTE;
@@ -325,7 +368,7 @@ describe("evaluateBatterySignal", () => {
       if (name === "same_incident") updated = incident;
       if (name === "future") updated = now + MINUTE;
       if (name === "fallback") updated = now;
-      const raw = name === "unavailable" ? "unavailable" : name === "malformed" ? "41 volts" : "41";
+      const raw = rawByScenario.get(name) ?? "41";
       f.tx(tx => {
         tx.update(conditionSignal).set({
           rawState: raw, numericValue: name === "unavailable" ? null : 41,

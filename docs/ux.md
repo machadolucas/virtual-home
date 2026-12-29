@@ -617,6 +617,14 @@ selections. The action skips units already in that category and refuses the whol
 reviewed record has changed. It leaves locations, software flags, links and placements alone.
 Saving unrelated edits in an older equipment form preserves the newer category.
 
+**Missing links**, **Low battery** and **Due now** show the number of affected units.
+Missing links opens each record at Connections with missing links above live controls.
+An alert still goes to its exact connection. Due now opens Maintenance. **Filters → Needs
+attention** also finds linked batteries whose readings are old, invalid or unavailable.
+Low battery uses a current percentage at or below the household threshold. A reading
+alone does not mean a sustained condition has triggered work. To organize results from
+a plain text search, choose **Select N shown**.
+
 Choose **Select equipment** to select or clear all visible units in one room while keeping
 other rooms and hidden selections intact. When only one room is visible, use **Select all
 filtered**. Outside selection mode, **Locate** goes straight to the unit's verified marker in

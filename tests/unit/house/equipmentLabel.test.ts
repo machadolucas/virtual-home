@@ -90,7 +90,7 @@ describe("equipment label readings", () => {
       ],
     });
     expect(equipmentLabelReading("text.pin", group, readings, "open", 1000, false)).toBeNull();
-    for (const [unit, state] of [["V","3"], ["%", "115"], ["%", "-1"], ["%", "unavailable"]] as const) {
+    for (const [unit, state] of [["V","3"], ["%", "115"], ["%", "-1"], ["%", "unavailable"], ["%", "0x10"], ["%", "12 volts"]] as const) {
       expect(equipmentLabelReading("sensor.temp", group, { ...readings,
         "sensor.battery": { ...entities["sensor.battery"]!, state, unit },
       }, "open", 1000, false)).not.toHaveProperty("batteryPercent");
