@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { filterDevices } from "@/app/(app)/settings/home-assistant/deviceFilters";
 import {
   chooseReading, confirmedRoom, importChunks, needsReview, saveChunks, suggestedCategory, type PickedDevice,
 } from "@/app/(app)/settings/home-assistant/importBatch";
@@ -17,6 +18,32 @@ function reading(domain: string, registryId: string) {
 }
 
 describe("reviewing Home Assistant devices", () => {
+  it("counts candidates separately and keeps room, link and availability filters independent", () => {
+    const unit = { ...pick(1).device, linkedAssetId: null };
+    const suggestion = { ...unit, possible: { id: "owner", name: "Pump", room: "Hall" } };
+    const linked = { ...unit, deviceId: "linked", linkedAssetId: "owner" };
+    const ignored = { ...unit, deviceId: "ignored", ignored: true };
+    const service = { ...unit, deviceId: "virtual", entryType: "service" };
+    const groups = [{ floorId: null, floorName: "No floor", areas: [
+      { areaId: "west", areaName: "Hall", devices: [suggestion, linked, ignored] },
+      { areaId: null, areaName: "No area", devices: [service] },
+    ] }];
+    const targets = new Set(["owner"]);
+    const all = filterDevices(groups, targets, "all");
+    expect(all.counts).toEqual({ all: 4, available: 2, possible: 1, linked: 1 });
+    const hall = all.options[1]!;
+    const matches = filterDevices(groups, targets, "possible", hall);
+    expect(matches.counts).toEqual({ all: 3, available: 1, possible: 1, linked: 1 });
+    expect(matches.results[0]?.areas[0]?.devices).toEqual([suggestion]);
+    expect(filterDevices(groups, targets, "linked").results[0]?.areas[0]?.available).toEqual([]);
+    expect(filterDevices(groups, targets, "available", undefined, "elsewhere").counts)
+      .toEqual({ all: 3, available: 1, possible: 0, linked: 1 });
+    expect(filterDevices(groups, new Set(), "possible").results).toEqual([]);
+    expect(matches.options).toEqual([{ value: "all", label: "All areas" }, { ...hall, hint: "1 possible match" }]);
+    expect(filterDevices([], targets, "all", hall).options).toContainEqual({ ...hall, hint: "No matches" });
+    expect(groups[0]?.areas[0]?.devices).toEqual([suggestion, linked, ignored]);
+  });
+
   it("uses the reviewed category and only explicit readings even when names repeat", () => {
     const row = pick(1);
     const first = reading("light", "a"), second = reading("light", "b");

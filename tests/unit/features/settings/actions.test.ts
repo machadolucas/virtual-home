@@ -1008,8 +1008,11 @@ describe("importHaDevice", () => {
   it("only hints at unique, real product matches in a confirmed room, even when filters hide a twin", () => {
     const { db, areaId, assetId, current } = possibleUnit();
     expect(current().possible).toMatchObject({ id: assetId, name: "My unit", roomId: world.locationId });
+    expect(current("my unit").reviewKey).toBe(current().reviewKey);
+    expect(browseRegistry(db, { query: "my unit", includeHidden: true, hideDead: false, destinationId: "another" }).deviceCount).toBe(0);
     writeTx(db, tx => tx.update(locationMapping).set({ source: "suggested" }).run());
     expect(current().possible).toBeUndefined();
+    expect(current("my unit")).toBeUndefined();
     writeTx(db, tx => {
       tx.update(locationMapping).set({ source: "confirmed" }).run();
       tx.update(asset).set({ modelName: "unknown" }).run();

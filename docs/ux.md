@@ -1450,6 +1450,11 @@ Open **Home Assistant** from the sidebar, **More** on phones or **Equipment → 
 Connection details, room matches, reminder rules and name changes stay under **Home Assistant settings**.
 Old import bookmarks and room links still open the device list.
 
+Narrow the list by Home Assistant area and link status. **Available** includes
+unlinked devices with a **Possible match**. **Linked** shows devices with one
+or more equipment links. A selection survives changes to the area, search and
+status. Open **Device filters** to include ignored, disabled or offline devices.
+
 Choose **New equipment** or **Link existing** beside a device. **Review link** opens a
 specific possible match for confirmation. To add readings to a linked unit, choose **Link more**.
 Ignored devices show **Restore**. Home Assistant rows keep their selection, details and actions in aligned columns.

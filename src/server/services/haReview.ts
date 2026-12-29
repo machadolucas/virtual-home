@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { newId } from "@/db/ids";
 import { auditLog, haReview, haDevice, haEntity } from "@/db/schema";
@@ -20,8 +20,19 @@ export function changeHaReview(db: Db, actorId: string, targets: ReviewTarget[],
   db.insert(auditLog).values({ id: newId(), atMs: Date.now(), actorKind: "user", actorUserId: actorId, entityTable: "ha_review", entityId: unique.map(target => `${target.kind}:${target.registryId}`).join(","), action: ignored ? "ignored" : "restored", summary: `${ignored ? "Ignored" : "Restored"} ${unique.length} Home Assistant import items` }).run();
   return unique;
 }
+
+/** Look up names only for ignored rows. A missing registry entry must still be restorable. */
 export function ignoredHaItems(db: Db) {
-  const devices = new Map(db.select().from(haDevice).all().map(row => [row.deviceId, row.nameByUser ?? row.name ?? row.deviceId]));
-  const entities = new Map(db.select().from(haEntity).all().map(row => [row.registryId, row.name ?? row.originalName ?? row.entityId]));
-  return db.select().from(haReview).where(eq(haReview.ignored, true)).all().map(row => ({ kind: row.kind, registryId: row.registryId, name: (row.kind === "device" ? devices : entities).get(row.registryId) ?? "Removed registry item" }));
+  return db.select({
+    kind: haReview.kind,
+    registryId: haReview.registryId,
+    name: sql<string>`coalesce(
+      ${haDevice.nameByUser}, ${haDevice.name}, ${haDevice.deviceId},
+      ${haEntity.name}, ${haEntity.originalName}, ${haEntity.entityId},
+      'Removed registry item'
+    )`,
+  }).from(haReview)
+    .leftJoin(haDevice, and(eq(haReview.kind, "device"), eq(haDevice.deviceId, haReview.registryId)))
+    .leftJoin(haEntity, and(eq(haReview.kind, "entity"), eq(haEntity.registryId, haReview.registryId)))
+    .where(eq(haReview.ignored, true)).all();
 }

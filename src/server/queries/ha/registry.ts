@@ -2,7 +2,7 @@ import "server-only";
 import { addressSearch, addressLabel } from "./addressSearch";
 import { and, asc, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { matchesSearchTerms, normaliseSearchText, searchTerms } from "@/features/search/terms";
+import { normaliseSearchText, searchTerms } from "@/features/search/terms";
 import { importOwners, importReadings, importReviewKey, isUnifiOnlyDevice, possibleEquipment, type PossibleEquipment } from "./importReview";
 import {
   asset,
@@ -96,6 +96,8 @@ export interface RegistryBrowseOptions {
   includeHidden: boolean;
   /** Search the device, its linked equipment and visible readings. */
   query: string;
+  /** Do not find a device by the name of a match hidden in another room. */
+  destinationId?: string;
   /**
    * Drop devices whose every shown entity is dead — restored, unavailable, unknown or stateless.
    * On by default: a registry of any age accumulates entries whose integration no longer provides
@@ -132,8 +134,8 @@ function importVisibility(options: { includeHidden: boolean; includeIgnored?: bo
 /** Only search the readings the importer can show. A complete address matches its current owner
  * exactly, so pasting sensor.room cannot suggest sensor.room_2. Different terms may describe the
  * device and one of its readings. Keep the matching text to explain otherwise surprising results. */
-function readingMatches(tx: Db, options: RegistryBrowseOptions, terms: string[]) {
-  const grouped = new Map<string, { text: string; label: string; entityId: string }[]>();
+function readingMatches(tx: Db, options: RegistryBrowseOptions, terms: string[], address?: string) {
+  const grouped = new Map<string, { text: string; label: string }[]>();
   if (!terms.length) return grouped;
   const rows = tx.select({
     deviceId: haDevice.deviceId, entityId: haEntity.entityId, name: haEntity.name,
@@ -141,15 +143,19 @@ function readingMatches(tx: Db, options: RegistryBrowseOptions, terms: string[])
   }).from(haEntity)
     .innerJoin(haDevice, eq(haDevice.deviceId, haEntity.deviceId))
     .leftJoin(haEntityState, and(eq(haEntityState.registryId, haEntity.registryId), eq(haEntityState.entityId, haEntity.entityId)))
-    .where(importVisibility(options))
+    .where(and(importVisibility(options), address ? eq(haEntity.entityId, address) : undefined))
     .orderBy(asc(haEntity.entityId)).all();
   for (const row of rows) {
     const names = [row.name, row.friendly, row.original];
     const text = normaliseSearchText([...names, row.entityId].join(" "));
     if (!terms.some(term => text.includes(term))) continue;
-    const label = names.find(name => name && terms.some(term => normaliseSearchText(name).includes(term)));
+    const label = names.find(name => {
+      if (!name) return false;
+      const folded = normaliseSearchText(name);
+      return terms.some(term => folded.includes(term));
+    });
     const list = grouped.get(row.deviceId) ?? [];
-    list.push({ text, label: label ? label + " · " + row.entityId : row.entityId, entityId: row.entityId });
+    list.push({ text, label: label ? label + " · " + row.entityId : row.entityId });
     grouped.set(row.deviceId, list);
   }
   return grouped;
@@ -158,15 +164,15 @@ function readingMatches(tx: Db, options: RegistryBrowseOptions, terms: string[])
 /**
  * Browse the cached registry by HA floor -> area -> device.
  *
- * Everything here reads the cache, never Home Assistant: the web process has no socket (§7.1), and
- * a settings page that blocked on a WebSocket round-trip would be unusable while HA is down. An
- * empty cache is reported as such rather than as "no devices".
+ * Browsing uses the local cache so it remains available when the worker loses its connection.
+ * The UI distinguishes an empty cache from an empty search result.
  */
 export function browseRegistry(
   tx: Db,
   options: RegistryBrowseOptions,
 ): RegistryBrowseResult {
-  const ignoredDevices = new Set(tx.select().from(haReview).where(and(eq(haReview.kind, "device"), eq(haReview.ignored, true))).all().map(row => row.registryId));
+  const ignoredDevices = new Set(tx.select({ registryId: haReview.registryId }).from(haReview)
+    .where(and(eq(haReview.kind, "device"), eq(haReview.ignored, true))).all().map(row => row.registryId));
   const devices = tx
     .select()
     .from(haDevice)
@@ -219,8 +225,9 @@ export function browseRegistry(
   const typed = searchTerms(options.query);
   const exact = addressSearch(tx, typed);
   const terms = typed.map(term => exact?.typed === term ? exact.address : term);
-  const readings = readingMatches(tx, options, terms);
   const address = terms.find(term => /^[a-z_]+\.[a-z0-9_]+$/.test(term));
+  // Resolve former addresses before the indexed lookup. Ambiguous and retired ones have no match.
+  const readings = exact && !exact.registryId ? null : readingMatches(tx, options, terms, address);
   const hideDead = options.hideDead !== false;
   let hiddenDeviceCount = 0;
   let deadDeviceCount = 0;
@@ -263,23 +270,26 @@ export function browseRegistry(
     }
 
     const owners = linkedByDevice.get(device.deviceId) ?? [];
+    const possible = owners.length || ignoredDevices.has(device.deviceId) ? undefined : possibleByDevice.get(device.deviceId);
     let matchedReading: string | null = null;
     if (terms.length) {
-      if (exact && !exact.registryId) continue;
+      if (!readings || (exact && !readings.has(device.deviceId))) continue;
       const fields = [device.nameByUser, device.name, device.manufacturer, device.model, area?.name ?? null];
       // An unknown address must not match a prefix in an equipment name. A known address
       // still has to match a visible reading, even if a linked unit has that exact name.
       if (!address || exact) fields.push(...owners.map(owner => owner.name));
-      if (exact || !matchesSearchTerms(terms, fields)) {
-        const match = readings.get(device.deviceId)?.find(row =>
-          (!address || address === row.entityId) && matchesSearchTerms(terms, [...fields, row.text]));
+      if (!address && possible && (!options.destinationId || options.destinationId === possible.roomId)) fields.push(possible.name);
+      // Each term missing from the device must occur on the same visible reading.
+      const deviceText = normaliseSearchText(fields.join(" "));
+      const missing = terms.filter(term => !deviceText.includes(term));
+      if (exact || missing.length) {
+        const match = readings.get(device.deviceId)?.find(row => missing.every(term => row.text.includes(term)));
         if (!match) continue;
         matchedReading = exact && exact.address !== exact.typed ? addressLabel(exact) : match.label;
       }
     }
 
     const mapping = device.areaId === null ? undefined : mappings.get(device.areaId);
-    const possible = owners.length || ignoredDevices.has(device.deviceId) ? undefined : possibleByDevice.get(device.deviceId);
 
     rows.push({
       deviceId: device.deviceId,

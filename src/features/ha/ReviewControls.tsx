@@ -1,7 +1,6 @@
 "use client";
-import type { Route } from "next";
 import { useState, useTransition } from "react";
-import { useRouter, useSearchParams, usePathname } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Button, Switch, toast } from "@/ui";
 import { setHaIgnored } from "@/server/actions/ha/review";
 import type { ReviewTarget } from "@/server/services/haReview";
@@ -33,7 +32,32 @@ export function IgnoreButton({ targets, ignored = false, label, onDone, accountI
   }
   return <Button variant="ghost" size="sm" loading={pending} disabled={disabled || !targets.length} onClick={() => start(() => change(!ignored))}>{label ?? (ignored ? "Restore" : "Ignore")}</Button>;
 }
-export function IgnoredItems({ items, showIgnored, accountId }: { items: (ReviewTarget & { name: string })[]; showIgnored: boolean; accountId: string }) {
-  const [selected, setSelected] = useState<string[]>([]); const router = useRouter(); const params = useSearchParams(); const pathname = usePathname();
-  return <div className="space-y-3"><Switch label={`Show ignored items (${items.length})`} checked={showIgnored} onCheckedChange={show => { const next = new URLSearchParams(params); if (show) next.set("ignored", "1"); else next.delete("ignored"); router.replace(`${pathname}?${next}` as Route, { scroll: false }); }}/>{items.length > 0 && <details><summary className="cursor-pointer text-sm">Manage ignored items</summary><p className="my-2 text-sm text-ink-3">These local choices survive registry syncs. Restore items here even if they are hidden or unavailable in Home Assistant.</p><div className="max-h-72 overflow-y-auto">{items.map(item => { const key = `${item.kind}:${item.registryId}`; return <label key={key} className="flex items-center gap-2 border-b border-line py-2 text-sm"><input type="checkbox" checked={selected.includes(key)} onChange={e => setSelected(current => e.target.checked ? [...current, key] : current.filter(value => value !== key))}/><span className="min-w-0 flex-1 break-words">{item.name} <span className="text-ink-3">· {item.kind}</span></span></label>; })}</div><IgnoreButton ignored accountId={accountId} targets={items.filter(item => selected.includes(`${item.kind}:${item.registryId}`))} label={`Restore selected (${selected.length})`} onDone={() => setSelected([])}/></details>}</div>;
+export function IgnoredItems({ items, showIgnored, accountId, onChange, disabled }: {
+  items: (ReviewTarget & { name: string })[];
+  showIgnored: boolean;
+  accountId: string;
+  onChange: (value: boolean) => void;
+  disabled: boolean;
+}) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const targets = items.filter(item => selected.includes(`${item.kind}:${item.registryId}`));
+  return <div className="space-y-2">
+    <Switch label={`Show ignored items (${items.length})`} checked={showIgnored}
+      disabled={disabled} onCheckedChange={onChange} />
+    {items.length > 0 && <details>
+      <summary className="cursor-pointer py-2 text-sm text-accent-text">Manage ignored items</summary>
+      <p className="my-2 text-sm text-ink-3">Restore hidden or unavailable items here. This only changes Virtual Home.</p>
+      <div className="max-h-72 overflow-y-auto">{items.map(item => {
+        const key = `${item.kind}:${item.registryId}`;
+        return <label key={key} className="flex min-h-11 items-center gap-2 border-b border-line py-2 text-sm">
+          <input type="checkbox" checked={selected.includes(key)} disabled={disabled}
+            onChange={event => setSelected(current => event.target.checked
+              ? [...current, key] : current.filter(value => value !== key))} />
+          <span className="min-w-0 flex-1 wrap-anywhere">{item.name} <span className="text-ink-3">· {item.kind}</span></span>
+        </label>;
+      })}</div>
+      <IgnoreButton ignored accountId={accountId} disabled={disabled} targets={targets}
+        label={`Restore selected (${targets.length})`} onDone={() => setSelected([])} />
+    </details>}
+  </div>;
 }

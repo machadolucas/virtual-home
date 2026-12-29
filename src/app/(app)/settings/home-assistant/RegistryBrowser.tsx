@@ -1,6 +1,8 @@
 "use client";
 
-import { IgnoreButton } from "@/features/ha/ReviewControls";
+import { IgnoreButton, IgnoredItems } from "@/features/ha/ReviewControls";
+import type { ReviewTarget } from "@/server/services/haReview";
+import { availableForImport, deviceViews, filterDevices, suggestedTarget, type DeviceView } from "./deviceFilters";
 import { createdEquipmentHubHref } from "../../equipment/new/links";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -103,10 +105,6 @@ export interface Choice {
 }
 type ImportTarget = Choice & { reviewKey: string; primaryKind: string | null; hasBattery: boolean };
 
-function availableForImport(device: BrowserDevice) {
-  return !device.ignored && device.linkedAssetId === null;
-}
-
 /**
  * Browse the cached Home Assistant registry and turn a device into equipment.
  *
@@ -120,7 +118,8 @@ export function RegistryBrowser({
   accountId,
   destination,
   groups,
-  deviceCount,
+  ignoredItems,
+  showIgnored,
   hiddenDeviceCount,
   deadDeviceCount,
   livenessUnmeasured,
@@ -135,7 +134,8 @@ export function RegistryBrowser({
   accountId: string;
   destination?: Choice;
   groups: readonly BrowserFloor[];
-  deviceCount: number;
+  ignoredItems: (ReviewTarget & { name: string })[];
+  showIgnored: boolean;
   hiddenDeviceCount: number;
   deadDeviceCount: number;
   /** No state snapshot has measured liveness yet, so nothing may be claimed about it. */
@@ -154,7 +154,10 @@ export function RegistryBrowser({
   const [selected, setSelected] = useState<Map<string, PickedDevice>>(() => new Map());
   const [bulkBusy, setBulkBusy] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
-  const [hideImported, setHideImported] = useState(!!destination);
+  const [view, setView] = useState<DeviceView>(destination ? "available" : "all");
+  const [area, setArea] = useState<Choice>();
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const extraFilters = Number(includeHidden) + Number(showDead) + Number(showIgnored);
   const [draftQuery, setDraftQuery] = useState(query);
   const [navigating, navigate] = useTransition();
   const filtering = navigating || query !== draftQuery;
@@ -175,10 +178,10 @@ export function RegistryBrowser({
    * `push` used to close over the props, so a search typed and then a toggle flipped within the
    * debounce window pushed the toggle's previous value straight back.
    */
-  const latest = useRef({ query, includeHidden, showDead });
+  const latest = useRef({ query, includeHidden, showDead, showIgnored });
   useEffect(() => {
-    latest.current = { query, includeHidden, showDead };
-  }, [query, includeHidden, showDead]);
+    latest.current = { query, includeHidden, showDead, showIgnored };
+  }, [query, includeHidden, showDead, showIgnored]);
 
   /** The `q` this component last put in the URL, so its own push does not look like navigation. */
   const pushedQuery = useRef(query);
@@ -213,35 +216,14 @@ export function RegistryBrowser({
     });
   }, [entitiesByDevice]);
 
-  const importedDeviceCount = useMemo(
-    () =>
-      groups.reduce(
-        (count, floor) =>
-          count +
-          floor.areas.reduce(
-            (areaCount, area) =>
-              areaCount + area.devices.filter((device) => device.linkedAssetId !== null).length,
-            0,
-          ),
-        0,
-      ),
-    [groups],
+  const targetIds = useMemo(() => new Set(assets.map(unit => unit.value)), [assets]);
+  // A selected device can gain a link and disappear from Available while the list is open.
+  const registry = useMemo(() => new Map(groups.flatMap(floor =>
+    floor.areas.flatMap(section => section.devices.map(device => [device.deviceId, device] as const)))), [groups]);
+  const { counts, options: areaOptions, results: visibleGroups } = useMemo(
+    () => filterDevices(groups, targetIds, view, area, destination?.value),
+    [groups, targetIds, view, area, destination],
   );
-  const visibleGroups = useMemo(() => {
-    const matchesDestination = (area: BrowserFloor["areas"][number]) =>
-      destination && area.devices.some(device => device.suggestedLocationId === destination.value);
-    const results = groups.flatMap(floor => {
-      const areas = floor.areas.flatMap(area => {
-        const devices = area.devices.filter(device =>
-          (!hideImported || device.linkedAssetId === null) && (!destination || device.entryType !== "service"));
-        return devices.length ? [{ ...area, devices, available: devices.filter(availableForImport) }] : [];
-      });
-      if (destination) areas.sort((a, b) => Number(matchesDestination(b)) - Number(matchesDestination(a)));
-      return areas.length ? [{ ...floor, areas }] : [];
-    });
-    if (destination) results.sort((a, b) => Number(b.areas.some(matchesDestination)) - Number(a.areas.some(matchesDestination)));
-    return results;
-  }, [groups, hideImported, destination]);
   const visible = useMemo(() => new Map(visibleGroups.flatMap(floor =>
     floor.areas.flatMap(area => area.devices.map(device => [device.deviceId, device] as const)))), [visibleGroups]);
   const visibleDeviceCount = visible.size;
@@ -252,20 +234,22 @@ export function RegistryBrowser({
     : [];
 
   const push = useCallback(
-    (next: { q?: string; hidden?: boolean; dead?: boolean }) => {
+    (next: { q?: string; hidden?: boolean; dead?: boolean; ignored?: boolean }) => {
       if (timer.current !== null) clearTimeout(timer.current);
       timer.current = null;
       const current = latest.current;
       const params = new URLSearchParams(window.location.search);
-      for (const key of ["q", "hidden", "dead"]) params.delete(key);
+      for (const key of ["q", "hidden", "dead", "ignored"]) params.delete(key);
       const q = next.q === undefined ? current.query : next.q;
       const hidden = next.hidden === undefined ? current.includeHidden : next.hidden;
       const dead = next.dead === undefined ? current.showDead : next.dead;
+      const ignored = next.ignored ?? current.showIgnored;
+      if (ignored) params.set("ignored", "1");
       if (q !== "") params.set("q", q);
       if (hidden) params.set("hidden", "1");
       if (dead) params.set("dead", "1");
       pushedQuery.current = q;
-      latest.current = { query: q, includeHidden: hidden, showDead: dead };
+      latest.current = { query: q, includeHidden: hidden, showDead: dead, showIgnored: ignored };
       const search = params.toString();
       navigate(() => router.replace(
         search === "" ? "/home-assistant" : `/home-assistant?${search}`,
@@ -301,6 +285,11 @@ export function RegistryBrowser({
 
   // Keep the previous rows inert while typing without reconstructing every device,
   // import dialog and reading selector on each subsequent keystroke.
+  const handleBulkBusy = useCallback((busy: boolean) => {
+    setBulkBusy(busy);
+    if (busy && timer.current !== null) clearTimeout(timer.current);
+  }, []);
+
   const deviceRows = useMemo(() =>
     visibleGroups.map((floor) => (
       <div key={floor.floorId ?? "__none"} className="flex flex-col gap-2">
@@ -317,7 +306,7 @@ export function RegistryBrowser({
             <ul className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
               {area.devices.map((device) => (
                 <DeviceRow key={device.deviceId} device={device} accountId={accountId}
-                  destination={destination} assets={assets}
+                  destination={destination} targetIds={targetIds}
                   entities={entitiesByDevice[device.deviceId] ?? EMPTY_ENTITIES}
                   showReference={needsReference(device) && !device.matchedReading}
                   openDevice={openDevice} locked={locked} picked={selected.get(device.deviceId)} select={select} updateRole={updateRole} />
@@ -327,7 +316,7 @@ export function RegistryBrowser({
         ))}
       </div>
     )),
-    [visibleGroups, accountId, destination, selected, locked, select, openDevice, updateRole, needsReference, entitiesByDevice, assets],
+    [visibleGroups, accountId, destination, selected, locked, select, openDevice, updateRole, needsReference, entitiesByDevice, targetIds],
   );
 
   if (cacheEmpty && !selected.size && !visit) {
@@ -342,8 +331,8 @@ export function RegistryBrowser({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <label className="flex items-center gap-2 sm:w-72">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(10rem,16rem)_auto]">
+        <label className="col-span-2 min-w-0 sm:col-span-1">
           <span className="sr-only">Search devices</span>
           <Input
             type="search"
@@ -373,55 +362,56 @@ export function RegistryBrowser({
             }
           />
         </label>
-        <details className="max-w-prose">
-          <summary className="cursor-pointer py-2 text-sm font-medium">
-            Device filters
-            <span role="status" className="ml-2 text-xs font-normal text-ink-2">
-              {filtering ? "Updating…" : `${visibleDeviceCount} shown${hideImported ? " · New devices" : ""}`}
-            </span>
-          </summary>
-          <div className="flex flex-col gap-3">
-          <Switch
-            checked={hideImported}
-            disabled={bulkBusy}
-            onCheckedChange={setHideImported}
-            label="Hide already imported"
-            hint={
-              importedDeviceCount === 0
-                ? "No devices in these results are already imported."
-                : `${importedDeviceCount} already imported device(s) in these results.`
-            }
-          />
-          <Switch
-            checked={includeHidden}
-            disabled={bulkBusy || navigating}
-            onCheckedChange={(checked) => push({ q: draftQuery, hidden: checked })}
-            label="Show disabled and hidden things"
-            hint={
-              hiddenDeviceCount === 0
-                ? "Nothing is being hidden right now."
-                : `${hiddenDeviceCount} device(s) are hidden because the device, or everything it exposes, is disabled or hidden in Home Assistant.`
-            }
-          />
-          <Switch
-            checked={showDead}
-            disabled={bulkBusy || navigating}
-            onCheckedChange={(checked) => push({ q: draftQuery, dead: checked })}
-            label="Show things Home Assistant is not providing"
-            hint={
-              deadDeviceCount > 0
-                ? `${deadDeviceCount} device(s) hidden because nothing they expose is live — a restored entity is one Home Assistant still lists but no integration provides. Clean those up in Home Assistant, or turn this on if something here is only temporarily offline.`
-                : livenessUnmeasured
-                  ? // Nothing has been hidden, but nothing has been *checked* either: after a
-                    // registry-only sync every `live_at_ms` is null, and "everything is live" would
-                    // be a claim about a measurement that has not happened (rule 8).
-                    "Liveness has not been measured yet, so nothing has been hidden on those grounds — the worker records it on its first state snapshot."
-                  : "Every device listed has at least one live entity."
-            }
-          />
-          </div>
-        </details>
+        <Select ariaLabel="Home Assistant area" options={areaOptions} value={area?.value ?? "all"}
+          onValueChange={value => setArea(value === "all" ? undefined : areaOptions.find(item => item.value === value))}
+          disabled={bulkBusy} />
+        <button type="button" aria-expanded={filtersOpen} aria-controls="registry-visibility"
+          className="min-h-11 rounded-md px-2 text-sm font-medium hover:bg-surface-2 aria-expanded:bg-accent-soft aria-expanded:text-accent-text sm:min-h-9"
+          onClick={() => setFiltersOpen(!filtersOpen)}>
+          Device filters{extraFilters > 0 && <span className="ml-1 text-accent-text">({extraFilters})</span>}
+        </button>
       </div>
+      <div id="registry-visibility" hidden={!filtersOpen} className="space-y-3 rounded-lg border border-line p-3">
+        <Switch
+          checked={includeHidden}
+          disabled={bulkBusy || navigating}
+          onCheckedChange={checked => push({ q: draftQuery, hidden: checked })}
+          label="Show disabled and hidden things"
+          hint={includeHidden ? "Including disabled devices and hidden readings."
+            : `${hiddenDeviceCount} hidden or disabled devices excluded.`}
+        />
+        <Switch
+          checked={showDead}
+          disabled={bulkBusy || navigating}
+          onCheckedChange={checked => push({ q: draftQuery, dead: checked })}
+          label="Show things Home Assistant is not providing"
+          hint={livenessUnmeasured ? "Waiting for the first readings. No devices are hidden for missing readings yet."
+            : showDead ? "Including offline devices and readings that Home Assistant no longer provides."
+              : `${deadDeviceCount} devices with no live readings excluded.`}
+        />
+        {!destination && <IgnoredItems items={ignoredItems} showIgnored={showIgnored} accountId={accountId}
+          disabled={bulkBusy || navigating || !!visit?.resume}
+          onChange={ignored => push({ q: draftQuery, ignored })} />}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <div role="group" aria-label="Device status"
+          className="grid w-full grid-cols-4 rounded-lg bg-surface-2 p-1 sm:flex sm:w-auto">
+          {deviceViews.map(([key, title]) => (
+            <button type="button" key={key} aria-label={`${title} ${counts[key]}`} aria-pressed={key === view} disabled={bulkBusy}
+              onClick={() => setView(key)}
+              className="flex min-h-11 flex-col items-center justify-center gap-0.5 rounded-md px-0.5 text-xs font-medium text-ink-2 hover:bg-surface-3 aria-pressed:bg-paper aria-pressed:text-accent-text aria-pressed:shadow-sm sm:min-h-8 sm:flex-row sm:gap-2 sm:px-3 sm:text-sm">
+              <span>{key === "possible" ? <><span className="max-sm:sr-only">Possible </span><span className="max-sm:capitalize">matches</span></> : title}</span>
+              <span className="vh-tnum text-xs">{counts[key]}</span>
+            </button>
+          ))}
+        </div>
+        <span role="status" className="text-xs text-ink-2 max-sm:sr-only">
+          {filtering ? "Updating…" : `${visibleDeviceCount} shown`}
+        </span>
+      </div>
+      {view === "possible" && visibleDeviceCount > 0 && <p className="text-sm text-ink-2">
+        Same make and model in a confirmed room. Review each match before linking.
+      </p>}
 
       {visit?.resume && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-accent-soft p-3 text-sm">
         <p className="min-w-0 wrap-anywhere">No confirmation came back for {deviceTitle(visit.device)}.</p>
@@ -436,39 +426,38 @@ export function RegistryBrowser({
       {matchingAreas.length > 1 && <SelectAvailable devices={matchingAreas.flatMap(area => area.available)}
         disabled={locked} selected={selected} select={select} />}
       {visibleDeviceCount === 0 ? (
-        <p className="text-sm text-ink-3">
-          {destination ? "No devices match. Clear the search or check Device filters for previously imported or offline devices."
-            : deviceCount > 0 && hideImported
-            ? "Every matching device is already imported. Turn off Hide already imported to see them."
-            : "No device matches. Clear the search, or turn on disabled and hidden things."}
-        </p>
+        <div className="flex flex-wrap items-center gap-x-4 text-sm text-ink-2">
+          <p>{filtering ? "Updating devices…" : view === "possible" ? "No possible matches in this view."
+            : view === "linked" ? "No linked devices in this view."
+              : view === "available" ? "No available devices in this view." : "No devices match this search."}</p>
+          {!filtering && (area || view !== "all" || query) &&
+            <Button size="sm" disabled={bulkBusy} onClick={() => {
+              setView("all");
+              setArea(undefined);
+              if (query) {
+                setDraftQuery("");
+                push({ q: "" });
+              }
+            }}>Show all devices</Button>}
+        </div>
       ) : (
         deviceRows
       )}
-      {!destination && <ImportSelection accountId={accountId} selected={selected} current={visible}
+      {!destination && <ImportSelection accountId={accountId} selected={selected} current={visible} registry={registry}
         entities={entitiesByDevice} onChange={setSelected} busy={bulkBusy} filtering={filtering || !!visit?.resume} onUnconfirmed={setUnconfirmed}
-        onBusy={busy => {
-          setBulkBusy(busy);
-          if (busy && timer.current !== null) clearTimeout(timer.current);
-        }} />}
+        onBusy={handleBulkBusy} />}
     </div>
   );
 }
 
 const EMPTY_ENTITIES: readonly BrowserEntity[] = [];
 
-function suggestedTarget(device: BrowserDevice, destination: Choice | undefined, assets: readonly ImportTarget[]) {
-  const match = device.possible;
-  if (!match || !availableForImport(device) ||
-      (destination && destination.value !== device.suggestedLocationId)) return;
-  return assets.some(unit => unit.value === match.id) ? match : undefined;
-}
-
 // Selecting a reading changes only that device's entry. New registry data and
 // filter locks still propagate to every affected row.
 const DeviceRow = memo(function DeviceRow({
-  device, accountId, destination, assets, entities, showReference, locked, picked, select, openDevice, updateRole,
-}: Omit<ImportDialogProps, "locations"> & {
+  device, accountId, destination, targetIds, entities, showReference, locked, picked, select, openDevice, updateRole,
+}: Omit<ImportDialogProps, "locations" | "assets"> & {
+  targetIds: ReadonlySet<string>;
   openDevice: OpenDevice;
   showReference: boolean;
   locked: boolean;
@@ -476,7 +465,7 @@ const DeviceRow = memo(function DeviceRow({
   select: (devices: BrowserDevice[], checked: boolean) => void;
   updateRole: (device: BrowserDevice, entity: BrowserEntity, role: HaLinkRole | null) => void;
 }) {
-  const possible = suggestedTarget(device, destination, assets);
+  const possible = suggestedTarget(device, destination?.value, targetIds);
   const referenceId = showReference || device.matchedReading ? `reference-${device.deviceId}` : undefined;
   return (
     <li
@@ -561,7 +550,7 @@ const DeviceRow = memo(function DeviceRow({
       <span className="col-span-2 flex min-w-0 flex-wrap items-center justify-end gap-1 sm:col-span-1 max-md:[&>button]:min-h-11 max-sm:[&>button]:px-1.5">
         {(!destination || device.ignored) && <IgnoreButton disabled={locked || !!picked} accountId={accountId} ignored={device.ignored} targets={[{ kind: "device", registryId: device.deviceId }]}/>}
         <ImportActions device={device} referenceId={referenceId} possible={possible}
-          hasTargets={assets.length > 0} disabled={locked || !!picked} openDevice={openDevice} />
+          hasTargets={targetIds.size > 0} disabled={locked || !!picked} openDevice={openDevice} />
       </span>
       {picked && (
         <div className="col-span-2 min-w-0 sm:col-start-2">
@@ -732,7 +721,10 @@ function ImportEditor({ current: props, start, trigger, open, onClose, transitio
   const [linkDevice, setLinkDevice] = useState(freshDevice);
   const target = mode === "existing" && existingAssetId ? assets.find(asset => asset.value === existingAssetId) : undefined;
   const [roles, setRoles] = useState<Record<string, string>>(() => freshDevice && !target?.hasBattery ? defaultRoles(entities) : {});
-  const possible = suggestedTarget(device, destination, assets);
+  const possible = useMemo(
+    () => suggestedTarget(device, destination?.value, new Set(assets.map(unit => unit.value))),
+    [device, destination, assets],
+  );
   const wholeLinked = device.owners.some(owner => owner.id === target?.value && owner.wholeDevice);
 
   function chooseTarget(nextMode: "new" | "existing", id: string) {
@@ -786,7 +778,7 @@ function ImportEditor({ current: props, start, trigger, open, onClose, transitio
     setReview(props);
     setRoles({});
     setLinkDevice(false);
-    const updatedMatch = suggestedTarget(props.device, props.destination, props.assets);
+    const updatedMatch = suggestedTarget(props.device, props.destination?.value, new Set(props.assets.map(unit => unit.value)));
     if (!props.assets.some(asset => asset.value === existingAssetId) ||
         (existingAssetId === possible?.id && existingAssetId !== updatedMatch?.id)) setExistingAssetId("");
     if (name === (device.nameByUser ?? device.name ?? "")) setName(props.device.nameByUser ?? props.device.name ?? "");

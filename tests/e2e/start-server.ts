@@ -418,7 +418,7 @@ async function seedHaImportDevices(handle: DbHandle): Promise<void> {
         originalName: "Paging sample " + suffix, domain: "sensor", firstSeenMs: at, lastSeenMs: at }).run();
     }
     for (const viewport of E2E_HA_FIXTURE_KEYS) {
-      for (const kind of ["probe", "logger", "reader", "adapter"]) {
+      for (const kind of ["probe", "logger", "reader", "adapter", "counter"]) {
         const unit = `inspector-${viewport}-${kind}`;
         tx.insert(haDevice).values({ deviceId: unit, name: `Inspector ${viewport} ${kind}`, areaId: room ? "fixture-display-area" : null,
           manufacturer: "Synthetic", model: `Series ${viewport} ${kind}`, firstSeenMs: at, lastSeenMs: at }).run();

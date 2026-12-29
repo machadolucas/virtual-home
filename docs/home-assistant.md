@@ -467,7 +467,8 @@ each match. The worker does not make that decision. The save transaction recheck
 targets, preserves existing records and records separate counts for creations and links.
 
 The whole-device link and one unambiguous battery percentage reading are suggested by default.
-For several devices, open **Home Assistant → Import & link**. Select individual
+For several devices, open **Home Assistant → Import & link**. Choose an area or
+filter to available devices, possible matches or existing links. Select individual
 devices or the available devices in an area. When search finds available devices across areas,
 **Select N available matches** selects the displayed matches together. It preserves any edits
 and skips ignored or linked devices. A location-specific import keeps its own location review.

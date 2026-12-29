@@ -340,7 +340,7 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
   const occupancy = `binary_sensor.e2e_${viewport}_occupancy`;
   await login(page, "lucas", { next: "/home-assistant" });
   await page.getByRole("checkbox", { name: `Select ${name} for bulk import`, exact: true }).check();
-  await page.locator("summary").filter({ hasText: "Device filters" }).click();
+  await page.getByRole("button", { name: /Device filters/ }).click();
   await page.getByText("Choose readings or controls", { exact: true }).click();
   await expect(page.getByRole("combobox", { name: `Role for ${battery}`, exact: true })).toBeVisible();
   await expect(page.getByRole("combobox", { name: `Role for ${disabledSignal}`, exact: true })).toHaveCount(0);
@@ -364,9 +364,10 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
   await expect(review).not.toContainText(disabledSignal);
   await review.getByRole("button", { name: "Import 1", exact: true }).click();
   await expect(page.getByText(`Already ${name}`, { exact: true })).toBeVisible();
-  await page.getByRole("switch", { name: "Hide already imported", exact: true }).check();
+  const statuses = page.getByRole("group", { name: "Device status" });
+  await statuses.getByRole("button", { name: /^Available/ }).click();
   await expect(page.getByText(`Already ${name}`, { exact: true })).toHaveCount(0);
-  await page.getByRole("switch", { name: "Hide already imported", exact: true }).uncheck();
+  await statuses.getByRole("button", { name: /^Linked/ }).click();
   await expect(page.getByText(`Already ${name}`, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: `Link more to ${name}`, exact: true }).click();
   const more = page.getByRole("dialog", { name, exact: true });
@@ -3154,6 +3155,10 @@ test("review a named equipment match from a device row and jump to it in a batch
 
   await page.goto(`/home-assistant?q=${encodeURIComponent(device)}`);
   const trigger = page.getByRole("button", { name: `Review link to ${title} for ${device}`, exact: true });
+  const statuses = page.getByRole("group", { name: "Device status" });
+  await page.getByRole("searchbox", { name: "Search devices" }).fill(title);
+  await expect(page).toHaveURL(url => url.searchParams.get("q") === title);
+  await statuses.getByRole("button", { name: /Possible matches 1/i }).click();
   await expect(trigger).toBeVisible();
   await trigger.scrollIntoViewIfNeeded();
   await info.attach("device-match", { body: await page.screenshot({ animations: "disabled", scale: "css" }), contentType: "image/png" });
@@ -3171,6 +3176,7 @@ test("review a named equipment match from a device row and jump to it in a batch
   await page.keyboard.press("Escape");
 
   const search = page.getByRole("searchbox", { name: "Search devices" });
+  await statuses.getByRole("button", { name: /^All/ }).click();
   await search.fill(`Twin ${key}-kit`);
   await page.getByRole("button", { name: "Select 2 available devices in Display area" }).click();
   await search.fill(device);
@@ -3194,6 +3200,89 @@ test("review a named equipment match from a device row and jump to it in a batch
   await expect(review).toBeHidden();
   await expect(page.getByText(`Already ${title}`, { exact: true })).toBeVisible();
   await expect(page.getByText("1 linked to existing equipment", { exact: true })).toBeVisible();
+});
+
+test("flag a selected device linked in another tab even when Available hides it", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  const key = haFixtureKey(info.project.name);
+  const title = `Inspector ${key} counter`;
+  await login(page, "lucas", { next: "/home-assistant" });
+  const statuses = page.getByRole("group", { name: "Device status" });
+  await statuses.getByRole("button", { name: /^Available/ }).click();
+  const pick = page.getByRole("checkbox", { name: `Select ${title} for bulk import`, exact: true });
+  await pick.check();
+  const other = await page.context().newPage();
+  try {
+    await other.goto(`/home-assistant?q=${encodeURIComponent(title)}`);
+    await other.getByRole("button", { name: `New equipment from ${title}`, exact: true }).click();
+    await other.getByRole("button", { name: "Create and link", exact: true }).click();
+    await expect(other).toHaveURL(url => url.pathname.startsWith("/equipment/"));
+  } finally { await other.close(); }
+  await page.getByRole("searchbox", { name: "Search devices" }).fill(title);
+  await expect(page).toHaveURL(url => url.searchParams.get("q") === title);
+  await expect(pick).toHaveCount(0);
+  await expect(page.getByText("1 outside this view", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Review 1", exact: true }).click();
+  const review = page.getByRole("dialog", { name: "Review equipment" });
+  await expect(review).toContainText("1 to review");
+  await expect(review.getByRole("button", { name: "Import 1", exact: true })).toBeDisabled();
+  await expect(review.getByRole("button", { name: "Ignore selected (1)" })).toBeDisabled();
+  await review.getByRole("button", { name: "Next decision" }).press("Enter");
+  await expect(review.getByRole("button", { name: `Remove ${title} from selection` })).toBeFocused();
+});
+
+test("narrow by area and link status without losing selected readings or refreshing the registry", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/home-assistant" });
+  const key = haFixtureKey(info.project.name);
+  const title = `Inspector ${key} logger`;
+  const address = `sensor.inspector_${key}_logger`;
+  const pick = page.getByRole("checkbox", { name: `Select ${title} for bulk import` });
+  const area = page.getByRole("combobox", { name: "Home Assistant area" });
+  const statuses = page.getByRole("group", { name: "Device status" });
+  const review = page.getByRole("button", { name: "Review 1", exact: true });
+  const loads: string[] = [];
+  await expect(pick).toBeVisible();
+  page.on("request", req => {
+    if (new URL(req.url()).pathname === "/home-assistant" && req.method() === "GET") loads.push(req.url());
+  });
+  await area.click();
+  const display = page.getByRole("option", { name: /^Display area/ });
+  await expect(display).toContainText(/\d+ devices/);
+  await display.click();
+  await statuses.getByRole("button", { name: /^Available/ }).click();
+  await expect(page.getByRole("heading", { name: "No area", exact: true })).toHaveCount(0);
+  await info.attach("device-filters", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  await pick.check();
+  await page.getByText("Choose readings or controls", { exact: true }).click();
+  await page.getByRole("combobox", { name: `Role for ${address}` }).click();
+  await page.getByRole("option", { name: /^Primary/ }).click();
+  await statuses.getByRole("button", { name: /^Linked/ }).click();
+  await expect(pick).toHaveCount(0);
+  await expect(page.getByText("1 outside this view", { exact: true })).toBeVisible();
+  await review.click();
+  const sheet = page.getByRole("dialog", { name: "Review equipment" });
+  await expect(sheet).toContainText(address);
+  await sheet.getByRole("button", { name: "Keep choosing" }).click();
+  await statuses.getByRole("button", { name: /^All/ }).click();
+  await expect(pick).toBeChecked();
+  await area.click();
+  await page.getByRole("option", { name: /^No area/ }).click();
+  await expect(pick).toHaveCount(0);
+  await expect(page.getByText("1 outside this view", { exact: true })).toBeVisible();
+  expect(loads).toEqual([]);
+  const search = page.getByRole("searchbox", { name: "Search devices" });
+  await search.fill(title);
+  await expect(page.getByRole("button", { name: "Show all devices" })).toBeVisible();
+  await expect(area).toContainText("No area");
+  await page.getByRole("button", { name: "Show all devices" }).click();
+  await expect(pick).toBeChecked();
+  await expect(search).toHaveValue("");
+  await expect(area).toContainText("All areas");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
 test("select available Home Assistant search matches across areas without losing earlier edits", async ({ page }, info) => {

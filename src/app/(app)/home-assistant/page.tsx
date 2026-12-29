@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { loadEnv } from "@/env";
-import { IgnoredItems } from "@/features/ha/ReviewControls";
 import { requireSessionPage } from "@/server/auth/session";
 import { readIntegrationStatus, workerAlive } from "@/server/ha/status";
 import { importTargets } from "@/server/queries/ha/importReview";
@@ -47,7 +46,9 @@ export default async function HomeAssistantDevicesPage({
   const connection = connectionStateOf(status?.state ?? null, alive);
   const ignoredItems = ignoredHaItems(db);
   const ignoredKeys = new Set(ignoredItems.map(item => `${item.kind}:${item.registryId}`));
-  const registry = browseRegistry(db, { includeHidden, query, hideDead: !showDead, includeIgnored: showIgnored });
+  const registry = browseRegistry(db, {
+    includeHidden, query, hideDead: !showDead, includeIgnored: showIgnored, destinationId: destination?.value,
+  });
 
   const allDevices = registry.groups.flatMap(floor => floor.areas.flatMap(area => area.devices));
   const entitiesByDevice: Record<string, BrowserEntity[]> = {};
@@ -112,7 +113,8 @@ export default async function HomeAssistantDevicesPage({
           })),
         })),
       }))}
-      deviceCount={registry.deviceCount}
+      ignoredItems={destination ? [] : ignoredItems}
+      showIgnored={showIgnored}
       hiddenDeviceCount={registry.hiddenDeviceCount}
       deadDeviceCount={registry.deadDeviceCount}
       livenessUnmeasured={registry.livenessUnmeasured}
@@ -133,7 +135,7 @@ export default async function HomeAssistantDevicesPage({
         title={destination ? `Add from Home Assistant in ${destination.label}` : "Devices"}
         description={destination
           ? "Choose a device and check its room before saving."
-          : "Add devices to Equipment or link readings and controls to an existing unit."}
+          : <span className="max-sm:sr-only">Add equipment or connect a device to a unit you already have.</span>}
         actions={<div className="flex max-w-full flex-wrap gap-2">
           {destination && <Link href={equipmentDirectoryHref(destination.value)} className={`${buttonClasses({ variant: "secondary" })} max-w-full`}>
             <span className="truncate">Back to {destination.label}</span>
@@ -150,7 +152,6 @@ export default async function HomeAssistantDevicesPage({
           ? "Showing saved devices. Updates may be delayed."
           : undefined}
       >
-        {!destination && <IgnoredItems key={session.user.id} accountId={session.user.id} items={ignoredItems} showIgnored={showIgnored} />}
         {browser}
       </Panel>
       {destination && <Link href={filters.size ? `/home-assistant?${filters}` : "/home-assistant"}

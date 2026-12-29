@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { memo, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronRight, X } from "lucide-react";
 import { ASSET_CATEGORIES, type AssetCategory } from "@/db/schema";
@@ -55,12 +55,13 @@ function Summary({ result }: { result: ImportProgress }) {
   </div>;
 }
 
-export function ImportSelection({
-  accountId, selected, current, entities, busy, filtering, onBusy, onChange, onUnconfirmed,
+export const ImportSelection = memo(function ImportSelection({
+  accountId, selected, current, registry, entities, busy, filtering, onBusy, onChange, onUnconfirmed,
 }: {
   accountId: string;
   selected: Map<string, PickedDevice>;
   current: Map<string, BrowserDevice>;
+  registry: ReadonlyMap<string, BrowserDevice>;
   entities: Record<string, BrowserEntity[]>;
   busy: boolean;
   filtering: boolean;
@@ -81,7 +82,7 @@ export function ImportSelection({
   const uncertain = result?.uncertain;
   const needsReference = duplicateNames(picks.map(row => row.device));
   // A changed device can also have a pending match. Count and visit it only once.
-  const changed = new Set(picks.filter(row => needsReview(row, current.get(row.device.deviceId))));
+  const changed = new Set(picks.filter(row => needsReview(row, registry.get(row.device.deviceId))));
   const decisions = picks.flatMap((row, index) =>
     changed.has(row) || (row.device.possible && !row.matchChoice) ? [index] : []);
   const creating = new Set(picks.filter(row =>
@@ -202,7 +203,7 @@ export function ImportSelection({
         {picks.map((row, index) => {
           const { device } = row;
           const id = device.deviceId;
-          const latest = current.get(id);
+          const latest = registry.get(id);
           const title = deviceTitle(device);
           const room = confirmedRoom(device) ? device.suggestedLocationName : null;
           const stale = !uncertain && changed.has(row);
@@ -221,7 +222,7 @@ export function ImportSelection({
                 <h3 className="font-semibold text-ink">{title}</h3>
                 {details && <p className="text-xs">{details}</p>}
                 {needsReference(device) && <p className="font-mono text-xs">{row.reference}</p>}
-                {!latest && <p className="text-xs text-due">Outside this view</p>}
+                {!current.has(id) && <p className="text-xs text-due">Outside this view</p>}
               </div>
               <IconButton icon={<X />} label={`Remove ${title} from selection`} disabled={locked}
                 id={stale && !reload ? actionId : undefined}
@@ -269,4 +270,4 @@ export function ImportSelection({
       </div>}
     </Sheet>
   </>;
-}
+});

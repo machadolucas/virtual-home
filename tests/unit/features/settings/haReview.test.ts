@@ -31,6 +31,29 @@ describe("persistent Home Assistant import preferences", () => {
     writeTx(db, tx => changeHaReview(tx, world.lucas.id, [{ kind: "device", registryId: "stable-device" }], true));
     expect(isHaIgnored(db, "device", "stable-device")).toBe(true);
   });
+  it("keeps ignored device and reading labels separate when their registry IDs coincide", () => {
+    const db = world.handle.db;
+    const device = { kind: "device", registryId: "stable-device" } as const;
+    const reading = { kind: "entity", registryId: device.registryId } as const;
+    writeTx(db, tx => {
+      tx.update(haDevice).set({ nameByUser: "Desk monitor" }).where(eq(haDevice.deviceId, device.registryId)).run();
+      tx.insert(haEntity).values({
+        registryId: reading.registryId, entityId: "sensor.desk", domain: "sensor",
+        originalName: "Desk temperature", firstSeenMs: 1, lastSeenMs: 1,
+      }).run();
+      changeHaReview(tx, world.lucas.id, [device, reading], true);
+    });
+    const items = ignoredHaItems(db);
+    expect(items).toHaveLength(2);
+    expect(items).toEqual(expect.arrayContaining([
+      { ...device, name: "Desk monitor" }, { ...reading, name: "Desk temperature" },
+    ]));
+    writeTx(db, tx => {
+      changeHaReview(tx, world.lucas.id, [device], false);
+      tx.delete(haEntity).where(eq(haEntity.registryId, reading.registryId)).run();
+    });
+    expect(ignoredHaItems(db)).toEqual([{ ...reading, name: "Removed registry item" }]);
+  });
   it("deduplicates bulk requests and rolls the whole write back for an unknown item", () => {
     const db = world.handle.db;
     expect(() => writeTx(db, tx => changeHaReview(tx, world.lucas.id, [{ kind: "device", registryId: "stable-device" }, { kind: "entity", registryId: "missing" }], true))).toThrow();
