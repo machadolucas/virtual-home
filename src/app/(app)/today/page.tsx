@@ -1,5 +1,5 @@
 import { Relationships } from "./Relationships";
-import { equipmentWithManual } from "@/server/queries/maintenance/homeConnections";
+import { homeEquipmentExample } from "@/server/queries/maintenance/homeConnections";
 import { addDaysLocal, instantOf } from "@/domain/time";
 import { TODAY_QUEUES, type TodayQueue } from "@/features/maintenance/todayFilters";
 import type { Metadata } from "next";
@@ -105,7 +105,7 @@ export default async function TodayPage({ searchParams }: { searchParams?: Promi
           </Link>
         </section>
       ) : null}
-      <Relationships example={equipmentWithManual(db)} />
+      <Relationships example={homeEquipmentExample(db)} />
       <WorkFilters queue={queue} mine={mine} counts={counts} horizon={horizon} />
 
       {attentionBuckets.length > 0 ? (

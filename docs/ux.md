@@ -565,9 +565,11 @@ one, because every convenient shortcut is a way to write a lie. So, concretely:
 
 **How records connect** shows how work on equipment moves from a plan to a task
 and then to history. Select a step to see related records and where to go next.
-Equipment shows an installed unit with a linked manual when one is available.
-Other examples illustrate a filter change without creating records. The map opens
-above the work queue and remembers whether you left it expanded on this browser.
+Equipment opens an installed unit's manual or, if none is linked, a unit's Home
+Assistant connections. Plans opens a new plan with that unit selected, or its
+maintenance tab if it already has an active or paused recurring plan. Examples
+create no records. **View tasks** moves focus to the work queue and keeps its
+filters. The map remembers whether you left it expanded on this browser.
 
 Five sections from `groupToday`, in this order: **Needs attention** (overdue or due today, split
 into yours / shared / the other member's), **Ready to do** (inside 7 days), **Condition alerts**

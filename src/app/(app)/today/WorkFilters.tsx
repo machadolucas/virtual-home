@@ -15,7 +15,7 @@ export function WorkFilters({ queue, mine, counts, horizon }: {
   return <>
     <section aria-label="Work filters" id="work" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="work-queue" className="text-lg font-semibold">Work queue</h2>
+        <h2 id="work-queue" tabIndex={-1} className="scroll-mt-3 text-lg font-semibold">Work queue</h2>
         <nav aria-label="Whose work" className="flex gap-2">
           {[{ label: "Everyone", mine: false }, { label: "Mine and shared", mine: true }].map(item => (
             <Link key={item.label} href={href(queue, item.mine)} aria-current={mine === item.mine ? "page" : undefined}

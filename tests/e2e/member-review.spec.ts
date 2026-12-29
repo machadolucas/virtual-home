@@ -77,16 +77,32 @@ test("Today opens on household work and keeps the records guide optional", async
   await expect(region.getByRole("link", { name: /Home Assistant/ })).toHaveAttribute("href", /home-assistant/);
   await expect(region.getByRole("link", { name: /Systems/ })).toHaveAttribute("href", "/equipment/systems");
   await expect(region.getByRole("link", { name: /Supplies/ })).toHaveAttribute("href", "/supplies");
+  const example = region.getByRole("link", { name: /^See (the manual|connections) for / });
+  await expect(example).toHaveAttribute("href", /^\/equipment\/[^/?]+\?tab=(documents|connections)$/);
+  const unitPath = new URL((await example.getAttribute("href"))!, page.url()).pathname;
+  const unitId = unitPath.slice("/equipment/".length);
+  const unitLabel = (await example.innerText()).replace(/^See (the manual|connections) for /, "");
+  expect(unitLabel).toBeTruthy();
   await info.attach("home-map", { body: await region.screenshot({ scale: "css" }), contentType: "image/png" });
   for (const [step, destinations] of [
     ["Plans", ["/equipment", "/house", "/house?scope=trees", "/procedures", "/plans"]],
-    ["Tasks", ["/procedures", "/supplies", "/supplies/shopping", "/providers", "/today#work-queue"]],
+    ["Tasks", ["/procedures", "/supplies", "/supplies/shopping", "/providers", "#work-queue"]],
     ["History", ["/equipment", "/documents", "/providers", "/projects", "/history"]],
   ] as const) {
     const button = region.getByRole("button", { name: step, exact: true });
     await button.press("Space");
     await expect(button).toHaveAttribute("aria-pressed", "true");
-    expect(await region.getByRole("link").evaluateAll(links => links.map(link => link.getAttribute("href")))).toEqual(destinations);
+    const links = await region.getByRole("link").evaluateAll(links => links.map(link => link.getAttribute("href")));
+    if (step === "Plans") {
+      const plan = region.getByRole("link", { name: /^(Schedule|Review) maintenance for / });
+      const href = await plan.getAttribute("href");
+      const action = href === `${unitPath}?tab=maintenance` ? "Review" : "Schedule";
+      if (action === "Schedule") expect(href).toBe(`/plans/new?equipment=${unitId}`);
+      await expect(plan).toHaveText(`${action} maintenance for ${unitLabel}`);
+      expect(links.filter(link => link !== href)).toEqual(destinations);
+    } else {
+      expect(links).toEqual(destinations);
+    }
   }
   await region.getByRole("button", { name: "Equipment" }).press("Enter");
   expect(await page.evaluate(() => localStorage.getItem("vh-home-map-collapsed"))).toBe("0");
@@ -125,10 +141,27 @@ test("Today relationships and reversible HA ignore remain usable on a narrow pho
     await map.getByRole("button", { name: "Plans" }).click();
     await expect(map.getByRole("link", { name: /^Trees/ })).toBeVisible();
     expect(await map.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    const maintenance = map.getByRole("link", { name: /^(Schedule|Review) maintenance for / });
+    const label = (await maintenance.innerText()).trim();
+    await maintenance.press("Enter");
+    if (label.startsWith("Schedule")) {
+      const target = page.getByRole("combobox", { name: /^What it is attached to/ });
+      await expect(target).toBeVisible();
+      expect(label).toContain((await target.innerText()).trim());
+    } else {
+      await expect(page.getByRole("tab", { name: "Maintenance", exact: true })).toHaveAttribute("aria-selected", "true");
+    }
+    await page.goBack();
+    await expect(map).toBeVisible();
     await page.getByRole("link", { name: "Mine and shared", exact: true }).click();
     await expect(page).toHaveURL(/scope=mine/);
     await page.getByRole("link", { name: /Needs action/ }).click();
     await expect(page).toHaveURL(/queue=attention/);
+    await map.getByRole("button", { name: "Tasks", exact: true }).press("Enter");
+    await map.getByRole("link", { name: "View tasks", exact: true }).press("Enter");
+    await expect(page).toHaveURL(url => url.hash === "#work-queue" &&
+      url.searchParams.get("scope") === "mine" && url.searchParams.get("queue") === "attention");
+    await expect(page.getByRole("heading", { name: "Work queue", exact: true })).toBeFocused();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.goto("/settings/home-assistant?q=E2E%20desktop%20weather");
     await expect(page).toHaveURL(url => url.pathname === "/home-assistant" && url.searchParams.get("q") === "E2E desktop weather");

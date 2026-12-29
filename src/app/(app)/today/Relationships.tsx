@@ -7,6 +7,7 @@ import {
   FileText, FolderKanban, House, Network, Package, Plug, ScrollText, ShoppingCart,
   Trees, Wrench, type LucideIcon,
 } from "lucide-react";
+import type { HomeEquipmentExample } from "@/server/queries/maintenance/homeConnections";
 import { equipmentImportHref } from "../equipment/new/links";
 
 const key = "vh-home-map-collapsed";
@@ -76,8 +77,8 @@ const steps: Step[] = [
     example: "Save a ventilation unit so you can find the right filter next time.",
     links: [
       documents, supplies,
-      { title: "Systems", detail: "Units that work together", href: "/equipment/systems", icon: Network },
-      { title: "Home Assistant", detail: "Devices and readings", href: equipmentImportHref(), icon: Plug },
+      { title: "Systems", detail: "Schedule care for a group", href: "/equipment/systems", icon: Network },
+      { title: "Home Assistant", detail: "Import or link devices", href: equipmentImportHref(), icon: Plug },
     ],
     action: { label: "Add equipment", href: "/equipment/new" },
   },
@@ -102,7 +103,7 @@ const steps: Step[] = [
       { title: "Shopping", detail: "What to buy", href: "/supplies/shopping", icon: ShoppingCart },
       { ...providers, detail: "Book a professional" },
     ],
-    action: { label: "View tasks", href: "/today#work-queue" },
+    action: { label: "View tasks", href: "#work-queue" },
   },
   {
     title: "History", icon: ScrollText,
@@ -116,10 +117,35 @@ const steps: Step[] = [
   },
 ];
 
-export function Relationships({ example }: { example: { id: string; name: string } | null }) {
+function exampleLink(step: Step, unit: HomeEquipmentExample) {
+  const id = encodeURIComponent(unit.id);
+  if (step.title === "Equipment") {
+    return unit.source === "manual"
+      ? { label: "See the manual for", href: `/equipment/${id}?tab=documents` } as const
+      : { label: "See connections for", href: `/equipment/${id}?tab=connections` } as const;
+  }
+  if (step.title === "Plans") {
+    return unit.hasSchedule
+      ? { label: "Review maintenance for", href: `/equipment/${id}?tab=maintenance` } as const
+      : { label: "Schedule maintenance for", href: `/plans/new?equipment=${id}` } as const;
+  }
+  return null;
+}
+
+function StepAction({ action }: { action: Step["action"] }) {
+  const className = "inline-flex min-h-11 items-center gap-1 font-medium text-accent-text hover:underline";
+  const content = <>{action.label}<ArrowRight aria-hidden="true" className="size-4" /></>;
+  // Native fragment navigation preserves the queue filters and focuses its heading.
+  return action.href === "#work-queue"
+    ? <a href="#work-queue" className={className}>{content}</a>
+    : <Link href={action.href} prefetch={false} className={className}>{content}</Link>;
+}
+
+export function Relationships({ example }: { example: HomeEquipmentExample | null }) {
   const open = useSyncExternalStore(subscribe, guideIsOpen, () => false);
   const [selected, select] = useState(0);
   const step = steps[selected]!;
+  const next = example && exampleLink(step, example);
   return (
     <section aria-labelledby="home-records-guide-title" className="@container rounded-xl border border-line bg-surface">
       <div className="flex flex-col px-2 @2xl:flex-row @2xl:items-center @2xl:gap-6 @2xl:px-4">
@@ -167,10 +193,10 @@ export function Relationships({ example }: { example: { id: string; name: string
           ))}
         </div>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 text-sm text-ink-2">
-          {selected === 0 && example ? (
-            <Link prefetch={false} href={`/equipment/${example.id}?tab=documents`}
+          {next && example ? (
+            <Link prefetch={false} href={next.href}
               className="inline-flex min-h-11 min-w-0 items-center gap-2 py-2 text-accent-text hover:underline">
-              <span className="wrap-anywhere">See the manual for {example.name}</span>
+              <span className="wrap-anywhere">{next.label} {example.label}</span>
               <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
             </Link>
           ) : <p className="py-2"><span className="font-medium">Example</span> · {step.example}</p>}
@@ -178,10 +204,7 @@ export function Relationships({ example }: { example: { id: string; name: string
             {selected === 0 && (
               <Link href="/equipment" prefetch={false} className="inline-flex min-h-11 items-center text-accent-text hover:underline">View equipment</Link>
             )}
-            <Link href={step.action.href} prefetch={false}
-              className="inline-flex min-h-11 items-center gap-1 font-medium text-accent-text hover:underline">
-              {step.action.label}<ArrowRight aria-hidden="true" className="size-4" />
-            </Link>
+            <StepAction action={step.action} />
           </div>
         </div>
       </div>
