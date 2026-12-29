@@ -804,6 +804,66 @@ test("link installed and planned routes to a system without changing their drawi
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("start with unassigned routes and create or choose a system in one save", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/systems" });
+  page.setDefaultTimeout(10_000);
+  const base = "/api/house-model/fixture-house";
+  const { fingerprint } = await (await page.request.get(`${base}/status`)).json();
+  const prefix = `Plumbing ${info.project.name}`;
+  const title = `${prefix} system`;
+  for (const [i, medium] of ["cold_water", "hot_water", "cold_water"].entries()) {
+    const saved = await page.request.put(`${base}/routes`, { data: {
+      fingerprint, viewMode: "normal", route: {
+        name: `${prefix} run ${i + 1}`, medium, lifecycle: i === 2 ? "planned" : "installed", certainty: "inferred",
+        points: [1, 2].map(x => ({ position: [x, 1, 1], floorId: "f-lower", roomId: "r-l-a" })),
+      },
+    } });
+    expect(saved.ok(), await saved.text()).toBe(true);
+  }
+  await page.reload();
+  const start = page.getByRole("region", { name: "Unassigned routes" }).getByRole("button", { name: /^Water/ });
+  await start.click();
+  const picker = page.getByRole("dialog", { name: "Organize routes" });
+  const search = picker.getByRole("searchbox", { name: "Find routes" });
+  await search.fill(prefix);
+  await picker.getByRole("button", { name: "Select 2 shown" }).click();
+  await picker.getByRole("button", { name: "Review 2 routes" }).click();
+  const review = page.getByRole("dialog", { name: "Add 2 routes to a system" });
+  const create = review.getByText("New system", { exact: true });
+  if (await create.isVisible()) await create.click();
+  const name = review.getByRole("textbox", { name: /^Name/ });
+  await expect(name).toHaveValue("Water");
+  await expect(review.getByRole("combobox", { name: /^Kind/ })).toHaveText("Water");
+  await name.fill(title);
+  await review.getByRole("button", { name: "Back" }).click();
+  await expect(search).toHaveValue(prefix);
+  await expect(picker.getByRole("checkbox", { checked: true })).toHaveCount(2);
+  await picker.getByRole("button", { name: "Review 2 routes" }).click();
+  await expect(name).toHaveValue(title);
+  await expect(review.getByRole("listitem")).toHaveCount(2);
+  await info.attach("organize-routes", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await review.getByRole("button", { name: "Create and link" }).click();
+  await expect(page).toHaveURL(/\/equipment\/systems\?system=.+/);
+  const url = page.url();
+  const region = page.getByRole("region", { name: "System routes" });
+  await expect(region).toContainText("2 installed");
+  await page.getByRole("link", { name: "All systems" }).click();
+  await start.click();
+  await picker.getByText(/^Planned \(/).click();
+  await search.fill(prefix);
+  await picker.getByRole("button", { name: "Select 1 shown" }).click();
+  await picker.getByRole("button", { name: "Review 1 route" }).click();
+  const add = page.getByRole("dialog", { name: "Add 1 route to a system" });
+  await expect(add.getByRole("button", { name: "Link 1 route" })).toBeDisabled();
+  await add.getByRole("combobox", { name: /^System/ }).click();
+  await page.getByRole("option", { name: new RegExp(title) }).click();
+  await add.getByRole("button", { name: "Link 1 route" }).click();
+  await expect(page).toHaveURL(url);
+  await expect(region).toContainText("2 installed · 1 planned");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test("select a room within a search and group one unit from its open record", async ({ page }, info) => {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/equipment" });

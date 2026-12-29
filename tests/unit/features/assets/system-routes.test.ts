@@ -1,13 +1,17 @@
+import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
+import { revalidatePath } from "next/cache";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { writeTx } from "@/db/client";
 import {
   auditLog, householdSetting, idempotencyKey, infraEndpoint, infraRoute, infraRoutePoint,
-  location, modelNode, modelRevision, system,
+  location, modelNode, modelRevision, system, systemAsset, systemLocation,
 } from "@/db/schema";
+import { SYSTEM_ROUTES_RECEIPT_PREFIX } from "@/server/api/action";
 import { changeSystemRoutes } from "@/server/actions/assets/systemRoutes";
 import { addSystemMembers } from "@/server/actions/assets/systems";
 import { listSystemRoutes } from "@/server/queries/assets/systemRoutes";
+import { seedUser } from "../../../helpers/db";
 import { expectRefusal, makeWorld, teardown, unwrap, type World } from "../inventory/actionSetup";
 
 vi.mock("server-only", () => ({}));
@@ -74,6 +78,10 @@ function change(...routes: ReturnType<typeof seed>[]) {
   return { systemId: "a", expectedSystemUpdatedAtMs: 2, operation: "link", routes, idempotencyKey: "test-request" };
 }
 
+function create(...routes: ReturnType<typeof seed>[]) {
+  return { operation: "create", name: "  Lower heating  ", kind: "heating", routes, idempotencyKey: "create-request" };
+}
+
 it("shows verified choices in point order and keeps unavailable links visible when the map changes", () => {
   const { db } = world.handle;
   seed("Live");
@@ -125,6 +133,92 @@ it("links a reviewed batch once, preserving path data and refusing a replay afte
   expect(expectRefusal(await changeSystemRoutes(input))).toBe("unauthorized");
 });
 
+it("still confirms receipts from before route-based creation even after the reviewed rows changed", async () => {
+  const { db } = world.handle;
+  const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const reviewed = seed("Pipe", { systemId: "a" });
+  const userId = world.user.id;
+  const key = SYSTEM_ROUTES_RECEIPT_PREFIX + digest([userId, "test-request"]);
+  const payload = digest({ systemId: "a", expectedSystemUpdatedAtMs: 2, operation: "link", routes: [reviewed] });
+  writeTx(db, tx => tx.insert(idempotencyKey).values({
+    key, userId, createdAtMs: Date.now(), responseJson: JSON.stringify({ payload, changedCount: 1 }),
+  }).run());
+  expect(unwrap(await changeSystemRoutes(change(reviewed)))).toEqual({ changedCount: 1 });
+  expect(db.select().from(auditLog).all()).toEqual([]);
+});
+
+it("creates and confirms one active system with only the reviewed routes and no guessed members or rooms", async () => {
+  const { db } = world.handle;
+  const input = create(seed("Pipe"), seed("Extension", { lifecycle: "planned" }));
+  seed("Other");
+  const routes = db.select().from(infraRoute).all();
+  const points = db.select().from(infraRoutePoint).all();
+  const endpoints = db.select().from(infraEndpoint).all();
+  vi.mocked(revalidatePath).mockClear();
+  const saved = unwrap(await changeSystemRoutes(input));
+  expect(saved).toEqual({ changedCount: 2, createdSystemId: expect.any(String) });
+  const id = saved.createdSystemId!;
+  const target = db.select().from(system).where(eq(system.id, id)).get()!;
+  expect(target).toMatchObject({
+    name: "Lower heating", status: "active", kind: "heating", createdBy: world.user.id, updatedBy: world.user.id,
+  });
+  expect(db.select().from(systemAsset).all()).toEqual([]);
+  expect(db.select().from(systemLocation).all()).toEqual([]);
+  expect(db.select().from(infraRoute).all()).toEqual(routes.map(row => row.id === "Other" ? row : {
+    ...row, systemId: id, updatedBy: world.user.id, updatedAtMs: target.updatedAtMs,
+  }));
+  expect(db.select().from(infraRoutePoint).all()).toEqual(points);
+  expect(db.select().from(infraEndpoint).all()).toEqual(endpoints);
+  for (const path of ["/house", "/equipment", "/equipment/systems"]) expect(revalidatePath).toHaveBeenCalledWith(path);
+
+  // A lost response can be confirmed even after another edit. Never recreate or undo that edit.
+  writeTx(db, tx => tx.update(system).set({ name: "Renamed", updatedAtMs: target.updatedAtMs + 1 }).where(eq(system.id, id)).run());
+  expect(unwrap(await changeSystemRoutes(input))).toEqual(saved);
+  expect(db.select().from(system).where(eq(system.id, id)).get()?.name).toBe("Renamed");
+  expect(db.select().from(system).all()).toHaveLength(3);
+  expect(db.select().from(idempotencyKey).all()).toHaveLength(1);
+  const audit = db.select().from(auditLog).where(eq(auditLog.requestId, input.idempotencyKey)).all();
+  expect(audit).toHaveLength(3);
+  expect(audit).toContainEqual(expect.objectContaining({ entityTable: "system", entityId: id, action: "created" }));
+  for (const route of input.routes) expect(audit).toContainEqual(expect.objectContaining({
+    entityTable: "infra_route", entityId: route.id, action: "updated", changesJson: JSON.stringify({ systemId: [null, id] }),
+  }));
+  for (const patch of [{ name: "Alternative" }, { kind: "other" }, { routes: input.routes.slice(0, 1) }]) {
+    expect(expectRefusal(await changeSystemRoutes({ ...input, ...patch }))).toBe("system_routes_changed");
+  }
+  auth.userId = seedUser(world.handle, { username: "other", name: "Other" }).id;
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("system_routes_changed");
+  auth.userId = "";
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("unauthorized");
+});
+
+it("rejects malformed or ambiguous creates and never substitutes an existing active system", async () => {
+  const { db } = world.handle;
+  const input = create(seed("Pipe"));
+  for (const patch of [{ name: "  " }, { name: "a".repeat(201) }, { kind: "invalid" }, { systemId: "a" },
+    { status: "decommissioned" }, { operation: "link" }]) {
+    expect(expectRefusal(await changeSystemRoutes({ ...input, ...patch }))).toBe("invalid_request");
+  }
+  expect(expectRefusal(await changeSystemRoutes({ ...input, name: "  HEATING " }))).toBe("system_name_taken");
+  expect(db.select().from(infraRoute).get()?.systemId).toBeNull();
+  expect(db.select().from(idempotencyKey).all()).toEqual([]);
+  const saved = unwrap(await changeSystemRoutes({ ...input, name: "Retired" }));
+  expect(saved.createdSystemId).not.toBe("b");
+  expect(db.select().from(system).where(eq(system.id, "b")).get()?.status).toBe("decommissioned");
+});
+
+it("accepts only one concurrent create for equivalent active names, even with separate routes and keys", async () => {
+  const { db } = world.handle;
+  const first = { ...create(seed("First")), name: "Lämpö pumppu" };
+  const second = { ...create(seed("Second")), name: "  LÄMPÖ   PUMPPU ", idempotencyKey: "other-request" };
+  const results = await Promise.all([changeSystemRoutes(first), changeSystemRoutes(second)]);
+  expect(results.filter(result => result.ok)).toHaveLength(1);
+  expect(results).toContainEqual(expect.objectContaining({ ok: false, error: "system_name_taken" }));
+  expect(db.select().from(system).all()).toHaveLength(3);
+  expect(db.select().from(infraRoute).all().filter(row => row.systemId !== null)).toHaveLength(1);
+  expect(db.select().from(idempotencyKey).all()).toHaveLength(1);
+});
+
 it("rejects the whole batch when a reviewed run, its revision, or its assignment has changed", async () => {
   const { db } = world.handle;
   const first = seed("First");
@@ -134,6 +228,7 @@ it("rejects the whole batch when a reviewed run, its revision, or its assignment
     seed("Assigned", { systemId: "b" }), seed("Removed", { lifecycle: "removed" }), seed("Old", { modelRevisionId: "old" }),
   ]) {
     expect(expectRefusal(await changeSystemRoutes(change(first, reviewed)))).toBe("system_routes_changed");
+    expect(expectRefusal(await changeSystemRoutes(create(first, reviewed)))).toBe("system_routes_changed");
   }
   for (const patch of [
     { roomId: "f" }, { floorId: "r" }, { modelNodeId: "lost" }, { needsReconciliation: true },
@@ -141,9 +236,13 @@ it("rejects the whole batch when a reviewed run, its revision, or its assignment
     writeTx(db, tx => tx.update(infraRoutePoint).set({ roomId: "r", floorId: "f", modelNodeId: "r", ...patch })
       .where(eq(infraRoutePoint.id, "Second0")).run());
     expect(expectRefusal(await changeSystemRoutes(change(first, second)))).toBe("system_routes_changed");
+    expect(expectRefusal(await changeSystemRoutes(create(first, second)))).toBe("system_routes_changed");
   }
   writeTx(db, tx => tx.update(infraEndpoint).set({ needsReconciliation: true }).where(eq(infraEndpoint.id, "start")).run());
   expect(expectRefusal(await changeSystemRoutes(change(first)))).toBe("system_routes_changed");
+  expect(expectRefusal(await changeSystemRoutes(create(first)))).toBe("system_routes_changed");
+  expect(db.select().from(system).all()).toHaveLength(2);
+  expect(db.select().from(auditLog).where(eq(auditLog.requestId, "create-request")).all()).toEqual([]);
   expect(db.select().from(infraRoute).where(eq(infraRoute.id, "First")).get()?.systemId).toBeNull();
   expect(db.select().from(system).where(eq(system.id, "a")).get()?.updatedAtMs).toBe(2);
   expect(db.select().from(idempotencyKey).all()).toEqual([]);
@@ -169,5 +268,6 @@ it("validates the batch size and route identities before writing", async () => {
   const row = seed("A");
   for (const routes of [[], [row, row], Array.from({ length: 201 }, (_, i) => ({ ...row, id: String(i) }))]) {
     expect(expectRefusal(await changeSystemRoutes(change(...routes)))).toBe("invalid_request");
+    expect(expectRefusal(await changeSystemRoutes(create(...routes)))).toBe("invalid_request");
   }
 });

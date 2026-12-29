@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { getDb, writeTx } from "@/db/client";
+import { getDb, writeTx, type Db } from "@/db/client";
+import { newId } from "@/db/ids";
 import { idempotencyKey, infraRoute, system } from "@/db/schema";
 import { writeAudit } from "@/domain/inventory";
 import { RowIdSchema } from "@/features/projects/wire";
@@ -12,39 +13,65 @@ import { freshAction, SYSTEM_ROUTES_RECEIPT_PREFIX } from "@/server/api/action";
 import { conflict } from "@/server/api/handler";
 import { systemRoutesInTransaction } from "@/server/queries/assets/systemRoutes";
 import { userContext } from "@/server/queries/settings/household";
+import { upsertSystemInput } from "./schemas";
 
 const version = z.number().int().nonnegative();
-const input = z.strictObject({
-  systemId: RowIdSchema,
-  expectedSystemUpdatedAtMs: version,
-  operation: z.enum(["link", "unlink"]),
+const batch = {
   routes: z.array(z.strictObject({ id: RowIdSchema, modelRevisionId: RowIdSchema, updatedAtMs: version }))
     .min(1).max(200).refine(rows => new Set(rows.map(row => row.id)).size === rows.length),
   idempotencyKey: z.string().min(8).max(200),
-  // The write and its user- and payload-bound receipt must commit together.
-}).transform(({ idempotencyKey: requestId, ...selection }) => ({ requestId, selection }));
+};
+const input = z.discriminatedUnion("operation", [
+  // Keep the field order used by existing link and unlink receipt digests.
+  z.strictObject({
+    systemId: RowIdSchema,
+    expectedSystemUpdatedAtMs: version,
+    operation: z.enum(["link", "unlink"]),
+    ...batch,
+  }),
+  z.strictObject({
+    operation: z.literal("create"),
+    name: upsertSystemInput.shape.name,
+    kind: upsertSystemInput.shape.kind,
+    ...batch,
+  }),
+]).transform(({ idempotencyKey: requestId, ...selection }) => ({ requestId, selection }));
 
+type Result = { changedCount: number; createdSystemId?: string };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const nameKey = (name: string) => name.normalize().trim().replace(/\s+/gu, " ").toLowerCase();
+
+function reviewedTarget(tx: Db, selection: z.infer<typeof input>["selection"]) {
+  if (selection.operation === "create") {
+    // Compare inside BEGIN IMMEDIATE so a second create sees the first one, even across sessions.
+    const key = nameKey(selection.name);
+    const active = tx.select({ name: system.name }).from(system).where(eq(system.status, "active")).all();
+    if (active.some(row => nameKey(row.name) === key)) throw conflict("system_name_taken");
+    return { id: newId(), name: selection.name, updatedAtMs: 0 };
+  }
+  const target = tx.select().from(system).where(eq(system.id, selection.systemId)).get();
+  if (!target || target.updatedAtMs !== selection.expectedSystemUpdatedAtMs ||
+    (selection.operation === "link" && target.status !== "active")) throw conflict("system_changed");
+  return target;
+}
 
 export const changeSystemRoutes = freshAction(input, ({ requestId, selection }, session) => {
-  const { systemId, expectedSystemUpdatedAtMs, operation, routes } = selection;
+  const { routes } = selection;
   const userId = session.user.id;
   const key = SYSTEM_ROUTES_RECEIPT_PREFIX + digest([userId, requestId]);
   const payload = digest(selection);
-  const result = writeTx(getDb().db, tx => {
+  const result = writeTx<Result>(getDb().db, tx => {
     const prior = tx.select().from(idempotencyKey)
       .where(and(eq(idempotencyKey.key, key), eq(idempotencyKey.userId, userId))).get();
     if (prior) {
-      const receipt = JSON.parse(prior.responseJson) as { payload: string; changedCount: number };
-      if (receipt.payload !== payload) throw conflict("system_routes_changed");
-      return { changedCount: receipt.changedCount };
+      const { payload: savedPayload, ...receipt } = JSON.parse(prior.responseJson) as Result & { payload: string };
+      if (savedPayload !== payload) throw conflict("system_routes_changed");
+      return receipt;
     }
 
-    const linking = operation === "link";
-    const target = tx.select().from(system).where(eq(system.id, systemId)).get();
-    if (!target || target.updatedAtMs !== expectedSystemUpdatedAtMs || (linking && target.status !== "active")) {
-      throw conflict("system_changed");
-    }
+    const linking = selection.operation !== "unlink";
+    const target = reviewedTarget(tx, selection);
+    const systemId = target.id;
     const ids = routes.map(route => route.id);
     const current = new Map(systemRoutesInTransaction(tx, ids).map(route => [route.id, route]));
     for (const reviewed of routes) {
@@ -62,10 +89,24 @@ export const changeSystemRoutes = freshAction(input, ({ requestId, selection }, 
       updatedBy: userId,
       updatedAtMs: Math.max(now, target.updatedAtMs + 1, ...routes.map(route => route.updatedAtMs + 1)),
     };
+    const receipt: Result = { changedCount: ids.length };
+    if (selection.operation === "create") {
+      tx.insert(system).values({
+        id: systemId, name: target.name, kind: selection.kind, status: "active",
+        createdBy: userId, createdAtMs: now, ...stamp,
+      }).run();
+      writeAudit(tx, ctx, {
+        entityTable: "system", entityId: systemId, action: "created",
+        summary: `Created ${target.name} with ${ids.length} ${ids.length === 1 ? "route" : "routes"}`,
+        requestId,
+      });
+      receipt.createdSystemId = systemId;
+    } else {
+      tx.update(system).set(stamp).where(eq(system.id, systemId)).run();
+    }
     // Never round-trip the polyline, endpoints, photos or lifecycle through a geometry save.
     tx.update(infraRoute).set({ ...stamp, systemId: linking ? systemId : null })
       .where(inArray(infraRoute.id, ids)).run();
-    tx.update(system).set(stamp).where(eq(system.id, systemId)).run();
     for (const id of ids) {
       writeAudit(tx, ctx, {
         entityTable: "infra_route", entityId: id, action: "updated",
@@ -74,13 +115,16 @@ export const changeSystemRoutes = freshAction(input, ({ requestId, selection }, 
         requestId,
       });
     }
-    const changedCount = ids.length;
     tx.insert(idempotencyKey).values({
-      key, userId, createdAtMs: now, responseJson: JSON.stringify({ payload, changedCount }),
+      key, userId, createdAtMs: now, responseJson: JSON.stringify({ payload, ...receipt }),
     }).run();
-    return { changedCount };
+    return receipt;
   });
   revalidatePath("/equipment/systems");
   revalidatePath("/house");
+  if (result.createdSystemId) {
+    revalidatePath("/equipment");
+    revalidatePath("/(app)/equipment/[assetId]", "page");
+  }
   return result;
 });

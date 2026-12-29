@@ -16,7 +16,7 @@ import type { PickerOption } from "./SystemPicker";
 import { DeleteSystemButton, SystemDialog } from "./SystemsEditor";
 import { equipmentPlace } from "./place";
 import { SystemMaintenance } from "./SystemMaintenance";
-import { SystemRoutes } from "./SystemRoutes";
+import { SystemRoutes, UnassignedRoutes } from "./SystemRoutes";
 
 function memberDetails(member: SystemMember) {
   return [
@@ -69,7 +69,8 @@ export function SystemsView({ systems, assets, locations, units, places, work, r
         }
       />
 
-      {focused.length === 0 && (
+      {last === undefined && <UnassignedRoutes choices={routes.get(null) ?? []} systems={systems} />}
+      {focused.length === 0 && (last !== undefined || !routes.get(null)?.length) && (
         <EmptyState
           icon={<Network />}
           title={last === undefined ? "No systems yet" : "System unavailable"}

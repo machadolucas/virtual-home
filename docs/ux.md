@@ -659,6 +659,11 @@ Bulk changes affect only the visible matches. **Selected only** helps review the
 Cancel discards edits. A system can hold 200 units and 100 places. A saved role stays with its
 member. Equipment that has gone out of service stays listed until explicitly removed.
 
+On the **Systems** list, **Unassigned routes in House** groups the available drawings by type.
+Choose a type, select the runs you want and review them together. Choose an active system or
+create one in the same save. A selection of one known type can suggest an editable name and
+kind for a new group. A change to a reviewed route prevents the entire save, including creation.
+
 **Link routes** in a system opens available runs from the current House model. The type filter
 starts on a matching group when possible. Choose **All types** to see other media. Review installed
 and planned runs separately. **Selected only** shows the entire selection across both lists.

@@ -36,6 +36,6 @@ export default async function SystemsPage() {
   }));
 
   return <SystemsView systems={systems} assets={assets} locations={locations}
-    routes={Map.groupBy(systems.length ? listSystemRoutes(db) : [], route => route.systemId)}
+    routes={Map.groupBy(listSystemRoutes(db), route => route.systemId)}
     units={units} places={places} work={readSystemWork(db, systems, today)} />;
 }

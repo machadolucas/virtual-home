@@ -1,5 +1,7 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { ChevronRight } from "lucide-react";
+import { SYSTEM_KIND_LABEL } from "@/features/assets/labels";
 import { useAction } from "@/features/settings/actionClient";
 import { MEDIUM_LABELS, systemOfMedium } from "@/features/projects/infraMedium";
 import { ROUTE_SYSTEM_LABEL } from "@/house/model/propertyTree";
@@ -7,11 +9,14 @@ import type { RouteSystem } from "@/house/model/types";
 import { changeSystemRoutes } from "@/server/actions/assets/systemRoutes";
 import type { SystemRoute } from "@/server/queries/assets/systemRoutes";
 import type { SystemRow } from "@/server/queries/assets/systems";
-import { Button, Dialog, SegmentedControl, Select } from "@/ui";
+import { Button, Dialog, Field, Input, SegmentedControl, Select } from "@/ui";
 import { SystemPicker } from "./SystemPicker";
 
 type Target = Pick<SystemRow, "id" | "name" | "kind" | "status" | "updatedAtMs">;
-type Draft = { system: Target; choices: SystemRoute[]; operation: "link" | "unlink" };
+type Draft =
+  | { system: Target; choices: SystemRoute[]; operation: "link" | "unlink" }
+  | { group: RouteSystem; systems: Target[]; choices: SystemRoute[]; operation: "organize" };
+type Destination = { mode: "existing" | "new"; id: string; name: string; kind: string };
 type Stage = "installed" | "planned" | "all";
 
 function routeDetails(route: SystemRoute) {
@@ -36,16 +41,30 @@ function initialType(kind: Target["kind"], types: RouteSystem[]) {
   return types.find(type => type === value && type !== "other") ?? "all";
 }
 
-function RouteDialog({ draft: { system, choices, operation }, onClose, opener }: {
+/** Suggest an editable name and kind only when all selected runs have the same known type. */
+function destinationFor(reviewed: SystemRoute[], systems: Target[]): Destination {
+  const groups = new Set(reviewed.map(route => systemOfMedium(route.medium)));
+  const group = groups.size === 1 ? groups.values().next().value : undefined;
+  const kind = group === "network" ? "networking" : group === "drainage" ? "wastewater"
+    : group && group !== "other" ? group : "";
+  const label = kind ? SYSTEM_KIND_LABEL[kind] : "";
+  const taken = systems.some(row => row.name.trim().toLowerCase() === label.toLowerCase());
+  const existing = taken || systems.some(row => !kind || row.kind === kind);
+  return { mode: existing ? "existing" : "new", id: "", name: taken ? "" : label, kind };
+}
+
+function RouteDialog({ draft, onClose, opener }: {
   draft: Draft;
   onClose: () => void;
   opener: React.RefObject<HTMLElement | null>;
 }) {
   const router = useRouter();
-  const link = operation === "link";
+  const { choices, operation } = draft;
+  const link = operation !== "unlink";
   const verb = link ? "Link" : "Unlink";
   const types = [...new Set(choices.map(route => systemOfMedium(route.medium)))];
-  const [type, setType] = useState<RouteSystem | "all">(() => link ? initialType(system.kind, types) : "all");
+  const [type, setType] = useState<RouteSystem | "all">(() => draft.operation === "organize" ? draft.group
+    : link ? initialType(draft.system.kind, types) : "all");
   const typed = choices.filter(route => type === "all" || systemOfMedium(route.medium) === type);
   const installed = typed.filter(route => route.lifecycle === "installed").length;
   const [stage, setStage] = useState<Stage>(() => link ? installed ? "installed" : "planned" : "all");
@@ -53,14 +72,56 @@ function RouteDialog({ draft: { system, choices, operation }, onClose, opener }:
   const ids = new Set(selected);
   const reviewed = choices.filter(route => ids.has(route.id));
   const planned = reviewed.filter(route => route.lifecycle === "planned").length;
+  const options = useMemo(() => choices.map(route => ({
+    value: route.id, label: route.name, hint: routeDetails(route),
+  })), [choices]);
+  const [review, setReview] = useState(false);
+  const [edited, setEdited] = useState<Destination | null>(null);
+  const systems = draft.operation === "organize" ? draft.systems : [];
+  const destination = edited ?? destinationFor(reviewed, systems);
+  const target = draft.operation === "organize"
+    ? systems.find(row => row.id === destination.id) : draft.system;
+  const choosing = operation === "organize" && !review;
+  const creating = review && destination.mode === "new";
+  const ready = selected.length > 0 && (choosing || (creating
+    ? Boolean(destination.name.trim() && destination.kind) : Boolean(target)));
   const call = useAction(changeSystemRoutes, {
     messages: {
       system_changed: "This system changed. Close and refresh to review it again.",
+      system_name_taken: "An active system already uses that name. Choose it or enter a different name.",
       system_routes_changed: "The route selection changed. Nothing was updated. Close and refresh to review the latest routes.",
     },
     showErrorToast: false,
-    onSuccess: () => { onClose(); router.refresh(); },
+    onSuccess: result => {
+      const id = result.createdSystemId ?? target?.id;
+      onClose();
+      if (operation === "organize" && id) router.push(`/equipment/systems?system=${encodeURIComponent(id)}`);
+      else router.refresh();
+    },
   });
+
+  function update(patch: Partial<Destination>) {
+    call.reset();
+    setEdited({ ...destination, ...patch });
+  }
+
+  function proceed() {
+    if (!ready || call.pending) return;
+    if (choosing) {
+      setReview(true);
+      return;
+    }
+    const batch = {
+      routes: reviewed.map(({ id, modelRevisionId, updatedAtMs }) => ({ id, modelRevisionId, updatedAtMs })),
+      idempotencyKey: call.idempotencyKey,
+    };
+    if (creating) {
+      call.run({ ...batch, operation: "create", name: destination.name.trim(), kind: destination.kind });
+    } else if (target) {
+      call.run({ ...batch, operation: link ? "link" : "unlink",
+        systemId: target.id, expectedSystemUpdatedAtMs: target.updatedAtMs });
+    }
+  }
 
   function cancel() {
     if (call.pending) return;
@@ -70,29 +131,65 @@ function RouteDialog({ draft: { system, choices, operation }, onClose, opener }:
 
   return (
     <Dialog open size="lg" returnFocusRef={opener} onOpenChange={open => { if (!open) cancel(); }}
-      title={<span className="line-clamp-2 [overflow-wrap:anywhere]">{verb} routes {link ? "to" : "from"} {system.name}</span>}
-      description={link ? "Only unassigned routes are shown." :
+      title={<span className="line-clamp-2 [overflow-wrap:anywhere]">{draft.operation === "organize"
+        ? review ? `Add ${quantity(reviewed.length)} to a system` : "Organize routes"
+        : `${verb} routes ${link ? "to" : "from"} ${draft.system.name}`}</span>}
+      description={review ? "The paths and their installation status stay as drawn in House." :
+        link ? "Only unassigned routes are shown." :
         "Drawings, photos and route history stay in House."}
       footer={<>
         {call.error && <p role="alert" className="w-full text-sm text-overdue">{call.error}</p>}
-        {planned > 0 && <span className="mr-auto text-xs text-ink-2">{planned} planned</span>}
-        <Button className="min-h-11 sm:min-h-9" variant="ghost" disabled={call.pending} onClick={cancel}>Cancel</Button>
-        <Button className="min-h-11 sm:min-h-9" variant="primary" loading={call.pending} disabled={!selected.length}
-          onClick={() => call.run({
-            systemId: system.id,
-            expectedSystemUpdatedAtMs: system.updatedAtMs,
-            operation,
-            routes: reviewed.map(({ id, modelRevisionId, updatedAtMs }) => ({ id, modelRevisionId, updatedAtMs })),
-            idempotencyKey: call.idempotencyKey,
-          })}>
-          {call.unconfirmed ? "Confirm save" : `${verb} ${selected.length ? quantity(selected.length) : "routes"}`}
+        {!review && planned > 0 && <span className="mr-auto text-xs text-ink-2">{planned} planned</span>}
+        {review && !call.unconfirmed
+          ? <Button className="min-h-11 sm:min-h-9" variant="ghost" disabled={call.pending}
+            onClick={() => { call.reset(); setReview(false); }}>Back</Button>
+          : <Button className="min-h-11 sm:min-h-9" variant="ghost" disabled={call.pending} onClick={cancel}>Cancel</Button>}
+        <Button className="min-h-11 sm:min-h-9" variant="primary" loading={call.pending} disabled={!ready}
+          onClick={proceed}>
+          {call.unconfirmed ? "Confirm save" : creating ? "Create and link"
+            : `${choosing ? "Review" : verb} ${selected.length ? quantity(selected.length) : "routes"}`}
         </Button>
       </>}
     >
-      <div inert={call.pending || call.unconfirmed}>
+      {review && (
+        <div className="space-y-3" inert={call.pending || call.unconfirmed}>
+          {systems.length > 0 && (
+            <SegmentedControl<Destination["mode"]> ariaLabel="Destination" fullWidth
+              className="[&_button]:min-h-11 sm:[&_button]:min-h-8" value={destination.mode}
+              onValueChange={mode => update({ mode })}
+              items={[{ value: "existing", label: "Existing system" }, { value: "new", label: "New system" }]} />
+          )}
+          {creating ? (
+            <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
+              <Field label="Name" required>
+                {({ id }) => <Input id={id} required maxLength={200} value={destination.name}
+                  onChange={event => update({ name: event.target.value })} />}
+              </Field>
+              <Field label="Kind" required>
+                {({ id }) => <Select id={id} required value={destination.kind} onValueChange={kind => update({ kind })}
+                  options={Object.entries(SYSTEM_KIND_LABEL).map(([value, label]) => ({ value, label }))} />}
+              </Field>
+            </div>
+          ) : (
+            <Field label="System" required>
+              {({ id }) => <Select id={id} required placeholder="Choose a system" value={destination.id}
+                onValueChange={id => update({ id })}
+                options={systems.map(row => ({ value: row.id, label: row.name, hint: SYSTEM_KIND_LABEL[row.kind] }))} />}
+            </Field>
+          )}
+          <p className="text-xs font-medium">{reviewed.length - planned} installed · {planned} planned</p>
+          <ul aria-label="Selected routes" className="max-h-56 divide-y divide-line overflow-y-auto rounded-md border border-line">
+            {reviewed.map(route => <li key={route.id} className="px-3 py-2 [overflow-wrap:anywhere]">
+              <span className="font-medium text-ink">{route.name}</span>
+              <span className="block text-xs leading-5 text-ink-2">{routeDetails(route)}</span>
+            </li>)}
+          </ul>
+        </div>
+      )}
+      <div hidden={review} inert={call.pending || call.unconfirmed}>
         <SystemPicker label="Find routes" placeholder="Name, medium, room or endpoint" limit={200}
-          options={choices.map(route => ({ value: route.id, label: route.name, hint: routeDetails(route) }))}
-          selected={selected} onChange={next => { call.reset(); setSelected(next); }}
+          options={options} selected={selected}
+          onChange={next => { call.reset(); if (!next.length) setEdited(null); setSelected(next); }}
           scope={{
             ids: new Set(typed.filter(route => stage === "all" || route.lifecycle === stage).map(route => route.id)),
             controls: <div className="flex flex-wrap gap-2">
@@ -117,6 +214,34 @@ function RouteDialog({ draft: { system, choices, operation }, onClose, opener }:
         />
       </div>
     </Dialog>
+  );
+}
+
+/** Begin with the paths that exist in House, even if the household has no systems yet. */
+export function UnassignedRoutes({ choices, systems }: { choices: SystemRoute[]; systems: Target[] }) {
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  if (!choices.length && !draft) return null;
+  const groups = Map.groupBy(choices, row => systemOfMedium(row.medium));
+  const planned = choices.filter(row => row.lifecycle === "planned").length;
+  return (
+    <section aria-label="Unassigned routes" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface px-4 py-3">
+      <div>
+        <h2 className="text-sm font-semibold">Unassigned routes in House</h2>
+        <p className="mt-1 text-xs text-ink-2">{choices.length - planned} installed · {planned} planned</p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {[...groups.entries()].sort((a, b) => b[1].length - a[1].length).map(([group, rows]) =>
+          <Button key={group} size="sm" className="min-h-11 sm:min-h-9" onClick={event => {
+            opener.current = event.currentTarget;
+            setDraft({ operation: "organize", group, choices, systems: systems.filter(row => row.status === "active") });
+          }}>
+            {ROUTE_SYSTEM_LABEL[group]} <span className="vh-tnum text-ink-2">{rows.length}</span>
+            <ChevronRight className="size-4 text-ink-3" aria-hidden="true" />
+          </Button>)}
+      </div>
+      {draft && <RouteDialog draft={draft} opener={opener} onClose={() => setDraft(null)} />}
+    </section>
   );
 }
 
