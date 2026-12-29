@@ -149,6 +149,12 @@ separate fit records and their confidence. Choose **Set amount** there to open t
 editor with the supply selected. Review the role and amount before saving. Recording a possible
 fit alone has no effect on a task or on stock.
 
+On an installed unit, **Use on matching units** offers the same supply, role and amount to
+other installed units with the same product identity. Review the locations and select the units
+that need it. Nothing is selected initially. Existing amounts and notes stay in place, the
+original notes stay with the source, and stock is unchanged. For batteries, the shortcut
+excludes conflicting defaults and open alert tasks. Use each unit’s own editor for exceptions.
+
 Adding equipment from a location opens the form with that location selected. The member can
 choose another location and return to the original directory. A planned unit can be recorded
 before installation and put into service from its details when ready. That change makes it

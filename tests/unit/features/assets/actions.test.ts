@@ -69,8 +69,12 @@ import {
   modelRevision,
   part,
   partCompatibility,
+  procedure,
+  procedureMaterial,
+  procedureVersion,
   project,
   projectLink,
+  stockTransaction,
   system,
   systemAsset,
   systemLocation,
@@ -83,6 +87,8 @@ import { equipmentDeviceChoices, linkTarget } from "@/server/queries/ha/equipmen
 import { connectEquipmentDevice } from "@/server/actions/assets/connectDevice";
 import { browseRegistry, listLinkableEntities } from "@/server/queries/ha/registry";
 import { missingRepairSource, readRepairChoices } from "@/server/queries/assets/repair";
+import { readSupplyMatches, saveSupplyMatches } from "@/server/actions/assets/supplyMatches";
+import { supplyMatchCounts } from "@/server/queries/assets/supplyMatches";
 import { listEquipment } from "@/server/queries/assets/list";
 import { readAssetDetail } from "@/server/queries/assets/detail";
 import { listTrashEquipment } from "@/server/queries/assets/trash";
@@ -2065,5 +2071,233 @@ describe("review power readings from notifications", () => {
     });
     expect(unwrap(await reviewPowerReadings({ alertIds })).choices).toHaveLength(0);
     expect(expectRefusal(await reconnectPowerReadings({ alertIds, selected: alertIds, expectedAccountId, requestId, reviewKey }))).toBe("ha_repair_changed");
+  });
+});
+
+describe("sharing one saved supply with matching equipment", () => {
+  function unit(name = "Air inlet", modelName = "F-201") {
+    const id = seedAsset(world, { name });
+    writeTx(world.handle.db, tx => tx.update(asset).set({ manufacturer: "Fixture", modelName }).where(eq(asset.id, id)).run());
+    return id;
+  }
+
+  function lines(assetId: string) {
+    return world.handle.db.select().from(assetConsumable).where(eq(assetConsumable.assetId, assetId)).all();
+  }
+
+  function request(sourceAssetId: string) {
+    return { accountId: world.user.id, sourceAssetId, consumableId: lines(sourceAssetId)[0]!.id };
+  }
+
+  async function review(sourceAssetId: string) {
+    const input = request(sourceAssetId);
+    const result = unwrap(await readSupplyMatches(input));
+    const targets = result.units.flatMap(row => row.reviewHash ? [{ assetId: row.assetId, reviewHash: row.reviewHash }] : []);
+    return { ...input, requestId: newId(), targets };
+  }
+
+  it("adds only the reviewed amounts, preserving notes, revisions, other roles and inventory on retry", async () => {
+    const db = world.handle.db;
+    const source = unit("Original");
+    const a = unit(), b = unit(), c = unit();
+    const partId = seedPart(world, { trackingMode: "measured", unit: "l" });
+    const targetLine = { partId, role: "fluid", qtyMilli: 125 };
+    unwrap(await setConsumables({ assetId: source, consumables: [{ ...targetLine, notes: "Only for this installation" }] }));
+    unwrap(await setConsumables({ assetId: a, consumables: [
+      { partId: seedPart(world), role: "filter", qtyMilli: 1000, notes: "Keep on A" },
+    ] }));
+    const saved = lines(a)[0]!;
+    const stamp = () => db.select().from(asset).where(eq(asset.id, a)).get()!.updatedAtMs;
+    const before = stamp();
+    const input = request(source);
+    expect(supplyMatchCounts(db, source).get(input.consumableId)).toBe(3);
+    const result = unwrap(await readSupplyMatches(input));
+    expect(new Set(result.units.map(row => row.detail)).size).toBe(3);
+    expect(JSON.stringify(result)).not.toContain("Only for this installation");
+    const all = await review(source);
+    const chosen = { ...all, targets: all.targets.filter(row => row.assetId !== c) };
+    const later = unit();
+    expect(unwrap(await saveSupplyMatches(chosen))).toEqual({ addedCount: 2, partId });
+    const after = stamp();
+    expect(after).toBeGreaterThan(before);
+    expect(lines(a)).toHaveLength(2);
+    expect(lines(a)).toContainEqual(saved);
+    expect(lines(a)).toContainEqual(expect.objectContaining({ ...targetLine, notes: null }));
+    expect(lines(b)).toMatchObject([{ ...targetLine, notes: null }]);
+    expect(lines(c)).toEqual([]);
+    expect(lines(later)).toEqual([]);
+    expect(lines(source)[0]?.notes).toBe("Only for this installation");
+    expect(supplyMatchCounts(db, source).get(input.consumableId)).toBe(2);
+    expect(unwrap(await saveSupplyMatches(chosen))).toEqual({ addedCount: 2, partId });
+    expect(stamp()).toBe(after);
+    expect(expectRefusal(await saveSupplyMatches(all))).toBe("supply_matches_changed");
+    unwrap(await setConsumables({ assetId: b, consumables: [] }));
+    unwrap(await saveSupplyMatches(chosen));
+    expect(lines(b)).toEqual([]);
+    expect(db.select().from(auditLog).where(eq(auditLog.requestId, chosen.requestId)).all()).toHaveLength(2);
+    expect(db.select().from(stockTransaction).all()).toEqual([]);
+    expect(db.select().from(maintenanceOccurrence).all()).toEqual([]);
+  });
+
+  it("excludes incomplete, different or historical models and leaves conflicting lines untouched", async () => {
+    const db = world.handle.db;
+    const source = unit("Original");
+    const same = unit("Identical", " f-201 ");
+    const otherPart = unit(), otherRole = unit(), otherAmount = unit(), exact = unit();
+    unit("Variant", "F-201+");
+    unit("Unknown", "unknown");
+    const virtual = unit(), software = unit(), inactive = unit(), retired = unit(), differentCode = unit();
+    writeTx(db, tx => {
+      tx.update(asset).set({ isVirtual: true }).where(eq(asset.id, virtual)).run();
+      tx.update(asset).set({ category: "software" }).where(eq(asset.id, software)).run();
+      tx.update(asset).set({ status: "planned" }).where(eq(asset.id, inactive)).run();
+      tx.update(asset).set({ status: "removed", removedOn: "2026-09-01", replacedByAssetId: same })
+        .where(eq(asset.id, retired)).run();
+      tx.update(asset).set({ productCode: "Other-2" }).where(eq(asset.id, differentCode)).run();
+    });
+    const line = { partId: seedPart(world), role: "filter", qtyMilli: 2000 };
+    for (const [assetId, item] of [
+      [source, line], [exact, line], [otherAmount, { ...line, qtyMilli: 1000 }],
+      [otherRole, { ...line, role: "seal" }], [otherPart, { ...line, partId: seedPart(world) }],
+    ] as const) unwrap(await setConsumables({ assetId, consumables: [item] }));
+    const { units } = unwrap(await readSupplyMatches(request(source)));
+    expect(units).toHaveLength(5);
+    expect(units.filter(row => row.reason !== null && row.reviewHash === null)).toHaveLength(4);
+    const input = await review(source);
+    expect(input.targets.map(row => row.assetId)).toEqual([same]);
+    expect(expectRefusal(await saveSupplyMatches({ ...input, targets: [{ ...input.targets[0], assetId: exact }] })))
+      .toBe("supply_matches_changed");
+    unwrap(await saveSupplyMatches(input));
+    expect(lines(otherAmount)[0]?.qtyMilli).toBe(1000);
+  });
+
+  it("rejects account switches and duplicate targets, and rechecks every target, source and item atomically", async () => {
+    const db = world.handle.db;
+    const source = unit(), a = unit(), b = unit();
+    const line = { partId: seedPart(world), role: "filter", qtyMilli: 1000 };
+    unwrap(await setConsumables({ assetId: source, consumables: [line] }));
+    const first = await review(source);
+    expect(expectRefusal(await readSupplyMatches({ ...request(source), accountId: newId() }))).toBe("account_changed");
+    expect(expectRefusal(await saveSupplyMatches({ ...first, accountId: newId() }))).toBe("account_changed");
+    expect(expectRefusal(await saveSupplyMatches({ ...first, targets: [...first.targets, first.targets[0]] })))
+      .toBe("invalid_request");
+    writeTx(db, tx => tx.update(asset).set({ name: "Changed after review" }).where(eq(asset.id, b)).run());
+    expect(expectRefusal(await saveSupplyMatches(first))).toBe("supply_matches_changed");
+    const second = await review(source);
+    unwrap(await setConsumables({ assetId: source, consumables: [{ ...line, qtyMilli: 3000 }] }));
+    expect(expectRefusal(await saveSupplyMatches(second))).toBe("supply_matches_changed");
+    const third = await review(source);
+    writeTx(db, tx => tx.update(part).set({ archivedAtMs: nowMs() }).where(eq(part.id, line.partId)).run());
+    expect(expectRefusal(await saveSupplyMatches(third))).toBe("supply_matches_changed");
+    expect(supplyMatchCounts(db, source).size).toBe(0);
+    expect(lines(a)).toEqual([]);
+    expect(lines(b)).toEqual([]);
+  });
+
+  it("blocks an open condition task, an existing battery, and a conflicting rule that appears after review", async () => {
+    const db = world.handle.db;
+    const source = unit(), a = unit(), b = unit(), c = unit(), configured = unit();
+    const line = { partId: seedPart(world), role: "battery", qtyMilli: 2000 };
+    const alternate = seedPart(world);
+    unwrap(await setConsumables({ assetId: source, consumables: [line] }));
+    unwrap(await setConsumables({ assetId: configured, consumables: [{ ...line, partId: alternate }] }));
+    const initial = await review(source);
+    const ruleId = newId(), at = nowMs();
+    writeTx(db, tx => {
+      tx.insert(conditionRule).values({
+        id: ruleId, name: "Fixture rule", kind: "low_battery", scope: "asset", assetId: a,
+        titleTemplate: "Replace battery", createdAtMs: at, updatedAtMs: at,
+      }).run();
+      tx.insert(maintenanceOccurrence).values({
+        id: newId(), source: "condition", conditionRuleId: ruleId, assetId: a, title: "Battery task", status: "pending",
+        dueDate: "2026-09-03", originalDueDate: "2026-09-03", assignmentMode: "shared", createdAtMs: at, updatedAtMs: at,
+      }).run();
+      tx.insert(conditionRule).values({
+        id: newId(), name: "Different default", kind: "low_battery", scope: "asset", assetId: b,
+        defaultPartId: alternate, titleTemplate: "Replace battery", createdAtMs: at, updatedAtMs: at,
+      }).run();
+    });
+    expect(expectRefusal(await saveSupplyMatches(initial))).toBe("supply_matches_changed");
+    const next = await review(source);
+    expect(next.targets.map(row => row.assetId)).toEqual([c]);
+    expect(lines(a)).toEqual([]);
+    expect(lines(b)).toEqual([]);
+    expect(lines(c)).toEqual([]);
+    expect(lines(configured)[0]?.partId).toBe(alternate);
+    unwrap(await saveSupplyMatches(next));
+    expect(lines(c)).toMatchObject([line]);
+    expect(db.select().from(stockTransaction).all()).toEqual([]);
+    unwrap(await setConsumables({ assetId: source, consumables: [line, { ...line, partId: alternate }] }));
+    expect(supplyMatchCounts(db, source).size).toBe(0);
+  });
+
+  it("checks a global rule’s default and published materials and excludes unsafe battery configurations", async () => {
+    const db = world.handle.db;
+    const source = unit(), target = unit();
+    const partId = seedPart(world);
+    const line = { partId, role: "battery", qtyMilli: 1000 };
+    for (const unsafe of [seedPart(world, { trackingMode: "measured" }), seedPart(world, { isKit: true })]) {
+      unwrap(await setConsumables({ assetId: source, consumables: [{ ...line, partId: unsafe }] }));
+      expect(supplyMatchCounts(db, source).size).toBe(0);
+    }
+    unwrap(await setConsumables({ assetId: source, consumables: [line] }));
+    const ruleId = newId(), procedureId = newId(), versionId = newId();
+    const otherPartId = seedPart(world);
+    const stamp = { createdAtMs: nowMs(), updatedAtMs: nowMs() };
+    writeTx(db, tx => {
+      tx.insert(conditionRule).values({
+        id: ruleId, name: "All sensors", kind: "low_battery", scope: "all_batteries", defaultPartId: otherPartId,
+        titleTemplate: "Replace battery", ...stamp,
+      }).run();
+    });
+    expect((await review(source)).targets).toEqual([]);
+    writeTx(db, tx => tx.update(conditionRule).set({ defaultPartId: partId }).where(eq(conditionRule.id, ruleId)).run());
+    const matches = await review(source);
+    expect(matches.targets.map(row => row.assetId)).toEqual([target]);
+    writeTx(db, tx => {
+      tx.insert(procedure).values({ id: procedureId, title: "Test", slug: "battery-setup", ...stamp }).run();
+      tx.insert(procedureVersion).values({
+        id: versionId, procedureId, version: 1, status: "published", publishedAtMs: nowMs(), ...stamp,
+      }).run();
+      tx.update(procedure).set({ currentVersionId: versionId }).where(eq(procedure.id, procedureId)).run();
+      tx.insert(procedureMaterial).values({ id: newId(), versionId, partId: otherPartId, qtyMilli: 2000 }).run();
+      tx.update(conditionRule).set({ procedureId }).where(eq(conditionRule.id, ruleId)).run();
+    });
+    expect(expectRefusal(await saveSupplyMatches(matches))).toBe("supply_matches_changed");
+    expect(lines(target)).toEqual([]);
+  });
+
+  it("matches an HA model code exactly and respects entity defaults reached through device links", async () => {
+    const db = world.handle.db;
+    const sensor = () => {
+      const fixture = seedHaDevice();
+      const id = seedAsset(world);
+      const at = nowMs();
+      writeTx(db, tx => {
+        tx.insert(assetHaLink).values({
+          id: newId(), assetId: id, linkKind: "device", haDeviceId: fixture.deviceId, linkState: "active",
+          role: "primary", createdAtMs: at, updatedAtMs: at,
+        }).run();
+      });
+      return { id, ...fixture };
+    };
+    const source = sensor(), a = sensor(), b = sensor();
+    const line = { partId: seedPart(world), role: "battery", qtyMilli: 1000 };
+    unwrap(await setConsumables({ assetId: source.id, consumables: [line] }));
+    const initial = await review(source.id);
+    expect(initial.targets).toHaveLength(2);
+    const alternate = seedPart(world);
+    const at = nowMs();
+    writeTx(db, tx => {
+      tx.update(haDevice).set({ modelCode: "B-2" }).where(eq(haDevice.deviceId, b.deviceId)).run();
+      tx.insert(conditionRule).values({
+        id: newId(), kind: "low_battery", name: "Entity default", scope: "entity", defaultPartId: alternate,
+        haEntityRegistryId: a.registryId, titleTemplate: "Check battery", createdAtMs: at, updatedAtMs: at,
+      }).run();
+    });
+    expect(expectRefusal(await saveSupplyMatches(initial))).toBe("supply_matches_changed");
+    expect(unwrap(await readSupplyMatches(request(source.id))).units).toMatchObject([{ assetId: a.id, reviewHash: null }]);
+    expect(lines(a.id)).toEqual([]);
+    expect(lines(b.id)).toEqual([]);
   });
 });

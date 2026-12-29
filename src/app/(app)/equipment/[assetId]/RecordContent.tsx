@@ -42,6 +42,8 @@ import type { EquipmentFormInitial } from "../EquipmentForm";
 import { EquipmentEditButton, EquipmentEditContent, EquipmentEditMode } from "../EquipmentEditMode";
 import { EquipmentTabs, EquipmentTabShortcut } from "../EquipmentTabs";
 import { ConsumablesEditor } from "./ConsumablesEditor";
+import { ShareSupply } from "./ShareSupply";
+import { supplyMatchCounts } from "@/server/queries/assets/supplyMatches";
 import { LinksPanel } from "./LinksPanel";
 import { equipmentRoomDifferences } from "@/server/queries/assets/roomDifferences";
 import { AddLinkDialog } from "./AddLinkDialog";
@@ -124,6 +126,8 @@ export default async function EquipmentDetailPage({
   );
   const isActiveUnit = asset.status === "installed" || asset.status === "planned";
   const canReplace = asset.replacedByAssetId === null;
+  const matches = asset.status === "installed" && canReplace && !asset.isVirtual && detail.consumables.length
+    ? supplyMatchCounts(db, asset.id) : new Map<string, number>();
   const missingConnections = isActiveUnit && canReplace
     ? detail.haLinks.filter(link => link.linkState === "missing").length : 0;
   const hasHomeAssistant = missingConnections > 0 ||
@@ -536,6 +540,8 @@ export default async function EquipmentDetailPage({
                       </Badge>
                     ) : null}
                     {line.notes && <p className="w-full whitespace-pre-wrap text-sm text-ink-2 [overflow-wrap:anywhere]">{line.notes}</p>}
+                    {!!matches.get(line.id) && <ShareSupply accountId={session.user.id} sourceAssetId={asset.id}
+                      consumableId={line.id} partName={line.partName} eligibleCount={matches.get(line.id)!} />}
                   </li>
                 ))}
               </ul>

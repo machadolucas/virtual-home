@@ -772,6 +772,65 @@ test("review a category change across filters and distinguish a matching name fr
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("reuse a supply amount on selected matching units without copying notes", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/supplies/new" });
+  const suffix = `${info.project.name} ${Date.now()}`;
+  const partName = `Mesh pad ${suffix}`;
+  const note = "Only this unit needs a spacer";
+  await page.getByLabel(/^Name/).fill(partName);
+  await page.getByRole("button", { name: "Add the item", exact: true }).press("Enter");
+  await expect(page.getByRole("heading", { name: partName, exact: true })).toBeVisible();
+  const form = page.getByRole("dialog", { name: "New equipment", exact: true });
+  const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
+  const units = ["East", "West", "South"].map(label => `${label} fan ${info.project.name}`);
+  const paths: string[] = [];
+  for (const [index, unitName] of units.entries()) {
+    await page.goto("/equipment/new");
+    await form.getByRole("textbox", { name: /^Name/ }).first().fill(unitName);
+    await form.locator("summary").filter({ hasText: "Additional details" }).press("Enter");
+    await form.getByRole("textbox", { name: "Manufacturer", exact: true }).fill("Fixture Ventilation");
+    await form.getByRole("textbox", { name: "Model", exact: true }).fill(`AX-${suffix}`);
+    if (index === 2) {
+      await form.getByRole("button", { name: "Add a consumable" }).press("Enter");
+      await form.getByRole("combobox", { name: "Item this equipment consumes" }).click();
+      const search = page.getByRole("searchbox", { name: "Search options" });
+      if (await search.isVisible()) await search.fill(partName);
+      await page.getByRole("option").filter({ has: page.getByText(partName, { exact: true }) }).click();
+      await form.getByRole("combobox", { name: "What role it plays" }).click();
+      await page.getByRole("option", { name: "Filter", exact: true }).click();
+      await form.getByRole("textbox", { name: "How many it takes" }).fill("2");
+      await form.getByRole("textbox", { name: "Consumable notes" }).fill(note);
+    }
+    await form.getByRole("button", { name: "Add the equipment", exact: true }).press("Enter");
+    await expect(unit.getByRole("heading", { name: unitName, exact: true })).toBeVisible();
+    paths.push(new URL(page.url()).pathname);
+  }
+  await unit.getByRole("tab", { name: "Maintenance", exact: true }).press("Enter");
+  await expect(unit.getByText(note, { exact: true })).toBeVisible();
+  const trigger = unit.getByRole("button", { name: /^Use on matching units/ });
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "Use on matching units", exact: true });
+  const east = dialog.getByRole("checkbox", { name: units[0]!, exact: true });
+  await expect(east).not.toBeChecked();
+  await expect(dialog.getByRole("button", { name: "Add supply", exact: true })).toBeDisabled();
+  await dialog.getByRole("checkbox", { name: "Select all 2 matches" }).check();
+  await dialog.getByRole("checkbox", { name: units[1]!, exact: true }).uncheck();
+  await expect(east).toBeChecked();
+  await info.attach("matching-units", { body: await page.screenshot(), contentType: "image/png" });
+  await dialog.getByRole("button", { name: "Add to 1 unit", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toContainText("1");
+  await page.goto(`${paths[0]}?tab=maintenance`);
+  await expect(unit.getByRole("link", { name: partName, exact: true })).toBeVisible();
+  await expect(unit.getByText("2 pcs", { exact: true })).toBeVisible();
+  await expect(unit.getByText(note, { exact: true })).toHaveCount(0);
+  await page.goto(`${paths[1]}?tab=maintenance`);
+  await expect(unit.getByRole("button", { name: "Edit consumables" })).toBeVisible();
+  await expect(unit.getByRole("link", { name: partName, exact: true })).toHaveCount(0);
+});
+
 test("turn a possible fit into a maintenance amount from the supply record", async ({ page }, info) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
