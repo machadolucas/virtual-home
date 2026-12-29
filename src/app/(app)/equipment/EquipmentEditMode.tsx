@@ -1,9 +1,10 @@
 "use client";
 
-import { createContext, useContext, useState, useTransition, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Pencil } from "lucide-react";
 import { Button } from "@/ui";
+import { RecordName, useRecordActivity } from "@/features/records/RecordActivity";
 import type { ReportedProduct } from "@/server/queries/assets/haProduct";
 import { EquipmentForm, type EquipmentFormInitial, type Option } from "./EquipmentForm";
 import type { ConsumableOption } from "./ConsumableRows";
@@ -71,9 +72,23 @@ export function EquipmentEditContent({
   children: ReactNode;
 }) {
   const { editing, setEditing, finishSave } = useEditMode();
-  return editing ? (
-    <EquipmentForm {...form} onDiscard={() => setEditing(false)} onSaved={finishSave} />
-  ) : children;
+  const active = useRecordActivity();
+  const container = useRef<HTMLDivElement>(null);
+  const previous = useRef(editing);
+  useLayoutEffect(() => {
+    if (!active || previous.current === editing) return;
+    previous.current = editing;
+    const root = container.current;
+    root?.closest("[data-page-scroll]")?.scrollTo(0, 0);
+    root?.querySelector("h1")?.focus({ preventScroll: true });
+  }, [editing, active]);
+  return <div ref={container} className="contents">{editing ? (
+    <>
+      <RecordName name={form.initial.name} />
+      <h1 className="sr-only" tabIndex={-1}>Edit {form.initial.name}</h1>
+      <EquipmentForm {...form} onDiscard={() => setEditing(false)} onSaved={finishSave} />
+    </>
+  ) : children}</div>;
 }
 
 function useEditMode() {

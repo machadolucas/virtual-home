@@ -203,7 +203,9 @@ export default async function EquipmentDetailPage({
   return (
     <EquipmentEditMode initialEditing={editing} updatedAtMs={asset.updatedAtMs}>
     <PageScroll>
+      <EquipmentEditContent form={editForm}>
       <PageHeader
+        focusTitle
         eyebrow={CATEGORY_LABEL[asset.category]}
         title={asset.name}
         description={[asset.manufacturer, asset.modelName].filter(Boolean).join(" · ") || undefined}
@@ -248,7 +250,6 @@ export default async function EquipmentDetailPage({
         </div>
       </PageHeader>
 
-      <EquipmentEditContent form={editForm}>
         <SavedManualsProvider key={JSON.stringify([assetId, session.user.id])} accountId={session.user.id}
           assetId={assetId} manuals={savedManuals}>
         <EquipmentTabs key={assetId} assetId={assetId}>

@@ -195,10 +195,11 @@ On **New equipment**, open **Manual or nameplate (optional)** to include a manua
 the equipment label. The file stays in the draft until you choose **Add the equipment**. If the
 network drops during saving, confirm the original submission to recover the unit with its file.
 
-Equipment records enter **Edit details** locally inside their current panel. Save and Discard
-controls stay available at the top and bottom of the form. Save returns to details only after a
-successful write; Discard confirms unsaved work. Neither action navigates away from a House
-background or changes its camera/selection. Record panels give PageScroll the available height;
+Equipment records enter **Edit details** locally inside their current panel. The sheet keeps
+the saved name and a single row of Save and Discard controls stays at the bottom while you
+scroll. If another edit needs a decision, the form focuses the conflicting values. Save returns
+to details only after a successful write. Discard confirms unsaved work. Neither action
+navigates away from a House background or changes its camera or selection. Record panels give PageScroll the available height.
 retained portal bodies handle wheel input without the modal blocker cancelling it. Ordinary
 sheets retain their own scrollable bodies.
 

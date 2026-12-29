@@ -1422,6 +1422,9 @@ test("resolve only competing equipment details and preserve independent edits", 
     const edit = async (target: typeof page) => {
       const record = target.getByRole("dialog", { name: "Equipment", exact: true });
       await record.getByRole("button", { name: "Edit details", exact: true }).click();
+      await expect(record.getByRole("button", { name: "Save changes", exact: true })).toHaveCount(1);
+      await expect(record.getByRole("button", { name: "Discard changes", exact: true })).toHaveCount(1);
+      await expect(record.getByRole("group", { name: "Equipment form actions" })).toBeInViewport();
       return {
         code: record.getByLabel("Product code", { exact: true }),
         price: record.getByLabel(/^Purchase price/),
@@ -1441,18 +1444,26 @@ test("resolve only competing equipment details and preserve independent edits", 
     const review = page.getByRole("group", { name: "Review changed details" });
     await expect(review).toContainText("P-110");
     await expect(review).toContainText("P-100");
+    await expect(review).toBeFocused();
+    await expect(review).toBeInViewport();
     await expect(review).not.toContainText("Purchase price");
     await expect(mine.save).toBeDisabled();
     await info.attach("details-conflict", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
     await review.getByRole("button", { name: "Keep saved value" }).click();
     await expect(mine.code).toHaveValue("P-110");
+    await expect(page.getByRole("dialog", { name: "Equipment", exact: true }).getByRole("alert")).toHaveCount(0);
     await mine.save.click();
     await expect(mine.code).toBeHidden();
+    await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
     await page.reload();
     const reopened = await edit(page);
     await expect(reopened.code).toHaveValue("P-110");
     await expect(reopened.notes).toHaveValue("In the lower cabinet");
     await expect(reopened.price).toHaveValue("47.50");
+    await reopened.notes.focus();
+    await page.getByRole("button", { name: "Discard changes", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Edit details", exact: true })).toBeInViewport();
+    await expect(page.getByRole("heading", { name, exact: true })).toBeFocused();
   } finally { await peer.close(); }
 });
 

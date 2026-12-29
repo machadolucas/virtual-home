@@ -302,7 +302,7 @@ export function EquipmentList({
 
   return (
     <div ref={directory} className="flex flex-col gap-4" aria-busy={pending || undefined}>
-      <div className="sticky top-0 z-10 rounded-lg border border-line bg-surface/95 p-3 shadow-panel backdrop-blur">
+      <div className="sticky top-0 z-10 rounded-lg border border-line bg-surface/95 p-3 shadow-panel backdrop-blur [@media(max-height:520px)]:static">
         <div className="flex items-center gap-2">
           <Input
             ref={searchInput}
@@ -356,14 +356,14 @@ export function EquipmentList({
         )}
         <div id={selectionControlsId} hidden={!selecting}>
           {selecting ? (
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-line pt-2 sm:mt-3 sm:gap-3 sm:pt-3">
               <Checkbox
                 checked={everyVisibleSelected ? true : visibleSelected > 0 ? "indeterminate" : false}
                 onCheckedChange={checked => selectRows(visibleRows, checked === true)}
                 disabled={pending || visibleRows.length === 0 || exceedsLimit}
                 label={!filtered && terms.length === 0 ? "Select all" : "Select all filtered"}
               />
-              <p role="status" className="min-w-24 flex-1 text-xs leading-5 text-ink-3">
+              <p role="status" className={cn("min-w-24 flex-1 text-xs leading-5 text-ink-3", hiddenSelected > 0 && mode === "active" && "max-sm:order-1 max-sm:basis-full")}>
                 {shownRows.length} shown · {selectedRows.length} selected
                 {hiddenSelected > 0 ? ` · ${hiddenSelected} hidden by the filter` : ""}
                 {exceedsLimit ? ` · Narrow the filter to select up to ${SELECTION_LIMIT.toLocaleString()} records` :
@@ -378,7 +378,7 @@ export function EquipmentList({
                   Deselect {hiddenSelected} hidden
                 </Button>
               )}
-              <div className={mode === "trash" ? "contents" : "flex w-full flex-wrap gap-2 sm:w-auto"}>
+              <div className={mode === "trash" ? "contents" : "flex w-full flex-wrap gap-2 max-sm:order-2 max-sm:mt-1 sm:w-auto"}>
                 {mode === "active" && (
                   <Button
                     variant="primary"
@@ -406,6 +406,7 @@ export function EquipmentList({
                 )}
                 {mode === "active" && undated.length > 0 && (
                   <Button size="sm" className="min-h-11 flex-1 md:min-h-9" disabled={pending || undated.length > 200}
+                    aria-label={`Fill dates (${undated.length})`}
                     onClick={event => {
                       confirmReturnFocus.current = event.currentTarget;
                       setInstallationReview({ accountId, skipped: selectedRows.length - undated.length,
@@ -416,7 +417,8 @@ export function EquipmentList({
                             row.houseSymbol && SYMBOL_LABEL[row.houseSymbol]].filter(Boolean).join(" · "),
                         })) });
                     }}>
-                    Fill dates ({undated.length})
+                    <span className="sm:hidden">Dates ({undated.length})</span>
+                    <span className="hidden sm:inline">Fill dates ({undated.length})</span>
                   </Button>
                 )}
                 {mode === "active" && withBattery.length > 0 && (
@@ -434,7 +436,7 @@ export function EquipmentList({
                   aria-label={mode === "trash" ? "Delete permanently" : "Remove selected"}
                   title={mode === "trash" ? undefined : "Remove selected"}
                   size={mode === "trash" ? "md" : "sm"}
-                  className={mode === "trash" ? undefined : "min-h-11 min-w-11 md:min-h-9"}
+                  className={mode === "trash" ? undefined : "ms-auto min-h-11 min-w-11 md:min-h-9"}
                   icon={<Trash2 aria-hidden="true" className="size-4" />}
                   disabled={selectedRows.length === 0 || pending}
                   onClick={(event) => {

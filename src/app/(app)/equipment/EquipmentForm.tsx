@@ -31,6 +31,7 @@ import {
   ConsumableRows, consumableMessages, readConsumableRows, type ConsumableOption, type ConsumableRowDraft,
 } from "./ConsumableRows";
 import { useAction } from "@/features/settings/actionClient";
+import { useRecordActivity } from "@/features/records/RecordActivity";
 import { confirmDiscardEdits, markEditorDirty } from "@/features/forms/unsaved";
 import { createdEquipmentHubHref, equipmentDirectoryHref, equipmentImportHref } from "./new/links";
 import { EquipmentDraftAttachment, submitNewEquipment, type EquipmentDraftFile, type EquipmentSubmission } from "@/features/assets/EquipmentDraftFile";
@@ -190,7 +191,6 @@ export function EquipmentForm({
     locationId: initial.locationId || null, isVirtual: initial.isVirtual,
   }));
   const [locationConflict, setLocationConflict] = useState<EquipmentLocation | null>(null);
-  const locationAlert = useRef<HTMLDivElement>(null);
   const [openedStatus] = useState(initial.status);
   const [savedNotes, setSavedNotes] = useState<string | null>(initial.notes || null);
   const [notesConflict, setNotesConflict] = useState<{ current: string | null } | null>(null);
@@ -204,13 +204,9 @@ export function EquipmentForm({
   const [installationConflict, setInstallationConflict] = useState<StoredInstallationDate | null>(null);
   const [expectedDetails, setExpectedDetails] = useState(() => equipmentDetails(initial));
   const [latestDetails, setLatestDetails] = useState<EquipmentDetails | null>(null);
-  const detailAlert = useRef<HTMLDivElement>(null);
   const draftDetails = equipmentDetails(form);
   const detailReview = reviewEquipmentDetails(expectedDetails, draftDetails, latestDetails);
   const firstConflict = detailReview.conflicts[0];
-  useEffect(() => {
-    if (firstConflict) detailAlert.current?.focus();
-  }, [firstConflict, latestDetails]);
   const updateWithConflicts = useCallback(async (input: Parameters<typeof updateEquipment>[0]) => {
     const result = await updateEquipment(input);
     if (!result.ok && result.error === "installation_date_changed") {
@@ -310,6 +306,7 @@ export function EquipmentForm({
   });
   const update = useAction(updateWithConflicts, {
     successTitle: "Equipment saved",
+    showErrorToast: false,
     messages: {
       installation_date_changed: "The installation date changed while you were editing. Review the latest date and try again.",
       equipment_status_changed: "The service status changed while you were editing. Review it before saving your other details.",
@@ -324,6 +321,7 @@ export function EquipmentForm({
     onSuccess: (data) => { if (onSaved) onSaved(data.updatedAtMs); else router.refresh(); },
   });
   const call = editing ? update : create;
+  const active = useRecordActivity();
 
   const discard = (): void => {
     if (onDiscard) {
@@ -352,16 +350,21 @@ export function EquipmentForm({
     if (additionalError && additionalDetails.current) additionalDetails.current.open = true;
   }, [additionalError, call.fieldErrors]);
 
+  // Focus the decision itself, including the next unresolved identifier after a choice.
+  const identifierConflict = identifierFields.find(field => form.identifierConflicts[field] !== undefined);
+  const review = firstConflict ?? identifierConflict ?? (notesConflict ? "notes"
+    : newName !== null ? "name" : categoryConflict ? "category" : locationConflict ? "location"
+    : installationConflict ? "installation" : statusConflict?.accepted === false ? "status" : null);
   useEffect(() => {
-    if (notesConflict && notesDetails.current) notesDetails.current.open = true;
-  }, [notesConflict]);
-
-  useEffect(() => {
-    if (locationConflict) locationAlert.current?.focus();
-  }, [locationConflict]);
+    if (!review || !active || call.pending) return;
+    if (review === "notes" && notesDetails.current) notesDetails.current.open = true;
+    const alert = formRef.current?.querySelector<HTMLElement>("[data-review-change]");
+    alert?.focus({ preventScroll: true });
+    alert?.scrollIntoView({ block: "start" });
+  }, [review, active, call.pending]);
 
   const submit = (): void => {
-    if (inFlight.current || conflictingSave || newName !== null || categoryConflict !== null || locationConflict) return;
+    if (call.pending || inFlight.current || conflictingSave || newName !== null || categoryConflict !== null || locationConflict) return;
     if (!editing && confirming && submitted.current) {
       inFlight.current = true;
       create.run(submitted.current);
@@ -479,30 +482,32 @@ export function EquipmentForm({
         )}
       </Field>
 
-      {newName !== null && <div role="alert" className="space-y-2 rounded border border-line p-3 text-sm sm:col-span-2">
+      {newName !== null && <div role="alert" data-review-change tabIndex={-1} className="space-y-2 rounded border border-line p-3 text-sm sm:col-span-2">
         <p className="[overflow-wrap:anywhere]">The saved name is now <strong>{newName}</strong>.</p>
         <div className="flex flex-wrap gap-2">
           <Button type="button" size="sm" onClick={() => {
-            set("name", newName); setSavedName(newName); setNewName(null);
+            set("name", newName); setSavedName(newName); setNewName(null); update.reset();
           }}>Use saved name</Button>
           <Button type="button" size="sm" variant="secondary" onClick={() => {
-            setSavedName(newName); setNewName(null);
+            setSavedName(newName); setNewName(null); update.reset();
           }}>Keep my name</Button>
         </div>
       </div>}
 
       {categoryConflict !== null && (
-        <div role="alert" className="space-y-2 rounded border border-line p-3 text-sm sm:col-span-2">
+        <div role="alert" data-review-change tabIndex={-1} className="space-y-2 rounded border border-line p-3 text-sm sm:col-span-2">
           <p>Someone changed the category to <strong>{CATEGORY_LABEL[categoryConflict]}</strong>.</p>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" onClick={() => {
               set("category", categoryConflict);
               setSavedCategory(categoryConflict);
               setCategoryConflict(null);
+              update.reset();
             }}>Use saved category</Button>
             <Button size="sm" onClick={() => {
               setSavedCategory(categoryConflict);
               setCategoryConflict(null);
+              update.reset();
             }}>Keep my category</Button>
           </div>
         </div>
@@ -547,8 +552,8 @@ export function EquipmentForm({
         )}
       </Field>
       {locationConflict && (
-        <div ref={locationAlert} tabIndex={-1} role="alert"
-          className="scroll-mt-24 space-y-2 rounded border border-line p-3 text-sm [overflow-wrap:anywhere] sm:col-span-2">
+        <div data-review-change tabIndex={-1} role="alert"
+          className="space-y-2 rounded border border-line p-3 text-sm [overflow-wrap:anywhere] sm:col-span-2">
           <p>Someone changed the location or equipment type.</p>
           <p>Saved · <strong>{locationLabel(locationConflict)}</strong></p>
           <p>Yours · <strong>{locationLabel(form)}</strong></p>
@@ -639,7 +644,8 @@ export function EquipmentForm({
         )}
       </Field>
       {notesConflict && (
-        <div className="mt-3 space-y-2 rounded-md border border-line p-3">
+        <div role="alert" data-review-change tabIndex={-1} className="mt-3 space-y-2 rounded-md border border-line p-3">
+          <p className="text-sm text-overdue">The note changed while you were editing.</p>
           <p className="text-sm font-medium">Current saved note</p>
           <p className="whitespace-pre-wrap break-words text-sm text-ink-2">{notesConflict.current || "No note recorded."}</p>
           <div className="flex flex-wrap gap-2">
@@ -694,7 +700,7 @@ export function EquipmentForm({
                 <Input id={id} aria-describedby={[describedBy, current !== undefined ? `${id}-saved` : undefined].filter(Boolean).join(" ") || undefined}
                   aria-invalid={invalid || current !== undefined || undefined} className={serial ? "font-mono" : undefined} value={form[field]}
                   onChange={event => set(field, event.target.value)} />
-                {current !== undefined && <div className="space-y-2 rounded-md border border-line p-3">
+                {current !== undefined && <div data-review-change tabIndex={-1} role="alert" className="space-y-2 rounded-md border border-line p-3">
                   <p id={`${id}-saved`} className="break-words text-sm">Saved {label.toLowerCase()} · {current || "None recorded"}</p>
                   <div className="flex flex-wrap gap-2">
                     <Button size="sm" onClick={() => resolveIdentifier(field, true)}>Keep saved {label.toLowerCase()}</Button>
@@ -755,10 +761,12 @@ export function EquipmentForm({
         <div className="grid gap-4 sm:grid-cols-2">
           {(!editing || (openedStatus === "planned" && !statusConflict)) && serviceStatus}
           {statusConflict && (
-            <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
-              <p className="text-sm text-ink-2">
-                {statusConflict.current ? `Current service status · ${ASSET_STATUS_LABEL[statusConflict.current]}` : "The service status changed."}
-              </p>
+            <div data-review-change={statusConflict.accepted ? undefined : true} tabIndex={-1}
+              role={statusConflict.accepted ? undefined : "alert"} className="flex flex-wrap items-center gap-2 sm:col-span-2">
+              {!statusConflict.accepted && <p className="text-sm text-overdue">The service status changed while you were editing.</p>}
+              {statusConflict.current && <p className="text-sm text-ink-2">
+                Current service status · {ASSET_STATUS_LABEL[statusConflict.current]}
+              </p>}
               {!statusConflict.accepted && (
                 <Button type="button" variant="secondary" size="sm" onClick={() => {
                   setStatusConflict({ ...statusConflict, accepted: true });
@@ -885,8 +893,9 @@ export function EquipmentForm({
           </Field>
 
           {installationConflict ? (
-            <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
-              <p className="text-sm text-overdue">
+            <div role="alert" data-review-change tabIndex={-1} className="flex flex-wrap items-center gap-2 sm:col-span-2">
+              <p className="text-sm text-overdue">The installation date changed while you were editing.</p>
+              <p className="text-sm text-ink-2">
                 Latest installation date: {installationDateLabel(installationConflict)}
               </p>
               <Button
@@ -988,7 +997,7 @@ export function EquipmentForm({
 
   return (
     <form ref={formRef} data-unsaved
-      className="flex flex-col gap-5"
+      className="flex flex-col gap-5 [&_input]:scroll-mb-24 [&_textarea]:scroll-mb-24 [&_fieldset_button]:scroll-mb-24 [&_[data-review-change]]:scroll-mt-3"
       onInvalidCapture={(event) => {
         const details = additionalDetails.current;
         if (event.target instanceof Node && details?.contains(event.target)) details.open = true;
@@ -1007,12 +1016,8 @@ export function EquipmentForm({
       </Link>}
       {savedWhileAway && <p role="status" className="text-sm">Equipment added · <Link href={`/equipment/${savedWhileAway.id}`}
         className="text-accent-text underline">{savedWhileAway.name}</Link></p>}
-      <fieldset disabled={!editing && (create.pending || confirming)} className="contents">
-      {editing ? (
-        <div role="group" aria-label="Equipment form actions" className="sticky top-0 z-20 -mx-4 flex flex-wrap items-center gap-2 border-b border-line bg-surface/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6">
-          {actions}
-        </div>
-      ) : (
+      <fieldset disabled={call.pending || (!editing && confirming)} className="contents">
+      {!editing && (
         <Panel>
           <div className="grid gap-4 sm:grid-cols-2">{basics}</div>
         </Panel>
@@ -1022,8 +1027,8 @@ export function EquipmentForm({
         if (formRef.current) markEditorDirty(formRef.current);
       }} />}
       {editing && latestDetails && firstConflict && (
-        <div ref={detailAlert} role="group" tabIndex={-1} aria-label="Review changed details"
-          className="scroll-mt-24 space-y-3 rounded-md border border-line p-3 text-sm [overflow-wrap:anywhere]">
+        <div data-review-change role="group" tabIndex={-1} aria-label="Review changed details"
+          className="space-y-3 rounded-md border border-line p-3 text-sm [overflow-wrap:anywhere]">
           {detailReview.conflicts.map(field => (
             <div key={field} role="group" aria-label={detailLabels[field]} className="space-y-1">
               <p className="font-medium">{detailLabels[field]} changed elsewhere</p>
@@ -1051,18 +1056,17 @@ export function EquipmentForm({
       )}
 
       </fieldset>
-      {call.error === null ? null : (
-        <p role="alert" className="text-sm font-medium text-overdue">
-          {call.error}
-          {conflictingSave && <> <Link href={`/equipment/${conflictingSave}`} className="text-accent-text underline">Open previously saved equipment</Link></>}
-        </p>
-      )}
-
       <div
-        role={editing ? undefined : "group"}
-        aria-label={editing ? undefined : "Equipment form actions"}
-        className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-line bg-surface/95 py-3 backdrop-blur"
+        role="group"
+        aria-label="Equipment form actions"
+        className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-2 border-t border-line bg-surface/95 px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur sm:-mx-6 sm:px-6 [&_button]:min-h-11 sm:[&_button]:min-h-9"
       >
+        {call.error !== null && !review && (
+          <p role="alert" className="w-full text-sm font-medium text-overdue [overflow-wrap:anywhere]">
+            {call.error}
+            {conflictingSave && <> <Link href={`/equipment/${conflictingSave}`} className="text-accent-text underline">Open previously saved equipment</Link></>}
+          </p>
+        )}
         {actions}
       </div>
     </form>
