@@ -6,15 +6,18 @@ vi.mock("@/server/auth/session", () => {
   return { UnauthorizedError, requireSession: async () => { if (!auth.allowed) throw new UnauthorizedError(); return { user: { id: "first-user" } }; } };
 });
 import { setDbForTests, writeTx, type DbHandle } from "@/db/client";
-import { appAlert, asset, assetHaLink, haDevice, conditionRule, haEntity, haEntityRename, mcpConnection, mcpRequest } from "@/db/schema";
-import { makeDevice, makePlan, makeOccurrence, makeWorld } from "../../domain/fixtures";
+import { appAlert, asset, assetHaLink, haDevice, conditionRule, haEntity, haEntityRename, location, mcpConnection, mcpRequest } from "@/db/schema";
+import { makeAsset, makeDevice, makePlan, makeOccurrence, makeWorld } from "../../domain/fixtures";
 import { drain, fakeHaSender, notifyCommands, tick } from "../../domain/notify-helpers";
+import { completeOccurrence } from "@/domain/completion";
+import { cancelPlan, loadOccurrence, postpone, skip } from "@/domain/occurrence";
+import { raiseAppAlert, raiseDoneReviewAlert } from "@/domain/notify/alerts";
 import { MAX_ATTEMPTS } from "@/domain/notify/outbox";
 import { haNotifyCommand } from "@/db/schema/notifications";
 import { eq } from "drizzle-orm";
 import { storePhoneServices } from "@/server/ha/notifyDirectory";
 import { writeIntegrationStatus } from "@/server/ha/status";
-import { countOpenAlerts, notificationSnapshot } from "@/server/queries/notifications";
+import { alertHref, countOpenAlerts, notificationSnapshot } from "@/server/queries/notifications";
 import { readNameChanges } from "@/server/queries/ha/registry";
 import { readAlerts } from "@/server/queries/settings/system";
 import { GET } from "@/app/api/notifications/route";
@@ -208,6 +211,78 @@ describe("notification paging and filtering", () => {
     expect((await get("includeAcknowledged=yes")).status).toBe(400);
     auth.allowed = false; expect((await get("limit=8")).status).toBe(401);
   });
+});
+
+it("links a failed Done tap to its task and shows a later attempt again without duplicating the alert", () => {
+  const w = makeWorld("2027-01-04T07:00:00Z");
+  try {
+    setDbForTests(w.handle);
+    const { db } = w.handle;
+    const assetId = makeAsset(w, { name: "Heat pump" });
+    const id = makeOccurrence(w, { assetId, title: "Clean filter", status: "due", dueDate: "2027-01-04" });
+    writeTx(db, tx => {
+      const dates = { createdAtMs: w.clock.now(), updatedAtMs: w.clock.now() };
+      tx.insert(location).values({ id: "home", kind: "property", slug: "home", name: "Home", ...dates }).run();
+      tx.insert(location).values({ id: "hall", kind: "room", slug: "hall", name: "Hall", parentId: "home", ...dates }).run();
+      tx.update(asset).set({ locationId: "hall" }).where(eq(asset.id, assetId)).run();
+    });
+    const raise = () => writeTx(db, tx => raiseDoneReviewAlert(tx, w.workerCtx, loadOccurrence(tx, id)));
+    const alertId = raise()!;
+    const href = `/tasks/${id}?view=record-work`;
+    for (const bell of [true, false]) {
+      expect(notificationSnapshot({ bell })).toMatchObject({ unseen: 1, total: 1, alerts: [{
+        id: alertId, href, severity: "warning", title: expect.stringContaining("Clean filter · Heat pump · Hall"),
+        body: expect.stringContaining("Done"), seenCount: 1,
+      }] });
+    }
+    expect(alertHref(readAlerts(db)[0]!)).toBe(href);
+    expect(alertHref({ kind: "integrity", entityTable: "maintenance_occurrence", entityId: id })).toBe(`/tasks/${id}`);
+    writeTx(db, tx => {
+      tx.update(appAlert).set({ acknowledgedAtMs: w.clock.now(), acknowledgedBy: w.marja.id }).where(eq(appAlert.id, alertId)).run();
+      tx.update(asset).set({ name: "Upstairs pump" }).where(eq(asset.id, assetId)).run();
+    });
+    expect(notificationSnapshot({ bell: true }).unseen).toBe(0);
+    expect(notificationSnapshot({ includeAcknowledged: true }).alerts[0]?.acknowledgedByName).toBe(w.marja.name);
+    w.clock.advanceToLocal("2027-01-11T09:00", w.tz);
+    expect(raise()).toBe(alertId);
+    expect(notificationSnapshot({ bell: true })).toMatchObject({ unseen: 1, total: 1, alerts: [{
+      id: alertId, href, title: expect.stringContaining("Upstairs pump · Hall"), seenCount: 2,
+      acknowledgedAtMs: null, acknowledgedByName: null, lastSeenAtMs: w.clock.now(),
+    }] });
+    expect(db.select().from(appAlert).all()).toMatchObject([{ dedupeKey: `notify_done_review:${id}`, acknowledgedBy: null }]);
+  } finally { setDbForTests(handle); w.close(); }
+});
+
+it.each(["completed", "skipped", "cancelled"])("resolves only the Done warning for the %s task", status => {
+  const w = makeWorld("2027-01-04T07:00:00Z");
+  try {
+    const { db } = w.handle;
+    const assetId = makeAsset(w);
+    const planId = makePlan(w, { assetId, rule: { v: 1, kind: "one_off" } });
+    const id = makeOccurrence(w, { planId, assetId, status: "due", dueDate: "2027-01-04" });
+    const other = makeOccurrence(w, { assetId, status: "due", dueDate: "2027-01-04" });
+    const warning = writeTx(db, tx => {
+      raiseDoneReviewAlert(tx, w.workerCtx, loadOccurrence(tx, other));
+      raiseAppAlert(tx, w.workerCtx, {
+        kind: "worker_outage", severity: "error", title: "Clear failed", entityTable: "ha_notify_command",
+        entityId: "command", dedupeKey: "notify_abandoned:command",
+      });
+      return raiseDoneReviewAlert(tx, w.workerCtx, loadOccurrence(tx, id));
+    });
+    writeTx(db, tx => postpone(tx, w.ctx, id, "2027-01-05"));
+    expect(countOpenAlerts(db)).toBe(3);
+    w.clock.advanceToLocal("2027-01-05T09:00", w.tz);
+    if (status === "completed") {
+      completeOccurrence(w.handle, w.ctx, { occurrenceId: id, requestId: "manual-review", completedAtMs: w.clock.now() });
+    } else if (status === "skipped") {
+      writeTx(db, tx => skip(tx, w.ctx, id));
+    } else {
+      writeTx(db, tx => cancelPlan(tx, w.ctx, planId));
+    }
+    expect(writeTx(db, tx => raiseDoneReviewAlert(tx, w.workerCtx, loadOccurrence(tx, id)))).toBeNull();
+    expect(readAlerts(db).map(row => row.entityId)).toEqual(["command", other]);
+    expect(db.select().from(appAlert).where(eq(appAlert.id, warning!)).get()?.resolvedAtMs).toBe(w.clock.now());
+  } finally { w.close(); }
 });
 
 it("explains an abandoned send using a fresh directory, without leaking it or creating another alert", async () => {

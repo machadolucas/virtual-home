@@ -1216,25 +1216,23 @@ export interface CompleteFromActionInput {
  */
 export function completeFromAction(
   deps: CompleteFromActionDeps,
-): (input: CompleteFromActionInput) => CompleteOccurrenceResult {
-  return (input) =>
-    completeOccurrence(
-      deps.handle,
-      {
-        clock: deps.clock,
-        tz: deps.tz,
-        actorUserId: input.recipientUserId,
-        actorKind: "ha",
-      },
-      {
-        requestId: input.requestId,
-        occurrenceId: input.occurrenceId,
-        completedAtMs: deps.clock.now(),
-        performedByUserId: input.recipientUserId,
-        recordedByUserId: input.recipientUserId,
-        source: "notification_action",
-      },
-    );
+): (input: CompleteFromActionInput, gate?: { tx: Db; ctx: DomainContext }) => CompleteOccurrenceResult {
+  return (input, gate) => {
+    // The listener has already locked this task. Use its clock and household time zone
+    // for the stock check and the receipt, even across a midnight or settings change.
+    const ctx: DomainContext = gate?.ctx ?? {
+      clock: deps.clock, tz: deps.tz, actorUserId: input.recipientUserId, actorKind: "ha",
+    };
+    const work: CompletionInput = {
+      requestId: input.requestId,
+      occurrenceId: input.occurrenceId,
+      completedAtMs: ctx.clock.now(),
+      performedByUserId: input.recipientUserId,
+      recordedByUserId: input.recipientUserId,
+      source: "notification_action",
+    };
+    return gate ? completeOccurrenceInTx(gate.tx, ctx, work) : completeOccurrence(deps.handle, ctx, work);
+  };
 }
 
 /** Every live (non-voided) completion of a plan, newest first — what `last_completion_id` tracks. */

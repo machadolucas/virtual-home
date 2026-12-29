@@ -25,13 +25,13 @@ import {
 } from "@/db/schema/notifications";
 import { loadHousehold, type DomainCtx, type HouseholdSettings } from "../occurrence";
 import { isActiveMember } from "../memberAccess";
-import type { Clock } from "../time";
+import { localDateOf, type Clock } from "../time";
 import { raiseAppAlert } from "./alerts";
 import { DEFAULT_LEASE_TTL_MS, LEASE_OUTBOX_DRAIN, acquireLease, holdsLease } from "./lease";
 import { MANUAL_TAG_PREFIX, manualReminderGroups, manualTagFor } from "./manualGroup";
 import {
-  ACTION_DONE, allowQuickDone, bodyFor, buildDigestPayload, buildManualPayload, buildNotifyPayload,
-  decideActions, equipmentLabel, offeredActionIds,
+  ACTION_DONE, bodyFor, buildDigestPayload, buildManualPayload, buildNotifyPayload,
+  offeredAction, offeredActionIds, quickDoneOffer, storedNotificationOffer,
 } from "./payload";
 import { activeDevices, LIVE_RECIPIENT_STATES } from "./recipients";
 import type { NotifyCommandRow } from "./recipients";
@@ -228,15 +228,32 @@ function currentCommands(
   for (const row of live) {
     if (peers.includes(row)) continue;
     const { slot, occ, state, command } = row;
-    const quick = grouped ? allowQuickDone(tx, occ) : slot.offeredActionsJson?.includes(ACTION_DONE) === true;
-    const actions = decideActions(occ, baseUrl, quick);
-    const payloadJson = JSON.stringify(buildNotifyPayload(slot, state, occ, baseUrl, actions, equipmentLabel(tx, occ)));
+    const day = localDateOf(ctx.clock.now(), settings.timezone);
+    // Rebuild links and labels, but never silently substitute a different deduction or
+    // upgrade a review link. A retry of a downgraded payload must keep the review link.
+    const allowed = offeredAction(slot.offeredActionsJson, ACTION_DONE);
+    const original = allowed ? storedNotificationOffer(command.payloadJson) : null;
+    const currentOffer = original?.doneDigest && original.slotId === slot.id && original.nonce === slot.nonce &&
+      original.occurrenceId === occ.id && original.recipientUserId === state.recipientUserId
+      ? quickDoneOffer(tx, occ, day) : null;
+    const offer = currentOffer?.digest === original?.doneDigest ? currentOffer : null;
+    const payload = buildNotifyPayload(tx, slot, state, occ, baseUrl, day, offer);
+    const payloadJson = JSON.stringify(payload);
+    if (grouped || (allowed && !offer)) {
+      // Do not revoke a button already on another phone. Each tap also checks the
+      // actual per-device payload, so this union cannot grant the downgraded copy Done.
+      const siblingDone = allowed && tx.select({ json: haNotifyCommand.payloadJson }).from(haNotifyCommand)
+        .where(and(eq(haNotifyCommand.slotId, slot.id), eq(haNotifyCommand.kind, "notify"),
+          inArray(haNotifyCommand.state, ["sent", "claimed"]))).all()
+        .some(row => storedNotificationOffer(row.json)?.actions.includes(ACTION_DONE));
+      if (!siblingDone) tx.update(reminderSlot)
+        .set({ offeredActionsJson: JSON.stringify(offeredActionIds(payload.data.actions)) })
+        .where(eq(reminderSlot.id, slot.id)).run();
+    }
     if (!grouped) return [{ ...command, payloadJson }];
 
     // A changed task (e.g. a booking) needs its own actions again. Returning it to
     // the queue also honours any outstanding clear for its individual tag.
-    tx.update(reminderSlot).set({ offeredActionsJson: JSON.stringify(offeredActionIds(actions)) })
-      .where(eq(reminderSlot.id, slot.id)).run();
     tx.update(haNotifyCommand).set({ tag: state.tag, payloadJson }).where(eq(haNotifyCommand.id, command.id)).run();
   }
   const first = peers[0];

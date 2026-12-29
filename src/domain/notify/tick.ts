@@ -44,14 +44,12 @@ import { reconcileAbandonedNotificationAlerts } from "./outbox";
 import { DEFAULT_LEASE_TTL_MS, LEASE_NOTIFICATION_TICK, acquireLease } from "./lease";
 import {
   ACTION_URI,
-  allowQuickDone,
   bodyFor,
   buildManualPayload,
   buildDigestPayload,
   buildNotifyPayload,
-  decideActions,
-  equipmentLabel,
   offeredActionIds,
+  quickDoneOffer,
 } from "./payload";
 import {
   LIVE_RECIPIENT_STATES,
@@ -463,14 +461,21 @@ export function runNotificationTick(input: RunTickInput): TickResult {
     for (const entry of remaining) {
       writeTx(db, (tx) => {
         const banner = banners.get(entry.slot.id);
-        const actions = banner ? [] : decideActions(entry.occ, settings.appBaseUrl, allowQuickDone(tx, entry.occ));
+        const day = localDateOf(now, settings.timezone);
+        // Existing commands retain their original payload via the dedupe key. A phone added
+        // during a retry gets the form, never a new deduction under an already issued nonce.
+        const offer = !banner && entry.slot.offeredActionsJson === null
+          ? quickDoneOffer(tx, entry.occ, day) : null;
+        const payload = banner
+          ? buildManualPayload(banner.tag, entry.occ.title, banner.count, bodyFor(entry.slot, entry.state), settings.appBaseUrl)
+          : buildNotifyPayload(tx, entry.slot, entry.state, entry.occ, settings.appBaseUrl, day, offer);
         const claimed = claimSlot(
           tx,
           entry.slot.id,
           workerId,
           fence,
           now,
-          entry.slot.offeredActionsJson ?? JSON.stringify(banner ? [ACTION_URI] : offeredActionIds(actions)),
+          entry.slot.offeredActionsJson ?? JSON.stringify(offeredActionIds(payload.data.actions)),
         );
         if (!claimed) return; // someone else took it — `changes !== 1` is the whole guard
         result.slotsClaimed += 1;
@@ -495,9 +500,6 @@ export function runNotificationTick(input: RunTickInput): TickResult {
           return;
         }
 
-        const payload = banner
-          ? buildManualPayload(banner.tag, entry.occ.title, banner.count, bodyFor(entry.slot, entry.state), settings.appBaseUrl)
-          : buildNotifyPayload(entry.slot, entry.state, entry.occ, settings.appBaseUrl, actions, equipmentLabel(tx, entry.occ));
         for (const device of devices) {
           const inserted = tx
             .insert(haNotifyCommand)

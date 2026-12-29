@@ -10,6 +10,9 @@ import { countBellGroups, openAlertFilter, readAlerts } from "./settings/system"
 import { loadMaintenanceHealth } from "./maintenance/status";
 
 export function alertHref(alert: { kind: string; entityTable?: string | null; entityId?: string | null; linkedAssetId?: string | null }): string {
+  if (alert.kind === "worker_outage" && alert.entityTable === "maintenance_occurrence" && alert.entityId) {
+    return `/tasks/${encodeURIComponent(alert.entityId)}?view=record-work`;
+  }
   if (alert.kind === "ha_link_missing" && alert.linkedAssetId) return `/equipment/${encodeURIComponent(alert.linkedAssetId)}?tab=connections${alert.entityTable === "asset_ha_link" && alert.entityId ? `&link=${encodeURIComponent(alert.entityId)}` : ""}`;
   const routes: Record<string, string> = { asset: "/equipment/", part: "/supplies/", maintenance_occurrence: "/tasks/", maintenance_plan: "/plans/", project: "/projects/" };
   if (alert.entityTable && alert.entityId && routes[alert.entityTable]) return routes[alert.entityTable] + encodeURIComponent(alert.entityId);
@@ -72,7 +75,7 @@ export function notificationSnapshot(options: NotificationPageOptions = {}) {
   const page = Math.max(1, Math.min(pages, Math.trunc(options.page ?? 1)));
   // Apply unseen filtering before the limit, so old unseen alerts cannot disappear behind newer seen ones.
   const rows = readAlerts(db, limit, { offset: (page - 1) * limit, bell: options.bell, unseenOnly: !includeAcknowledged });
-  const missing = missingPhones(db, rows.filter(row => row.kind === "worker_outage").map(row => row.id), nowMs);
+  const missing = missingPhones(db, rows.filter(row => row.kind === "worker_outage" && row.entityTable === "ha_notify_command").map(row => row.id), nowMs);
   const alerts = rows.map(row => {
     const phone = missing.get(row.id);
     return phone ? {

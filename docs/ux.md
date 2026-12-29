@@ -462,6 +462,12 @@ beside it. Sort is `(priority DESC, due_date ASC)`, exactly as §3.3 specifies.
 Row actions are **Open**, **Snooze 1 day** and **Postpone…** — the two that need no decision, plus
 the one that needs a small one. Snooze is hidden when the viewer is not a recipient.
 
+Phone reminders also offer **Done** for simple due work. The reminder names any supplies
+that tapping Done will deduct. **Complete…** opens the work form when more detail is
+needed. Blocked work and condition reviews open at the task. If the task or deduction
+changed after the reminder went out, the bell shows **Work wasn’t recorded** with a link
+to review it. Finishing, skipping or cancelling the task clears that warning.
+
 The health banner reads `integration_status` **and** `worker_heartbeat`, and keeps them apart: a
 stale heartbeat means the *worker* is down, which is a different sentence from "Home Assistant is
 unreachable". With no status row at all it says so — `unknown` is never rendered as healthy. When

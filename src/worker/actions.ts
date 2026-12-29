@@ -17,6 +17,7 @@
  */
 import type { DbHandle } from "@/db/client";
 import type { SendOutcome } from "@/domain/notify/outbox";
+import { ACTION_DONE } from "@/domain/notify/payload";
 import type { NotifyCommandRow } from "@/domain/notify/recipients";
 import {
   handleNotificationAction,
@@ -62,7 +63,10 @@ function parseServiceData(json: string): Record<string, unknown> {
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new TypeError("ha_notify_command.payload_json is not a JSON object");
   }
-  return parsed as Record<string, unknown>;
+  // Only the stored command needs the offer fingerprint. Keep it off the wire.
+  const serviceData = parsed as Record<string, unknown>;
+  delete serviceData.doneDigest;
+  return serviceData;
 }
 
 /**
@@ -174,15 +178,17 @@ export function handleHaNotificationAction(
         ? { deps: { completeFromAction: options.completeFromAction } }
         : {}),
     });
-    logger.info(
-      {
-        action: parsed.value.action,
-        validation: result.validation,
-        effect: result.appliedEffect,
-        eventId: result.eventId,
-      },
-      "notification action handled",
-    );
+    const fields = {
+      action: parsed.value.action,
+      validation: result.validation,
+      effect: result.appliedEffect,
+      eventId: result.eventId,
+    };
+    if (fields.action === ACTION_DONE && fields.validation === "accepted" && fields.effect === "noop") {
+      logger.warn(fields, "notification completion requires review");
+    } else {
+      logger.info(fields, "notification action handled");
+    }
     return result;
   } catch (err) {
     // Never rethrow: this runs inside an HA socket event handler.

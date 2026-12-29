@@ -94,6 +94,18 @@ function stubSocket(
 }
 
 describe("createNotifySender", () => {
+  it("sends the buttons and nonce without sending the private Done fingerprint", async () => {
+    const socket = stubSocket("subscribed");
+    const send = createNotifySender({ socket: () => socket, logger: silent });
+    const payload = { title: "Fan", message: "Due today", data: {
+      actions: [{ action: ACTION_DONE, title: "Done" }], action_data: { nonce: "fixture" },
+    } };
+    const row = command({ payloadJson: JSON.stringify({ ...payload, doneDigest: "a".repeat(64) }) });
+    expect(await send(row)).toBe("accepted");
+    expect(socket.calls[0]?.serviceData).toEqual(payload);
+    expect(JSON.parse(row.payloadJson)).toHaveProperty("doneDigest");
+  });
+
   it("reports ha_unavailable when HA is not configured at all", async () => {
     const send = createNotifySender({ socket: () => null, logger: silent });
     expect(await send(command())).toBe("ha_unavailable");
@@ -221,17 +233,18 @@ describe("handleHaNotificationAction", () => {
     expect(stateOf(w, occurrenceId, w.lucas.id).state).toBe("snoozed");
   });
 
-  it("passes a Done tap to the injected completeFromAction as act:<nonce>", async () => {
+  it("passes act:<nonce> but reports no completion without a receipt", async () => {
     const { w, occurrenceId, nonce, slotId } = await sentWorld();
-    // Returns nothing: this test is about what the adapter *hands over*, not what completion does.
+    // A missing receipt is never success, even for an authenticated action.
     const seen: CompleteFromActionInput[] = [];
     const completeFromAction = vi.fn((input: CompleteFromActionInput) => {
       seen.push(input);
       return null;
     });
 
+    const warn = vi.fn();
     const result = handleHaNotificationAction(
-      { handle: w.handle, clock: w.clock, logger: silent, completeFromAction },
+      { handle: w.handle, clock: w.clock, logger: { ...silent, warn }, completeFromAction },
       haEvent({
         action: ACTION_DONE,
         action_data: { v: 1, occurrenceId, recipientUserId: w.lucas.id, slotId, nonce },
@@ -239,7 +252,11 @@ describe("handleHaNotificationAction", () => {
     );
 
     expect(result?.validation).toBe("accepted");
-    expect(result?.appliedEffect).toBe("completed");
+    expect(result?.appliedEffect).toBe("noop");
+    expect(result?.completionId).toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ eventId: result?.eventId }),
+      "notification completion requires review");
+    expect(w.handle.db.select().from(completion).all()).toHaveLength(0);
     expect(completeFromAction).toHaveBeenCalledTimes(1);
     // `act:<nonce>` is what makes a re-delivered HA action one completion, not two.
     expect(seen).toEqual([

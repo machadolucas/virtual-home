@@ -15,6 +15,7 @@ import type { Db } from "@/db/client";
 import { newId } from "@/db/ids";
 import { activeMemberIds, isActiveMember } from "@/domain/memberAccess";
 import { maintenanceOccurrence } from "@/db/schema/maintenance";
+import { resolveDoneReviewAlert } from "./alerts";
 import { MANUAL_TAG_PREFIX } from "./manualGroup";
 import { userNotifyDevice } from "@/db/schema/household";
 import {
@@ -234,6 +235,7 @@ export function clearRecipients(
 ): void {
   const now = ctx.clock.now();
   const terminal = TERMINAL_CLEAR_REASONS.includes(reason);
+  if (terminal) resolveDoneReviewAlert(tx, ctx, occurrenceId);
   const states = recipientStatesOf(tx, occurrenceId);
 
   for (const state of states) {

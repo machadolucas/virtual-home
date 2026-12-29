@@ -272,7 +272,7 @@ Outbound (`buildNotifyServiceCall`) produces a `notify.mobile_app_<slug>` call:
   "service": "mobile_app_fixture_one",
   "service_data": {
     "title": "Replace battery: Bedroom door sensor",
-    "message": "Due today",
+    "message": "Done deducts 2 × AAA · Due today",
     "data": {
       "tag": "vh:occ:occ_123:user_lucas",     // replace-in-place
       "url": "https://home.example/tasks/occ_123",
@@ -283,7 +283,10 @@ Outbound (`buildNotifyServiceCall`) produces a `notify.mobile_app_<slug>` call:
         { "action": "vh_snooze", "title": "Snooze 1 day" },
         { "action": "vh_done", "title": "Done" }
       ],
-      "action_data": { "v": 1, "occurrenceId": "occ_123", "nonce": "n_abc" }
+      "action_data": {
+        "v": 1, "occurrenceId": "occ_123", "recipientUserId": "user_lucas",
+        "slotId": "slot_123", "nonce": "n_abc"
+      }
     }
   }
 }
@@ -308,6 +311,12 @@ Conventions:
   HA accepts the new one. A tap needs a matching send to a currently assigned phone. When
   several phones shared the same button and one was retired, an unidentified tap is ignored.
 - **`action_data`** is echoed back verbatim on a tap. Keep it small and always carry a nonce.
+- **Done** records due work without a form only when the worker can specify the exact
+  deductions up front. It lists up to three required supplies in 96 characters, uses the
+  same dated shelf balances as the task form and leaves optional supplies untouched.
+  A tracked supply needs one eligible open lot. A low battery needs an open episode and
+  a known replacement. Required readings, bookings, blocked tasks and professional work
+  need review. The shortcut **Complete…** opens the form for actionable calendar work.
 - **`url`** deep-links into `VH_BASE_URL`, which is why the session cookie must be `sameSite: 'lax'`.
 - **Clearing** — `buildClearNotification({service, tag})` sends the `message: "clear_notification"`
   sentinel. `buildNotifyServiceCall` refuses that string as a body so a clear can never be sent by
@@ -322,8 +331,15 @@ event envelope (preferred — that is where `context.user_id` lives) or the bare
 
 **This module only shapes the data; it authorises nothing.** Everything in the event originates
 outside the app, possibly from a weeks-old notification on a phone. Nonce lookup, recipient match,
-TTL, "was this action actually offered", and the two-layer replay guard all live in the domain layer
-(`domain-scheduling-inventory.md` §4.7). `actionData` stays `unknown` on purpose.
+expiry, allowed actions and the two-layer replay guard live in `src/domain/notify/actions.ts`.
+The expiry clock starts at each phone's accepted send. For an unidentified sender, every
+sent copy must still be valid. The worker compares the current task and supplies with the
+offer in its own saved command. The fingerprint stays on the server. A retry can
+withdraw Done when circumstances change. An earlier button without a saved digest requires review.
+
+The replay guard, completion, stock and final effect share one transaction. A valid Done tap
+without a matching receipt leaves the task open and raises a single review warning in the
+bell. A duplicate cannot reapply the action. Closing that task resolves its warning.
 
 ## REST usage
 

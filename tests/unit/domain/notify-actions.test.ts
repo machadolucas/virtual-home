@@ -12,10 +12,11 @@
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { readTx, writeTx } from "@/db/client";
-import { completion, maintenanceOccurrence } from "@/db/schema/maintenance";
+import { newId } from "@/db/ids";
+import { completion, completionMaterial, maintenanceOccurrence, maintenancePlan, planMaterial } from "@/db/schema/maintenance";
 import { stockTransaction } from "@/db/schema/inventory";
 import { userNotifyDevice } from "@/db/schema/household";
-import { notificationRecipientState, reminderSlot } from "@/db/schema/notifications";
+import { haNotifyCommand, notificationRecipientState, reminderSlot } from "@/db/schema/notifications";
 import {
   ACTION_DONE,
   ACTION_SNOOZE,
@@ -26,15 +27,19 @@ import {
 } from "@/domain/notify/payload";
 import {
   handleNotificationAction,
+  type ActionDeps,
   type CompleteFromActionInput,
   type NotificationActionEvent,
 } from "@/domain/notify/actions";
 import { loadOccurrence, markCompleted, postpone, type OccurrenceRow } from "@/domain/occurrence";
-import { instantOf } from "@/domain/time";
+import { completeFromAction, completeOccurrence } from "@/domain/completion";
+import { adjustStockTake, availableMilli } from "@/domain/inventory";
+import { instantOf, localDateOf } from "@/domain/time";
 import type { RecurrenceRule } from "@/domain/recurrence";
 import { DAY_MS } from "../../helpers/clock";
 import {
   addStock,
+  makeAsset,
   makeCompletion,
   makeDevice,
   makeOccurrence,
@@ -46,6 +51,7 @@ import {
 } from "./fixtures";
 import {
   actionEvents,
+  alerts,
   at,
   drain,
   fakeHaSender,
@@ -79,7 +85,7 @@ afterEach(() => {
 });
 
 function quickDoneFor(w: TestWorld, occId: string): boolean {
-  return readTx(w.handle.db, (tx) => allowQuickDone(tx, loadOccurrence(tx, occId)));
+  return readTx(w.handle.db, (tx) => allowQuickDone(tx, loadOccurrence(tx, occId), localDateOf(w.clock.now(), w.tz)));
 }
 
 function occRow(w: TestWorld, occId: string): OccurrenceRow {
@@ -93,7 +99,7 @@ describe("allow_quick_done", () => {
 
     // (a) nothing required at all.
     const plainPlan = makePlan(w, { rule: SIX_MONTHS, anchorDate: "2026-07-04" });
-    const plain = makeOccurrence(w, { planId: plainPlan, dueDate: "2027-01-04" });
+    const plain = makeOccurrence(w, { planId: plainPlan, status: "due", dueDate: "2027-01-04" });
     expect(quickDoneFor(w, plain)).toBe(true);
 
     // (b) a checklist item that requires a value needs a form, not a button.
@@ -105,7 +111,7 @@ describe("allow_quick_done", () => {
     });
     const checklist = makeOccurrence(w, {
       planId: checklistPlan,
-      dueDate: "2027-01-04",
+      status: "due", dueDate: "2027-01-04",
       procedureVersionId: versionId,
     });
     expect(quickDoneFor(w, checklist)).toBe(false);
@@ -118,7 +124,7 @@ describe("allow_quick_done", () => {
       anchorDate: "2026-07-04",
       materials: [{ partId: filter, qtyMilli: 1_000 }],
     });
-    const stocked = makeOccurrence(w, { planId: stockedPlan, dueDate: "2027-01-04" });
+    const stocked = makeOccurrence(w, { planId: stockedPlan, status: "due", dueDate: "2027-01-04" });
     expect(quickDoneFor(w, stocked)).toBe(true);
 
     // (d) short stock is a decision (adjust / consume available / note discrepancy).
@@ -129,7 +135,7 @@ describe("allow_quick_done", () => {
       anchorDate: "2026-07-04",
       materials: [{ partId: scarce, qtyMilli: 1_000 }],
     });
-    const short = makeOccurrence(w, { planId: shortPlan, dueDate: "2027-01-04" });
+    const short = makeOccurrence(w, { planId: shortPlan, status: "due", dueDate: "2027-01-04" });
     expect(quickDoneFor(w, short)).toBe(false);
 
     // (e) a professional job is never completed by tapping a phone.
@@ -138,7 +144,7 @@ describe("allow_quick_done", () => {
       anchorDate: "2026-07-04",
       requiresProfessional: true,
     });
-    const pro = makeOccurrence(w, { planId: proPlan, dueDate: "2027-01-04" });
+    const pro = makeOccurrence(w, { planId: proPlan, status: "due", dueDate: "2027-01-04" });
     expect(quickDoneFor(w, pro)).toBe(false);
 
     // (f) a kit has to be exploded first — another decision.
@@ -149,7 +155,7 @@ describe("allow_quick_done", () => {
       anchorDate: "2026-07-04",
       materials: [{ partId: kit, qtyMilli: 1_000 }],
     });
-    const kitOcc = makeOccurrence(w, { planId: kitPlan, dueDate: "2027-01-04" });
+    const kitOcc = makeOccurrence(w, { planId: kitPlan, status: "due", dueDate: "2027-01-04" });
     expect(quickDoneFor(w, kitOcc)).toBe(false);
 
     // The action list is what the user sees, and it follows the flag exactly.
@@ -167,7 +173,9 @@ describe("allow_quick_done", () => {
     const w = open("2027-01-04T07:00:00Z");
     makeDevice(w, w.lucas.id, { label: "lucas-phone" });
     const { procedureId, versionId } = makeProcedure(w, { requiresValue: "photo" });
+    const assetId = makeAsset(w);
     const planId = makePlan(w, {
+      assetId,
       rule: SIX_MONTHS,
       anchorDate: "2026-07-04",
       procedureId,
@@ -176,6 +184,7 @@ describe("allow_quick_done", () => {
     });
     const occId = makeOccurrence(w, {
       planId,
+      assetId,
       dueDate: "2027-01-04",
       procedureVersionId: versionId,
       assignmentMode: "user",
@@ -203,13 +212,15 @@ interface Armed {
 }
 
 /** A solo task whose slot 0 has been sent, so there is a real nonce to tap. */
-async function armed(startIso = "2027-01-04T07:00:00Z", second = false): Promise<Armed> {
+async function armed(startIso = "2027-01-04T07:00:00Z", second = false, beforeSend?: (w: TestWorld, planId: string) => void): Promise<Armed> {
   const w = open(startIso);
   if (second) makeDevice(w, w.lucas.id, { label: "extra" });
   makeDevice(w, w.lucas.id, { label: "lucas-phone" });
   makeDevice(w, w.marja.id, { label: "marja-phone" });
-  const planId = makePlan(w, { rule: SIX_MONTHS, anchorDate: "2026-07-04" });
-  const occId = makeOccurrence(w, { planId, dueDate: "2027-01-04" });
+  const assetId = makeAsset(w);
+  const planId = makePlan(w, { assetId, rule: SIX_MONTHS, anchorDate: "2026-07-04" });
+  const occId = makeOccurrence(w, { assetId, planId, dueDate: "2027-01-04" });
+  beforeSend?.(w, planId);
   await tickAndDrain(w, fakeHaSender());
   const state = stateOf(w, occId, w.lucas.id);
   const slot = slotsOf(w, state.id).find((s) => s.slotIndex === 0)!;
@@ -228,6 +239,26 @@ function validData(a: Armed): Record<string, unknown> {
   };
 }
 
+async function armedWithSupplies() {
+  let filter = "";
+  let seal = "";
+  const a = await armed(undefined, false, (w, planId) => {
+    filter = makePart(w, { name: "Filter" });
+    seal = makePart(w, { name: "Seal" });
+    addStock(w, filter, 5_000);
+    addStock(w, seal, 3_000);
+    writeTx(w.handle.db, tx => tx.insert(planMaterial).values([
+      { id: newId(), planId, partId: filter, qtyMilli: 1_000, isRequired: true },
+      { id: newId(), planId, partId: seal, qtyMilli: 1_000, isRequired: false },
+    ]).run());
+  });
+  return { ...a, filter, seal };
+}
+
+function sentTo(a: Armed, service = "notify.mobile_app_lucas_phone") {
+  return notifyCommands(a.world).find(c => c.slotId === a.slot.id && c.notifyService === service)!;
+}
+
 function send(
   a: Armed,
   event: Partial<NotificationActionEvent> & { action: string },
@@ -242,6 +273,15 @@ function send(
 }
 
 describe("inbound action validation", () => {
+  it("ignores invalid JSON shapes without raising a work alert", async () => {
+    const a = await armed();
+    for (const actionData of ["null", "[]", "false", "{", null]) {
+      expect(send(a, { action: ACTION_DONE, actionData }).validation).toBe("malformed");
+    }
+    expect(alerts(a.world)).toEqual([]);
+    expect(actionEvents(a.world)).toHaveLength(5);
+  });
+
   // 65
   it("rejects a malformed payload, an unknown nonce and a mismatched claim", async () => {
     const a = await armed();
@@ -295,6 +335,49 @@ describe("inbound action validation", () => {
     const result = send(a, { action: ACTION_SNOOZE });
     expect(result.validation).toBe("expired");
     expect(result.appliedEffect).toBe("noop");
+  });
+
+  it("starts the window when the scheduled weekly reminder is sent", async () => {
+    const a = await armed();
+    const w = a.world;
+    w.clock.set(WEEK_1);
+    await tickAndDrain(w, fakeHaSender());
+    const slot = slotsOf(w, a.state.id).find(s => s.slotIndex === 1 && s.state === "sent")!;
+    expect(slot.createdAtMs).toBeLessThan(WEEK_1 - DAY_MS);
+    expect(handleNotificationAction({
+      handle: w.handle, clock: w.clock, settings: { actionTtlDays: 1 },
+      event: { action: ACTION_SNOOZE, actionData: validData({ ...a, slot }), deviceName: "lucas-phone" },
+    })).toMatchObject({ validation: "accepted", appliedEffect: "snoozed" });
+  });
+
+  it("does not borrow a sibling phone's later send time when the sender is unknown", async () => {
+    const a = await armed(undefined, true);
+    const { handle, clock } = a.world;
+    clock.advance(2 * DAY_MS);
+    writeTx(handle.db, tx => tx.update(haNotifyCommand).set({ sentAtMs: clock.now() })
+      .where(eq(haNotifyCommand.id, sentTo(a).id)).run());
+    const tap = (deviceName: string | null) => handleNotificationAction({
+      handle, clock, settings: { actionTtlDays: 1 },
+      event: { action: ACTION_SNOOZE, actionData: validData(a), deviceName },
+    });
+    expect(tap(null).validation).toBe("expired");
+    expect(tap("extra").validation).toBe("expired");
+    expect(tap("lucas-phone").appliedEffect).toBe("snoozed");
+  });
+
+  it("requires the actual button on the sending phone, even when a sibling offered Done", async () => {
+    const a = await armed(undefined, true);
+    const extra = sentTo(a, "notify.mobile_app_extra");
+    const payload = payloadOf(extra);
+    payload.data.actions = payload.data.actions.filter(button => button.action !== ACTION_DONE);
+    writeTx(a.world.handle.db, tx => tx.update(haNotifyCommand).set({ payloadJson: JSON.stringify(payload) })
+      .where(eq(haNotifyCommand.id, extra.id)).run());
+    for (const deviceName of ["extra", null]) {
+      expect(send(a, { action: ACTION_DONE, deviceName }).validation).toBe("action_not_offered");
+    }
+    expect(alerts(a.world)).toEqual([]);
+    expect(send(a, { action: ACTION_DONE }, { completeFromAction: completeFromAction(a.world) })
+      .appliedEffect).toBe("completed");
   });
 
   it("does not accept an old phone button after a new service replaces it", async () => {
@@ -371,22 +454,20 @@ describe("inbound action validation", () => {
   it("delegates a Done tap once, keyed by the nonce", async () => {
     const a = await armed();
     const seen: CompleteFromActionInput[] = [];
-    const completionId = makeCompletion(a.world, {
-      occurrenceId: a.occId,
-      completedLocalDate: "2027-01-04",
-      requestId: `act:${a.slot.nonce}`,
-    });
-    const deps = {
-      completeFromAction: (input: CompleteFromActionInput) => {
+    const record = completeFromAction(a.world);
+    const deps: ActionDeps = {
+      completeFromAction: (input, gate) => {
         seen.push(input);
-        return { completion: { id: completionId } };
+        return record(input, gate);
       },
     };
 
     const first = send(a, { action: ACTION_DONE }, deps);
     expect(first.validation).toBe("accepted");
     expect(first.appliedEffect).toBe("completed");
-    expect(first.completionId).toBe(completionId);
+    const receipt = a.world.handle.db.select().from(completion).get()!;
+    expect(first.completionId).toBe(receipt.id);
+    expect(receipt.requestId).toBe(`act:${a.slot.nonce}`);
     expect(seen).toEqual([
       {
         occurrenceId: a.occId,
@@ -400,6 +481,131 @@ describe("inbound action validation", () => {
     expect(second.appliedEffect).toBe("noop");
     expect(seen).toHaveLength(1); // the DB gate stopped the second call reaching the ledger
     expect(stateOf(a.world, a.occId, a.world.lucas.id).interactedAtMs).toBe(a.world.clock.now());
+  });
+});
+
+describe("one-tap work and supplies", () => {
+  it("deducts the shown amount once, keeps optional stock and records the recipient", async () => {
+    const a = await armedWithSupplies();
+    const w = a.world;
+    const db = w.handle.db;
+    expect(payloadOf(sentTo(a)).message).toContain("Done deducts 1 × Filter");
+    expect(payloadOf(sentTo(a)).message).not.toContain("Seal");
+    const deps = { completeFromAction: completeFromAction(w) };
+    const result = send(a, { action: ACTION_DONE }, deps);
+    expect(result.appliedEffect).toBe("completed");
+    expect(send(a, { action: ACTION_DONE }, deps).validation).toBe("duplicate");
+    expect(db.select().from(completion).all()).toMatchObject([{
+      id: result.completionId, source: "notification_action", performedByUserId: w.lucas.id,
+    }]);
+    expect(db.select().from(completionMaterial).all()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ partId: a.filter, actualQtyMilli: 1_000 }),
+      expect.objectContaining({ partId: a.seal, actualQtyMilli: 0 }),
+    ]));
+    expect(availableMilli(db, a.filter)).toBe(4_000);
+    expect(availableMilli(db, a.seal)).toBe(3_000);
+    expect(alerts(w)).toEqual([]);
+  });
+
+  it.each(["more filters", "short stock", "professional", "blocked", "postponed", "old button"])(
+    "leaves one review and no work or new stock movement after a change (%s)",
+    async change => {
+      const a = await armedWithSupplies();
+      const w = a.world;
+      const db = w.handle.db;
+      const sent = sentTo(a);
+      writeTx(db, tx => {
+        switch (change) {
+          case "more filters":
+            tx.update(planMaterial).set({ qtyMilli: 2_000 }).where(eq(planMaterial.partId, a.filter)).run();
+            break;
+          case "short stock":
+            adjustStockTake(tx, w.ctx, { partId: a.filter, countedMilli: 0 });
+            break;
+          case "professional":
+            tx.update(maintenancePlan).set({ requiresProfessional: true }).run();
+            break;
+          case "blocked":
+            tx.update(maintenanceOccurrence).set({ blockedReason: "Waiting for parts" }).run();
+            break;
+          case "postponed":
+            postpone(tx, w.ctx, a.occId, "2027-01-08");
+            break;
+          case "old button": {
+            const payload = payloadOf(sent);
+            tx.update(haNotifyCommand).set({
+              payloadJson: JSON.stringify({ title: payload.title, message: payload.message, data: payload.data }),
+            }).where(eq(haNotifyCommand.id, sent.id)).run();
+            break;
+          }
+        }
+      });
+      const before = availableMilli(db, a.filter);
+      const event = { action: ACTION_DONE, actionData: payloadOf(sent).data.action_data };
+      const deps = { completeFromAction: completeFromAction(w) };
+      expect(send(a, event, deps)).toMatchObject({ validation: "accepted", appliedEffect: "noop", completionId: null });
+      expect(send(a, event, deps).validation).toBe("duplicate");
+      expect(availableMilli(db, a.filter)).toBe(before);
+      expect(db.select().from(completion).all()).toEqual([]);
+      expect(alerts(w)).toMatchObject([{ entityId: a.occId, seenCount: 1, resolvedAtMs: null }]);
+    },
+  );
+
+  it("rolls back a failed completion including stock, next work and clears, then lets the member finish", async () => {
+    const a = await armedWithSupplies();
+    const w = a.world;
+    const db = w.handle.db;
+    const record = completeFromAction(w);
+    const failed = send(a, { action: ACTION_DONE }, {
+      completeFromAction(input, gate) {
+        record(input, gate);
+        throw new Error("failed after preparing the receipt");
+      },
+    });
+    expect(failed).toMatchObject({ validation: "accepted", appliedEffect: "noop", completionId: null });
+    expect(db.select().from(completion).all()).toEqual([]);
+    expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([{ id: a.occId, status: "due" }]);
+    expect(db.select().from(haNotifyCommand).where(eq(haNotifyCommand.kind, "clear")).all()).toEqual([]);
+    expect(availableMilli(db, a.filter)).toBe(5_000);
+    expect(alerts(w)).toMatchObject([{ entityId: a.occId, resolvedAtMs: null }]);
+    expect(send(a, { action: ACTION_DONE }, { completeFromAction: record }).validation).toBe("duplicate");
+    completeOccurrence(w.handle, w.ctx, {
+      occurrenceId: a.occId, completedAtMs: w.clock.now(), requestId: newId(), materials: [],
+    });
+    expect(alerts(w)).toMatchObject([{ entityId: a.occId, resolvedAtMs: w.clock.now() }]);
+    expect(availableMilli(db, a.filter)).toBe(5_000);
+  });
+
+  it("only lets the fresh reminder record work after a snooze", async () => {
+    const a = await armed();
+    const w = a.world;
+    const deps = { completeFromAction: completeFromAction(w) };
+    expect(send(a, { action: ACTION_SNOOZE }).appliedEffect).toBe("snoozed");
+    expect(send(a, { action: ACTION_DONE }, deps).appliedEffect).toBe("noop");
+    expect(alerts(w)).toMatchObject([{ entityId: a.occId, resolvedAtMs: null }]);
+    w.clock.advance(DAY_MS);
+    await tickAndDrain(w, fakeHaSender());
+    const slot = slotsOf(w, a.state.id).find(s => s.isSnooze && s.state === "sent")!;
+    expect(send({ ...a, slot }, { action: ACTION_DONE }, deps).appliedEffect).toBe("completed");
+    expect(alerts(w)).toMatchObject([{ entityId: a.occId, resolvedAtMs: w.clock.now() }]);
+  });
+
+  it("uses the current send while the second phone is offline", async () => {
+    const a = await armed(undefined, true);
+    const w = a.world;
+    const deps = { completeFromAction: completeFromAction(w) };
+    w.clock.set(WEEK_1);
+    const sender = fakeHaSender();
+    sender.onSend = command => command.notifyService === "notify.mobile_app_extra" ? "ha_unavailable" : "accepted";
+    await tickAndDrain(w, sender);
+    const slot = openSlot(w, a.state.id)!;
+    expect(slot.slotIndex).toBe(1);
+    expect(send(a, { action: ACTION_SNOOZE }).appliedEffect).toBe("noop");
+    expect(send(a, { action: ACTION_DONE }, deps).appliedEffect).toBe("noop");
+    const current = { ...a, slot };
+    expect(send(current, { action: ACTION_DONE, deviceName: "extra" }, deps).validation).toBe("device_mismatch");
+    expect(send(current, { action: ACTION_DONE }, deps).appliedEffect).toBe("completed");
+    expect(w.handle.db.select().from(completion).all()).toHaveLength(1);
   });
 });
 
