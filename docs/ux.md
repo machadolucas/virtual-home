@@ -665,6 +665,13 @@ copied from a manual wrap across lines, choose **Use 3 numbered steps** (with th
 to preview the joined lines. **Undo grouping** restores the original text. You can edit each step
 and add detailed instructions or checks. **Choose a saved file** on a reference
 searches by document or equipment name.
+Under equipment notes, **Specific unit** searches active equipment by name, location or model.
+Add a model name, a unit or both. The reader links a unit note to the equipment record. A
+previously linked retired unit can stay on its original note. Tool notes can be edited alongside
+the tool name. For an incomplete check, tool, reference or equipment note, the button beside
+**Save procedure** takes you to the missing field and keeps your other entries. It also
+catches a page range that starts after it ends. Tasks separate notes for the current
+unit from model notes. Expand **Notes for other units** to see the rest.
 Version history links to published versions via `?version=<id>`. Under **Record checks and readings**,
 open a task by its name, target and due date. The earliest open task appears first. The current reader
 labels tasks using earlier instructions. A specific version shows only the open tasks using that version.

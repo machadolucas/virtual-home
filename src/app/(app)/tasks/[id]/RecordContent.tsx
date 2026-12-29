@@ -38,7 +38,7 @@ import { VoidCompletionButton } from "@/features/maintenance/VoidDialog";
 import { formatQty } from "@/features/maintenance/materials";
 import { loadMembers, maintenanceContext } from "@/server/queries/maintenance/context";
 import { loadProviders } from "@/server/queries/maintenance/plans";
-import { loadTaskDetail } from "@/server/queries/maintenance/task";
+import { loadTaskDetail, type FrozenProcedure } from "@/server/queries/maintenance/task";
 import { MaterialsPanel } from "./MaterialsPanel";
 import { PlanHistory, Timeline } from "./Timeline";
 
@@ -548,11 +548,12 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
         </Panel>
       ) : null}
 
-      {task.procedure !== null && task.procedure.equipmentNotes.length > 0 ? (
-        <Panel title="Notes about this equipment">
-          <ProcedureEquipmentNotes notes={task.procedure.equipmentNotes} />
-        </Panel>
-      ) : null}
+      {task.procedure && (
+        <TaskEquipmentNotes
+          notes={task.procedure.equipmentNotes}
+          unitId={task.target?.kind === "asset" ? task.target.id : null}
+        />
+      )}
 
       <MaterialsPanel
         occurrenceId={task.id}
@@ -637,6 +638,44 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
     </PageScroll>
       </TaskPhotoCatalog>
     </TaskReadingsProvider>
+  );
+}
+
+function TaskEquipmentNotes({ notes, unitId }: {
+  notes: FrozenProcedure["equipmentNotes"];
+  unitId: string | null;
+}) {
+  if (!notes.length) return null;
+  if (unitId === null) {
+    return <Panel title="Equipment notes"><ProcedureEquipmentNotes notes={notes} /></Panel>;
+  }
+
+  const own = notes.filter(note => note.assetId === unitId);
+  const models = notes.filter(note => note.assetId === null);
+  const others = notes.filter(note => note.assetId !== null && note.assetId !== unitId);
+  return (
+    <Panel title="Equipment notes" bodyClassName="space-y-3 [overflow-wrap:anywhere]">
+      {own.length > 0 && (
+        <section>
+          <h3 className="text-sm font-medium text-ink">This unit</h3>
+          <ProcedureEquipmentNotes notes={own} />
+        </section>
+      )}
+      {models.length > 0 && (
+        <section>
+          <h3 className="text-sm font-medium text-ink">Notes by model</h3>
+          <ProcedureEquipmentNotes notes={models} />
+        </section>
+      )}
+      {others.length > 0 && (
+        <details className="text-sm">
+          <summary className="cursor-pointer rounded py-3 text-accent-text md:py-1.5">
+            Notes for other units ({others.length})
+          </summary>
+          <ProcedureEquipmentNotes notes={others} />
+        </details>
+      )}
+    </Panel>
   );
 }
 

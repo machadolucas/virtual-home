@@ -4,7 +4,7 @@ import { editorScope, markActiveEditorDirty, markEditorDirty } from "@/features/
  * The current procedure editor. Each save publishes a new immutable version in one transaction,
  * while older versions stay frozen for historical tasks.
  */
-import { useId, useLayoutEffect, useRef, useState, type RefCallback } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type RefCallback } from "react";
 import { ChevronDown, ChevronUp, Plus, Save, Trash2 } from "lucide-react";
 import {
   Badge,
@@ -16,6 +16,7 @@ import {
   Panel,
   Select,
   Textarea,
+  type SelectOption,
 } from "@/ui";
 import { saveProcedure } from "@/server/actions/maintenance/procedures";
 import { messageFor, useAction } from "./useAction";
@@ -75,6 +76,7 @@ export interface ProcedureEditorProps {
   expectedVersionId: string;
   initial: ProcedureEditorValues;
   parts: readonly SupplyOption[];
+  units: readonly SelectOption[];
   titleInputRef?: RefCallback<HTMLInputElement>;
   onViewInstructions?: () => void;
   onPublished: (version: number) => void;
@@ -89,12 +91,87 @@ const EMPTY_STEP: EditorStep = {
   checklist: [],
 };
 
+interface IncompleteField {
+  field: string;
+  action: string;
+  message: string;
+}
+
+function hasReading(item: EditorChecklistItem) {
+  return Boolean(item.requiresValue || item.unit?.trim());
+}
+
+function incompleteCheck(items: EditorChecklistItem[], step?: number): IncompleteField | undefined {
+  const index = items.findIndex(item => !item.text.trim() && hasReading(item));
+  if (index < 0) return;
+  return {
+    field: `check-${step ?? "final"}-${index}`,
+    action: step === undefined ? `Describe final check ${index + 1}` : `Describe check ${index + 1} for step ${step + 1}`,
+    message: "Describe what to check or record.",
+  };
+}
+
+/** Leave untouched blank rows out of the save, but never drop a row with details. */
+function firstIncomplete(values: ProcedureEditorValues, canChooseUnit: boolean, units: readonly SelectOption[]): IncompleteField | undefined {
+  if (!values.title.trim()) return { field: "title", action: "Give the procedure a title", message: "Enter a title." };
+  for (const [index, step] of values.steps.entries()) {
+    if (!step.title.trim() && (step.bodyMd.trim() || step.warning.trim() || step.expectedMinutes || step.isOptional ||
+      step.checklist.some(item => item.text.trim() || hasReading(item)))) {
+      return { field: `step-${index}`, action: `Give step ${index + 1} a title`, message: "Give this step a title to save its details." };
+    }
+    const check = incompleteCheck(step.checklist, index);
+    if (check) return check;
+  }
+  const finalCheck = incompleteCheck(values.looseChecklist);
+  if (finalCheck) return finalCheck;
+  for (const [index, tool] of values.tools.entries()) {
+    if (!tool.name.trim() && (tool.notes.trim() || !tool.isRequired)) {
+      return { field: `tool-${index}`, action: `Name tool ${index + 1}`, message: "Enter the tool name to keep these details." };
+    }
+  }
+  for (const [index, ref] of values.references.entries()) {
+    const first = Number(ref.pageFrom);
+    const last = Number(ref.pageTo);
+    const page = (value: number) => Number.isInteger(value) && value >= 1 && value <= 10_000;
+    if ((ref.pageFrom || ref.pageTo) && !page(first)) {
+      return { field: `pages-${index}`, action: `Check first page of reference ${index + 1}`,
+        message: "Enter a first page from 1 to 10,000." };
+    }
+    if (ref.pageTo && (!page(last) || last < first)) {
+      return { field: `last-${index}`, action: `Check last page of reference ${index + 1}`,
+        message: "The last page must be at least the first page and at most 10,000." };
+    }
+    if (ref.label.trim() || (ref.attachmentId && ref.attachmentName?.trim())) continue;
+    if (ref.attachmentId || ref.kind !== "manual" || ref.url.trim() || ref.manualName.trim() || ref.pageFrom || ref.pageTo) {
+      return { field: `reference-${index}`, action: `Label reference ${index + 1}`, message: "Add a label to keep this reference." };
+    }
+  }
+  for (const [index, row] of values.equipmentNotes.entries()) {
+    if (row.assetId && !units.some(unit => unit.value === row.assetId)) {
+      return { field: `unit-${index}`, action: `Review unit for note ${index + 1}`,
+        message: "This unit is no longer available. Choose another or select No specific unit and enter a model." };
+    }
+    const target = row.assetId || row.assetModelName.trim();
+    if (target && !row.note.trim()) {
+      return { field: `note-${index}`, action: `Write note ${index + 1}`, message: "Enter a note for this equipment." };
+    }
+    if (!target && row.note.trim()) {
+      return {
+        field: `${canChooseUnit ? "unit" : "model"}-${index}`,
+        action: canChooseUnit ? `Choose a unit or model for note ${index + 1}` : `Name the model for note ${index + 1}`,
+        message: canChooseUnit ? "Choose a unit or enter a model name." : "Enter a model name.",
+      };
+    }
+  }
+}
+
 export function ProcedureEditor({
   procedureId,
   accountId,
   expectedVersionId: initialVersionId,
   initial,
   parts,
+  units,
   titleInputRef,
   onViewInstructions,
   onPublished,
@@ -103,7 +180,9 @@ export function ProcedureEditor({
   const [expectedAccountId] = useState(accountId);
   const [expectedMaterials] = useState(() => supplyAmounts(initial.materials));
   const amountsReady = validAmounts(values.materials);
-  const stepFieldsId = useId();
+  const fieldsId = useId();
+  const unitOptions = useMemo(() => [{ value: "", label: "No specific unit" }, ...units], [units]);
+  const canChooseUnit = units.some(unit => !unit.disabled);
   const listButton = useRef<HTMLButtonElement>(null);
   const listInput = useRef<HTMLTextAreaElement>(null);
   const [listOpen, setListOpen] = useState(false);
@@ -185,9 +264,10 @@ export function ProcedureEditor({
     };
   }
 
-  const untitledStep = values.steps.findIndex(step => !step.title.trim() && Boolean(step.bodyMd.trim() ||
-    step.warning.trim() || step.expectedMinutes || step.isOptional ||
-    step.checklist.some(item => item.text.trim() || item.requiresValue || item.unit?.trim())));
+  const incomplete = firstIncomplete(values, canChooseUnit, units);
+  function reviewField(field: string) {
+    return { id: `${fieldsId}-${field}`, error: incomplete?.field === field ? incomplete.message : undefined };
+  }
   const stepCount = values.steps.filter((step) => step.title.trim() !== "").length;
   const failure = save.failure;
   const unconfirmed = failure?.error === "connection_lost" || failure?.error === "internal";
@@ -197,10 +277,12 @@ export function ProcedureEditor({
       <fieldset disabled={save.pending || unconfirmed} className="contents">
       <Panel title="The procedure">
         <div className="flex flex-col gap-4">
-          <Field label="Title" required>
-            {({ id }) => (
+          <Field {...reviewField("title")} label="Title" required>
+            {({ id, describedBy, invalid }) => (
               <Input
                 id={id}
+                aria-describedby={describedBy}
+                aria-invalid={invalid || undefined}
                 ref={titleInputRef}
                 value={values.title}
                 onChange={(event) => patch({ title: event.target.value })}
@@ -313,8 +395,7 @@ export function ProcedureEditor({
                 <div className="flex items-start gap-2">
                   <span className="vh-tnum mt-2 text-xs text-ink-3">{index + 1}</span>
                   <div className="min-w-0 flex-1 flex flex-col gap-3">
-                    <Field id={`${stepFieldsId}-${index}`} label={`Step ${index + 1} title`} required hideLabel
-                      error={untitledStep === index ? "Give this step a title to save its details." : undefined}>
+                    <Field {...reviewField(`step-${index}`)} label={`Step ${index + 1} title`} required hideLabel>
                       {({ id, describedBy, invalid }) => (
                         <Input
                           id={id}
@@ -397,6 +478,8 @@ export function ProcedureEditor({
                     />
 
                     <ChecklistEditor
+                      reviewField={reviewField}
+                      step={index}
                       items={step.checklist}
                       label={`Checks for step ${index + 1}`}
                       onChange={(next) =>
@@ -442,6 +525,7 @@ export function ProcedureEditor({
 
       <Panel title="Final checks" subtitle="Checks that belong to the whole job, not to one step.">
         <ChecklistEditor
+          reviewField={reviewField}
           items={values.looseChecklist}
           label="Final checks"
           onChange={(next) => patch({ looseChecklist: next })}
@@ -468,16 +552,34 @@ export function ProcedureEditor({
         ) : (
           <ul className="flex flex-col gap-2">
             {values.tools.map((tool, index) => (
-              <li key={index} className="flex flex-wrap items-end gap-2">
-                <Input
+              <li key={index} className="flex flex-wrap items-start gap-2">
+                <Field {...reviewField(`tool-${index}`)} className="min-w-40 flex-1" label={`Tool ${index + 1} name`} hideLabel>
+                  {({ id, describedBy, invalid }) => (
+                    <Input maxLength={120}
+                      id={id}
+                      aria-describedby={describedBy}
+                      aria-invalid={invalid || undefined}
+                      value={tool.name}
+                      placeholder="Torx T20 screwdriver"
+                      onChange={(event) =>
+                        patch({
+                          tools: values.tools.map((entry, i) =>
+                            i === index ? { ...entry, name: event.target.value } : entry,
+                          ),
+                        })
+                      }
+                    />
+                  )}
+                </Field>
+                <Textarea rows={2} maxLength={300}
                   className="min-w-40 flex-1"
-                  value={tool.name}
-                  aria-label={`Tool ${index + 1} name`}
-                  placeholder="Torx T20 screwdriver"
+                  value={tool.notes}
+                  aria-label={`Tool ${index + 1} notes`}
+                  placeholder="Tool notes (optional)"
                   onChange={(event) =>
                     patch({
                       tools: values.tools.map((entry, i) =>
-                        i === index ? { ...entry, name: event.target.value } : entry,
+                        i === index ? { ...entry, notes: event.target.value } : entry,
                       ),
                     })
                   }
@@ -561,7 +663,7 @@ export function ProcedureEditor({
                       { ...entry, attachmentId: null, attachmentName: null } : entry) })}
                   />
                 )}
-                <Field label="Kind" className="sm:col-span-1">
+                <Field label="Kind" className="sm:col-span-2">
                   {({ id }) => (
                     <Select
                       id={id}
@@ -585,10 +687,14 @@ export function ProcedureEditor({
                     />
                   )}
                 </Field>
-                <Field label="Label" required className="sm:col-span-2">
-                  {({ id }) => (
+                <Field {...reviewField(`reference-${index}`)} label="Label" required className="sm:col-span-4">
+                  {({ id, describedBy, invalid }) => (
                     <Input
                       id={id}
+                      aria-describedby={describedBy}
+                      aria-invalid={invalid || undefined}
+                      placeholder={reference.attachmentName?.slice(0, 200)}
+                      maxLength={200}
                       value={reference.label}
                       onChange={(event) =>
                         patch({
@@ -600,11 +706,12 @@ export function ProcedureEditor({
                     />
                   )}
                 </Field>
-                <Field label="Manual name" className="sm:col-span-1">
+                <Field label="Manual name" className="sm:col-span-3">
                   {({ id }) => (
                     <Input
                       id={id}
                       value={reference.manualName}
+                      maxLength={200}
                       onChange={(event) =>
                         patch({
                           references: values.references.map((entry, i) =>
@@ -615,15 +722,19 @@ export function ProcedureEditor({
                     />
                   )}
                 </Field>
-                <Field label="Pages" className="sm:col-span-1">
-                  {({ id }) => (
+                <Field id={reviewField(`pages-${index}`).id} label="Pages" className="sm:col-span-2"
+                  error={reviewField(`pages-${index}`).error ?? reviewField(`last-${index}`).error}>
+                  {({ id, describedBy }) => (
                     <span className="flex items-center gap-1">
                       <Input
                         id={id}
                         type="number"
                         min={1}
-                        className="w-16"
+                        max={10_000}
+                        className="min-w-0 flex-1"
                         aria-label="First page"
+                        aria-invalid={Boolean(reviewField(`pages-${index}`).error) || undefined}
+                        aria-describedby={describedBy}
                         value={reference.pageFrom}
                         onChange={(event) =>
                           patch({
@@ -637,8 +748,12 @@ export function ProcedureEditor({
                       <Input
                         type="number"
                         min={1}
-                        className="w-16"
+                        max={10_000}
+                        className="min-w-0 flex-1"
                         aria-label="Last page"
+                        id={reviewField(`last-${index}`).id}
+                        aria-invalid={Boolean(reviewField(`last-${index}`).error) || undefined}
+                        aria-describedby={describedBy}
                         value={reference.pageTo}
                         onChange={(event) =>
                           patch({
@@ -668,6 +783,7 @@ export function ProcedureEditor({
                       <Input
                         id={id}
                         type="url"
+                        maxLength={1000}
                         value={reference.url}
                         onChange={(event) =>
                           patch({
@@ -688,7 +804,7 @@ export function ProcedureEditor({
 
       <Panel
         title="Notes about specific equipment"
-        subtitle="“On the 2019 model the filter clip is reversed.” Shown on tasks for that unit or model."
+        subtitle={canChooseUnit ? "Choose a unit or type a model name. You can include both." : "Enter a model name for each note."}
         actions={
           <Button
             variant="secondary"
@@ -712,12 +828,29 @@ export function ProcedureEditor({
         ) : (
           <ul className="flex flex-col gap-3">
             {values.equipmentNotes.map((note, index) => (
-              <li key={index} className="grid gap-2 rounded-md border border-line bg-surface-2 p-3 sm:grid-cols-3">
-                <Field label="Model name" help="Or leave empty and name a specific unit instead.">
-                  {({ id }) => (
+              <li key={index} className="grid gap-3 rounded-md border border-line bg-surface-2 p-3 sm:grid-cols-2">
+                {(canChooseUnit || note.assetId) && (
+                  <Field {...reviewField(`unit-${index}`)} label="Specific unit" className="min-w-0"
+                    help={units.find(unit => unit.value === note.assetId)?.hint}>
+                    {({ id, describedBy, invalid }) => (
+                      <Select id={id} describedBy={describedBy} invalid={invalid}
+                        options={unitOptions} value={note.assetId}
+                        onValueChange={assetId => patch({
+                          equipmentNotes: values.equipmentNotes.map((entry, i) =>
+                            i === index ? { ...entry, assetId } : entry),
+                        })}
+                      />
+                    )}
+                  </Field>
+                )}
+                <Field {...reviewField(`model-${index}`)} label="Model name">
+                  {({ id, describedBy, invalid }) => (
                     <Input
                       id={id}
+                      aria-describedby={describedBy}
+                      aria-invalid={invalid || undefined}
                       value={note.assetModelName}
+                      maxLength={200}
                       onChange={(event) =>
                         patch({
                           equipmentNotes: values.equipmentNotes.map((entry, i) =>
@@ -728,11 +861,16 @@ export function ProcedureEditor({
                     />
                   )}
                 </Field>
-                <Field label="Note" required className="sm:col-span-2">
-                  {({ id }) => (
-                    <Input
+                <Field {...reviewField(`note-${index}`)} label="Note" required className="sm:col-span-2">
+                  {({ id, describedBy, invalid }) => (
+                    <Textarea
                       id={id}
+                      rows={2}
+                      aria-describedby={describedBy}
+                      aria-invalid={invalid || undefined}
+                      placeholder="On the 2019 model the filter clip is reversed."
                       value={note.note}
+                      maxLength={2000}
                       onChange={(event) =>
                         patch({
                           equipmentNotes: values.equipmentNotes.map((entry, i) =>
@@ -743,7 +881,7 @@ export function ProcedureEditor({
                     />
                   )}
                 </Field>
-                <div className="flex justify-end sm:col-span-3">
+                <div className="flex justify-end sm:col-span-2">
                   <IconButton
                     label={`Remove note ${index + 1}`}
                     size="sm"
@@ -779,7 +917,7 @@ export function ProcedureEditor({
           variant="secondary"
           size="lg"
           loading={save.pending}
-          disabled={!amountsReady || values.title.trim() === "" || stepCount === 0 || untitledStep >= 0 || stepList.trim() !== ""}
+          disabled={!amountsReady || stepCount === 0 || Boolean(incomplete) || stepList.trim() !== ""}
           icon={<Save aria-hidden="true" />}
           onClick={async event => {
             const scope = editorScope(event.currentTarget);
@@ -798,9 +936,13 @@ export function ProcedureEditor({
         >
           {unconfirmed ? "Confirm previous save" : "Save procedure"}
         </Button>
-        {untitledStep >= 0 && <Button variant="ghost" size="sm"
-          onClick={() => document.getElementById(`${stepFieldsId}-${untitledStep}`)?.focus()}>
-          Give step {untitledStep + 1} a title
+        {incomplete && <Button variant="ghost" size="sm"
+          onClick={() => {
+            const field = document.getElementById(reviewField(incomplete.field).id);
+            field?.focus({ preventScroll: true });
+            field?.scrollIntoView({ block: "center" });
+          }}>
+          {incomplete.action}
         </Button>}
         {stepList.trim() && <span className="text-xs text-ink-2">Add the pasted steps before saving.</span>}
         {!amountsReady && <span className="text-xs text-ink-2">Check the amounts under Materials.</span>}
@@ -825,10 +967,14 @@ function swap<T>(list: readonly T[], a: number, b: number): T[] {
 function ChecklistEditor({
   items,
   label,
+  step,
+  reviewField,
   onChange,
 }: {
   items: readonly EditorChecklistItem[];
   label: string;
+  step?: number;
+  reviewField: (field: string) => { id: string; error?: string };
   onChange: (next: EditorChecklistItem[]) => void;
 }) {
   return (
@@ -849,21 +995,27 @@ function ChecklistEditor({
       ) : (
         <ul className="flex flex-col gap-2">
           {items.map((item, index) => (
-            <li key={index} className="flex flex-wrap items-end gap-2">
-              <Input
-                className="min-w-40 flex-1"
-                inputSize="sm"
-                value={item.text}
-                aria-label={`${label} item ${index + 1}`}
-                placeholder="Filter seated correctly"
-                onChange={(event) =>
-                  onChange(
-                    items.map((entry, i) =>
-                      i === index ? { ...entry, text: event.target.value } : entry,
-                    ),
-                  )
-                }
-              />
+            <li key={index} className="flex flex-wrap items-start gap-2">
+              <Field {...reviewField(`check-${step ?? "final"}-${index}`)} label={`${label} item ${index + 1}`}
+                hideLabel className="min-w-40 flex-1">
+                {({ id, describedBy, invalid }) => (
+                  <Input
+                    id={id}
+                    aria-describedby={describedBy}
+                    aria-invalid={invalid || undefined}
+                    inputSize="sm"
+                    value={item.text}
+                    placeholder="Filter seated correctly"
+                    onChange={(event) =>
+                      onChange(
+                        items.map((entry, i) =>
+                          i === index ? { ...entry, text: event.target.value } : entry,
+                        ),
+                      )
+                    }
+                  />
+                )}
+              </Field>
               <Select
                 selectSize="sm"
                 ariaLabel={`Value required for ${label} item ${index + 1}`}
@@ -876,6 +1028,7 @@ function ChecklistEditor({
                             ...entry,
                             requiresValue:
                               value === "none" ? null : (value as EditorChecklistItem["requiresValue"]),
+                            unit: value === "number" ? entry.unit : null,
                           }
                         : entry,
                     ),

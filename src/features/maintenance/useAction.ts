@@ -56,6 +56,8 @@ export interface UseActionState<I, O> {
 export const ERROR_MESSAGES: Record<string, string> = {
   reference_file_unavailable: "A referenced file is no longer available. Choose another file or remove that file from the reference.",
   reference_page_unavailable: "Only a PDF can supply a page number.",
+  page_range: "Check the page range. The last page cannot come before the first.",
+  equipment_note_target: "Choose a unit or type a model name for each equipment note.",
   completion_request_mismatch: "This confirmation belongs to another task or account. Reopen this task before recording work.",
   completion_account_changed: "The signed-in account changed. Sign back into the account that started this record, then retry.",
   completion_supply_changed: "A supply changed or was archived. Review the current supply and quantity before recording work.",

@@ -1886,6 +1886,62 @@ describe("procedure authoring", () => {
     ],
   };
 
+  it("rejects new links to missing, retired or replaced units before changing a procedure", async () => {
+    const { db } = world.handle;
+    const retired = makeAsset(world);
+    const replaced = makeAsset(world);
+    const active = makeAsset(world);
+    const { procedureId, versionId } = expectOk(await createProcedure({ title: "Original" }));
+    writeTx(db, tx => {
+      tx.update(asset).set({ status: "retired" }).where(eq(asset.id, retired)).run();
+      tx.update(asset).set({ replacedByAssetId: active }).where(eq(asset.id, replaced)).run();
+    });
+    const request = (assetId: string | null, assetModelName: string) => ({
+      procedureId, expectedVersionId: versionId,
+      content: { ...content, equipmentNotes: [{ assetId, assetModelName, note: "Check the seal." }] },
+    });
+    for (const id of ["missing-unit", retired, replaced]) {
+      const input = request(id, "Model A");
+      expect(expectFail(await saveProcedureDraft(input)).error).toBe("procedure_equipment_unavailable");
+      expect(expectFail(await saveProcedure(input)).error).toBe("procedure_equipment_unavailable");
+    }
+    expect(expectFail(await saveProcedure(request(null, "   "))).error).toBe("equipment_note_target");
+    expect(loadProcedureDetail(db, procedureId)).toMatchObject({
+      title: "Original", currentVersionId: null, editor: { version: { steps: [], equipmentNotes: [] } },
+    });
+    expectOk(await saveProcedure(request(active, "  ")));
+    expect(loadProcedureDetail(db, procedureId)?.shown?.equipmentNotes).toMatchObject([
+      { assetId: active, assetModelName: null, note: "Check the seal." },
+    ]);
+  });
+
+  it("keeps historical equipment links across drafts and forks without adding more or rewriting prior notes", async () => {
+    const { db } = world.handle;
+    const assetId = makeAsset(world, { name: "Original unit" });
+    const { procedureId, versionId } = expectOk(await createProcedure({ title: content.title }));
+    const note = { assetId, assetModelName: "Model B", note: "Check the clip." };
+    const current = { ...content, equipmentNotes: [note] };
+    writeTx(db, tx => tx.update(asset).set({ status: "planned" }).where(eq(asset.id, assetId)).run());
+    expectOk(await saveProcedureDraft({ procedureId, content: current }));
+    writeTx(db, tx => tx.update(asset).set({ status: "retired" }).where(eq(asset.id, assetId)).run());
+    const opened = { procedureId, expectedVersionId: versionId, content: current };
+    expectOk(await saveProcedure(opened));
+    const duplicate = { ...current, equipmentNotes: [note, { ...note, note: "Extra link" }] };
+    expect(expectFail(await saveProcedure({ ...opened, content: duplicate })).error).toBe("procedure_equipment_unavailable");
+    expect(loadProcedureDetail(db, procedureId)?.versions).toHaveLength(1);
+    const edited = { ...note, note: "Check both clips." };
+    const next = expectOk(await saveProcedure({ ...opened, content: { ...current, equipmentNotes: [edited] } }));
+    expect(loadProcedureDetail(db, procedureId)?.editor?.version.equipmentNotes).toMatchObject([
+      { ...edited, assetName: "Original unit" },
+    ]);
+    const removed = expectOk(await saveProcedure({ procedureId, expectedVersionId: next.versionId, content }));
+    expect(expectFail(await saveProcedure({ ...opened, expectedVersionId: removed.versionId })).error)
+      .toBe("procedure_equipment_unavailable");
+    expect(loadProcedureDetail(db, procedureId, versionId)?.shown?.equipmentNotes).toMatchObject([note]);
+    expect(loadProcedureDetail(db, procedureId, next.versionId)?.shown?.equipmentNotes).toMatchObject([edited]);
+    expect(loadProcedureDetail(db, procedureId)?.shown?.equipmentNotes).toMatchObject(content.equipmentNotes);
+  });
+
   it("reads a full plan and procedure supply list in one query each, excluding future deliveries", async () => {
     const { db, sqlite } = world.handle;
     const materials = Array.from({ length: 40 }, () => ({ partId: makePart(world), qtyMilli: 1000, isRequired: true }));
@@ -2230,6 +2286,17 @@ describe("procedure authoring", () => {
         .where(eq(procedureVersion.procedureId, created.procedureId))
         .all(),
     ).toHaveLength(2);
+  });
+
+  it("leaves a draft editable after a reversed reference range", async () => {
+    const created = expectOk(await createProcedure({ title: "Check page numbers" }));
+    const save = (pageFrom: number | null) => saveProcedure({
+      procedureId: created.procedureId, expectedVersionId: created.versionId,
+      content: { ...content, references: [{ ...content.references[0]!, pageFrom, pageTo: 2 }] },
+    });
+    expect(expectFail(await save(null)).error).toBe("page_range");
+    expect(expectFail(await save(10)).error).toBe("page_range");
+    expectOk(await save(2));
   });
 
   it("preserves references to uploaded files when an editor publishes an unrelated change", async () => {

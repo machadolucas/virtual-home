@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { requireSessionPage } from "@/server/auth/session";
-import { Badge, Panel, buttonClasses } from "@/ui";
+import { Badge, Panel, buttonClasses, type SelectOption } from "@/ui";
+import type { Db } from "@/db/client";
 import { formatDate, formatInstant, formatMinutes } from "@/features/maintenance/dueDate";
 import { formatQty } from "@/features/maintenance/materials";
 import { savedSupplyLine } from "@/features/maintenance/materialDraft";
@@ -9,12 +10,29 @@ import { ProcedureEquipmentNotes, ProcedureReadChecklist, ProcedureReferenceList
 import { procedureReferenceEditorValue } from "@/features/maintenance/procedureReferenceInput";
 import type { ProcedureEditorProps } from "@/features/maintenance/ProcedureEditor";
 import { loadMembers, maintenanceContext } from "@/server/queries/maintenance/context";
+import { listEquipmentChoices } from "@/server/queries/assets/equipmentChoices";
 import { listMaterialOptions } from "@/server/queries/maintenance/plans";
 import { loadProcedureDetail, type ProcedureDetail } from "@/server/queries/maintenance/procedures";
 import { SourceScheduleLinks } from "@/features/maintenance/SourceScheduleLinks";
 import { ProcedureLink, ProcedureSurface } from "./ProcedureRecordView";
 
 export const metadata: Metadata = { title: "Procedure" };
+
+function procedureUnits(db: Db, version: NonNullable<ProcedureDetail["editor"]>["version"]) {
+  const options = new Map<string, SelectOption>();
+  for (const unit of listEquipmentChoices(db)) {
+    if (unit.status !== "installed" && unit.status !== "planned") continue;
+    const model = [unit.manufacturer, unit.modelName].filter(Boolean).join(" ");
+    const hint = [unit.locationName, model, unit.status === "planned" && "Planned"].filter(Boolean).join(" · ");
+    options.set(unit.id, { value: unit.id, label: unit.name, hint });
+  }
+  for (const { assetId, assetName } of version.equipmentNotes) {
+    if (assetId && !options.has(assetId)) {
+      options.set(assetId, { value: assetId, label: assetName ?? "Previous unit", hint: "No longer active", disabled: true });
+    }
+  }
+  return [...options.values()];
+}
 
 /** Read the published instructions or a specific published version from history. */
 export default async function ProcedurePage(props: {
@@ -55,6 +73,7 @@ export default async function ProcedurePage(props: {
     expectedVersionId: editVersion.versionId,
     accountId: session.user.id,
     parts: listMaterialOptions(db),
+    units: procedureUnits(db, editVersion),
     initial: {
       title: detail.title,
       summary: detail.summary ?? "",

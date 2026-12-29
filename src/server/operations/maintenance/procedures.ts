@@ -155,6 +155,31 @@ function draftOf(tx: Db, procedureId: string): typeof procedureVersion.$inferSel
   );
 }
 
+/** A retired unit may keep its existing links, but cannot acquire additional ones. */
+function checkEquipmentNotes(tx: Db, notes: z.infer<typeof draftContent>["equipmentNotes"], sourceVersionId: string | null) {
+  const ids = new Set<string>();
+  for (const note of notes) {
+    if (note.assetId) ids.add(note.assetId);
+    else if (!note.assetModelName) {
+      throw new ValidationError("equipment_note_target", "Choose a specific unit or enter a model name.");
+    }
+  }
+  if (!ids.size) return;
+
+  const units = tx.select({ id: asset.id, status: asset.status, replacedBy: asset.replacedByAssetId })
+    .from(asset).where(inArray(asset.id, [...ids])).all();
+  const unavailable = units.filter(unit => unit.replacedBy !== null ||
+    (unit.status !== "installed" && unit.status !== "planned"));
+  const previous = sourceVersionId && unavailable.length
+    ? tx.select({ id: procedureEquipmentNote.assetId }).from(procedureEquipmentNote)
+      .where(eq(procedureEquipmentNote.versionId, sourceVersionId)).all() : [];
+  if (units.length !== ids.size || unavailable.some(unit =>
+    notes.filter(note => note.assetId === unit.id).length > previous.filter(note => note.id === unit.id).length
+  )) {
+    throw new ConflictError("procedure_equipment_unavailable", "Choose an available unit or enter a model name.");
+  }
+}
+
 /** Replace every child row of a draft version with the submitted content. */
 function writeDraftChildren(
   tx: Db,
@@ -171,6 +196,7 @@ function writeDraftChildren(
     throw new ConflictError("plan_materials_changed", "The saved supply list changed. Review it before editing again.");
   }
   const materials = prepareMaterials(tx, content.materials, saved, expectedUnits);
+  checkEquipmentNotes(tx, content.equipmentNotes, sourceVersionId);
 
   // Children first: `procedure_checklist_item.step_id` cascades from the step, so deleting steps
   // before checklist items would take step-level items with them and leave the loose ones behind.
@@ -244,8 +270,8 @@ function writeDraftChildren(
     if (ref.attachmentId && !tx.select({ id: attachment.id }).from(attachment).where(eq(attachment.id, ref.attachmentId)).get()) {
       throw new ValidationError("reference_file_unavailable", "Choose another saved file or remove the file from this reference.");
     }
-    if (ref.pageTo !== null && ref.pageTo !== undefined && (ref.pageFrom ?? null) === null) {
-      throw new ValidationError("page_range", "a page range needs a first page");
+    if (ref.pageTo != null && (ref.pageFrom == null || ref.pageTo < ref.pageFrom)) {
+      throw new ValidationError("page_range", "Enter a first page and a last page at or after it.");
     }
     tx.insert(procedureReference)
       .values({
@@ -263,18 +289,12 @@ function writeDraftChildren(
   }
 
   for (const note of content.equipmentNotes) {
-    if ((note.assetId ?? null) === null && (note.assetModelName ?? null) === null) {
-      throw new ValidationError(
-        "equipment_note_target",
-        "an equipment note needs either a specific unit or a model name",
-      );
-    }
     tx.insert(procedureEquipmentNote)
       .values({
         id: newId(),
         versionId,
         assetId: note.assetId ?? null,
-        assetModelName: note.assetModelName ?? null,
+        assetModelName: note.assetModelName || null,
         note: note.note,
       })
       .run();
