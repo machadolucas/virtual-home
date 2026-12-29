@@ -1,9 +1,14 @@
 "use client";
 import Link from "next/link";
 import type { Route } from "next";
-import { useSyncExternalStore } from "react";
-import { ArrowRight, ChevronDown } from "lucide-react";
-import { Button } from "@/ui";
+import { Fragment, useState, useSyncExternalStore } from "react";
+import {
+  ArrowRight, BookOpen, CalendarCheck, ChevronDown, ClipboardList, ContactRound,
+  FileText, FolderKanban, House, Network, Package, Plug, ScrollText, ShoppingCart,
+  Trees, Wrench, type LucideIcon,
+} from "lucide-react";
+import { equipmentImportHref } from "../equipment/new/links";
+
 const key = "vh-home-map-collapsed";
 const localChange = "vh-home-map";
 let unsavedOpen: boolean | null = null;
@@ -42,56 +47,142 @@ function setGuideOpen(open: boolean) {
   window.dispatchEvent(new Event(localChange));
 }
 
-const steps: { title: string; description: string; links: { href: Route; label: string }[] }[] = [
-  { title: "House & belongings", description: "Equipment and trees belong to places in your house.", links: [{ href: "/house", label: "House view" }, { href: "/equipment", label: "Equipment" }, { href: "/house?scope=trees", label: "Trees" }] },
-  { title: "Plans → tasks", description: "Plans create tasks. Projects collect related work.", links: [{ href: "/plans", label: "Maintenance plans" }, { href: "/today#work-queue", label: "Tasks" }, { href: "/projects", label: "Projects" }] },
-  { title: "Prepare & do", description: "Tasks use instructions, supplies and professional help.", links: [{ href: "/procedures", label: "Instructions" }, { href: "/supplies", label: "Supplies" }, { href: "/supplies/shopping", label: "Shopping" }, { href: "/providers", label: "Professionals" }] },
-  { title: "Work → records", description: "Completions preserve history; documents support your records.", links: [{ href: "/history", label: "Completed work" }, { href: "/documents", label: "Documents" }] },
+interface Connection {
+  title: string;
+  detail: string;
+  icon: LucideIcon;
+  href: Route;
+}
+
+interface Step {
+  title: string;
+  icon: LucideIcon;
+  description: string;
+  example: string;
+  links: Connection[];
+  action: { label: string; href: Route };
+}
+
+const documents: Connection = { title: "Documents", detail: "Manuals and photos", href: "/documents", icon: FileText };
+const supplies: Connection = { title: "Supplies", detail: "Parts that fit", href: "/supplies", icon: Package };
+const procedures: Connection = { title: "Procedures", detail: "Steps to follow", href: "/procedures", icon: BookOpen };
+const equipment: Connection = { title: "Equipment", detail: "The unit to service", href: "/equipment", icon: Wrench };
+const providers: Connection = { title: "Providers", detail: "Who did the work", href: "/providers", icon: ContactRound };
+
+const steps: Step[] = [
+  {
+    title: "Equipment", icon: Wrench,
+    description: "Add a unit once to keep its manual, parts and service history together.",
+    example: "Save a ventilation unit so you can find the right filter next time.",
+    links: [
+      documents, supplies,
+      { title: "Systems", detail: "Units that work together", href: "/equipment/systems", icon: Network },
+      { title: "Home Assistant", detail: "Devices and readings", href: equipmentImportHref(), icon: Plug },
+    ],
+    action: { label: "Add equipment", href: "/equipment/new" },
+  },
+  {
+    title: "Plans", icon: ClipboardList,
+    description: "Choose what needs care and how often. A plan puts the next task on Today.",
+    example: "Schedule a filter change every six months.",
+    links: [
+      equipment,
+      { title: "House", detail: "A room or area", href: "/house", icon: House },
+      { title: "Trees", detail: "Outdoor care", href: "/house?scope=trees", icon: Trees },
+      procedures,
+    ],
+    action: { label: "Maintenance plans", href: "/plans" },
+  },
+  {
+    title: "Tasks", icon: CalendarCheck,
+    description: "Do the work once or follow a plan. Record what you used when you finish.",
+    example: "Check the filter size, follow the steps and record the replacement.",
+    links: [
+      procedures, { ...supplies, detail: "What you need" },
+      { title: "Shopping", detail: "What to buy", href: "/supplies/shopping", icon: ShoppingCart },
+      { ...providers, detail: "Book a professional" },
+    ],
+    action: { label: "View tasks", href: "/today#work-queue" },
+  },
+  {
+    title: "History", icon: ScrollText,
+    description: "Finished work stays with the unit. Check when it was serviced and who did it.",
+    example: "Look up the last filter change before buying another filter.",
+    links: [
+      { ...equipment, detail: "Service history" }, { ...documents, detail: "Photos and invoices" },
+      providers, { title: "Projects", detail: "Related work and costs", href: "/projects", icon: FolderKanban },
+    ],
+    action: { label: "Completed work", href: "/history" },
+  },
 ];
 
-export function Relationships() {
+export function Relationships({ example }: { example: { id: string; name: string } | null }) {
   const open = useSyncExternalStore(subscribe, guideIsOpen, () => false);
+  const [selected, select] = useState(0);
+  const step = steps[selected]!;
   return (
-    <section aria-labelledby="home-records-guide-title" className="space-y-2 border-t border-line pt-3">
-      <h2 id="home-records-guide-title">
-        <Button
-          variant="ghost"
-          size="lg"
-          aria-expanded={open}
-          aria-controls="home-relationships"
-          aria-describedby="home-records-guide-help"
-          onClick={() => setGuideOpen(!open)}
-          iconTrailing={<ChevronDown aria-hidden="true" className={open ? "size-4 rotate-180" : "size-4"} />}
-        >
-          Home records guide
-        </Button>
-      </h2>
-      <p id="home-records-guide-help" className="px-4 text-sm text-ink-3">
-        Find equipment, maintenance plans, supplies and documents.
-      </p>
-      <div id="home-relationships" hidden={!open}>
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {steps.map((step, index) => (
-            <div key={step.title} className="relative rounded-lg border border-line bg-surface p-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold">{step.title}</h3>
-                {index < steps.length - 1 && <ArrowRight aria-hidden="true" className="size-4 shrink-0 text-ink-3" />}
-              </div>
-              <p className="mt-1 text-xs text-ink-3">{step.description}</p>
-              <div className="mt-2 flex flex-col">
-                {step.links.map(link => (
-                  <Link key={link.href} href={link.href} className="py-1.5 text-sm text-accent-text underline-offset-2 hover:underline">
-                    {link.label}
-                  </Link>
-                ))}
-              </div>
+    <section aria-labelledby="home-records-guide-title" className="@container rounded-xl border border-line bg-surface">
+      <div className="flex flex-col px-2 @2xl:flex-row @2xl:items-center @2xl:gap-6 @2xl:px-4">
+        <h2 id="home-records-guide-title">
+          <button type="button" className="flex min-h-11 w-full items-center justify-between gap-2 px-1 text-sm font-semibold text-ink hover:text-accent-text"
+            aria-expanded={open} aria-controls="home-relationships" onClick={() => setGuideOpen(!open)}>
+            How records connect
+            <ChevronDown aria-hidden="true" className={open ? "size-4 rotate-180" : "size-4"} />
+          </button>
+        </h2>
+        <div className="flex flex-1 items-center justify-between gap-0.5 pb-1 @2xl:py-1">
+          {steps.map(({ title, icon: Icon }, index) => (
+            <Fragment key={title}>
+              {index > 0 && <ArrowRight aria-hidden="true" className="size-3 shrink-0 text-ink-3 @md:size-4" />}
+              <button type="button" aria-pressed={open && selected === index} aria-controls="home-relationships"
+                className="flex min-h-11 flex-1 flex-col items-center justify-center gap-1 rounded-lg px-0.5 text-xs font-medium text-ink-2 hover:bg-surface-2 aria-pressed:bg-accent-soft aria-pressed:text-accent-text @md:flex-row @md:gap-2 @md:px-2 @md:text-sm"
+                onClick={() => {
+                  select(index);
+                  setGuideOpen(!open || selected !== index);
+                }}>
+                <Icon aria-hidden="true" className="size-4 shrink-0" />
+                {title}
+              </button>
+            </Fragment>
+          ))}
+        </div>
+      </div>
+      <div id="home-relationships" hidden={!open} className="border-t border-line p-3 @md:p-4">
+        <p aria-live="polite" aria-atomic="true" className="text-center text-sm font-medium">
+          <span className="sr-only">{step.title}. </span>{step.description}
+        </p>
+        <div className="mx-auto mt-1 hidden h-3 w-px bg-line-strong @xl:block" aria-hidden="true" />
+        <div className="mx-auto hidden h-px w-3/4 bg-line-strong @xl:block" aria-hidden="true" />
+        <div className="mt-2 grid grid-cols-2 gap-2 @xl:mt-0 @xl:grid-cols-4 @xl:gap-0">
+          {step.links.map(({ title, detail, href, icon: Icon }) => (
+            <div key={href} className="flex flex-col @xl:px-1">
+              <div aria-hidden="true" className="mx-auto hidden h-3 w-px bg-line-strong @xl:block" />
+              <Link href={href} prefetch={false}
+                className="flex flex-1 items-center gap-2 rounded-lg border border-line bg-paper p-2 text-xs hover:border-accent @xl:px-3">
+                <Icon aria-hidden="true" className="size-4 shrink-0 text-accent-text" />
+                <span><span className="block font-medium text-accent-text @md:text-sm">{title}</span>
+                  <span className="block text-ink-3">{detail}</span></span>
+              </Link>
             </div>
           ))}
         </div>
-        <div className="mt-2 flex flex-wrap gap-x-5 text-xs text-ink-3">
-          <Link href="/notifications" className="py-2">Notifications</Link>
-          <Link href="/search" className="py-2">Search everything</Link>
-          <Link href="/settings" className="py-2">Settings</Link>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 text-sm text-ink-2">
+          {selected === 0 && example ? (
+            <Link prefetch={false} href={`/equipment/${example.id}?tab=documents`}
+              className="inline-flex min-h-11 min-w-0 items-center gap-2 py-2 text-accent-text hover:underline">
+              <span className="wrap-anywhere">See the manual for {example.name}</span>
+              <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+            </Link>
+          ) : <p className="py-2"><span className="font-medium">Example</span> · {step.example}</p>}
+          <div className="flex flex-wrap gap-x-4">
+            {selected === 0 && (
+              <Link href="/equipment" prefetch={false} className="inline-flex min-h-11 items-center text-accent-text hover:underline">View equipment</Link>
+            )}
+            <Link href={step.action.href} prefetch={false}
+              className="inline-flex min-h-11 items-center gap-1 font-medium text-accent-text hover:underline">
+              {step.action.label}<ArrowRight aria-hidden="true" className="size-4" />
+            </Link>
+          </div>
         </div>
       </div>
     </section>

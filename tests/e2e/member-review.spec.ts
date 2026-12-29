@@ -41,13 +41,13 @@ test("owners manage access while members retain ordinary household access", asyn
   } finally { await owner.context.close(); await member.context.close(); }
 });
 
-test("Today opens on household work and keeps the records guide optional", async ({ page, isMobile }) => {
+test("Today opens on household work and keeps the records guide optional", async ({ page, isMobile }, info) => {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas");
   const work = page.locator('main a[href^="/tasks/"]')
     .or(page.getByRole("heading", { name: "Nothing due in the next 30 days", exact: true })).first();
-  const region = page.getByRole("region", { name: "Home records guide", exact: true });
-  const guide = region.getByRole("button", { name: "Home records guide", exact: true });
+  const region = page.getByRole("region", { name: "How records connect", exact: true });
+  const guide = region.getByRole("button", { name: "How records connect", exact: true });
   await expect(page.getByRole("link", { name: "Add work", exact: true })).toHaveCount(1);
   const system = page.getByRole("region", { name: "System status" });
   await expect(system.getByRole("heading")).toBeVisible();
@@ -72,9 +72,25 @@ test("Today opens on household work and keeps the records guide optional", async
   await expect(region.getByRole("link")).toHaveCount(0);
 
   await guide.press("Enter");
-  await expect(region.getByRole("link")).toHaveCount(15);
+  await expect(region.getByRole("button", { name: "Equipment" })).toHaveAttribute("aria-pressed", "true");
+  await expect(region.getByRole("link", { name: "Add equipment" })).toHaveAttribute("href", "/equipment/new");
+  await expect(region.getByRole("link", { name: /Home Assistant/ })).toHaveAttribute("href", /home-assistant/);
+  await expect(region.getByRole("link", { name: /Systems/ })).toHaveAttribute("href", "/equipment/systems");
+  await expect(region.getByRole("link", { name: /Supplies/ })).toHaveAttribute("href", "/supplies");
+  await info.attach("home-map", { body: await region.screenshot({ scale: "css" }), contentType: "image/png" });
+  for (const [step, destinations] of [
+    ["Plans", ["/equipment", "/house", "/house?scope=trees", "/procedures", "/plans"]],
+    ["Tasks", ["/procedures", "/supplies", "/supplies/shopping", "/providers", "/today#work-queue"]],
+    ["History", ["/equipment", "/documents", "/providers", "/projects", "/history"]],
+  ] as const) {
+    const button = region.getByRole("button", { name: step, exact: true });
+    await button.press("Space");
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    expect(await region.getByRole("link").evaluateAll(links => links.map(link => link.getAttribute("href")))).toEqual(destinations);
+  }
+  await region.getByRole("button", { name: "Equipment" }).press("Enter");
   expect(await page.evaluate(() => localStorage.getItem("vh-home-map-collapsed"))).toBe("0");
-  await region.getByRole("link", { name: "Documents", exact: true }).press("Enter");
+  await region.getByRole("link", { name: /^Documents/ }).press("Enter");
   await expect(page).toHaveURL(/\/documents$/);
   await page.goBack();
   await expect(guide).toHaveAttribute("aria-expanded", "true");
@@ -90,7 +106,7 @@ test("Today opens on household work and keeps the records guide optional", async
     });
   });
   await guide.press("Enter");
-  await expect(region.getByRole("link", { name: "Documents", exact: true })).toBeVisible();
+  await expect(region.getByRole("link", { name: /^Documents/ })).toBeVisible();
   await guide.press("Space");
   await expect(region.getByRole("link")).toHaveCount(0);
 });
@@ -100,12 +116,15 @@ test("Today relationships and reversible HA ignore remain usable on a narrow pho
   try {
     await page.setViewportSize({ width: 360, height: 780 });
     await expect(page.getByRole("heading", { name: "Work queue", exact: true })).toBeVisible();
-    const guide = page.getByRole("button", { name: "Home records guide", exact: true });
+    const guide = page.getByRole("button", { name: "How records connect", exact: true });
     await expect(guide).toHaveAttribute("aria-expanded", "false");
     await guide.click();
     await page.reload();
     await expect(guide).toHaveAttribute("aria-expanded", "true");
-    await expect(page.getByRole("link", { name: "Trees", exact: true })).toBeVisible();
+    const map = page.getByRole("region", { name: "How records connect" });
+    await map.getByRole("button", { name: "Plans" }).click();
+    await expect(map.getByRole("link", { name: /^Trees/ })).toBeVisible();
+    expect(await map.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     await page.getByRole("link", { name: "Mine and shared", exact: true }).click();
     await expect(page).toHaveURL(/scope=mine/);
     await page.getByRole("link", { name: /Needs action/ }).click();

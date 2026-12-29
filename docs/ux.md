@@ -562,6 +562,12 @@ one, because every convenient shortcut is a way to write a lie. So, concretely:
 
 ### 10.2 `/today`
 
+**How records connect** shows how work on equipment moves from a plan to a task
+and then to history. Select a step to see related records and where to go next.
+Equipment shows an installed unit with a linked manual when one is available.
+Other examples illustrate a filter change without creating records. The map opens
+above the work queue and remembers whether you left it expanded on this browser.
+
 Five sections from `groupToday`, in this order: **Needs attention** (overdue or due today, split
 into yours / shared / the other member's), **Ready to do** (inside 7 days), **Condition alerts**
 (HA-derived, with the reading and the threshold), **Blocked / waiting**, **Upcoming 30 days**. A
