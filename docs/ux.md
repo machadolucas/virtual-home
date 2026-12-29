@@ -904,14 +904,18 @@ member. Equipment that has gone out of service stays listed until explicitly rem
 On the **Systems** list, **Unassigned routes in House** groups the available drawings by type.
 When two or more known types have no active system with their name or kind, **Review systems**
 offers to create one system per type in a single save, up to 200 routes in total. Expand
-each group to inspect the runs. You can uncheck groups or exclude planned runs. The review
+each group to inspect the runs. Uncheck an exception, or filter by name, reference, room
+or endpoint and choose **Leave out matches**. Search keeps other routes selected and
+shows how many are outside the results. The footer shows the total across all checked
+groups, including planned routes and equipment. Individual choices survive switching groups
+or planned runs off and back on. Empty groups skip their equipment too. The review
 can also include ungrouped equipment when one to three saved symbols match a type.
 Check the units you want under each group. Unchecking the group leaves its units out.
 If a selected route or unit changes, none of the groups are saved. Room coverage
 and drawings stay as they were.
 
 Choose the type to start with an empty selection or **Review all** to review up to 200
-runs of that type together, including planned runs. Back lets you adjust the selection.
+runs of that type together, including planned runs. **Edit selection** lets you adjust the list.
 The **All** status includes both installed and planned routes in a single search.
 Inside a system, expand **Routes** to find linked runs by name, medium, room, endpoint or
 installation status. **Show more** reveals the next matches. These filters leave links intact.
@@ -937,9 +941,11 @@ drawn on the map. Linking routes to an existing system leaves members and covera
 
 On an active system page, expand **Routes** to move matches straight to another active system
 or split them into a new one. The review includes all matching current routes, even beyond
-the first page. **Change selection** lets you uncheck runs. Similar names have a reference
+the first page. **Edit selection** lets you uncheck runs. Similar names have a reference
 to help tell them apart. Up to 200 routes move together. Archived and unresolved runs stay
 behind, as do the original system, its members, coverage and work.
+When opening a specific route from House or search, **Move this route** takes just that
+run to an existing or new system in one save. Only active source systems offer this shortcut.
 
 ### 10.2 Quantities
 

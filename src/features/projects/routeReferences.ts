@@ -1,7 +1,7 @@
 /** Assign identifiers on the complete list, before grouping by floor, system or filter.
  * A route can have many vertices in the same room and appear in more than one floor. */
 export function routeReferences(rows: readonly { id: string; name: string; medium: string }[]) {
-  return duplicateReferences(rows, row => JSON.stringify([row.name.normalize().trim().toLowerCase(), row.medium]));
+  return duplicateReferences(rows, row => JSON.stringify([row.name.normalize().trim().replace(/\s+/gu, " ").toLowerCase(), row.medium]));
 }
 
 /** Repeated rows for one ID do not make a duplicate. Expand colliding suffixes together. */

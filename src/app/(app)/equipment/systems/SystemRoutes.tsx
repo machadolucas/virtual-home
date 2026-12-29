@@ -237,7 +237,7 @@ function RouteDialog({ draft, onClose, opener, active = true, onMove }: {
         {!review && planned > 0 && <span className="mr-auto text-xs text-ink-2">{planned} planned</span>}
         {review && !initialRoute && !call.unconfirmed
           ? <Button className="min-h-11 sm:min-h-9" variant="ghost" disabled={call.pending}
-            onClick={() => { call.reset(); setReview(false); }}>{source ? "Change selection" : "Back"}</Button>
+            onClick={() => { call.reset(); setReview(false); }}>Edit selection</Button>
           : <Button className="min-h-11 sm:min-h-9" variant="ghost" disabled={call.pending} onClick={cancel}>Cancel</Button>}
         <Button className="min-h-11 sm:min-h-9" variant="primary" loading={call.pending} disabled={!ready}
           onClick={proceed}>
@@ -312,8 +312,8 @@ function RouteDialog({ draft, onClose, opener, active = true, onMove }: {
           </p>}
           <div className="flex flex-wrap items-center justify-between gap-1">
             <p className="text-xs font-medium">{reviewed.length - planned} installed · {planned} planned</p>
-            {initialRoute && <Button size="sm" className="min-h-11 text-accent-text sm:min-h-8" variant="ghost"
-              onClick={() => { call.reset(); setReview(false); }}>Change selection</Button>}
+            {initialRoute && !source && <Button size="sm" className="min-h-11 text-accent-text sm:min-h-8" variant="ghost"
+              onClick={() => { call.reset(); setReview(false); }}>Edit selection</Button>}
           </div>
           <ul aria-label="Selected routes" tabIndex={0}
             className="max-h-56 divide-y divide-line overflow-y-auto rounded-md border border-line focus-visible:outline-ring">
@@ -366,6 +366,7 @@ export function FocusedRoute({ active, focus, choices, systems, accountId, candi
   systems: Target[];
 }) {
   const opener = useRef<HTMLButtonElement>(null);
+  const moveOpener = useRef<HTMLButtonElement>(null);
   const revealed = useRef(false);
   useLayoutEffect(() => {
     // A query-only navigation can reuse the scroller from another long system.
@@ -403,6 +404,17 @@ export function FocusedRoute({ active, focus, choices, systems, accountId, candi
             className="inline-flex min-h-11 items-center gap-1 px-2 text-sm text-accent-text hover:underline">
             <MapPin aria-hidden="true" className="size-4" /> Locate in House
           </Link>
+          {focus.system?.status === "active" && (
+            <Button ref={moveOpener} size="sm" className="min-h-11 sm:min-h-9"
+              onClick={() => {
+                if (focus.system?.status !== "active") return;
+                setDraft({
+                  operation: "organize", source: focus.system, group: "all", accountId,
+                  initialRoute: focus.route, choices: [focus.route], candidates: [],
+                  systems: systems.filter(row => row.status === "active"),
+                });
+              }}>Move this route</Button>
+          )}
           <Button ref={opener} size="sm" className="min-h-11 sm:min-h-9"
             onClick={() => setDraft(snapshot(focus))}>
             {focus.system ? "Unlink this route" : "Organize this route"}
@@ -413,7 +425,8 @@ export function FocusedRoute({ active, focus, choices, systems, accountId, candi
       <EmptyState title="Route unavailable"
         description="This link doesn’t identify a single current route. Open All systems to review the available routes." />
     )}
-    {draft && <RouteDialog draft={draft} active={active} opener={opener} onClose={() => setDraft(null)} />}
+    {draft && <RouteDialog draft={draft} active={active}
+      opener={draft.operation === "organize" && draft.source ? moveOpener : opener} onClose={() => setDraft(null)} />}
   </>;
 }
 

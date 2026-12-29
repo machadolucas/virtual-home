@@ -16,3 +16,12 @@ it("keeps similar runs distinct without numbering separate floors of the same ro
   expect(three.get(colliding.id)).toBe("Ref " + colliding.id);
   expect(three.get(west.id)).toBe(twins.get(west.id));
 });
+
+it("adds references when only the whitespace between words differs", () => {
+  const run = { id: "route-east-00000001", name: "Kitchen drain", medium: "waste" };
+  const twin = { ...run, id: "route-west-00000002", name: "Kitchen   \t drain" };
+  const other = { ...run, id: "route-west-00000003", name: "Kitchendrain" };
+  expect(routeReferences([run, twin, other])).toEqual(new Map([
+    [run.id, "Ref …00000001"], [twin.id, "Ref …00000002"],
+  ]));
+});

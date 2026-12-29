@@ -24,10 +24,10 @@ test("set up multiple systems from reviewed route types in one recoverable save"
   expect(placement.ok(), await placement.text()).toBe(true);
   type Run = { id: string; pointIds: string[]; name: string; lifecycle: string; systemId: string | null };
   const saved: Run[] = [];
-  for (const [index, medium] of ["ethernet", "waste", "drain", "heating_water"].entries()) {
+  for (const [index, medium] of ["ethernet", "waste", "drain", "heating_water", "waste"].entries()) {
     const response = await page.request.put(`${base}/routes`, { data: {
       fingerprint, viewMode: "normal", route: {
-        name: `${prefix} ${index}`, medium, lifecycle: index === 2 ? "planned" : "installed", certainty: "inferred",
+        name: `${prefix} ${index === 4 ? 1 : index}`, medium, lifecycle: index === 2 ? "planned" : "installed", certainty: "inferred",
         points: [1, 2].map(x => ({ position: [x, 1, 1], floorId: "f-lower", roomId: "r-l-a" })),
       },
     } });
@@ -66,9 +66,54 @@ test("set up multiple systems from reviewed route types in one recoverable save"
   await expect(dialog.getByRole("status")).not.toContainText("1 unit");
   await network.check();
   await expect(member).toBeChecked();
+  const networkSummary = dialog.locator("summary").filter({ hasText: "in Networking" });
+  await networkSummary.click();
+  const networkList = dialog.getByRole("list", { name: "Networking routes" });
+  await expect(networkList).toBeVisible();
+  for (const box of await networkList.getByRole("checkbox").all()) await box.uncheck();
+  await expect(network).toBeDisabled();
+  await expect(devices).toBeHidden();
+  await expect(dialog.getByRole("status")).not.toContainText("1 unit");
+  await networkList.getByRole("checkbox", { name: new RegExp(saved[0]!.name) }).check();
+  await expect(member).toBeChecked();
+  await networkSummary.click();
   await dialog.locator("summary").filter({ hasText: "in Wastewater" }).click();
   const preview = dialog.getByRole("list", { name: "Wastewater routes" });
   await expect(preview).toContainText(saved[2]!.name);
+  const selectedInGroup = await preview.getByRole("checkbox", { checked: true }).count();
+  const outsideSearch = dialog.getByText(/selected outside this search/);
+  const total = dialog.getByRole("status");
+  await expect(total).toContainText(/\d+ routes · \d+ installed · \d+ planned · 1 unit/);
+  const beforeSearch = await total.textContent();
+  const find = dialog.getByRole("searchbox", { name: "Find Wastewater routes" });
+  const ref = saved[4]!.id.slice(-8);
+  await find.fill(ref);
+  await expect(preview.getByRole("checkbox")).toHaveCount(1);
+  await expect(outsideSearch).toHaveText(`${selectedInGroup - 1} selected outside this search`);
+  await expect(total).toBeInViewport();
+  expect(await total.textContent()).toBe(beforeSearch);
+  await dialog.getByRole("button", { name: "Leave out matches" }).click();
+  await expect(preview.getByRole("checkbox")).not.toBeChecked();
+  const afterExclusion = await total.textContent();
+  expect(afterExclusion).not.toBe(beforeSearch);
+  await find.fill(`${prefix} no-such-route`);
+  await expect(dialog.getByText(/No matching routes\./)).toBeVisible();
+  await expect(outsideSearch).toHaveText(`${selectedInGroup - 1} selected outside this search`);
+  await expect(total).toBeInViewport();
+  expect(await total.textContent()).toBe(afterExclusion);
+  await find.fill(ref);
+  await dialog.getByRole("button", { name: "Include matches" }).click();
+  await expect(preview.getByRole("checkbox")).toBeChecked();
+  expect(await total.textContent()).toBe(beforeSearch);
+  await preview.getByRole("checkbox").uncheck();
+  await find.fill(prefix);
+  await expect(preview.getByRole("checkbox", { checked: true })).toHaveCount(2);
+  await plans.uncheck();
+  await wastewater.uncheck();
+  await plans.check();
+  await wastewater.check();
+  await expect(preview.getByRole("checkbox", { name: new RegExp(ref) })).not.toBeChecked();
+  await expect(preview.getByRole("checkbox", { checked: true })).toHaveCount(2);
   await info.attach("route-setup", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
   await plans.uncheck();
   await expect(preview).not.toContainText(saved[2]!.name);
@@ -76,6 +121,7 @@ test("set up multiple systems from reviewed route types in one recoverable save"
     if (await box.isChecked()) await box.uncheck();
   }
   await expect(dialog.getByRole("button", { name: "Create 0 systems" })).toBeDisabled();
+  await expect(total).toContainText("0 routes · 0 installed · 0 planned");
   await network.check();
   await expect(member).toBeChecked();
   await wastewater.check();
@@ -101,7 +147,7 @@ test("set up multiple systems from reviewed route types in one recoverable save"
   }
   const { routes } = await (await page.request.get(`${base}/routes`)).json() as { routes: Run[] };
   const assigned = saved.map(run => routes.find(route => route.id === run.id)!);
-  expect(assigned.map(run => run.systemId)).toEqual([expect.any(String), expect.any(String), null, null]);
+  expect(assigned.map(run => run.systemId)).toEqual([expect.any(String), expect.any(String), null, null, null]);
   expect(assigned[0]!.systemId).not.toBe(assigned[1]!.systemId);
   for (const [index, run] of saved.entries()) {
     expect(assigned[index]).toMatchObject({ lifecycle: run.lifecycle, pointIds: run.pointIds });
@@ -2510,7 +2556,7 @@ test("link installed and planned routes to a system without changing their drawi
   const chosen = move.getByRole("list", { name: "Selected routes" });
   await expect(chosen).toContainText(future.name);
   await expect(chosen).not.toContainText(intake.name);
-  await move.getByRole("button", { name: "Change selection" }).click();
+  await move.getByRole("button", { name: "Edit selection" }).click();
   await expect(move.getByRole("checkbox", { checked: true })).toHaveCount(1);
   await move.getByRole("button", { name: "Review 1 route" }).click();
   const fresh = move.getByText("New system", { exact: true });
@@ -2842,7 +2888,7 @@ test("open a specific House route in Systems and follow its current assignment",
   const review = page.getByRole("dialog", { name: "Add 1 route to a system" });
   await expect(review.getByRole("list", { name: "Selected routes" })).toContainText(title);
   await expect(review).toContainText("0 installed · 1 planned");
-  await review.getByRole("button", { name: "Change selection" }).click();
+  await review.getByRole("button", { name: "Edit selection" }).click();
   const picker = page.getByRole("dialog", { name: "Organize routes" });
   await expect(picker.getByRole("checkbox", { checked: true })).toHaveCount(1);
   await expect(picker.getByRole("checkbox", { name: new RegExp(title), checked: true })).toBeVisible();
@@ -2906,6 +2952,36 @@ test("open a specific House route in Systems and follow its current assignment",
   ]));
   await page.goto(target);
   await expect(focus).toContainText(`Linked to ${group}`);
+  const moveButton = focus.getByRole("button", { name: "Move this route" });
+  await moveButton.click();
+  const move = page.getByRole("dialog", { name: `Move routes from ${group}`, exact: true });
+  await expect(move.getByRole("list", { name: "Selected routes" }).getByRole("listitem")).toHaveCount(1);
+  await expect(move.getByRole("button", { name: "Edit selection" })).toHaveCount(0);
+  await expect(move).toContainText("0 installed · 1 planned");
+  await move.getByRole("button", { name: "Cancel" }).click();
+  await expect(moveButton).toBeFocused();
+  await moveButton.click();
+  const newDestination = move.getByText("New system", { exact: true });
+  if (await newDestination.isVisible()) await newDestination.click();
+  const branch = "Branch " + group;
+  await move.getByRole("textbox", { name: /^Name/ }).fill(branch);
+  await move.getByRole("button", { name: "Create and move" }).click();
+  await expect(page).toHaveURL(/\/equipment\/systems\?system=.+/);
+  expect(page.url()).not.toBe(url);
+  expect(await rows()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: ids[0], systemId: null }),
+    expect.objectContaining({ id: ids[1], systemId: new URL(page.url()).searchParams.get("system") }),
+  ]));
+  await page.goto(target);
+  await expect(focus).toContainText(`Linked to ${branch}`);
+  await moveButton.click();
+  const back = page.getByRole("dialog", { name: `Move routes from ${branch}`, exact: true });
+  await back.getByRole("combobox", { name: /^System/ }).click();
+  await page.getByRole("option", { name: new RegExp("^" + group) }).click();
+  await back.getByRole("button", { name: "Move 1 route" }).click();
+  await expect(page).toHaveURL(url);
+  await page.goto(target);
+  await expect(focus).toContainText(`Linked to ${group}`);
   await focus.getByRole("button", { name: "Unlink this route" }).click();
   const unlink = page.getByRole("dialog", { name: `Unlink routes from ${group}` });
   await expect(unlink.getByRole("checkbox", { checked: true })).toHaveCount(1);
@@ -2949,7 +3025,7 @@ test("start with unassigned routes and create or choose a system in one save", a
   await expect(runs.filter({ hasText: prefix })).toHaveCount(3);
   await expect(runs.filter({ hasText: prefix }).filter({ hasText: "Planned" })).toHaveCount(1);
   await expect(allReview).toContainText(/\d+ installed · \d+ planned/);
-  await allReview.getByRole("button", { name: "Back" }).click();
+  await allReview.getByRole("button", { name: "Edit selection" }).click();
   const picker = page.getByRole("dialog", { name: "Organize routes" });
   await expect(picker.getByRole("checkbox", { checked: true })).toHaveCount(count);
   await picker.getByText(/^Installed \(/).click();
@@ -2970,7 +3046,7 @@ test("start with unassigned routes and create or choose a system in one save", a
   await expect(name).toHaveValue("Water");
   await expect(review.getByRole("combobox", { name: /^Kind/ })).toHaveText("Water");
   await name.fill(title);
-  await review.getByRole("button", { name: "Back" }).click();
+  await review.getByRole("button", { name: "Edit selection" }).click();
   await expect(search).toHaveValue(prefix);
   await expect(picker.getByRole("checkbox", { checked: true })).toHaveCount(2);
   await picker.getByRole("button", { name: "Review 2 routes" }).click();
