@@ -14,7 +14,7 @@ import { equipmentMatchReason } from "@/features/assets/searchNames";
 import { directoryRooms } from "@/features/assets/coverageRooms";
 import { ISSUE_LABEL, issueCounts, matchesIssue } from "@/features/assets/equipmentIssues";
 import { SYMBOL_LABEL } from "@/house/model/placementSymbols";
-import { matchesSymbol, symbolOptions, symbolTerms } from "@/features/assets/houseSymbols";
+import { matchesSymbol, suggestedHouseCategory, symbolOptions, symbolTerms } from "@/features/assets/houseSymbols";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 import { useAction } from "@/features/settings/actionClient";
@@ -99,7 +99,7 @@ export function EquipmentList({
     setLast({ systemId: requested, model: requestedModel });
     setFilters({ ...filters, model: requestedModel, systemId: requested });
   }
-  const [categoryReview, setCategoryReview] = useState<CategoryReview[] | null>(null);
+  const [categoryReview, setCategoryReview] = useState<{ accountId: string; rows: CategoryReview[] } | null>(null);
   const [rooms, setRooms] = useState<RoomDifference[] | null>(null);
   const [batteryReview, setBatteryReview] = useState<BatterySelection | null>(null);
   const [installationReview, setInstallationReview] = useState<InstallationSelection | null>(null);
@@ -171,6 +171,8 @@ export function EquipmentList({
   const shownRows = filteredGroups.flatMap((group) => group.rows);
   const canReviewShown = mode === "active" && !selecting && !receipt && shownRows.length > 0;
   const showDateReview = canReviewShown && filters.issue === "undated";
+  const appliances = canReviewShown && filters.symbol ? shownRows.filter(row => row.category === "appliance") : [];
+  const suggested = appliances.length <= SELECTION_LIMIT ? suggestedHouseCategory(appliances) : undefined;
   const showBatteryReview = canReviewShown &&
     (filters.issue === "battery" || filters.issue === "low" || filters.issue === "unread");
   const differences = mode === "active" && !selecting && !receipt
@@ -213,7 +215,7 @@ export function EquipmentList({
 
   function reviewCategory(rows: EquipmentListRow[], opener: HTMLElement) {
     confirmReturnFocus.current = opener;
-    setCategoryReview(rows.map(row => ({ ...row, hidden: !visibleIds.has(row.id) })));
+    setCategoryReview({ accountId, rows: rows.map(row => ({ ...row, hidden: !visibleIds.has(row.id) })) });
   }
 
   function reviewBatteries(equipment: EquipmentListRow[], opener: HTMLElement) {
@@ -494,8 +496,14 @@ export function EquipmentList({
         )}
       </div>
 
-      {(shortcuts.length > 0 || differences.length > 0 || showDateReview || showBatteryReview) && (
+      {(shortcuts.length > 0 || differences.length > 0 || showDateReview || showBatteryReview || suggested) && (
         <div role="group" aria-label="Equipment checks" className="-my-1 flex flex-wrap gap-1.5 sm:gap-2">
+          {suggested && (
+            <Button size="sm" variant="secondary" className="h-auto min-h-11 max-w-full whitespace-normal px-2 md:min-h-9" disabled={pending}
+              onClick={event => reviewCategory(appliances, event.currentTarget)}>
+              Review {appliances.length} as {CATEGORY_LABEL[suggested]}
+            </Button>
+          )}
           {showBatteryReview && (shownRows.length <= BATTERY_REVIEW_LIMIT ? (
             <Button size="sm" variant="secondary" className="h-auto min-h-11 max-w-full whitespace-normal px-2 md:min-h-9" disabled={pending}
               onClick={event => reviewBatteries(shownRows, event.currentTarget)}>
@@ -710,13 +718,14 @@ export function EquipmentList({
 
       {categoryReview && (
         <CategoryDialog
-          rows={categoryReview}
+          accountId={categoryReview.accountId}
+          rows={categoryReview.rows}
           returnFocusRef={confirmReturnFocus}
           onCancel={() => setCategoryReview(null)}
-          onSaved={summary => {
-            setReceipt({ kind: "category", summary, ids: categoryReview.map(row => row.id) });
+          onSaved={(summary, ids) => {
+            setReceipt({ kind: "category", summary, ids });
             setCategoryReview(null);
-            finishSelection();
+            finishSelection(selecting ? selectionToggle.current : searchInput.current);
           }}
         />
       )}

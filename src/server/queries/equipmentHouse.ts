@@ -23,7 +23,8 @@ function currentPhysicalEquipment(ids?: string[]) {
 /** Imports stamp matching placements with the current revision. Old markers remain editable in House. */
 function currentBodies(db: Db, ids?: string[]) {
   return db.select({
-    id: assetPlacement.id, assetId: asset.id, node: modelNode.nodeId, kind: modelNode.kind, name: modelNode.name,
+    id: assetPlacement.id, assetId: asset.id, modelId: modelRevision.modelId,
+    node: modelNode.nodeId, kind: modelNode.kind, name: modelNode.name,
     x: assetPlacement.posX, y: assetPlacement.posY, z: assetPlacement.posZ, symbol: assetPlacement.symbol,
   }).from(assetPlacement)
     .innerJoin(asset, eq(asset.id, assetPlacement.assetId))
@@ -54,11 +55,34 @@ function savedSymbols(bodies: ReturnType<typeof currentBodies>) {
   return symbols;
 }
 
+export interface EquipmentHouseMarker {
+  id: string;
+  modelId: string;
+  node: string;
+  kind: string;
+  symbol: PlacementSymbol | null;
+}
+
+/** The marker and its room remain distinct from an explicitly assigned equipment room. */
+function markerIndex(bodies: ReturnType<typeof currentBodies>) {
+  const markers = new Map<string, EquipmentHouseMarker>();
+  for (const body of bodies) {
+    if (!positioned(body)) continue;
+    const { id, modelId, node, kind, symbol } = body;
+    markers.set(body.assetId, { id, modelId, node, kind, symbol: isPlacementSymbol(symbol) ? symbol : null });
+  }
+  return markers;
+}
+
+export function equipmentHouseMarkers(db: Db, ids: string[]) {
+  return markerIndex(ids.length ? currentBodies(db, ids) : []);
+}
+
 /** The directory and open record need both, from a single read of the current placements. */
 export function equipmentHouseData(db: Db, assetIds: readonly string[]) {
   const ids = [...new Set(assetIds)];
   const bodies = ids.length ? currentBodies(db, ids) : [];
-  return { symbols: savedSymbols(bodies), destinations: resolveDestinations(db, ids, bodies) };
+  return { symbols: savedSymbols(bodies), markers: markerIndex(bodies), destinations: resolveDestinations(db, ids, bodies) };
 }
 
 /** Read placements once for filtering, then resolve room links only for the visible results. */

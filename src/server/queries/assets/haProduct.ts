@@ -66,9 +66,11 @@ function modelDetails(row: Row) {
   return { make, model, code };
 }
 
-export function reportedProducts(db: Db, assetId?: string): Map<string, ReportedProduct> {
+/** A batch of directory records needs product labels only. The card and exact serial search use the other forms. */
+export function reportedProducts(db: Db, scope?: string | string[]): Map<string, ReportedProduct> {
   const result = new Map<string, ReportedProduct>();
-  for (const row of deviceRows(db, assetId === undefined ? undefined : [assetId], true)) {
+  const ids = typeof scope === "string" ? [scope] : scope;
+  for (const row of deviceRows(db, ids, !Array.isArray(scope))) {
     const details = modelDetails(row);
     if (!details) continue;
     const { make, model, code } = details;

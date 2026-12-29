@@ -69,6 +69,8 @@ export const SYSTEM_SAVE_RECEIPT_PREFIX = "system.save:";
 export const SYSTEM_ROUTES_RECEIPT_PREFIX = "system.routes:";
 /** Confirming an earlier setup must not recreate reminders removed by the household. */
 export const BATTERY_BATCH_RECEIPT_PREFIX = "equipment.battery-reminders:";
+/** Confirm the original number of changes even after a later edit to the same equipment. */
+export const EQUIPMENT_CATEGORY_RECEIPT_PREFIX = "equipment.category:";
 
 /** A saved supply stays confirmable when the originating work draft loses its reply. */
 export const PART_CREATE_RECEIPT_PREFIX = "supplies.part-create:";

@@ -1,6 +1,20 @@
 import { expect, it } from "vitest";
-import { matchesSymbol, routeEquipmentShortlist, symbolFilterLabel, symbolOptions, symbolTerms, systemSymbolGroups } from "@/features/assets/houseSymbols";
+import { matchesSymbol, routeEquipmentShortlist, suggestedHouseCategory, symbolFilterLabel, symbolOptions, symbolTerms, systemSymbolGroups } from "@/features/assets/houseSymbols";
 import { PLACEMENT_SYMBOLS } from "@/house/model/placementSymbols";
+
+it("suggests a category only for consistent Appliance symbols", () => {
+  const lamp = { category: "appliance", houseSymbol: "floor_spot" } as const;
+  const router = { ...lamp, houseSymbol: "router" } as const;
+  expect(suggestedHouseCategory([])).toBeUndefined();
+  expect(suggestedHouseCategory([lamp, { ...lamp, houseSymbol: "wall_lamp" }])).toBe("electrical");
+  expect(suggestedHouseCategory([router])).toBe("network");
+  expect(suggestedHouseCategory([{ ...lamp, houseSymbol: "vent" }, { ...lamp, houseSymbol: "radiator" }])).toBe("hvac");
+  expect(suggestedHouseCategory([router, lamp])).toBeUndefined();
+  expect(suggestedHouseCategory([{ ...lamp, category: "other" }])).toBeUndefined();
+  for (const houseSymbol of [null, "switch", "valve", "water_tap", "motion_sensor", "generic"] as const) {
+    expect(suggestedHouseCategory([lamp, { ...lamp, houseSymbol }])).toBeUndefined();
+  }
+});
 
 it("offers only short, relevant lists of House symbols next to new route groups", () => {
   const rows = (["floor_heating", "ventilation_machine", "valve", "hot_water_tank", "router", "sensor"] as const)

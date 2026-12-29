@@ -753,6 +753,17 @@ system. **No active system** finds units outside all active groups. Filters keep
 Use **Select equipment → Change category** to review each old and new category, including hidden
 selections. The action skips units already in that category and refuses the whole change if a
 reviewed record has changed. It leaves locations, software flags, links and placements alone.
+
+Filter by a saved lighting, network or heating and ventilation symbol for a shortcut to review
+the visible **Appliance** records together. The same suggestion appears for a selection with
+consistent symbols. You can change the proposed category and uncheck exceptions. References
+distinguish similar names. Only checked units carry over to **Add to system**. Saving rechecks
+the account, records, displayed product details, assigned rooms and House markers. Moving a
+marker within the same room keeps the review valid. If a reviewed record changes,
+**Refresh list** returns to the current results with your search and selection intact.
+**Confirm save** checks the original request after a lost reply, even the next day.
+Leaving with an unconfirmed save prompts you first.
+
 Saving unrelated edits in an older equipment form preserves the newer category.
 The same applies to product code, parent equipment, purchase price and currency,
 warranty date and expected life. Changes to different fields combine automatically.

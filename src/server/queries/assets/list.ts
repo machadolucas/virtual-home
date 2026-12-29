@@ -20,6 +20,7 @@ import type { LocalDate } from "@/domain/time";
 import { sectionFor } from "@/features/maintenance/grouping";
 import { householdToday } from "../settings/household";
 import { reportedProducts } from "./haProduct";
+import { categoryReviewDetails, categoryReviewFields } from "./categoryReview";
 import { equipmentSearchNames } from "./searchNames";
 import type { EquipmentSearchNames } from "@/features/assets/searchNames";
 import type { PlacementSymbol } from "@/house/model/placementSymbols";
@@ -33,6 +34,7 @@ export interface EquipmentListRow {
   id: string;
   name: string;
   category: AssetCategory;
+  categoryReviewHash: string;
   houseSymbol: PlacementSymbol | null;
   houseLink?: { href: string; kind: "equipment" | "room" };
   roomDifference?: RoomDifference;
@@ -118,24 +120,13 @@ export interface ListEquipmentOptions {
 export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentListResult {
   const rows = tx
     .select({
-      id: asset.id,
-      name: asset.name,
-      category: asset.category,
-      updatedAtMs: asset.updatedAtMs,
+      ...categoryReviewFields,
       status: asset.status,
       installedOn: asset.installedOn,
       installedOnPrecision: asset.installedOnPrecision,
       removedOn: asset.removedOn,
       replacedByAssetId: asset.replacedByAssetId,
-      manufacturer: asset.manufacturer,
-      modelName: asset.modelName,
-      productCode: asset.productCode,
       isVirtual: asset.isVirtual,
-      assignedLocationId: asset.locationId,
-      locationId: location.id,
-      locationName: location.name,
-      locationKind: location.kind,
-      parentName: equipmentPlaceParent.name,
     })
     .from(asset)
     .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
@@ -153,9 +144,9 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
   if (rows.length === 0) return { groups: [], total: 0, isEmpty: true };
 
   const names = equipmentSearchNames(tx, true);
-  const products = reportedProducts(tx);
   const assetIds = rows.map((row) => row.id);
-  const { symbols: houseSymbols, destinations } = equipmentHouseData(tx, assetIds);
+  const products = reportedProducts(tx, assetIds);
+  const { markers, destinations } = equipmentHouseData(tx, assetIds);
   const differences = equipmentRoomDifferences(tx, rows.filter(row =>
     row.assignedLocationId && row.locationKind === "room" && destinations.get(row.id)?.selection.kind === "equipment"
   ).map(row => row.id));
@@ -246,42 +237,27 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
   }
 
   const listRows: EquipmentListRow[] = rows.map((row) => {
-    const reported = products.get(row.id);
     const destination = destinations.get(row.id);
-    const mappedKind = row.assignedLocationId === null && (row.locationKind === "room" || row.locationKind === "floor")
-      ? row.locationKind : null;
     const registryId = batteryLinks.get(row.id);
     const reading = registryId === undefined ? undefined : states.get(registryId);
     const link = links.get(row.id);
     const work = tasks.get(row.id);
-    const parentName = row.parentName;
     return {
       id: row.id,
       searchNames: names.get(row.id),
       name: row.name,
       category: row.category,
-      houseSymbol: houseSymbols.get(row.id) ?? null,
+      ...categoryReviewDetails(row, products.get(row.id), markers.get(row.id)),
       houseLink: destination && { href: destination.href, kind: destination.selection.kind },
       roomDifference: differences.get(row.id),
       missingInstallation: missingInstallation(row),
       updatedAtMs: row.updatedAtMs,
       status: row.status,
-      manufacturer: row.manufacturer || reported?.manufacturer || null,
-      modelName: row.modelName || reported?.modelName || null,
-      modelCode: reported?.modelCode,
-      productCode: row.productCode,
       isVirtual: row.isVirtual,
       locationId: row.locationId,
       canCoverRoom: row.status === "installed" && !row.replacedByAssetId && !row.isVirtual && row.category !== "software" &&
         row.locationId && rooms.get(row.locationId)?.selection.kind === "room" ? true : undefined,
       locationName: row.locationName,
-      mappedKind,
-      locationPath:
-        row.locationName === null
-          ? null
-          : parentName === null || mappedKind === "floor"
-            ? row.locationName
-            : `${parentName} · ${row.locationName}`,
       linkState: link?.worst === "renamed" ? "active" : link?.worst ?? null,
       linkCount: link?.count ?? 0,
       battery:

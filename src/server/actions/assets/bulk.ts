@@ -1,47 +1,67 @@
 "use server";
 
+import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { and, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { getDb, writeTx } from "@/db/client";
-import { asset } from "@/db/schema";
+import { asset, idempotencyKey, location } from "@/db/schema";
 import { retireEquipmentLinks } from "@/domain/assets";
 import { writeAudit } from "@/domain/inventory";
 import { localDateOf } from "@/domain/time";
-import { action, freshAction } from "@/server/api/action";
-import { conflict } from "@/server/api/handler";
-import { equipmentHouseSymbols } from "@/server/queries/equipmentHouse";
+import { action, EQUIPMENT_CATEGORY_RECEIPT_PREFIX, freshAction } from "@/server/api/action";
+import { conflict, HttpError } from "@/server/api/handler";
+import { equipmentDirectoryLocationId, equipmentHouseMarkers } from "@/server/queries/equipmentHouse";
+import { categoryReviewFields, categoryReviewDetails } from "@/server/queries/assets/categoryReview";
+import { equipmentPlaceParent } from "@/server/queries/assets/equipmentChoices";
+import { reportedProducts } from "@/server/queries/assets/haProduct";
 import { userContext } from "@/server/queries/settings/household";
 import { bulkCategorizeAssetsInput, bulkRemoveAssetsInput } from "./schemas";
 
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
 /** Recheck the entire review under the write lock, even the rows already in the target category. */
 export const bulkCategorizeEquipment = action(bulkCategorizeAssetsInput, (input, session) => {
-  const { db } = getDb();
-  const changedCount = writeTx(db, tx => {
-    const reviewed = new Map(input.selection.map(row => [row.assetId, row]));
-    const ids = [...reviewed.keys()];
-    const rows = tx.select({
-      id: asset.id, name: asset.name, category: asset.category, updatedAtMs: asset.updatedAtMs,
-    }).from(asset).where(and(
-      inArray(asset.id, ids),
-      isNull(asset.replacedByAssetId),
-      inArray(asset.status, ["planned", "installed"]),
-    )).all();
-    // House placements can change without altering the equipment timestamp. Null means no symbol was shown.
-    const symbols = input.selection.some(row => row.houseSymbol !== undefined) ? equipmentHouseSymbols(tx, ids) : null;
+  const userId = session.user.id;
+  if (input.expectedAccountId !== userId) throw new HttpError(403, "equipment_account_changed");
+  const key = EQUIPMENT_CATEGORY_RECEIPT_PREFIX + digest([userId, input.requestId]);
+  const payload = digest(input);
+  const reviewed = new Map(input.selection.map(row => [row.assetId, row]));
+  const ids = [...reviewed.keys()];
+  const changedCount = writeTx(getDb().db, tx => {
+    // A lost reply can be confirmed even if someone has since edited the equipment.
+    const prior = tx.select().from(idempotencyKey).where(eq(idempotencyKey.key, key)).get();
+    if (prior) {
+      const saved = JSON.parse(prior.responseJson) as { payload: string; changedCount: number };
+      if (prior.userId !== userId || saved.payload !== payload) throw conflict("equipment_changed");
+      return saved.changedCount;
+    }
+
+    const rows = tx.select(categoryReviewFields).from(asset)
+      .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
+      .leftJoin(equipmentPlaceParent, eq(equipmentPlaceParent.id, location.parentId))
+      .where(and(inArray(asset.id, ids), isNull(asset.replacedByAssetId), inArray(asset.status, ["planned", "installed"])))
+      .all();
+    const markers = equipmentHouseMarkers(tx, ids);
+    const products = reportedProducts(tx, ids);
     if (rows.length !== reviewed.size || rows.some(row => {
       const expected = reviewed.get(row.id);
+      const current = categoryReviewDetails(row, products.get(row.id), markers.get(row.id));
       return !expected || row.category !== expected.category || row.updatedAtMs !== expected.updatedAtMs ||
-        (expected.houseSymbol !== undefined && expected.houseSymbol !== (symbols?.get(row.id) ?? null));
+        row.locationId !== expected.locationId || current.houseSymbol !== expected.houseSymbol ||
+        current.categoryReviewHash !== expected.categoryReviewHash;
     })) throw conflict("equipment_changed");
 
     const changes = rows.filter(row => row.category !== input.category);
-    if (!changes.length) return 0;
     const ctx = userContext(session, tx);
-    tx.update(asset).set({
-      category: input.category,
-      updatedAtMs: sql`max(${ctx.clock.now()}, ${asset.updatedAtMs} + 1)`,
-      updatedBy: ctx.actorUserId,
-    }).where(inArray(asset.id, changes.map(row => row.id))).run();
+    const now = ctx.clock.now();
+    if (changes.length) {
+      const update = tx.update(asset).set({
+        category: input.category,
+        updatedAtMs: sql`max(${now}, ${asset.updatedAtMs} + 1)`,
+        updatedBy: ctx.actorUserId,
+      }).where(inArray(asset.id, changes.map(row => row.id))).run();
+      if (update.changes !== changes.length) throw conflict("equipment_changed");
+    }
     for (const row of changes) {
       writeAudit(tx, ctx, {
         entityTable: "asset",
@@ -49,9 +69,12 @@ export const bulkCategorizeEquipment = action(bulkCategorizeAssetsInput, (input,
         action: "updated",
         summary: `Equipment category updated for ${row.name}`,
         changes: { category: [row.category, input.category] },
-        requestId: input.idempotencyKey,
+        requestId: input.requestId,
       });
     }
+    tx.insert(idempotencyKey).values({
+      key, userId, responseJson: JSON.stringify({ payload, changedCount: changes.length }), createdAtMs: now,
+    }).run();
     return changes.length;
   });
   if (changedCount > 0) {

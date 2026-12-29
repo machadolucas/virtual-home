@@ -2366,6 +2366,7 @@ test("compare assigned and marked rooms and preserve the choice across an older 
 });
 
 test("filter by saved House symbols across rooms and review only the intended equipment", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/equipment/new" });
   page.setDefaultTimeout(10_000);
@@ -2374,15 +2375,17 @@ test("filter by saved House symbols across rooms and review only the intended eq
   const prefix = `Fixture set ${info.project.name}`;
   const form = page.getByRole("dialog", { name: "New equipment", exact: true });
   const units = ["ceiling_lamp", "wall_lamp", "wifi_access_point"] as const;
+  const assetIds: string[] = [];
   const markerIds: string[] = [];
   for (const [index, symbol] of units.entries()) {
     if (index) await page.goto("/equipment/new");
-    const name = `${prefix} ${index + 1}`;
+    const name = index === 2 ? `${prefix}   2` : `${prefix} ${index + 1}`;
     await form.getByRole("textbox", { name: /^Name/ }).first().fill(name);
     await form.getByRole("button", { name: "Add the equipment", exact: true }).click();
     const record = page.getByRole("dialog", { name: "Equipment", exact: true });
-    await expect(record.getByRole("heading", { name, exact: true })).toBeVisible();
+    await expect(record.getByRole("heading", { name: name.replace(/\s+/gu, " "), exact: true })).toBeVisible();
     const equipmentId = new URL(page.url()).pathname.split("/").at(-1)!;
+    assetIds.push(equipmentId);
     const saved = await page.request.put(`${base}/placements`, { data: {
       fingerprint, viewMode: "normal", placement: { equipmentId, placementKind: "body", symbol,
         floorId: "f-lower", position: index === 1 ? [-2, 1, -2] : [1, 1, 1], mount: { kind: "free", height: 1 } },
@@ -2424,6 +2427,8 @@ test("filter by saved House symbols across rooms and review only the intended eq
   const links = page.getByRole("link", { name: new RegExp(`^${prefix}`) });
   await expect(links).toHaveCount(2);
   await expect(links.filter({ hasText: "Wi-Fi access point" })).toHaveCount(0);
+  const quick = page.getByRole("button", { name: "Review 2 as Electrical", exact: true });
+  await expect(quick).toBeVisible();
   await page.getByRole("button", { name: "Select 2 shown" }).click();
   await expect(locate).toHaveCount(0);
   await expect(page.getByRole("checkbox", { name: "Select all filtered" })).toBeChecked();
@@ -2440,18 +2445,80 @@ test("filter by saved House symbols across rooms and review only the intended eq
   await page.getByRole("button", { name: "Change category" }).click();
   const review = page.getByRole("dialog", { name: "Change category" });
   await expect(review.getByRole("list")).toContainText("Ceiling lamp");
-  await review.getByRole("combobox", { name: "New category" }).click();
-  await page.getByRole("option", { name: "Electrical", exact: true }).click();
+  await expect(review.getByRole("combobox", { name: "New category" })).toContainText("Electrical");
   // A symbol changed in another window while the list was under review.
   expect((await page.request.delete(`${base}/placements/${markerIds[0]}`)).ok()).toBe(true);
   await review.getByRole("button", { name: "Update 2 records" }).click();
   await expect(review.getByRole("alert")).toContainText("Nothing was updated");
+  await review.getByRole("button", { name: "Refresh list" }).click();
+  await expect(review).toBeHidden();
+  await expect(search).toHaveValue(prefix);
+  await expect(page.getByRole("button", { name: "Deselect 1 hidden" })).toBeVisible();
+  await page.getByRole("button", { name: "Done selecting" }).click();
+  await expect(links).toHaveCount(1);
   await page.reload();
   await search.fill(prefix);
   await expect(links.filter({ hasText: "Appliance" })).toHaveCount(3);
   await search.fill(`${prefix} wall lamp`);
   await expect(links).toHaveCount(1);
   await expect(links).toContainText("Wall lamp");
+  expect((await page.request.put(`${base}/placements`, { data: {
+    fingerprint, viewMode: "normal", placement: { equipmentId: assetIds[0], placementKind: "body", symbol: units[0],
+      floorId: "f-lower", position: [1, 1, 1], mount: { kind: "free", height: 1 } },
+  } })).ok()).toBe(true);
+  await page.reload();
+  await search.fill(prefix);
+  await filter.click();
+  await filters.getByRole("combobox", { name: "House symbol" }).click();
+  await page.getByRole("option", { name: "All lighting (2)" }).click();
+  await filters.getByRole("button", { name: "Show 2 records" }).click();
+  await quick.click();
+  const skip = review.getByRole("checkbox", { name: `Include ${prefix} 2` });
+  await skip.uncheck();
+  const requests: string[] = [];
+  await page.route(url => url.pathname === "/equipment", async route => {
+    const body = route.request().postData();
+    if (!body?.includes('"houseSymbol"') || !body.includes('"requestId"')) return route.continue();
+    requests.push(body);
+    if (requests.length !== 1) return route.continue();
+    await route.fetch();
+    await route.abort("failed");
+  });
+  await info.attach("suggested-category", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await review.getByRole("button", { name: "Update 1 record", exact: true }).click();
+  await expect(skip).toBeDisabled();
+  const confirmCategory = review.getByRole("button", { name: "Confirm save", exact: true });
+  await expect(confirmCategory).toBeEnabled();
+  const leave = page.waitForEvent("dialog", { timeout: 5000 }).then(async dialog => {
+    const message = dialog.message();
+    await dialog.dismiss();
+    return message;
+  });
+  await page.evaluate(() => history.back());
+  expect(await leave).toContain("unsaved changes");
+  await expect(skip).not.toBeChecked();
+  await confirmCategory.click();
+  await expect(review).toBeHidden();
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toEqual(requests[0]);
+  await expect(links.filter({ hasText: "Electrical" })).toHaveCount(1);
+  await expect(links.filter({ hasText: "Appliance" })).toHaveCount(1);
+  await page.getByRole("button", { name: "Add 1 unit to a system" }).click();
+  await expect(group.getByRole("listitem")).toHaveCount(1);
+  await expect(group.getByRole("list")).toContainText(firstName);
+  await group.getByRole("button", { name: "Cancel" }).click();
+  // The wall lamp and the access point render with the same name. Both references
+  // stay visible when one is excluded, even if the category suggestion is blank.
+  await page.reload();
+  await search.fill(prefix);
+  await page.getByRole("button", { name: "Select 3 shown", exact: true }).click();
+  await page.getByRole("button", { name: "Change category", exact: true }).click();
+  const twins = assetIds.slice(1).map(id => review.getByRole("checkbox", { name: new RegExp(`Ref .*${id.slice(-8)}$`) }));
+  await expect(twins[0]!).toBeChecked();
+  await twins[1]!.uncheck();
+  await expect(twins[0]!).toBeChecked();
+  await expect(twins[1]!).not.toBeChecked();
+  await review.getByRole("button", { name: "Cancel", exact: true }).click();
 });
 
 test("link installed and planned routes to a system without changing their drawings", async ({ page }, info) => {

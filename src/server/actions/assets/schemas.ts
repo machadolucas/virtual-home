@@ -185,17 +185,20 @@ const expectedSymbols = z.array(z.strictObject({
 })).max(1000).optional();
 
 export const bulkCategorizeAssetsInput = z.strictObject({
+  expectedAccountId: z.string().min(1).max(128),
+  requestId: z.string().min(8).max(200),
   selection: z.array(z.strictObject({
     assetId: z.string().min(1).max(128),
     category: assetFields.shape.category,
     updatedAtMs: z.number().int().nonnegative(),
-    houseSymbol: houseSymbol.optional(),
+    houseSymbol,
+    locationId: z.string().min(1).max(128).nullable(),
+    categoryReviewHash: z.string().regex(/^[a-f0-9]{64}$/),
   })).min(1).max(1000).refine(
     rows => new Set(rows.map(row => row.assetId)).size === rows.length,
     "equipment ids must be unique",
   ),
   category: assetFields.shape.category,
-  idempotencyKey: z.string().min(8).max(200),
 });
 
 export const permanentlyDeleteAssetsInput = z.object({

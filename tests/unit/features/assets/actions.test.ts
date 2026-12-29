@@ -45,6 +45,7 @@ vi.mock("@/server/auth/session", () => {
 import { writeTx } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
 import { idempotencyKey, SYSTEM_SAVE_RECEIPT_PREFIX } from "@/db/schema/system";
+import { EQUIPMENT_CATEGORY_RECEIPT_PREFIX } from "@/server/api/action";
 import { runHousekeeping } from "@/worker/jobs/housekeeping";
 import { seedUser } from "../../../helpers/db";
 import {
@@ -982,11 +983,16 @@ function placeSensor(assetId: string) {
 }
 
 describe("bulkCategorizeEquipment", () => {
+  function request() {
+    return { expectedAccountId: world.user.id, requestId: newId() };
+  }
+
   function review(...ids: string[]) {
     const options = { nowMs: nowMs(), batteryThresholdPct: 20, batteryStaleHours: 24 };
     return listEquipment(world.handle.db, options).groups.flatMap(group => group.rows)
       .filter(row => ids.includes(row.id))
-      .map(({ id, category, updatedAtMs }) => ({ assetId: id, category, updatedAtMs }));
+      .map(({ id, category, updatedAtMs, houseSymbol, locationId, categoryReviewHash }) =>
+        ({ assetId: id, category, updatedAtMs, houseSymbol, locationId, categoryReviewHash }));
   }
 
   function readUnit(id: string) {
@@ -999,7 +1005,7 @@ describe("bulkCategorizeEquipment", () => {
     const selection = review(first, second);
     const submit = (houseSymbol: string | null) => bulkCategorizeEquipment({
       selection: selection.map(row => row.assetId === second ? { ...row, houseSymbol } : row),
-      category: "network", idempotencyKey: newId(),
+      category: "network", ...request(),
     });
     expect(expectRefusal(await submit("sensor"))).toBe("equipment_changed");
     placeSensor(second);
@@ -1007,7 +1013,102 @@ describe("bulkCategorizeEquipment", () => {
     expect(expectRefusal(await submit("fan"))).toBe("equipment_changed");
     expect(expectRefusal(await submit("not-a-symbol"))).toBe("invalid_request");
     expect(readUnit(first).category).toBe("hvac");
-    expect(unwrap(await submit("sensor"))).toEqual({ changedCount: 1 });
+    expect(expectRefusal(await submit("sensor"))).toBe("equipment_changed");
+    expect(unwrap(await bulkCategorizeEquipment({
+      selection: review(first, second), category: "network", ...request(),
+    }))).toEqual({ changedCount: 1 });
+  });
+
+  it("refuses the whole selection when a marker moves rooms with the same symbol and equipment timestamp", async () => {
+    const { db } = world.handle;
+    const first = seedAsset(world, { name: "Sensor" });
+    const moved = seedAsset(world, { name: "Sensor", locationId: null });
+    placeSensor(moved);
+    writeTx(db, tx => {
+      tx.insert(modelNode).values({ id: "hall-node", revisionId: "rev", nodeId: "hall", kind: "room", name: "Hall" }).run();
+      tx.insert(location).values([
+        { id: "workshop", kind: "room", name: "Workshop", slug: "workshop", parentId: world.propertyId,
+          modelRevisionId: "rev", modelNodeId: "room", createdAtMs: 1, updatedAtMs: 1 },
+        { id: "hallway", kind: "room", name: "Hall", slug: "hallway", parentId: world.propertyId,
+          modelRevisionId: "rev", modelNodeId: "hall", createdAtMs: 1, updatedAtMs: 1 },
+      ]).run();
+    });
+    const input = { selection: review(first, moved), category: "electrical", ...request() };
+    const original = input.selection.find(row => row.assetId === moved)!;
+    expect(original).toMatchObject({ locationId: "workshop", houseSymbol: "sensor" });
+    writeTx(db, tx => tx.update(assetPlacement).set({ modelNodeId: "hall", updatedAtMs: 2 })
+      .where(eq(assetPlacement.assetId, moved)).run());
+    expect(review(moved)[0]).toMatchObject({
+      locationId: "hallway", houseSymbol: "sensor", updatedAtMs: original.updatedAtMs,
+    });
+    expect(expectRefusal(await bulkCategorizeEquipment(input))).toBe("equipment_changed");
+    expect(readUnit(first).category).toBe("hvac");
+    expect(readUnit(moved).category).toBe("hvac");
+    expect(db.select().from(auditLog).all()).toHaveLength(0);
+    expect(unwrap(await bulkCategorizeEquipment({
+      selection: review(first, moved), category: "electrical", ...request(),
+    }))).toEqual({ changedCount: 2 });
+  });
+
+  it("checks the physical marker behind an assigned location and ignores movement within the same room", async () => {
+    const { db } = world.handle;
+    const first = seedAsset(world, { category: "appliance" });
+    const moved = seedAsset(world, { category: "appliance", locationId: world.locationId });
+    placeSensor(moved);
+    const input = { selection: review(first, moved), category: "electrical", ...request() };
+    const original = input.selection.find(row => row.assetId === moved)!;
+    expect(original.locationId).toBe(world.locationId);
+    writeTx(db, tx => {
+      tx.insert(modelNode).values({ id: "hall-node", revisionId: "rev", nodeId: "hall", kind: "room", name: "Hall" }).run();
+      tx.update(assetPlacement).set({ modelNodeId: "hall", updatedAtMs: 2 }).where(eq(assetPlacement.assetId, moved)).run();
+    });
+    const changed = review(moved)[0]!;
+    expect(changed.categoryReviewHash).not.toBe(original.categoryReviewHash);
+    expect(changed).toEqual({ ...original, categoryReviewHash: changed.categoryReviewHash });
+    expect(expectRefusal(await bulkCategorizeEquipment(input))).toBe("equipment_changed");
+    // Even a replacement with an identical symbol in the same room has a distinct identity.
+    const beforeReplacement = { ...input, selection: review(first, moved), ...request() };
+    writeTx(db, tx => tx.update(assetPlacement).set({ id: newId() }).where(eq(assetPlacement.assetId, moved)).run());
+    expect(expectRefusal(await bulkCategorizeEquipment(beforeReplacement))).toBe("equipment_changed");
+    expect(readUnit(first).category).toBe("appliance");
+    expect(readUnit(moved).category).toBe("appliance");
+    expect(db.select().from(auditLog).all()).toHaveLength(0);
+    expect(db.select().from(idempotencyKey).all()).toHaveLength(0);
+    const current = { ...input, selection: review(first, moved), ...request() };
+    writeTx(db, tx => tx.update(assetPlacement).set({ posX: 2, updatedAtMs: 3 }).where(eq(assetPlacement.assetId, moved)).run());
+    expect(unwrap(await bulkCategorizeEquipment(current))).toEqual({ changedCount: 2 });
+  });
+
+  it("rechecks the displayed HA product when the equipment is unchanged and ignores private serials and sync times", async () => {
+    const { db } = world.handle;
+    const first = seedAsset(world, { name: "Lamp", category: "appliance" });
+    const linked = seedAsset(world, { name: "Lamp", category: "appliance" });
+    const { deviceId } = seedHaDevice();
+    writeTx(db, tx => {
+      tx.insert(assetHaLink).values({
+        id: newId(), assetId: linked, role: "primary", linkKind: "device", haDeviceId: deviceId,
+        linkState: "active", createdAtMs: 1, updatedAtMs: 1,
+      }).run();
+    });
+    const input = { selection: review(first, linked), category: "electrical", ...request() };
+    const before = readUnit(linked);
+    writeTx(db, tx => tx.update(haDevice).set({ modelCode: "VX-200" }).where(eq(haDevice.deviceId, deviceId)).run());
+    expect(readUnit(linked)).toEqual(before);
+    expect(expectRefusal(await bulkCategorizeEquipment(input))).toBe("equipment_changed");
+    expect(readUnit(first).category).toBe("appliance");
+    expect(readUnit(linked)).toEqual(before);
+    expect(db.select().from(auditLog).all()).toHaveLength(0);
+    expect(db.select().from(idempotencyKey).all()).toHaveLength(0);
+    const current = { ...input, selection: review(first, linked), ...request() };
+    writeTx(db, tx => tx.update(haDevice).set({ serialNumber: "PRIVATE-123", lastSeenMs: nowMs() + 1 })
+      .where(eq(haDevice.deviceId, deviceId)).run());
+    expect(review(first, linked)).toEqual(current.selection);
+    const directory = listEquipment(db, { nowMs: nowMs(), batteryThresholdPct: 20, batteryStaleHours: 24 });
+    expect(JSON.stringify(directory)).not.toContain("PRIVATE-123");
+    expect(unwrap(await bulkCategorizeEquipment(current))).toEqual({ changedCount: 2 });
+    writeTx(db, tx => tx.update(haDevice).set({ modelCode: "VX-300" }).where(eq(haDevice.deviceId, deviceId)).run());
+    expect(unwrap(await bulkCategorizeEquipment(current))).toEqual({ changedCount: 2 });
+    expect(db.select().from(auditLog).all()).toHaveLength(2);
   });
 
   it("updates only the category of reviewed units, skipping matches and replaying the original count", async () => {
@@ -1023,11 +1124,11 @@ describe("bulkCategorizeEquipment", () => {
     const other = seedAsset(world, { name: "Controller", category: "appliance" });
     const links = db.select().from(assetHaLink).all();
     const before = [assetId, software, already, other].map(readUnit);
-    const input = { selection: review(assetId, software, already), category: "network", idempotencyKey: newId() };
+    const input = { selection: review(assetId, software, already), category: "network", ...request() };
     expect(unwrap(await bulkCategorizeEquipment(input))).toEqual({ changedCount: 2 });
     expect(unwrap(await bulkCategorizeEquipment(input))).toEqual({ changedCount: 2 });
     expect(unwrap(await bulkCategorizeEquipment({
-      ...input, selection: review(assetId, software, already), idempotencyKey: newId(),
+      ...input, selection: review(assetId, software, already), requestId: newId(),
     }))).toEqual({ changedCount: 0 });
     for (const row of before) {
       const current = readUnit(row.id);
@@ -1042,9 +1143,83 @@ describe("bulkCategorizeEquipment", () => {
     const audits = db.select().from(auditLog).where(eq(auditLog.action, "updated")).all();
     expect(audits.map(row => row.entityId).sort()).toEqual([assetId, software].sort());
     for (const row of audits) {
-      expect(row).toMatchObject({ actorUserId: world.user.id, requestId: input.idempotencyKey });
+      expect(row).toMatchObject({ actorUserId: world.user.id, requestId: input.requestId });
       expect(JSON.parse(row.changesJson!)).toEqual({ category: ["appliance", "network"] });
     }
+  });
+
+  it("binds the review to the original account before saving or confirming a retry", async () => {
+    const first = seedAsset(world);
+    const second = seedAsset(world);
+    const peer = seedUser(world.handle, { username: "peer", name: "Peer" });
+    const input = { selection: review(first), category: "network", ...request() };
+    mocks.userId.current = peer.id;
+    expect(expectRefusal(await bulkCategorizeEquipment(input))).toBe("equipment_account_changed");
+    expect(readUnit(first).category).toBe("hvac");
+    mocks.userId.current = world.user.id;
+    expect(unwrap(await bulkCategorizeEquipment(input))).toEqual({ changedCount: 1 });
+    mocks.userId.current = peer.id;
+    expect(expectRefusal(await bulkCategorizeEquipment(input))).toBe("equipment_account_changed");
+    expect(unwrap(await bulkCategorizeEquipment({
+      ...input, expectedAccountId: peer.id, selection: review(second),
+    }))).toEqual({ changedCount: 1 });
+    expect(readUnit(first).updatedBy).toBe(world.user.id);
+    expect(readUnit(second).updatedBy).toBe(peer.id);
+  });
+
+  it("confirms only the exact review after a lost response and preserves subsequent edits", async () => {
+    const { db } = world.handle;
+    const first = seedAsset(world, { name: "Controller" });
+    const second = seedAsset(world, { name: "Controller" });
+    placeSensor(first);
+    const input = { selection: review(first), category: "network", ...request() };
+    vi.mocked(revalidatePath).mockImplementationOnce(() => { throw new Error("Synthetic refresh failure"); });
+    expect(expectRefusal(await bulkCategorizeEquipment(input))).toBe("internal");
+    expect(readUnit(first).category).toBe("network");
+    const receipt = db.select().from(idempotencyKey).get()!;
+    expect(receipt.key.startsWith(EQUIPMENT_CATEGORY_RECEIPT_PREFIX)).toBe(true);
+    for (const key of [receipt.key, receipt.key.toUpperCase()]) {
+      expect(expectRefusal(await bulkRemoveEquipment({ assetIds: [first], idempotencyKey: key }))).toBe("invalid_request");
+    }
+    for (const patch of [
+      { selection: review(second) }, { category: "other" },
+      { selection: input.selection.map(row => ({ ...row, houseSymbol: null })) },
+      { selection: input.selection.map(row => ({ ...row, locationId: null })) },
+      { selection: input.selection.map(row => ({ ...row, categoryReviewHash: "0".repeat(64) })) },
+    ]) {
+      expect(expectRefusal(await bulkCategorizeEquipment({ ...input, ...patch }))).toBe("equipment_changed");
+    }
+    expect(readUnit(second).category).toBe("hvac");
+    const noChange = { ...input, selection: review(first), requestId: newId() };
+    expect(unwrap(await bulkCategorizeEquipment(noChange))).toEqual({ changedCount: 0 });
+    unwrap(await bulkCategorizeEquipment({ ...noChange, category: "other", requestId: newId() }));
+    const edited = readUnit(first);
+    expect(unwrap(await bulkCategorizeEquipment(input))).toEqual({ changedCount: 1 });
+    expect(unwrap(await bulkCategorizeEquipment(noChange))).toEqual({ changedCount: 0 });
+    expect(readUnit(first)).toEqual(edited);
+    expect(db.select().from(auditLog).all()).toHaveLength(2);
+
+    const clock = { now: () => receipt.createdAtMs + 2 * 86_400_000 };
+    runHousekeeping({ handle: world.handle, clock, checkpoint: false });
+    expect(unwrap(await bulkCategorizeEquipment(input))).toEqual({ changedCount: 1 });
+    expect(unwrap(await bulkCategorizeEquipment(noChange))).toEqual({ changedCount: 0 });
+    expect(expectRefusal(await bulkCategorizeEquipment({ ...input, selection: review(second) }))).toBe("equipment_changed");
+    expect(readUnit(second).category).toBe("hvac");
+    expect(readUnit(first)).toEqual(edited);
+    expect(db.select().from(auditLog).all()).toHaveLength(2);
+  });
+
+  it("rolls back the category and its audit when the receipt write fails", async () => {
+    const { db, sqlite } = world.handle;
+    const unit = seedAsset(world);
+    const original = readUnit(unit);
+    const input = { selection: review(unit), category: "network", ...request() };
+    sqlite.exec("CREATE TEMP TRIGGER fail_category_receipt BEFORE INSERT ON idempotency_key BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END");
+    expect(expectRefusal(await bulkCategorizeEquipment(input))).toBe("internal");
+    expect(readUnit(unit)).toEqual(original);
+    expect(db.select().from(auditLog).all()).toHaveLength(0);
+    sqlite.exec("DROP TRIGGER fail_category_receipt");
+    expect(unwrap(await bulkCategorizeEquipment(input))).toEqual({ changedCount: 1 });
   });
 
   it("refuses the whole review when even a matching unit is stale or no longer active", async () => {
@@ -1055,7 +1230,7 @@ describe("bulkCategorizeEquipment", () => {
     const [current] = review(first);
     const matching = review(second)[0]!;
     const submit = (row: typeof matching) => bulkCategorizeEquipment({
-      selection: [current, row], category: "network", idempotencyKey: newId(),
+      selection: [current, row], category: "network", ...request(),
     });
     expect(expectRefusal(await submit({ ...matching, assetId: newId() }))).toBe("equipment_changed");
     expect(expectRefusal(await submit({ ...matching, category: "other" }))).toBe("equipment_changed");
@@ -1072,9 +1247,13 @@ describe("bulkCategorizeEquipment", () => {
   it("requires a session, a valid category and a bounded, unique selection", async () => {
     const id = seedAsset(world);
     const row = review(id)[0]!;
-    const input = { selection: [row], category: "other", idempotencyKey: newId() };
+    const input = { selection: [row], category: "other", ...request() };
     for (const invalid of [
       { selection: [] }, { selection: [row, row] }, { category: "unknown" },
+      { selection: [{ ...row, houseSymbol: undefined }] },
+      { selection: [{ ...row, categoryReviewHash: undefined }] }, { selection: [{ ...row, categoryReviewHash: "0".repeat(65) }] },
+      { selection: [{ ...row, locationId: undefined }] }, { selection: [{ ...row, locationId: "" }] },
+      { expectedAccountId: undefined }, { requestId: undefined }, { idempotencyKey: newId() },
       { selection: Array.from({ length: 1001 }, (_, index) => ({ ...row, assetId: String(index) })) },
     ]) {
       expect(expectRefusal(await bulkCategorizeEquipment({ ...input, ...invalid }))).toBe("invalid_request");
@@ -1087,7 +1266,7 @@ describe("bulkCategorizeEquipment", () => {
   it("preserves corrections in parked forms and reports conflicting intentional edits", async () => {
     const assetId = seedAsset(world, { name: "Sensor", category: "appliance" });
     const draft = { assetId, name: "Sensor", expectedCategory: "appliance", category: "appliance", locationId: world.locationId };
-    unwrap(await bulkCategorizeEquipment({ selection: review(assetId), category: "safety", idempotencyKey: newId() }));
+    unwrap(await bulkCategorizeEquipment({ selection: review(assetId), category: "safety", ...request() }));
     unwrap(await updateEquipment({ ...draft, notes: "Checked" }));
     expect(await updateEquipment({ ...draft, category: "electrical" })).toMatchObject({
       ok: false, error: "equipment_category_changed", details: { category: "safety" },

@@ -1,3 +1,4 @@
+import type { AssetCategory } from "@/db/schema";
 import { isPlacementSymbol, SYMBOL_LABEL, type PlacementSymbol } from "@/house/model/placementSymbols";
 
 // These shortcuts only filter explicit symbols. They never assign a category or system.
@@ -37,6 +38,23 @@ export function matchesSymbol(value: string, symbol: PlacementSymbol | null) {
   if (symbol === null) return value === "none";
   if (value === "heat" || value === "ventilation") return !!climate.find(group => group.value === value)?.symbols.includes(symbol);
   return value === symbol || value === bySymbol.get(symbol)?.value;
+}
+
+// Appliance is the default when adding equipment. An explicit symbol can
+// prefill the review only when every selected unit supports the same choice.
+export function suggestedHouseCategory(rows: readonly {
+  category: AssetCategory; houseSymbol: PlacementSymbol | null;
+}[]): AssetCategory | undefined {
+  let choice: AssetCategory | undefined;
+  for (const { category, houseSymbol } of rows) {
+    if (category !== "appliance") return;
+    const suggested = matchesSymbol("lights", houseSymbol) ? "electrical"
+      : matchesSymbol("network", houseSymbol) ? "network"
+      : matchesSymbol("heating", houseSymbol) ? "hvac" : undefined;
+    if (!suggested || (choice && choice !== suggested)) return;
+    choice = suggested;
+  }
+  return choice;
 }
 
 // Keep the small optional shortlist narrower than the full symbol picker. In particular,
