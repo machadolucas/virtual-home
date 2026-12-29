@@ -74,6 +74,8 @@ export interface RegistryDeviceRow {
   reviewKey: string;
   possible?: PossibleEquipment;
   matchedReading: string | null;
+  /** Display hint only, set when one visible reading explains the match on this device. */
+  matchedReadingRegistryId: string | null;
   /** The location a confirmed mapping (or a suggestion) puts this device's area in. */
   suggestedLocationId: string | null;
   suggestedLocationName: string | null;
@@ -135,10 +137,10 @@ function importVisibility(options: { includeHidden: boolean; includeIgnored?: bo
  * exactly, so pasting sensor.room cannot suggest sensor.room_2. Different terms may describe the
  * device and one of its readings. Keep the matching text to explain otherwise surprising results. */
 function readingMatches(tx: Db, options: RegistryBrowseOptions, terms: string[], address?: string) {
-  const grouped = new Map<string, { text: string; label: string }[]>();
+  const grouped = new Map<string, { registryId: string; text: string; label: string }[]>();
   if (!terms.length) return grouped;
   const rows = tx.select({
-    deviceId: haDevice.deviceId, entityId: haEntity.entityId, name: haEntity.name,
+    deviceId: haDevice.deviceId, registryId: haEntity.registryId, entityId: haEntity.entityId, name: haEntity.name,
     original: haEntity.originalName, friendly: stateAttribute("friendly_name"),
   }).from(haEntity)
     .innerJoin(haDevice, eq(haDevice.deviceId, haEntity.deviceId))
@@ -155,7 +157,7 @@ function readingMatches(tx: Db, options: RegistryBrowseOptions, terms: string[],
       return terms.some(term => folded.includes(term));
     });
     const list = grouped.get(row.deviceId) ?? [];
-    list.push({ text, label: label ? label + " · " + row.entityId : row.entityId });
+    list.push({ registryId: row.registryId, text, label: label ? label + " · " + row.entityId : row.entityId });
     grouped.set(row.deviceId, list);
   }
   return grouped;
@@ -272,6 +274,7 @@ export function browseRegistry(
     const owners = linkedByDevice.get(device.deviceId) ?? [];
     const possible = owners.length || ignoredDevices.has(device.deviceId) ? undefined : possibleByDevice.get(device.deviceId);
     let matchedReading: string | null = null;
+    let matchedReadingRegistryId: string | null = null;
     if (terms.length) {
       if (!readings || (exact && !readings.has(device.deviceId))) continue;
       const fields = [device.nameByUser, device.name, device.manufacturer, device.model, area?.name ?? null];
@@ -283,9 +286,13 @@ export function browseRegistry(
       const deviceText = normaliseSearchText(fields.join(" "));
       const missing = terms.filter(term => !deviceText.includes(term));
       if (exact || missing.length) {
-        const match = readings.get(device.deviceId)?.find(row => missing.every(term => row.text.includes(term)));
+        const matches = readings.get(device.deviceId)?.filter(row => missing.every(term => row.text.includes(term))) ?? [];
+        // An address identifies the registry entry even when other terms match several names.
+        // For a broad text search the first label is only an example.
+        const match = exact ? matches.find(row => row.registryId === exact.registryId) : matches[0];
         if (!match) continue;
         matchedReading = exact && exact.address !== exact.typed ? addressLabel(exact) : match.label;
+        if (exact || matches.length === 1) matchedReadingRegistryId = match.registryId;
       }
     }
 
@@ -311,7 +318,8 @@ export function browseRegistry(
       livenessUnmeasured: counts.visible > 0 && counts.unmeasured === counts.visible,
       linkedAssetId: owners[0]?.id ?? null,
       linkedAssetName: owners.map(owner => owner.name).join(", ") || null,
-      owners, possible, reviewKey: importReviewKey(device, owners, reviewReadings, possible), matchedReading,
+      owners, possible, reviewKey: importReviewKey(device, owners, reviewReadings, possible),
+      matchedReading, matchedReadingRegistryId,
       suggestedLocationId: mapping?.locationId ?? null,
       suggestedLocationName: mapping?.locationName ?? null,
       suggestedLocationSource: mapping?.source ?? null,

@@ -491,10 +491,17 @@ Search by device, room, model or part of a reading’s name in any order. Paste 
 ID to find its current device. The import, connection and repair pickers also accept an old
 address when its history identifies one active reading. A current address takes precedence.
 An ambiguous or retired address cannot select a longer address by prefix.
-**Matched reading** shows which reading led to the result.
+**Matched reading** shows which reading led to the result. If an address or search term
+identifies one visible reading on a device, **Link more** and **Choose readings or controls**
+put it first and mark it **Search match**. Search leaves roles and selections unchanged.
+When several readings match, the device shows one example and keeps the usual reading order.
+Changing the search while editing a device in bulk keeps the original match in place.
+Close and reopen the choices to see the new match first.
 Hidden and ignored readings follow the same filters as the connection choices.
 
 For imported devices, **Link more** opens the available readings with no additions selected.
+After a single link to existing equipment, its **Connections** tab opens so you can check
+the result.
 If several units share a device, choose the unit first. An existing reading stays connected on its
 own until you explicitly select **Link the whole device** to include all supported controls.
 The save checks the device, all units sharing it and the selected unit’s details and roles.

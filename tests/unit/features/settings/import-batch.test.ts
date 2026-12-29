@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { browserEntity } from "@/app/(app)/home-assistant/browserEntity";
+import { isBatteryPercentage } from "@/features/assets/equipmentEntityRole";
+import type { RegistryEntityRow } from "@/server/queries/ha/registry";
 import { filterDevices } from "@/app/(app)/settings/home-assistant/deviceFilters";
 import {
-  chooseReading, confirmedRoom, importChunks, needsReview, saveChunks, suggestedCategory, type PickedDevice,
+  chooseReading, confirmedRoom, deviceReference, importChunks, needsReview, saveChunks, suggestedCategory, type PickedDevice,
 } from "@/app/(app)/settings/home-assistant/importBatch";
 import type { BrowserDevice, BrowserEntity } from "@/app/(app)/settings/home-assistant/RegistryBrowser";
 
@@ -16,6 +19,52 @@ function pick(index: number): PickedDevice {
 function reading(domain: string, registryId: string) {
   return { domain, registryId, entityId: domain + "." + registryId } as BrowserEntity;
 }
+
+describe("Home Assistant reading payloads", () => {
+  const reading = {
+    registryId: "registry-meter", entityId: "sensor.meter_power", domain: "sensor",
+    name: "Panel power", deviceClass: "power", unitOfMeasurement: "W", entityCategory: null,
+    state: "123.4", liveness: "live" as const,
+  };
+  const flags = {
+    originalName: "Power", disabledBy: null, hiddenBy: null, linkedAssetName: null, linkedAssetIds: [],
+  };
+  const cached: RegistryEntityRow = {
+    ...reading, ...flags, linkedAssetId: null, platform: "demo", uniqueId: "private-id", areaId: "hall",
+    liveState: "123.4", stateLastUpdatedMs: 1,
+  };
+
+  it("omits empty flags, unused names and registry internals from a normal reading", () => {
+    const compact = browserEntity(cached, false);
+    expect(compact).toStrictEqual(reading);
+    // Measure the raw JSON of the previous and current props, before transport compression.
+    const previous = Buffer.byteLength(JSON.stringify({ ...reading, ...flags, ignored: false }));
+    expect(previous - Buffer.byteLength(JSON.stringify(compact))).toBeGreaterThanOrEqual(110);
+    expect(browserEntity({ ...cached, name: null, state: null, liveness: null }, false))
+      .toEqual({ ...reading, name: "Power", state: null, liveness: null });
+  });
+
+  it("preserves shared owners, restrictions and battery conflicts without changing the reviewed role", () => {
+    const battery = { ...cached, registryId: "old-charge", entityId: "sensor.old_charge",
+      name: null, originalName: "Charge", deviceClass: "battery",
+      unitOfMeasurement: "%", state: "unavailable", liveness: "unavailable" as const };
+    const hidden = browserEntity({ ...battery, batteryConflict: true, disabledBy: "user", hiddenBy: "integration",
+      linkedAssetId: "first", linkedAssetIds: ["first", "second"], linkedAssetName: "Hall, Garage" }, true);
+    expect(hidden).toMatchObject({ name: "Charge", state: "unavailable", liveness: "unavailable", ignored: true,
+      disabledBy: "user", hiddenBy: "integration", linkedAssetIds: ["first", "second"], linkedAssetName: "Hall, Garage" });
+    expect(isBatteryPercentage(hidden)).toBe(false);
+    const visible = browserEntity({ ...battery, registryId: "charge", entityId: "sensor.charge",
+      state: "unknown", liveness: "unknown" }, false);
+    expect(visible.state).toBe("unknown");
+    expect(isBatteryPercentage(visible)).toBe(true);
+    const row = pick(1);
+    expect(deviceReference(row.device, [hidden, visible])).toBe("sensor.charge");
+    const choice = chooseReading(row, visible, "battery_level");
+    expect(importChunks("owner", [choice], "run")[0]!.input.devices[0]).toMatchObject({
+      deviceKey: "key1", entities: [{ registryId: "charge", role: "battery_level" }],
+    });
+  });
+});
 
 describe("reviewing Home Assistant devices", () => {
   it("counts candidates separately and keeps room, link and availability filters independent", () => {

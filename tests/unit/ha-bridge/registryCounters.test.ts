@@ -62,12 +62,16 @@ describe("browseRegistry counters", () => {
       tx.update(haEntity).set({ name: "Lämpömittari", entityId: "sensor.room" }).where(eq(haEntity.registryId, registryId)).run();
     });
     expect(search("lampomi   APPLE")).toMatchObject([
-      { deviceId: "dev_lucas_iphone", matchedReading: "Lämpömittari · sensor.room" },
+      { deviceId: "dev_lucas_iphone", matchedReading: "Lämpömittari · sensor.room", matchedReadingRegistryId: registryId },
     ]);
-    expect(search("SENSOR.ROOM")).toMatchObject([{ deviceId: "dev_lucas_iphone", matchedReading: "sensor.room" }]);
+    expect(search("SENSOR.ROOM")).toMatchObject([{
+      deviceId: "dev_lucas_iphone", matchedReading: "sensor.room", matchedReadingRegistryId: registryId,
+    }]);
     expect(search("sensor.roo")).toHaveLength(0);
     expect(search("sensor.lucas_iphone_battery_level")).toHaveLength(0);
-    expect(search("apple   lucas")).toMatchObject([{ deviceId: "dev_lucas_iphone", matchedReading: null }]);
+    expect(search("apple   lucas")).toMatchObject([{
+      deviceId: "dev_lucas_iphone", matchedReading: null, matchedReadingRegistryId: null,
+    }]);
     writeTx(handle.db, tx => tx.update(haEntity).set({ hiddenBy: "user" }).where(eq(haEntity.registryId, registryId)).run());
     expect(search("lampomi")).toHaveLength(0);
     expect(search("lampomi", true)).toHaveLength(1);
@@ -75,6 +79,28 @@ describe("browseRegistry counters", () => {
     writeTx(handle.db, tx => changeHaReview(tx, user.id, [{ kind: "entity", registryId }], true));
     expect(search("sensor.room", true)).toHaveLength(0);
     expect(search("sensor.room", true, true)).toHaveLength(1);
+  });
+
+  it("pins a unique visible reading, keeps broad matches neutral and leaves review keys independent of search", () => {
+    applySnapshot(handle, snapshotOf(registry), T0);
+    const level = "reg_lucas_battery_level";
+    const state = "reg_lucas_battery_state";
+    const address = "sensor.lucas_iphone_battery_state";
+    writeTx(handle.db, tx => {
+      tx.update(haEntity).set({ name: "Cell probe A" }).where(eq(haEntity.registryId, level)).run();
+      tx.update(haEntity).set({ name: "Cell probe B" }).where(eq(haEntity.registryId, state)).run();
+    });
+    const reviewKey = search("apple lucas")[0]!.reviewKey;
+    expect(search("apple probe")).toMatchObject([{
+      matchedReading: "Cell probe A · sensor.lucas_iphone_battery_level", matchedReadingRegistryId: null, reviewKey,
+    }]);
+    expect(search(`apple probe ${address}`)).toMatchObject([{
+      matchedReading: `Cell probe B · ${address}`, matchedReadingRegistryId: state, reviewKey,
+    }]);
+    expect(search("apple probe state")).toMatchObject([{ matchedReadingRegistryId: state, reviewKey }]);
+    writeTx(handle.db, tx => tx.update(haEntity).set({ hiddenBy: "user" }).where(eq(haEntity.registryId, level)).run());
+    expect(search("apple probe")).toMatchObject([{ matchedReadingRegistryId: state }]);
+    expect(search("apple probe", true)).toMatchObject([{ matchedReadingRegistryId: null }]);
   });
 
   it("resolves a former address to one visible reading and keeps mixed terms on that reading", () => {
@@ -92,7 +118,7 @@ describe("browseRegistry counters", () => {
     });
     const query = "Apple lampomi SENSOR.FORMER_PROBE";
     expect(search(query)).toMatchObject([{
-      deviceId: "dev_lucas_iphone", matchedReading: `${address} · Previously ${oldEntityId}`,
+      deviceId: "dev_lucas_iphone", matchedReading: `${address} · Previously ${oldEntityId}`, matchedReadingRegistryId: registryId,
     }]);
     expect(search("Apple humidity lampomi")).toEqual([]);
     expect(search(`Apple humidity ${oldEntityId}`)).toEqual([]);

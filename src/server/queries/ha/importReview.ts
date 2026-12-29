@@ -136,6 +136,7 @@ export function importTargets(tx: Db, assetId?: string) {
     primary: sql<string | null>`max(case when ${assetHaLink.role} = 'primary' then ${assetHaLink.id} end)`,
     primaryKind: sql<string | null>`max(case when ${assetHaLink.role} = 'primary' then ${assetHaLink.linkKind} end)`,
     battery: sql<string | null>`max(case when ${assetHaLink.role} = 'battery_level' then ${assetHaLink.id} end)`,
+    missingCount: sql<number>`count(case when ${assetHaLink.linkState} = 'missing' then 1 end)`,
     isVirtual: asset.isVirtual, locationKind: location.kind, needsReconciliation: location.needsReconciliation,
   }).from(asset)
     .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
@@ -144,14 +145,14 @@ export function importTargets(tx: Db, assetId?: string) {
       assetId ? eq(asset.id, assetId) : undefined))
     .groupBy(asset.id).orderBy(asc(asset.name), asc(asset.id)).all();
   const references = duplicateReferences(rows, row => normaliseSearchText(row.name).replace(/\s+/gu, " "));
-  return rows.map(({ isVirtual, locationKind, needsReconciliation, ...row }) => {
-    // Display and ranking can depend on siblings. The save reads just one ID, so
-    // retain the same per-unit review key independent of the picker’s presentation.
+  return rows.map(({ isVirtual, locationKind, needsReconciliation, missingCount, ...row }) => {
+    // Keep repair counts, ranking hints and duplicate labels out of the review key.
+    // The save reads just the chosen ID.
     const reference = references.get(row.id);
     const product = isVirtual ? null : productKey(row.manufacturer, row.model);
     const roomId = !isVirtual && locationKind === "room" && !needsReconciliation ? row.locationId : null;
     return {
-      value: row.id, label: row.name,
+      value: row.id, label: row.name, ...(missingCount > 0 && { missingCount }),
       hint: [row.room, row.manufacturer, row.model, row.status === "planned" && "Planned", reference].filter(Boolean).join(" · "),
       ...(roomId && { roomId }), ...(product && { product }), ...(reference && { reference }),
       primaryKind: row.primaryKind, hasBattery: Boolean(row.battery), reviewKey: hash(row),

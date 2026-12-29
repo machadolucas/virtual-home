@@ -6,7 +6,7 @@ import { availableForImport, deviceViews, filterDevices, suggestedTarget, type D
 import { createdEquipmentHubHref } from "../../equipment/new/links";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useTransition, type RefObject } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useTransition, type RefObject } from "react";
 import { Cpu, Search, X } from "lucide-react";
 import { ASSET_CATEGORIES, HA_LINK_ROLES, type AssetCategory, type HaLinkRole } from "@/db/schema";
 import {
@@ -69,6 +69,7 @@ export interface BrowserDevice {
   reviewKey: string;
   possible?: { id: string; name: string; room: string };
   matchedReading: string | null;
+  matchedReadingRegistryId: string | null;
   suggestedLocationId: string | null;
   suggestedLocationName: string | null;
   suggestedLocationSource: "confirmed" | "suggested" | null;
@@ -87,16 +88,15 @@ export interface BrowserEntity {
   entityId: string;
   domain: string;
   name: string | null;
-  originalName: string | null;
   deviceClass: string | null;
   unitOfMeasurement: string | null;
   entityCategory: string | null;
   state: string | null;
   liveness: "live" | "restored" | "unavailable" | "unknown" | "no_state" | null;
-  disabledBy: string | null;
-  hiddenBy: string | null;
-  linkedAssetName: string | null;
-  linkedAssetIds: string[];
+  disabledBy?: string;
+  hiddenBy?: string;
+  linkedAssetName?: string;
+  linkedAssetIds?: string[];
 }
 
 export interface Choice {
@@ -172,7 +172,7 @@ export function RegistryBrowser({
     trigger.current = button;
     setVisit(previous => ({ key: (previous?.key ?? 0) + 1, open: true, device, start }));
   }, []);
-  const locked = bulkBusy || unconfirmed || filtering || !!visit?.resume;
+  const locked = bulkBusy || unconfirmed || !!visit?.resume;
   /**
    * The filter values as of *now*, read at the moment the debounced push fires.
    *
@@ -427,7 +427,7 @@ export function RegistryBrowser({
         inResults={visible.has(visit.device.deviceId)}
         onClose={resume => setVisit({ ...visit, open: false, resume })} />}
       {matchingAreas.length > 1 && <SelectAvailable devices={matchingAreas.flatMap(area => area.available)}
-        disabled={locked} selected={selected} select={select} />}
+        disabled={locked || filtering} selected={selected} select={select} />}
       {visibleDeviceCount === 0 ? (
         <div className="flex flex-wrap items-center gap-x-4 text-sm text-ink-2">
           <p>{filtering ? "Updating devices…" : view === "possible" ? "No possible matches in this view."
@@ -444,7 +444,11 @@ export function RegistryBrowser({
             }}>Show all devices</Button>}
         </div>
       ) : (
-        deviceRows
+        <FilteringContext.Provider value={filtering}>
+          <fieldset aria-label="Device results" disabled={filtering} aria-busy={filtering} className="flex min-w-0 flex-col gap-4">
+            {deviceRows}
+          </fieldset>
+        </FilteringContext.Provider>
       )}
       {!destination && <ImportSelection accountId={accountId} selected={selected} current={visible} registry={registry}
         entities={entitiesByDevice} onChange={setSelected} busy={bulkBusy} filtering={filtering || !!visit?.resume} onUnconfirmed={setUnconfirmed}
@@ -454,6 +458,20 @@ export function RegistryBrowser({
 }
 
 const EMPTY_ENTITIES: readonly BrowserEntity[] = [];
+
+// Disable the stale results together when typing without rerendering every device.
+// Only links and portalled options need an explicit lock outside normal fieldset rules.
+const FilteringContext = createContext(false);
+
+function OwnerLink({ id, label, locked }: { id: string; label: string; locked: boolean }) {
+  const filtering = useContext(FilteringContext);
+  return locked || filtering
+    ? <span className="inline-flex min-h-11 items-center text-xs text-ink-3 sm:min-h-8">Already {label}</span>
+    : <Link href={`/equipment/${id}?tab=connections`} scroll={false} prefetch={false}
+        className="inline-flex min-h-11 min-w-0 items-center rounded-sm text-xs font-medium text-accent-text underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring sm:min-h-8">
+        Already {label}
+      </Link>;
+}
 
 // Selecting a reading changes only that device's entry. New registry data and
 // filter locks still propagate to every affected row.
@@ -529,17 +547,8 @@ const DeviceRow = memo(function DeviceRow({
             {device.deadEntityCount} not live
           </Badge>
         ) : null}
-        {device.owners.map(owner => locked ? (
-          <span key={owner.id} className="inline-flex min-h-11 items-center text-xs text-ink-3 sm:min-h-8">
-            Already {owner.name}{references.has(owner.id) && " · " + references.get(owner.id)}
-          </span>
-        ) : (
-          <Link key={owner.id} href={`/equipment/${owner.id}?tab=connections`}
-            scroll={false} prefetch={false}
-            className="inline-flex min-h-11 min-w-0 items-center rounded-sm text-xs font-medium text-accent-text underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring sm:min-h-8">
-            Already {owner.name}{references.has(owner.id) && " · " + references.get(owner.id)}
-          </Link>
-        ))}
+        {device.owners.map(owner => <OwnerLink key={owner.id} id={owner.id} locked={locked}
+          label={[owner.name, references.get(owner.id)].filter(Boolean).join(" · ")} />)}
         {showReference && <span id={referenceId}
           className="basis-full font-mono text-xs text-ink-2">
           {deviceReference(device, entities)}
@@ -548,7 +557,7 @@ const DeviceRow = memo(function DeviceRow({
           Possible match · {possible.name} · {possible.room}{references.has(possible.id) && " · " + references.get(possible.id)}
         </span>}
         {device.matchedReading && <span id={referenceId} className="basis-full text-xs text-ink-2 [overflow-wrap:anywhere]">
-          Matched reading · {device.matchedReading}
+          {readingExplanation(device)}
         </span>}
       </span>
       <span className="col-span-2 flex min-w-0 flex-wrap items-center justify-end gap-1 sm:col-span-1 max-md:[&>button]:min-h-11 max-sm:[&>button]:px-1.5">
@@ -560,6 +569,7 @@ const DeviceRow = memo(function DeviceRow({
         <div className="col-span-2 min-w-0 sm:col-start-2">
           <BulkEntityChoices
             deviceName={device.nameByUser ?? device.name ?? device.deviceId}
+            matchId={device.matchedReadingRegistryId}
             entities={entities}
             selected={picked}
             disabled={locked || needsReview(picked, device)}
@@ -580,35 +590,57 @@ function SelectAvailable({ name, devices, selected, disabled, select }: {
   const all = devices.every(device => selected.has(device.deviceId));
   const label = `${all ? "Deselect" : "Select"} ${devices.length} available`;
   return <Button variant={acrossAreas ? "secondary" : "ghost"} size="sm" disabled={disabled}
-    className={acrossAreas ? "min-h-11 self-start md:min-h-9" : undefined}
+    className={acrossAreas ? "min-h-11 self-start md:min-h-9" : "max-md:min-h-11"}
     aria-label={acrossAreas ? undefined : `${label} devices in ${name}`}
     onClick={() => select(devices, !all)}>
     {acrossAreas ? `${label} matches` : label}
   </Button>;
 }
 
-function EntityStatusBadges({ entity }: { entity: BrowserEntity }) {
+function readingExplanation(device: BrowserDevice) {
+  return `${device.matchedReadingRegistryId ? "Matched reading" : "One of several matches"} · ${device.matchedReading}`;
+}
+
+/** Reorder the display only. Defaults and review payloads keep the original registry order. */
+function readingOrder(entities: readonly BrowserEntity[], matchId: string | null) {
+  if (!matchId) return entities;
+  const index = entities.findIndex(entity => entity.registryId === matchId);
+  if (index <= 0) return entities;
+  return [entities[index]!, ...entities.slice(0, index), ...entities.slice(index + 1)];
+}
+
+function EntityStatusBadges({ entity, matched, previous }: {
+  entity: BrowserEntity;
+  matched: boolean;
+  previous?: boolean;
+}) {
   const state = entity.liveness;
   const label = state === "unavailable" ? "Unavailable" : state === "unknown" ? "Unknown" : state === "restored" ? "Restored" : state === "no_state" ? "No state" : null;
   return <span className="flex flex-wrap gap-1">
+    {matched && <Badge tone="accent" size="sm">{previous ? "Matched on open" : "Search match"}</Badge>}
     {entity.disabledBy ? <Badge tone="neutral" size="sm">Disabled</Badge> : null}
     {entity.hiddenBy ? <Badge tone="neutral" size="sm">Hidden</Badge> : null}
     {label ? <Badge tone="stale" size="sm">{label}</Badge> : null}
   </span>;
 }
 
-function BulkEntityChoices({ deviceName, entities, selected, disabled, onRoleChange }: {
+function BulkEntityChoices({ deviceName, matchId, entities, selected, disabled, onRoleChange }: {
   deviceName: string;
+  matchId: string | null;
   entities: readonly BrowserEntity[];
   selected: PickedDevice;
   disabled: boolean;
   onRoleChange: (entity: BrowserEntity, role: HaLinkRole | null) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  // Keep the search hint stable while roles are being edited, even if the device
+  // is still visible under a different search. Reopening uses the current search.
+  const [expanded, setExpanded] = useState<{ matchId: string | null } | null>(null);
+  const filtering = useContext(FilteringContext);
   const roles = new Map(selected.readings.map(reading => [reading.registryId, reading.role]));
   return (
-    <details className="rounded-sm bg-surface-2 px-2.5 text-sm" onToggle={event => setExpanded(event.currentTarget.open)}>
-      <summary className="cursor-pointer py-2 text-accent-text">
+    <details className="rounded-sm bg-surface-2 px-2.5 text-sm"
+      onToggle={event => setExpanded(event.currentTarget.open ? { matchId } : null)}>
+      <summary className="cursor-pointer py-3 text-accent-text max-md:min-h-11 md:py-2">
         {roles.size ? `${roles.size} selected · Edit connections` : "Choose readings or controls"}
       </summary>
       {expanded && <div className="pb-2">
@@ -618,21 +650,25 @@ function BulkEntityChoices({ deviceName, entities, selected, disabled, onRoleCha
       {entities.length === 0 ? (
         <p className="text-xs text-ink-3">No visible entities are available for this device.</p>
       ) : (
-        <ul className="grid list-none grid-cols-[repeat(auto-fit,minmax(min(100%,26rem),1fr))] gap-3">
-          {entities.map((entity) => (
+        <ul aria-label={`Readings and controls for ${deviceName}`}
+          className="grid list-none grid-cols-[repeat(auto-fit,minmax(min(100%,26rem),1fr))] gap-3">
+          {readingOrder(entities, expanded.matchId).map((entity) => (
             <li key={entity.registryId} className="grid min-w-0 grid-cols-1 items-start gap-2 sm:grid-cols-[minmax(0,1fr)_11rem]">
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-xs font-medium text-ink" title={entity.name ?? entity.originalName ?? entity.deviceClass ?? entity.domain}>{entity.name ?? entity.originalName ?? entity.deviceClass ?? entity.domain}</span>
-                <span className="block truncate font-mono text-xs text-ink-3" title={entity.entityId}>{entity.entityId}</span>
-                <EntityStatusBadges entity={entity} />
+                <span className="block truncate text-xs font-medium text-ink" title={entity.name ?? entity.deviceClass ?? entity.domain}>{entity.name ?? entity.deviceClass ?? entity.domain}</span>
+                <span className={`block font-mono text-xs text-ink-3 ${entity.registryId === expanded.matchId ? "break-all" : "truncate"}`}
+                  title={entity.entityId}>{entity.entityId}</span>
+                <EntityStatusBadges entity={entity} matched={entity.registryId === expanded.matchId} previous={matchId !== expanded.matchId} />
               </span>
               <span className="min-w-0 w-full">
                 <Select
                   ariaLabel={`Role for ${entity.entityId}`}
                   selectSize="sm"
-                  disabled={disabled || entity.ignored}
+                  disabled={disabled || filtering || entity.ignored}
                   value={roles.get(entity.registryId) ?? NO_ROLE}
-                  onValueChange={role => onRoleChange(entity, role === NO_ROLE ? null : role as HaLinkRole)}
+                  onValueChange={role => {
+                    if (!disabled && !filtering && !entity.ignored) onRoleChange(entity, role === NO_ROLE ? null : role as HaLinkRole);
+                  }}
                   options={[
                     { value: NO_ROLE, label: "Do not link" },
                     ...HA_LINK_ROLES.filter(role => role !== "battery_level" || isBatteryPercentage(entity)).map((role) => ({
@@ -768,6 +804,8 @@ function ImportEditor({ current: props, start, trigger, open, onClose, transitio
       setReview(null);
       if (destination && data.created) {
         router.replace(createdEquipmentHubHref(data.assetId, locationId === NO_LOCATION ? undefined : locationId));
+      } else if (!data.created) {
+        router.push(`/equipment/${data.assetId}?tab=connections`);
       } else {
         router.push(`/equipment/${data.assetId}`);
       }
@@ -869,7 +907,7 @@ function ImportEditor({ current: props, start, trigger, open, onClose, transitio
     >
       <fieldset disabled={preferenceBusy || preferenceChanged || refreshing || call.pending || call.unconfirmed} className="flex min-w-0 flex-col gap-4">
         <p className="text-xs text-ink-2 [overflow-wrap:anywhere]">
-          {device.matchedReading ? <>Matched reading · {device.matchedReading}</>
+          {device.matchedReading ? readingExplanation(device)
             : <span className="font-mono">{deviceReference(device, entities)}</span>}
         </p>
         {refreshing ? <p role="status">Refreshing connections…</p> : rechecked && (
@@ -985,7 +1023,7 @@ function ImportEditor({ current: props, start, trigger, open, onClose, transitio
 
         {mode === "new" && !linkDevice && !chosen.length && <p className="text-sm text-stale" role="status">Choose the device or at least one reading to link.</p>}
         {(mode === "new" || target) && <details open={mode === "existing" || rechecked} className="min-w-0 border-t border-line pt-3">
-          <summary className="cursor-pointer py-2 text-sm font-medium">
+          <summary className="cursor-pointer py-3 text-sm font-medium max-md:min-h-11 md:py-2">
             Connections · {[linkDevice && "Whole device", chosen.length === 1 && chosen[0]?.role === "battery_level"
               ? "Battery level" : chosen.length > 0 && `${chosen.length} selected`].filter(Boolean).join(" + ") || "Choose readings"}
           </summary>
@@ -1007,19 +1045,19 @@ function ImportEditor({ current: props, start, trigger, open, onClose, transitio
               No individual readings or controls are available with these filters.
             </p>
           ) : (
-            <ul className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
-              {entities.map((entity) => (
+            <ul aria-label="Individual readings and controls" className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
+              {readingOrder(entities, device.matchedReadingRegistryId).map((entity) => (
                 <li
                   key={entity.registryId}
                   className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 px-3 py-2 sm:grid-cols-[minmax(0,1fr)_auto_11rem] max-md:[&>button]:min-h-11"
                 >
                   <span className="col-span-2 flex min-w-0 flex-col [overflow-wrap:anywhere] sm:col-span-1">
-                    <span className="text-xs font-medium text-ink">{entity.name ?? entity.originalName ?? entity.deviceClass ?? entity.domain}</span>
+                    <span className="text-xs font-medium text-ink">{entity.name ?? entity.deviceClass ?? entity.domain}</span>
                     <span className="break-all font-mono text-xs text-ink-3">{entity.entityId}</span>
-                    <EntityStatusBadges entity={entity} />
+                    <EntityStatusBadges entity={entity} matched={entity.registryId === device.matchedReadingRegistryId} />
                     <span className="text-xs text-ink-3">
                       {[
-                        entity.name ?? entity.originalName,
+                        entity.name,
                         entity.deviceClass,
                         entity.state === null
                           ? "no reading cached"
@@ -1038,7 +1076,7 @@ function ImportEditor({ current: props, start, trigger, open, onClose, transitio
                         <span>{LIVENESS_NOTE[entity.liveness ?? "unmeasured"]}</span>
                       </span>
                     ) : null}
-                    {entity.linkedAssetName === null ? null : (
+                    {entity.linkedAssetName === undefined ? null : (
                       <span className="text-xs text-ink-3">
                         already linked to {entity.linkedAssetName}
                       </span>
@@ -1046,7 +1084,7 @@ function ImportEditor({ current: props, start, trigger, open, onClose, transitio
                   </span>
                   <IgnoreButton accountId={accountId} ignored={entity.ignored} onBusyChange={setPreferenceBusy}
                     onDone={() => setPreferenceChanged(true)} targets={[{ kind: "entity", registryId: entity.registryId }]}/>
-                  {target && entity.linkedAssetIds.includes(target.value) ?
+                  {target && entity.linkedAssetIds?.includes(target.value) ?
                     <Badge tone="ok" size="sm">Already linked</Badge> : !entity.ignored && <span className="min-w-0">
                     <Select
                       ariaLabel={`Role for ${entity.entityId}`}

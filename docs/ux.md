@@ -1452,6 +1452,11 @@ Open **Home Assistant** from the sidebar, **More** on phones or **Equipment → 
 Connection details, room matches, reminder rules and name changes stay under **Home Assistant settings**.
 Old import bookmarks and room links still open the device list.
 
+On the main **Home Assistant** page, open the unit with a missing connection to review
+replacements in **Connections**. If several units need attention, expand the count to
+choose one. This list stays visible across device searches and filters, even when a device
+has disappeared from Home Assistant. Room-specific imports omit this shortcut.
+
 Narrow the list by Home Assistant area and link status. **Available** includes
 unlinked devices with a **Possible match**. **Linked** shows devices with one
 or more equipment links. A selection survives changes to the area, search and

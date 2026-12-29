@@ -281,11 +281,27 @@ test("review missing connections directly and select plain search results withou
   const name = `Fixture ${key} energy meter`;
   const address = `sensor.fixture_${key}_old_power`;
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
-  await login(page, "lucas", { next: "/equipment" });
-  const search = page.getByRole("searchbox", { name: "Filter equipment" });
-  const unit = page.getByRole("link", { name: new RegExp(`^${name}`) });
+  await login(page, "lucas", { next: "/home-assistant?q=weather" });
   const record = page.getByRole("dialog", { name: "Equipment", exact: true });
   const connections = record.getByRole("tabpanel", { name: "Connections" });
+  const repairs = page.getByRole("region", { name: "Missing Home Assistant connections" });
+  const repair = repairs.getByRole("link", { name: `${name} 2 missing connections`, exact: true });
+  await expect(repair).toBeHidden();
+  await repairs.getByText(/^Review \d+ missing connections on \d+ units$/).click();
+  await expect(repair).toHaveAttribute("href", `/equipment/fixture-repair-${key}?tab=connections`);
+  expect(await repairs.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await info.attach("device-repairs", { body: await repairs.screenshot({ scale: "css" }), contentType: "image/png" });
+  await repair.click();
+  await expect(connections.getByText("Missing in HA", { exact: true })).toHaveCount(2);
+  await expect(connections.getByText("Connection from this alert")).toHaveCount(0);
+  await record.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(record).toBeHidden();
+  await expect(page.getByRole("searchbox", { name: "Search devices" })).toHaveValue("weather");
+  await expect(repair).toBeFocused();
+
+  await page.goto("/equipment");
+  const search = page.getByRole("searchbox", { name: "Filter equipment" });
+  const unit = page.getByRole("link", { name: new RegExp(`^${name}`) });
   const shortcut = page.getByRole("button", { name: /^Missing links, \d+ units?$/ });
   await expect(shortcut).toBeVisible();
   await info.attach("equipment-attention", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
@@ -340,8 +356,25 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
   const occupancy = `binary_sensor.e2e_${viewport}_occupancy`;
   await login(page, "lucas", { next: "/home-assistant" });
   await page.getByRole("checkbox", { name: `Select ${name} for bulk import`, exact: true }).check();
+  const search = page.getByRole("searchbox", { name: "Search devices" });
+  await search.fill(temperature);
+  await expect(page.getByText(`Matched reading · ${temperature}`, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: /Device filters/ }).click();
-  await page.getByText("Choose readings or controls", { exact: true }).click();
+  const choose = page.getByText("Choose readings or controls", { exact: true });
+  await choose.click();
+  const firstReading = page.getByRole("list", { name: `Readings and controls for ${name}` }).getByRole("listitem").first();
+  await expect(firstReading.getByText("Search match", { exact: true })).toBeVisible();
+  await expect(firstReading.getByRole("combobox", { name: `Role for ${temperature}` })).toContainText("Do not link");
+  // Keep the open choices in place across a new search and take its hint on reopening.
+  await search.fill(battery);
+  await expect(page.getByText(`Matched reading · ${battery}`, { exact: true })).toBeVisible();
+  await expect(firstReading.getByText("Matched on open", { exact: true })).toBeVisible();
+  await expect(firstReading).toContainText(temperature);
+  await choose.click();
+  await expect(firstReading).toHaveCount(0);
+  await choose.click();
+  await expect(firstReading.getByRole("combobox", { name: `Role for ${battery}` })).toContainText("Do not link");
+  await expect(firstReading.getByText("Search match", { exact: true })).toBeVisible();
   await expect(page.getByRole("combobox", { name: `Role for ${battery}`, exact: true })).toBeVisible();
   await expect(page.getByRole("combobox", { name: `Role for ${disabledSignal}`, exact: true })).toHaveCount(0);
   const humidityRole = page.getByRole("combobox", { name: `Role for sensor.e2e_${viewport}_humidity`, exact: true });
@@ -372,6 +405,11 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
   await page.getByRole("button", { name: `Link more to ${name}`, exact: true }).click();
   const more = page.getByRole("dialog", { name, exact: true });
   await expect(more.getByText(/Whole device already linked/)).toBeVisible();
+  const firstConnection = more.getByRole("list", { name: "Individual readings and controls" }).getByRole("listitem").first();
+  await expect(firstConnection.getByText("Search match", { exact: true })).toBeVisible();
+  await expect(firstConnection.getByRole("combobox", { name: `Role for ${battery}` })).toContainText("Do not link");
+  await firstConnection.scrollIntoViewIfNeeded();
+  await testInfo.attach("device-reading", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
   await expect(more.getByRole("combobox", { name: `Role for ${temperature}`, exact: true })).toHaveCount(0);
   await expect(more.getByRole("combobox", { name: `Role for ${battery}`, exact: true })).toBeVisible();
   await expect(more.getByRole("button", { name: "Link it", exact: true })).toBeDisabled();
@@ -585,6 +623,11 @@ test("link a late registry reading by friendly name, with optional details and a
   await expect(area).toBeEnabled();
 
   // Hold the new search while the previous area's choices are still on screen.
+  const previous = page.getByRole("group", { name: "Device results", exact: true });
+  const previousOwner = previous.getByRole("link").filter({ hasText: `Already ${name}` });
+  await expect(previousOwner).toBeVisible();
+  const controls = await previous.locator("button:enabled").count();
+  expect(controls).toBeGreaterThan(10);
   const gate = Promise.withResolvers<void>();
   let waiting = false;
   await page.route(url => url.pathname === "/home-assistant" && url.searchParams.get("q") === name, async route => {
@@ -597,6 +640,10 @@ test("link a late registry reading by friendly name, with optional details and a
     await expect.poll(() => waiting).toBe(true);
     await expect(pick).toBeDisabled();
     await expect(area).toBeDisabled();
+    await expect(previousOwner).toHaveCount(0);
+    await expect(previous.locator("button:enabled")).toHaveCount(0);
+    // The pending search changes one fieldset instead of toggling each button.
+    expect(await previous.locator("button:disabled:not([disabled])").count()).toBeGreaterThanOrEqual(controls);
   } finally { gate.resolve(); }
 
   // Only the equipment name matches. The device is linked through one reading.
@@ -621,6 +668,10 @@ test("link a late registry reading by friendly name, with optional details and a
   await page.getByRole("button", { name: `Link more to ${device}`, exact: true }).click();
   const more = page.getByRole("dialog", { name: device, exact: true });
   await expect(more.getByRole("combobox", { name: /^Which unit/ })).toContainText(name);
+  const pinned = more.getByRole("list", { name: "Individual readings and controls" }).getByRole("listitem").first();
+  await expect(pinned.getByText("Search match", { exact: true })).toBeVisible();
+  await expect(pinned).toContainText(entityId);
+  await expect(pinned.getByText("Already linked", { exact: true })).toBeVisible();
   await expect(more.getByRole("checkbox", { name: "Link the whole device" })).not.toBeChecked();
   await expect(more.getByRole("button", { name: "Link it", exact: true })).toBeDisabled();
   await more.getByRole("combobox", { name: `Role for sensor.e2e_${viewport}_battery` }).click();
@@ -639,7 +690,8 @@ test("link a late registry reading by friendly name, with optional details and a
     const sharing = other.getByRole("dialog", { name: device, exact: true });
     await sharing.getByRole("checkbox", { name: "Link the whole device" }).click();
     await sharing.getByRole("button", { name: "Link it", exact: true }).click();
-    await expect(other).toHaveURL(/\/equipment\/[^/?]+$/);
+    await expect(other).toHaveURL(/\/equipment\/[^/?]+\?tab=connections$/);
+    await expect(other.getByRole("tab", { name: "Connections", exact: true })).toHaveAttribute("aria-selected", "true");
   } finally { await other.close(); }
   await more.getByRole("button", { name: "Create and link" }).click();
   await expect(more.getByRole("alert")).toContainText("changed");
@@ -3087,7 +3139,11 @@ test("review updated reading choices after ignoring and restoring one during imp
   await page.goto(`/home-assistant?ignored=1&q=${encodeURIComponent(title)}`);
   await page.getByRole("button", { name: `New equipment from ${title}`, exact: true }).click();
   const form = page.getByRole("dialog", { name: title, exact: true });
-  await form.locator("summary").filter({ hasText: "Connections" }).click();
+  const connections = form.locator("summary").filter({ hasText: "Connections" });
+  if (info.project.use.isMobile) {
+    await expect.poll(async () => (await connections.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  }
+  await connections.click();
   const row = form.getByRole("listitem").filter({ hasText: address });
   const role = row.getByRole("combobox", { name: `Role for ${address}` });
   await expect(role).toBeVisible();
@@ -3124,6 +3180,7 @@ test("link across different rooms and recover a single import after filtering", 
   const result = await response.json() as { groups: { hits: { id: string; label: string }[] }[] };
   const room = result.groups.flatMap(group => group.hits).find(hit => hit.label === "Room A")!;
   await page.goto(`/home-assistant?importLocation=${room.id}&q=${encodeURIComponent(device)}`);
+  await expect(page.getByRole("region", { name: "Missing Home Assistant connections" })).toHaveCount(0);
   await page.getByRole("button", { name: `New equipment from ${device}` }).click();
   const dialog = page.getByRole("dialog", { name: device, exact: true });
   await expect(dialog.getByText(/You started in Room A.*Room B/)).toBeVisible();
@@ -3148,7 +3205,8 @@ test("link across different rooms and recover a single import after filtering", 
   await expect(page).toHaveURL(url => url.searchParams.get("q") === "no matching adapter here");
   await page.getByRole("button", { name: "Check import" }).click();
   await dialog.getByRole("button", { name: "Confirm import" }).press("Enter");
-  await expect(page).toHaveURL(url => url.pathname === original);
+  await expect(page).toHaveURL(url => url.pathname === original && url.searchParams.get("tab") === "connections");
+  await expect(page.getByRole("tab", { name: "Connections", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
   await expect(page.getByRole("dialog", { name: "Equipment", exact: true })).toContainText("Room B");
   expect(calls).toHaveLength(2);
@@ -3284,7 +3342,15 @@ test("narrow by area and link status without losing selected readings or refresh
   await expect(page.getByRole("heading", { name: "No area", exact: true })).toHaveCount(0);
   await info.attach("device-filters", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
   await pick.check();
-  await page.getByText("Choose readings or controls", { exact: true }).click();
+  const choices = page.getByText("Choose readings or controls", { exact: true });
+  if (info.project.use.isMobile) {
+    const selectArea = page.getByRole("button", { name: /^Select \d+ available devices in Display area$/ });
+    for (const control of [selectArea, choices]) {
+      await expect(control).toBeVisible();
+      expect((await control.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    }
+  }
+  await choices.click();
   await page.getByRole("combobox", { name: `Role for ${address}` }).click();
   await page.getByRole("option", { name: /^Primary/ }).click();
   await statuses.getByRole("button", { name: /^Linked/ }).click();
@@ -3292,7 +3358,7 @@ test("narrow by area and link status without losing selected readings or refresh
   await expect(page.getByText("1 outside this view", { exact: true })).toBeVisible();
   await review.click();
   const sheet = page.getByRole("dialog", { name: "Review equipment" });
-  await expect(sheet).toContainText(address);
+  await expect(sheet.getByText(`Primary · ${address}`, { exact: true })).toBeVisible();
   await sheet.getByRole("button", { name: "Keep choosing" }).click();
   await statuses.getByRole("button", { name: /^All/ }).click();
   await expect(pick).toBeChecked();

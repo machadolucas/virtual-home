@@ -788,6 +788,31 @@ describe("importHaDevice", () => {
     expect(db.select().from(assetHaLink).all().map(row => row.assetId)).toEqual([first]);
   });
 
+  it("counts missing connections by current unit without changing its import review key", async () => {
+    const db = world.handle.db;
+    const { deviceId, registryId } = seedDevice();
+    const id = seedAsset(world);
+    unwrap(await importHaDevice({ deviceId, name: "Monitor", category: "other", existingAssetId: id,
+      entities: [{ registryId, role: "status" }], review: reviewFor(deviceId, id) }));
+    const original = importTargets(db, id)[0]!;
+    expect(original.missingCount).toBeUndefined();
+    const repairs = () => importTargets(db).filter(unit => unit.missingCount);
+    const twin = seedAsset(world, { status: "planned" });
+    writeTx(db, tx => {
+      tx.update(assetHaLink).set({ linkState: "missing" }).where(eq(assetHaLink.assetId, id)).run();
+      tx.update(haDevice).set({ removedAtMs: nowMs() }).where(eq(haDevice.deviceId, deviceId)).run();
+    });
+    expect(repairs()).toMatchObject([{ value: id, missingCount: 2, reviewKey: original.reviewKey,
+      reference: `Ref …${id.slice(-8)}` }]);
+    writeTx(db, tx => tx.update(assetHaLink).set({ linkState: "retired" })
+      .where(eq(assetHaLink.haEntityRegistryId, registryId)).run());
+    expect(repairs()).toMatchObject([{ value: id, missingCount: 1, reviewKey: original.reviewKey }]);
+    writeTx(db, tx => tx.update(asset).set({ replacedByAssetId: twin }).where(eq(asset.id, id)).run());
+    expect(repairs()).toEqual([]);
+    writeTx(db, tx => tx.update(asset).set({ replacedByAssetId: null, status: "removed" }).where(eq(asset.id, id)).run());
+    expect(repairs()).toEqual([]);
+  });
+
   it("only ranks current physical rooms and known products", () => {
     const db = world.handle.db;
     const id = seedAsset(world);

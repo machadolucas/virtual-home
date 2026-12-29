@@ -12,8 +12,38 @@ import { EmptyState, Panel, buttonClasses, connectionStateOf } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import { equipmentDirectoryHref, equipmentImportFilters } from "../equipment/new/links";
 import { RegistryBrowser, type BrowserEntity } from "../settings/home-assistant/RegistryBrowser";
+import { browserEntity } from "./browserEntity";
 
 export const metadata: Metadata = { title: "Home Assistant devices" };
+
+type MissingUnit = { value: string; label: string; hint: string; missingCount: number };
+
+function MissingConnections({ units }: { units: MissingUnit[] }) {
+  const total = units.reduce((sum, unit) => sum + unit.missingCount, 0);
+  const only = units.length === 1 ? units[0] : undefined;
+  const review = (unit: MissingUnit) => (
+    <Link href={`/equipment/${unit.value}?tab=connections`} prefetch={false} scroll={false}
+      className="flex min-h-11 flex-wrap items-center gap-x-2 rounded-sm p-2 [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+      <span className="font-medium text-accent-text underline underline-offset-4">{unit.label}</span>
+      {unit.hint && <span className="text-xs text-ink-2">{unit.hint}</span>}
+      <span className="text-ink-2">{unit.missingCount} missing {unit.missingCount === 1 ? "connection" : "connections"}</span>
+    </Link>
+  );
+  return (
+    <section aria-label="Missing Home Assistant connections" className="rounded-md bg-surface-2 px-1 text-sm">
+      {only ? review(only) : (
+        <details>
+          <summary className="min-h-11 cursor-pointer px-2 py-3 font-medium text-accent-text">
+            Review {total} missing connections on {units.length} units
+          </summary>
+          <ul className="max-h-64 divide-y divide-line overflow-y-auto border-t border-line">
+            {units.map(unit => <li key={unit.value}>{review(unit)}</li>)}
+          </ul>
+        </details>
+      )}
+    </section>
+  );
+}
 
 export default async function HomeAssistantDevicesPage({
   searchParams,
@@ -56,26 +86,13 @@ export default async function HomeAssistantDevicesPage({
     includeHidden, includeIgnored: showIgnored,
   });
   for (const [deviceId, entities] of readings) {
-    entitiesByDevice[deviceId] = entities.map(entity => ({
-      registryId: entity.registryId,
-      ignored: ignoredKeys.has(`entity:${entity.registryId}`),
-      entityId: entity.entityId,
-      domain: entity.domain,
-      name: entity.name,
-      originalName: entity.originalName,
-      deviceClass: entity.deviceClass,
-      unitOfMeasurement: entity.unitOfMeasurement,
-      ...(entity.batteryConflict ? { batteryConflict: true } : {}),
-      entityCategory: entity.entityCategory,
-      state: entity.state,
-      liveness: entity.liveness,
-      disabledBy: entity.disabledBy,
-      hiddenBy: entity.hiddenBy,
-      linkedAssetName: entity.linkedAssetName,
-      linkedAssetIds: entity.linkedAssetIds,
-    }));
+    entitiesByDevice[deviceId] = entities.map(entity =>
+      browserEntity(entity, ignoredKeys.has(`entity:${entity.registryId}`)));
   }
 
+  const assets = importTargets(db);
+  const repairs = destination ? [] : assets.flatMap(({ value, label, hint, missingCount }) =>
+    missingCount ? [{ value, label, hint, missingCount }] : []);
   const browser = (
     <RegistryBrowser
       key={JSON.stringify([session.user.id, destination?.value])}
@@ -107,6 +124,7 @@ export default async function HomeAssistantDevicesPage({
             reviewKey: device.reviewKey,
             possible: device.possible,
             matchedReading: device.matchedReading,
+            matchedReadingRegistryId: device.matchedReadingRegistryId,
             suggestedLocationId: device.suggestedLocationId,
             suggestedLocationName: device.suggestedLocationName,
             suggestedLocationSource: device.suggestedLocationSource,
@@ -123,7 +141,7 @@ export default async function HomeAssistantDevicesPage({
       showDead={showDead}
       query={query}
       locations={locations}
-      assets={importTargets(db)}
+      assets={assets}
       entitiesByDevice={entitiesByDevice}
     />
   );
@@ -145,6 +163,7 @@ export default async function HomeAssistantDevicesPage({
           </Link>
         </div>}
       />
+      {repairs.length > 0 && <MissingConnections units={repairs} />}
       <Panel
         className="overflow-clip!"
         title={<span id="device-import" className="scroll-mt-24" tabIndex={-1}>Import &amp; link</span>}
