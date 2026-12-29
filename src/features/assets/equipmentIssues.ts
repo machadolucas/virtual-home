@@ -1,7 +1,7 @@
 import type { EquipmentListRow } from "@/server/queries/assets/list";
 
-type Summary = Pick<EquipmentListRow, "linkState" | "battery" | "overdueTaskCount">;
-export const EQUIPMENT_ISSUES = ["missing", "low", "due", "unread", "battery"] as const;
+type Summary = Pick<EquipmentListRow, "linkState" | "battery" | "overdueTaskCount" | "missingInstallation">;
+export const EQUIPMENT_ISSUES = ["missing", "low", "due", "unread", "battery", "undated"] as const;
 export type EquipmentIssue = typeof EQUIPMENT_ISSUES[number];
 export const ISSUE_LABEL: Record<EquipmentIssue, string> = {
   missing: "Missing links",
@@ -9,6 +9,7 @@ export const ISSUE_LABEL: Record<EquipmentIssue, string> = {
   due: "Due now",
   unread: "Old or missing battery reading",
   battery: "Has battery link",
+  undated: "No installation date",
 };
 
 /** Reuse the status shown on each unit. A unit can match multiple filters, once per filter. */
@@ -20,6 +21,7 @@ export function matchesIssue(issue: EquipmentIssue | "", row: Summary): boolean 
     case "unread": return row.battery?.state === "stale" || row.battery?.state === "unknown";
     case "due": return row.overdueTaskCount > 0;
     case "battery": return row.battery !== null;
+    case "undated": return Boolean(row.missingInstallation);
   }
 }
 

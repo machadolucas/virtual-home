@@ -19,6 +19,18 @@ export interface EquipmentFilters {
 export const ALL_EQUIPMENT: EquipmentFilters = { category: "", systemId: "", model: "", symbol: "", issue: "" };
 export const UNGROUPED = "__ungrouped";
 
+/** Only an absent scope means all equipment. An ambiguous link must never broaden Select all. */
+export function directorySystem(search: Pick<URLSearchParams, "getAll">, systems: SystemChoice[]) {
+  const ids = search.getAll("system");
+  const ungrouped = search.getAll("ungrouped");
+  if (ungrouped.length) {
+    return !ids.length && ungrouped.length === 1 && ungrouped[0] === "1" ? UNGROUPED : "__unavailable";
+  }
+  if (!ids.length) return "";
+  const id = ids.length === 1 ? ids[0] : undefined;
+  return id && systems.some(item => item.id === id) ? id : "__unavailable";
+}
+
 interface FilterProps {
   filters: EquipmentFilters;
   systems: SystemChoice[];

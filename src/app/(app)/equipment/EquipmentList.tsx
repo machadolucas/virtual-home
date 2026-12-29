@@ -29,7 +29,7 @@ import { RoomReview } from "./RoomReview";
 import { BatteryBatch, type BatterySelection } from "./BatteryBatch";
 import { FillInstallationDates, type InstallationSelection } from "./FillInstallationDates";
 import type { RoomDifference } from "@/server/queries/assets/roomDifferences";
-import { ActiveEquipmentFilters, ALL_EQUIPMENT, EquipmentFilterMenu, UNGROUPED, type EquipmentFilters } from "./EquipmentFilters";
+import { ActiveEquipmentFilters, ALL_EQUIPMENT, directorySystem, EquipmentFilterMenu, UNGROUPED, type EquipmentFilters } from "./EquipmentFilters";
 import { AddToSystemDialog, type SystemReview, type SystemReceipt } from "./AddToSystemDialog";
 
 interface EquipmentListProps {
@@ -44,14 +44,16 @@ interface EquipmentListProps {
 }
 
 const SELECTION_LIMIT = 1000;
+const INSTALLATION_DATE_LIMIT = 200;
 
 function replaceDirectoryFilters(previous: EquipmentFilters, next: EquipmentFilters) {
   const url = new URL(window.location.href);
   if (url.pathname !== "/equipment") return;
-  // The local “No active system” option is not a system ID.
   if (next.systemId !== previous.systemId) {
     if (!next.systemId || next.systemId === UNGROUPED) url.searchParams.delete("system");
     else url.searchParams.set("system", next.systemId);
+    if (next.systemId === UNGROUPED) url.searchParams.set("ungrouped", "1");
+    else url.searchParams.delete("ungrouped");
   }
   if (next.model !== previous.model) {
     if (next.model) url.searchParams.set("model", next.model);
@@ -81,14 +83,9 @@ export function EquipmentList({
   const [query, setQuery] = useState("");
   const pathname = usePathname();
   const search = useSearchParams();
-  const ids = search.getAll("system");
   const modelIds = search.getAll("model");
   const active = pathname === "/equipment" && mode === "active";
-  // Only an absent parameter means all equipment. Even a pasted local filter
-  // value or two identical IDs must not expose unrelated rows to Select all.
-  const systemId = ids.length === 1 ? ids[0] : undefined;
-  const requested = !active || !ids.length ? ""
-    : systemId && systems.some(item => item.id === systemId) ? systemId : "__unavailable";
+  const requested = active ? directorySystem(search, systems) : "";
   const model = modelIds.length === 1 ? modelIds[0] : undefined;
   const requestedModel = !active || !modelIds.length ? ""
     : model && models.some(item => item.value === model) ? model : "__unavailable";
@@ -98,8 +95,7 @@ export function EquipmentList({
   // URL filters on return or query-only navigation, preserving search and selection.
   if (active && (requested !== last.systemId || requestedModel !== last.model)) {
     setLast({ systemId: requested, model: requestedModel });
-    setFilters({ ...filters, model: requestedModel,
-      systemId: !requested && filters.systemId === UNGROUPED ? UNGROUPED : requested });
+    setFilters({ ...filters, model: requestedModel, systemId: requested });
   }
   const [categoryReview, setCategoryReview] = useState<CategoryReview[] | null>(null);
   const [rooms, setRooms] = useState<RoomDifference[] | null>(null);
@@ -165,11 +161,13 @@ export function EquipmentList({
     matchingGroups.flatMap(group => group.rows.filter(row => matchesIssue(filters.issue, row)).map(row => row.houseSymbol)),
     filters.symbol,
   ), [groups, matchingGroups, filters.symbol, filters.issue]);
-  const shortcuts = !filtered && !terms.length && !selecting && !receipt
-    ? issues.filter(({ value }) => value !== "unread" && value !== "battery") : [];
+  const shortcuts = !filters.category && !filters.model && !filters.symbol && !filters.issue &&
+    !terms.length && !selecting && !receipt
+    ? issues.filter(({ value }) => value === "missing" || value === "low" || value === "due") : [];
   const targetTab = filters.issue === "due" ? "maintenance"
     : filters.issue === "missing" || filters.issue === "unread" || filters.issue === "battery" ? "connections" : null;
   const shownRows = filteredGroups.flatMap((group) => group.rows);
+  const showDateReview = mode === "active" && !selecting && !receipt && filters.issue === "undated" && shownRows.length > 0;
   const differences = mode === "active" && !selecting && !receipt
     ? shownRows.flatMap(row => row.roomDifference ? [row.roomDifference] : []) : [];
   const visibleRows = shownRows.filter((row) => mode === "active" || blockers[row.id] === undefined);
@@ -212,6 +210,18 @@ export function EquipmentList({
     setCategoryReview(rows.map(row => ({ ...row, hidden: !visibleIds.has(row.id) })));
   }
 
+  function reviewDates(equipment: EquipmentListRow[], opener: HTMLElement) {
+    const rows = equipment.flatMap(row => row.missingInstallation ? [{
+      assetId: row.id, name: row.name, updatedAtMs: row.updatedAtMs, houseSymbol: row.houseSymbol,
+      precision: row.missingInstallation.precision, hidden: !visibleIds.has(row.id),
+      hint: [row.locationPath, [row.manufacturer, row.modelName].filter(Boolean).join(" "),
+        row.houseSymbol && SYMBOL_LABEL[row.houseSymbol]].filter(Boolean).join(" · "),
+    }] : []);
+    if (!rows.length || rows.length > INSTALLATION_DATE_LIMIT) return;
+    confirmReturnFocus.current = opener;
+    setInstallationReview({ accountId, skipped: equipment.length - rows.length, rows });
+  }
+
   function showFirstMatch() {
     // When filtering far down the directory, keep the toolbar in place and bring
     // the first result below it without making the member scroll past the header again.
@@ -229,8 +239,8 @@ export function EquipmentList({
     showFirstMatch();
   }
 
-  function finishSelection() {
-    confirmReturnFocus.current = selectionToggle.current;
+  function finishSelection(returnFocus: HTMLElement | null = selectionToggle.current) {
+    confirmReturnFocus.current = returnFocus;
     setSelected(new Set());
     setSelecting(false);
     router.refresh();
@@ -406,18 +416,9 @@ export function EquipmentList({
                   </Button>
                 )}
                 {mode === "active" && undated.length > 0 && (
-                  <Button size="sm" className="min-h-11 flex-1 md:min-h-9" disabled={pending || undated.length > 200}
+                  <Button size="sm" className="min-h-11 flex-1 md:min-h-9" disabled={pending || undated.length > INSTALLATION_DATE_LIMIT}
                     aria-label={`Fill dates (${undated.length})`}
-                    onClick={event => {
-                      confirmReturnFocus.current = event.currentTarget;
-                      setInstallationReview({ accountId, skipped: selectedRows.length - undated.length,
-                        rows: undated.map(row => ({
-                          assetId: row.id, name: row.name, updatedAtMs: row.updatedAtMs, houseSymbol: row.houseSymbol,
-                          precision: row.missingInstallation!.precision, hidden: !visibleIds.has(row.id),
-                          hint: [row.locationPath, [row.manufacturer, row.modelName].filter(Boolean).join(" "),
-                            row.houseSymbol && SYMBOL_LABEL[row.houseSymbol]].filter(Boolean).join(" · "),
-                        })) });
-                    }}>
+                    onClick={event => reviewDates(selectedRows, event.currentTarget)}>
                     <span className="sm:hidden">Dates ({undated.length})</span>
                     <span className="hidden sm:inline">Fill dates ({undated.length})</span>
                   </Button>
@@ -452,7 +453,7 @@ export function EquipmentList({
                 <p role="status" className="w-full text-xs text-ink-2">
                   Select up to {SYSTEM_MEMBER_LIMIT} units to add to a system.
                   {withBattery.length > 200 && " Review up to 200 battery links at once."}
-                  {undated.length > 200 && " Fill up to 200 installation dates at once."}
+                  {undated.length > INSTALLATION_DATE_LIMIT && ` Fill up to ${INSTALLATION_DATE_LIMIT} installation dates at once.`}
                 </p>
               )}
             </div>
@@ -482,8 +483,18 @@ export function EquipmentList({
         )}
       </div>
 
-      {(shortcuts.length > 0 || differences.length > 0) && (
+      {(shortcuts.length > 0 || differences.length > 0 || showDateReview) && (
         <div role="group" aria-label="Equipment checks" className="-my-1 flex flex-wrap gap-1.5 sm:gap-2">
+          {showDateReview && (shownRows.length <= INSTALLATION_DATE_LIMIT ? (
+            <Button size="sm" variant="secondary" className="min-h-11 px-2 md:min-h-9" disabled={pending}
+              onClick={event => reviewDates(shownRows, event.currentTarget)}>
+              Fill dates for {shownRows.length} shown
+            </Button>
+          ) : (
+            <p role="status" className="text-sm text-ink-2">
+              Search by room or filter by model to fill up to {INSTALLATION_DATE_LIMIT} dates at once.
+            </p>
+          ))}
           {shortcuts.map(({ value, count }) => (
             <Button key={value} size="sm" variant="secondary" className="min-h-11 px-2 md:min-h-9"
               aria-label={`${ISSUE_LABEL[value]}, ${count} ${count === 1 ? "unit" : "units"}`}
@@ -666,7 +677,7 @@ export function EquipmentList({
         onCancel={() => setInstallationReview(null)}
         onSaved={() => {
           setInstallationReview(null);
-          finishSelection();
+          finishSelection(selecting ? selectionToggle.current : searchInput.current);
         }} />}
 
       {batteryReview && <BatteryBatch selection={batteryReview} returnFocusRef={confirmReturnFocus}

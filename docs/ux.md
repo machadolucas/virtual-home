@@ -722,6 +722,10 @@ warranty date and expected life. Changes to different fields combine automatical
 If someone changed the same detail, compare both values and choose which one to keep.
 Price and currency always stay together.
 
+Use **Filters → Status or battery → No installation date** to find installed equipment
+with missing dates. Narrow the list by room, model or system, then choose **Fill dates
+for N shown** to review the matches. After saving, the filter stays on the remaining units.
+
 **Select equipment → Fill dates** sets one known installation year, month or exact day
 for up to 200 installed units without dates. Hidden selections start unchecked.
 The review leaves existing dates, schedules and service history alone. A partial date
@@ -781,6 +785,10 @@ or a route in Systems, refocus the header to compare the next match without rety
 The list refreshes and highlights the last result if it still matches.
 
 Choose **View active equipment** on an active system to open Equipment with the group already selected.
+The Systems overview counts each unit once, even if it belongs to several active systems.
+**Review ungrouped units** goes directly to **No active system** in Equipment.
+This filter stays in the URL so you can return to the remaining units.
+**Due now**, **Missing links** and **Low battery** count only units in the current group.
 Search within that group, open a record and return to the same selection. An unavailable or
 ambiguous system link keeps the results empty until you clear the filter or choose another system.
 

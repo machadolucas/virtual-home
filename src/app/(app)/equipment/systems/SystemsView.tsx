@@ -22,6 +22,29 @@ import type { HouseGroupCandidate } from "@/server/queries/assets/houseGroups";
 import type { ModelGroup } from "@/server/queries/assets/modelGroups";
 import { MemberList, memberDetails } from "./MemberList";
 
+function MembershipSummary({ assets, systems }: { assets: PickerOption[]; systems: SystemRow[] }) {
+  // Start with directory-eligible equipment. Historical units and multiple memberships
+  // do not increase the count, and a retired system does not hide a current unit.
+  const remaining = new Set(assets.map(asset => asset.value));
+  const total = remaining.size;
+  for (const system of systems) {
+    if (system.status !== "active") continue;
+    for (const member of system.members) remaining.delete(member.assetId);
+  }
+  return (
+    <span className="flex flex-wrap items-center gap-x-3">
+      <span>{total - remaining.size} of {total} {total === 1 ? "unit" : "units"} in an active system</span>
+      {remaining.size > 0 && (
+        <Link href="/equipment?ungrouped=1"
+          className="inline-flex min-h-11 items-center gap-1 font-medium text-accent-text hover:underline sm:min-h-8">
+          Review {remaining.size} ungrouped {remaining.size === 1 ? "unit" : "units"}
+          <ChevronRight className="size-4" aria-hidden="true" />
+        </Link>
+      )}
+    </span>
+  );
+}
+
 export function SystemsView({ systems, assets, historicalHints, locations, units, places, work, memberWork, routes, accountId, candidates, models }: {
   historicalHints: ReadonlyMap<string, string>;
   models: ModelGroup[];
@@ -56,7 +79,9 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
       <PageHeader
         eyebrow="Equipment"
         title="Systems"
-        description={overview ? "Group equipment across rooms and schedule maintenance for the whole system." : undefined}
+        description={overview && (assets.length
+          ? <MembershipSummary assets={assets} systems={systems} />
+          : "Group equipment across rooms and schedule maintenance for the whole system.")}
         actions={
           <>
             <Link href="/equipment" className={`${buttonClasses({ variant: "secondary" })} min-h-11 sm:min-h-9`}>

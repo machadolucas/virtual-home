@@ -16,6 +16,16 @@ it("counts affected units once per issue, excluding absent links and retired con
   expect(matchesIssue("", plain)).toBe(true);
 });
 
+it("offers only units eligible for Fill dates, keeping the filter clearable after the last save", () => {
+  expect(issueCounts([
+    plain,
+    { ...plain, missingInstallation: { precision: null } },
+    { ...plain, missingInstallation: { precision: "unknown" }, overdueTaskCount: 2 },
+  ], "")).toEqual([{ value: "due", count: 1 }, { value: "undated", count: 2 }]);
+  expect(matchesIssue("undated", plain)).toBe(false);
+  expect(issueCounts([plain], "undated")).toEqual([{ value: "undated", count: 0 }]);
+});
+
 it("separates unavailable or stale readings from a fresh zero and keeps a zero-result filter clearable", () => {
   expect(issueCounts([
     plain, { ...plain, battery: battery(null) }, { ...plain, battery: battery("1", true) },

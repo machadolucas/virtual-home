@@ -31,7 +31,7 @@ export default async function EquipmentPage({
 }) {
   const session = await requireSessionPage("/equipment");
   const params = await searchParams;
-  const trash = firstValue(params["view"]) === "trash";
+  const trash = params.view === "trash";
   const placeId = Array.isArray(params.location) ? "" : params.location;
   const { db, household, nowMs, today } = pageContext();
   const scope = placeId ? equipmentLocationScope(db, placeId) : null;
@@ -112,7 +112,11 @@ export default async function EquipmentPage({
         }
       />
 
-      {trash && (params.system !== undefined || params.model !== undefined) ? (
+      {Array.isArray(params.view) ? (
+        <EmptyState icon={<Wrench />} title="Multiple equipment views requested"
+          description="Choose active equipment or Trash to see records."
+          actions={<Link href="/equipment" className={buttonClasses({ variant: "secondary" })}>Active equipment</Link>} />
+      ) : trash && (params.system !== undefined || params.ungrouped !== undefined || params.model !== undefined) ? (
         <EmptyState icon={<Trash2 />} title={params.model !== undefined
           ? "Model filters are for active equipment" : "System filters are for active equipment"}
           description="Open Trash without filters to see out-of-service records."
@@ -149,8 +153,4 @@ export default async function EquipmentPage({
       )}
     </PageScroll>
   );
-}
-
-function firstValue(value: string | string[] | undefined): string | undefined {
-  return Array.isArray(value) ? value[0] : value;
 }

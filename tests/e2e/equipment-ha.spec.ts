@@ -1030,9 +1030,10 @@ test("group equipment across filters, review members and reopen a saved system",
   await filters.getByRole("combobox", { name: "System" }).click();
   await page.getByRole("option", { name: "No active system" }).click();
   await filters.getByRole("button", { name: /^Show / }).click();
-  await expect(page).toHaveURL(/\/equipment$/);
+  await expect(page).toHaveURL(/\/equipment\?ungrouped=1$/);
   await expect(page.getByRole("link", { name: /^Porch light/ })).toHaveCount(0);
   await page.getByRole("button", { name: /Clear system filter/ }).click();
+  await expect(page).toHaveURL(/\/equipment$/);
   await expect(page.getByRole("link", { name: /^Porch light/ })).toBeVisible();
 });
 
@@ -1144,6 +1145,26 @@ test("open a system’s active equipment and keep filters while checking a recor
   await expect(equipment.getByRole("tab", { name: "Maintenance", exact: true })).toHaveAttribute("aria-selected", "true");
   await page.goBack();
   await expect(fromToday).toBeVisible();
+  await page.goto(directory);
+  await page.getByRole("button", { name: "Due now, 1 unit", exact: true }).click();
+  await expect(chip).toBeVisible();
+  await expect(lamp).toHaveAttribute("href", maintenance);
+  await expect(other).toHaveCount(0);
+
+  await page.goto("/equipment/systems");
+  const remaining = page.getByRole("link", { name: /^Review \d+ ungrouped units?$/ });
+  await expect(remaining).toHaveAttribute("href", "/equipment?ungrouped=1");
+  await info.attach("ungrouped", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await remaining.click();
+  const ungrouped = page.getByRole("button", { name: "Clear system filter, No active system" });
+  await expect(ungrouped).toBeVisible();
+  await expect(lamp).toHaveCount(0);
+  await page.reload();
+  await expect(ungrouped).toBeVisible();
+  await expect(lamp).toHaveCount(0);
+  await ungrouped.click();
+  await expect(page).toHaveURL(/\/equipment$/);
+  await expect(lamp).toBeVisible();
 });
 
 test("fill a missing installation month without dating hidden equipment", async ({ page }, info) => {
@@ -1194,6 +1215,29 @@ test("fill a missing installation month without dating hidden equipment", async 
   await expect(dialog.getByRole("checkbox", { name: prefix + " West" })).toBeChecked();
   await expect(dialog.getByRole("checkbox", { name: prefix + " East" })).toHaveCount(0);
   await dialog.getByRole("button", { name: "Cancel" }).click();
+  await page.reload();
+  await search.fill(prefix);
+  await page.getByRole("button", { name: "Equipment filters" }).click();
+  const filters = page.getByRole("dialog", { name: "Equipment filters" });
+  await filters.getByRole("combobox", { name: "Status or battery" }).click();
+  await page.getByRole("option", { name: "No installation date (1)", exact: true }).click();
+  await filters.getByRole("button", { name: "Show 1 record", exact: true }).click();
+  const direct = page.getByRole("button", { name: "Fill dates for 1 shown", exact: true });
+  await expect(page.getByRole("link", { name: new RegExp(`^${prefix} East`) })).toHaveCount(0);
+  await info.attach("missing-dates", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await direct.click();
+  await expect(dialog.getByRole("checkbox", { name: prefix + " West" })).toBeChecked();
+  await expect(dialog.getByRole("checkbox", { name: prefix + " East" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(direct).toBeFocused();
+  await direct.click();
+  await year.fill("2021");
+  await save.click();
+  await expect(dialog).toBeHidden();
+  await expect(direct).toBeHidden();
+  await expect(page.getByText(/No equipment matches/)).toBeVisible();
+  await expect(search).toHaveValue(prefix);
+  await page.getByRole("button", { name: "Clear status filter, No installation date" }).click();
   await page.getByRole("link", { name: new RegExp(`^${prefix} East`) }).click();
   await expect(page.getByRole("dialog", { name: "Equipment", exact: true }).getByText("October 2019", { exact: true })).toBeVisible();
 });
