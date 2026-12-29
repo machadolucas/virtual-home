@@ -1,3 +1,5 @@
+import { RepeatWorkLink } from "@/features/maintenance/RepeatWorkLink";
+import { readRepeatWork } from "@/server/queries/maintenance/repeatWork";
 import { VisitPaperwork } from "@/features/documents/VisitPaperwork";
 import type { Route } from "next";
 
@@ -152,6 +154,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
     task.liveCompletion.precision, task.liveCompletion.completedLocalDate, task.liveCompletion.completedAtMs, tz,
   );
   const outcome = task.liveCompletion && recordedOutcome(task.liveCompletion.outcome, task.liveCompletion.voidedAtMs);
+  const repeat = task.liveCompletion ? readRepeatWork(db, task.liveCompletion.id) : null;
   const recordedWork = task.liveCompletion === null ? null : (
     <div id={`completion-${task.liveCompletion.id}`} tabIndex={-1} role="region" aria-label="Work receipt">
       <Panel
@@ -236,6 +239,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
           >
             View in History
           </Link>
+          <RepeatWorkLink prior={repeat} />
           <details className="text-sm">
             <summary className="cursor-pointer rounded px-2 py-3 text-ink-2">Receipt actions</summary>
             <div className="flex flex-col items-start gap-2 pb-2">
@@ -247,6 +251,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
                   occurrenceId={task.id}
                   receipt={`${outcome} · ${when}`}
                   successor={successor}
+                  hasMatchingTask={Boolean(repeat?.openTaskId)}
                 />
               )}
             </div>

@@ -13,6 +13,7 @@
  */
 import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
 import type { ProcedureStart, PublishedVersion } from "@/server/queries/maintenance/procedureStart";
+import type { RepeatWork } from "@/server/queries/maintenance/repeatWork";
 import { changedTaskInstructions, ProcedureStartDetails } from "./ProcedureStartDetails";
 import { NEW_PROPERTY_TARGET } from "@/domain/wholeProperty";
 import { useRecordActivity } from "@/features/records/RecordActivity";
@@ -101,6 +102,7 @@ export interface PlanFormProps {
   accountId: string;
   mode: "create" | "edit";
   taskEntry?: boolean;
+  repeatStart?: RepeatWork;
   procedureStart?: ProcedureStart & { fromEquipmentId?: string };
   fileStart?: ScheduleFileStart & { fromEquipmentId?: string; expectedAccountId: string };
   unavailableTarget?: "equipment" | "system";
@@ -172,6 +174,7 @@ export function PlanForm({
   accountId,
   mode,
   taskEntry = false,
+  repeatStart,
   procedureStart,
   fileStart,
   unavailableTarget,
@@ -206,6 +209,8 @@ export function PlanForm({
   }, [visible]);
   const creating = mode === "create";
   const compactPlan = creating && !taskEntry;
+  const [previousWork] = useState(repeatStart);
+  const reviewVersions = Boolean(previousWork || procedureStart);
   const compactStartingPoints = compactPlan || setupOnly;
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
@@ -413,9 +418,9 @@ export function PlanForm({
   const knownInstallation = installation.installedOn && isValidLocalDate(installation.installedOn) && installation.installedOnPrecision !== "unknown"
     ? installationDateLabel(installation) : null;
   const dateRequired = once || seedNeedsDate(seedKind);
-  const previousWork = !once && (seedKind === "baseline_exact" || seedKind === "baseline_approx");
+  const usingBaselineDate = !once && (seedKind === "baseline_exact" || seedKind === "baseline_approx");
   const dateError = seedDate !== "" && !isValidLocalDate(seedDate) ? "Enter a valid calendar date."
-    : previousWork && seedDate > today ? "Choose today or an earlier date for previous work."
+    : usingBaselineDate && seedDate > today ? "Choose today or an earlier date for previous work."
       : undefined;
   const missingInstallDate = !once && seedKind === "install_date" && !installDate;
   const seedReady = (once || seedKind !== undefined) &&
@@ -435,18 +440,20 @@ export function PlanForm({
     .sort((a, b) => Number(Boolean(b.sourceAssetId)) - Number(Boolean(a.sourceAssetId)));
   const pageVersionChanged = Boolean(pageChoice && !pageInstructions.some(option => option.id === pageChoice.id));
   const wrongPageTarget = Boolean(pageChoice?.sourceAssetId && target !== `asset:${pageChoice.sourceAssetId}`);
-  const reviewInstructions = pageVersionChanged || wrongPageTarget || Boolean(procedureStart && procedureId !== NO_PROCEDURE &&
+  const wrongEquipment = Boolean(previousWork && procedureStart?.sourceEquipment &&
+    procedureId === procedureStart.procedureId && target !== `asset:${procedureStart.sourceEquipment.id}`);
+  const reviewInstructions = pageVersionChanged || wrongPageTarget || wrongEquipment || Boolean(reviewVersions && procedureId !== NO_PROCEDURE &&
     (!instructionVersion || latestVersion?.id !== instructionVersion.id));
   const citedEquipment = choice.reviewIds ?? fileStart?.linkedEquipmentIds ??
     (creating && procedureStart && !reviewInstructions ? instructionVersion?.linkedEquipmentIds : undefined);
   const linkedValues = new Set(citedEquipment?.map(id => `asset:${id}`));
   const linkedTargets = citedEquipment ? eligibleTargets.filter(option => linkedValues.has(option.value)) : [];
   const fileSuggestion = !target && linkedTargets.length === 1 ? linkedTargets[0] : undefined;
-  const quickTarget = creating && taskEntry && !chosenTarget && !initial?.target && !unavailableTarget &&
+  const quickTarget = creating && !previousWork && !chosenTarget && !initial?.target && !unavailableTarget &&
     !fileStart && !procedureStart && !choice.reviewIds && !unavailableTargets.length;
   const matchTitle = useMemo(() => quickTarget ? titleTargetMatcher(targets) : null, [quickTarget, targets]);
   const singleSuggestion = fileSuggestion ?? matchTitle?.(title);
-  const property = quickTarget && !singleSuggestion ? targets.find(option => option.wholeProperty) : undefined;
+  const property = taskEntry && quickTarget && !singleSuggestion ? targets.find(option => option.wholeProperty) : undefined;
   const fileHint = fileStart ? "Linked to this file" : "Shares a file with these instructions";
   const orderedTargetOptions = linkedTargets.length ? [
     ...linkedTargets.map(option => ({ ...option, hint: [fileHint, option.hint].filter(Boolean).join(" · ") })),
@@ -477,6 +484,11 @@ export function PlanForm({
   function chooseVersion(version: PublishedVersion | null) {
     setInstructionVersion(version);
     setLatestKnownVersion(version);
+    if (previousWork) {
+      // Repeating a task retains its reviewed target independently of file associations.
+      create.clearFailure();
+      return;
+    }
     if (choice.reviewIds) {
       setChoice({ value: "", reviewIds: version?.linkedEquipmentIds ?? [] });
     } else if (choice.inferredId || (!choice.value && !unavailableTarget)) {
@@ -492,7 +504,7 @@ export function PlanForm({
       setPageChoice(pageOptions.find(option => option.procedureId === value) ?? null);
       if (create.failure?.error === "task_instructions_changed") create.clearFailure();
     }
-    if (!procedureStart) return;
+    if (!reviewVersions) return;
     chooseVersion(procedures.find(option => option.value === value)?.published ?? null);
   }
   const reviewMaterials = materials.filter(line => line.pickedFor && line.pickedFor.target !== target && line.pickedFor.reviewedTarget !== target);
@@ -574,7 +586,8 @@ export function PlanForm({
           expectedMaterialUnits: expectedMaterialUnits.length ? expectedMaterialUnits : undefined,
           seed: seedPayload(),
           expectedEquipmentStatus: target.startsWith("asset:") ? "installed" : undefined,
-          expectedProcedureVersionId: procedureStart && procedureId !== NO_PROCEDURE ? instructionVersion?.id : pageChoice?.id,
+          expectedProcedureVersionId: reviewVersions && procedureId !== NO_PROCEDURE ? instructionVersion?.id : pageChoice?.id,
+          ...(previousWork ? { repeatWork: { completionId: previousWork.completionId, review: previousWork.review } } : {}),
           ...(fileStart ? { sourceFile: { id: fileStart.fileId, page: fileStart.page,
             expectedAccountId: fileStart.expectedAccountId, requestId: create.requestKey, reviewedDuplicate,
             fromEquipmentId: choice.inferredId ? fileStart.fromEquipmentId : undefined } } : { workRequestId: create.requestKey }),
@@ -682,12 +695,15 @@ export function PlanForm({
     });
     return () => cancelAnimationFrame(frame);
   }, [active, excerpt, excerptAccount, excerptFile, excerptPage]);
-  const conflictDetails = create.failure?.error === "plan_file_request_conflict" || create.failure?.error === "plan_work_request_conflict"
+  const conflictDetails = create.failure?.error === "plan_file_request_conflict" || create.failure?.error === "plan_work_request_conflict" ||
+    create.failure?.error === "plan_repeat_duplicate"
     ? create.failure.details : null;
   const alreadySaved = conflictDetails && typeof conflictDetails === "object" && "planId" in conflictDetails &&
     typeof conflictDetails.planId === "string" ? conflictDetails.planId : null;
   const savedTask = conflictDetails && typeof conflictDetails === "object" && "taskId" in conflictDetails &&
     typeof conflictDetails.taskId === "string" ? conflictDetails.taskId : null;
+  const waitingPlan = conflictDetails && typeof conflictDetails === "object" && "waitingPlanId" in conflictDetails &&
+    typeof conflictDetails.waitingPlanId === "string" ? conflictDetails.waitingPlanId : null;
   const locked = pending || Boolean(unconfirmed || unconfirmedEdit);
 
   function resolveFields(useSaved: boolean) {
@@ -747,7 +763,7 @@ export function PlanForm({
           id={id}
           type="date"
           value={seedDate}
-          max={previousWork ? today : undefined}
+          max={usingBaselineDate ? today : undefined}
           aria-describedby={describedBy}
           aria-invalid={invalid || undefined}
           onChange={(event) => setSeedDate(event.target.value)}
@@ -813,7 +829,7 @@ export function PlanForm({
             onValueChange={chooseInstructions}
             options={[
               { value: NO_PROCEDURE, label: "No procedure" },
-              ...procedures.filter(option => !procedureStart || option.published).map((option) => ({
+              ...procedures.filter(option => !reviewVersions || option.published).map((option) => ({
                 value: option.value,
                 label: option.label,
                 hint: option.hint,
@@ -945,6 +961,19 @@ export function PlanForm({
         {openedSetup.name}{openedSetup.hint && ` · ${openedSetup.hint}`} · {describeRule(openedSetup.rule)}
       </p>}
       {fileStart && <ScheduleFileLink {...fileStart} />}
+      {previousWork && (
+        <p className="text-sm text-ink-2">
+          Starting fresh from a{" "}
+          <Link href={`/history/completions/${encodeURIComponent(previousWork.completionId)}`} scroll={false} prefetch={false}
+            className="font-medium text-accent-text underline">work receipt</Link>.
+          {previousWork.omittedInstructions && procedureId === NO_PROCEDURE &&
+            " The original instructions are no longer current. Choose new instructions under Repeat or add details."}
+          {previousWork.openTaskId && !savedTask && (
+            <Link href={`/tasks/${encodeURIComponent(previousWork.openTaskId)}`} scroll={false} prefetch={false}
+              className="block py-2 font-medium text-accent-text underline">Open matching task</Link>
+          )}
+        </p>
+      )}
       <fieldset className="contents" disabled={locked || Boolean(alreadySaved)}
         inert={locked || Boolean(alreadySaved)}>
       {!setupOnly && <Panel title={taskEntry ? undefined : "What and where"}
@@ -1081,12 +1110,12 @@ export function PlanForm({
               }}
             />
           )}
-          {procedureStart && (instructionVersion ? (
+          {reviewVersions && (instructionVersion ? (
             <ProcedureStartDetails procedureId={procedureId}
-              fromEquipmentId={procedureStart.fromEquipmentId}
+              fromEquipmentId={procedureStart?.fromEquipmentId}
               taskEntry={taskEntry}
-              sourceEquipment={procedureId === procedureStart.procedureId ? procedureStart.sourceEquipment?.name : undefined}
-              title={procedures.find(option => option.value === procedureId)?.label ?? procedureStart.title}
+              sourceEquipment={procedureId === procedureStart?.procedureId ? procedureStart.sourceEquipment?.name : undefined}
+              title={procedures.find(option => option.value === procedureId)?.label ?? procedureStart?.title ?? "Previous instructions"}
               expected={instructionVersion} latest={latestVersion}
               onChooseLatest={version => {
                 if (formScope.current) markEditorDirty(formScope.current);
@@ -1097,7 +1126,16 @@ export function PlanForm({
                 chooseInstructions(NO_PROCEDURE);
               }}
             />
-          ) : <p className="text-sm text-ink-2">No instructions attached.</p>)}
+          ) : !previousWork && <p className="text-sm text-ink-2">No instructions attached.</p>)}
+          {previousWork && instructionVersion && instructionVersion.id === latestVersion?.id && (
+            <div className="flex flex-wrap items-center gap-x-2 text-sm">
+              {wrongEquipment && <p role="status">These instructions are for a different unit.</p>}
+              <Button variant="ghost" size="sm" onClick={() => {
+                if (formScope.current) markEditorDirty(formScope.current);
+                chooseInstructions(NO_PROCEDURE);
+              }}>Remove instructions</Button>
+            </div>
+          )}
           {(quickOnce || quickRepeat) && (
             <div className="flex flex-wrap items-end gap-x-3 gap-y-1">
               <div className="min-w-40 flex-1">{dateField}</div>
@@ -1341,7 +1379,11 @@ export function PlanForm({
         </div>
       ) : failure !== null && failure.error !== "plan_file_duplicate" && failure.error !== "task_instructions_changed" && failure.error !== "plan_linked_equipment_changed" ? (
         <div ref={revealTargetConflict} role="alert" tabIndex={-1} className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
-          {savedTask ? <>This draft already created a task with different details. <Link className="text-accent-text underline" scroll={false} href={`/tasks/${encodeURIComponent(savedTask)}`}>Open the saved task</Link></>
+          {savedTask && failure.error === "plan_repeat_duplicate" ? <>A task with this name and target is already open. <Link className="text-accent-text underline" scroll={false} href={`/tasks/${encodeURIComponent(savedTask)}`}>Open matching task</Link></>
+            : waitingPlan ? <>A matching schedule is waiting for a starting point. <Link className="text-accent-text underline" scroll={false} href={`/plans/${encodeURIComponent(waitingPlan)}`}>Open matching schedule</Link></>
+            : failure.error === "plan_repeat_changed" ? "The receipt, target or matching work changed. Cancel this draft and reopen the receipt to start again."
+            : failure.error === "plan_repeat_instructions_target" ? "Choose instructions for this unit or remove the attached instructions."
+            : savedTask ? <>This draft already created a task with different details. <Link className="text-accent-text underline" scroll={false} href={`/tasks/${encodeURIComponent(savedTask)}`}>Open the saved task</Link></>
             : alreadySaved ? <>This draft already created a schedule with different details. <Link className="text-accent-text underline" scroll={false} href={`/plans/${encodeURIComponent(alreadySaved)}`}>Open the saved schedule</Link></>
             : unconfirmed && ["unauthorized", "plan_linked_account_changed", "plan_file_account_changed"].includes(failure.error)
               ? "Sign-in changed. Check Maintenance plans under the original account before creating this work again."

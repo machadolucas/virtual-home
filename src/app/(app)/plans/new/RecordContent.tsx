@@ -10,13 +10,14 @@ import { loadProcedureOptions, loadProviders, listMaterialOptions } from "@/serv
 import { readScheduleFileStart } from "@/server/queries/maintenance/planFile";
 import { citedFileHref, parseFilePage } from "@/features/maintenance/fileScheduleSource";
 import { readProcedureStart } from "@/server/queries/maintenance/procedureStart";
+import { readRepeatWork } from "@/server/queries/maintenance/repeatWork";
 import { parseInstructionSource, procedureHref } from "@/features/maintenance/instructionSource";
 import { listPlanTargets } from "@/server/queries/maintenance/targets";
 
 export const metadata: Metadata = { title: "New plan" };
 
 // A draft is scoped to the link that started it, even after changing its target.
-const entrySources = ["filePage", "instructions", "system", "equipment"] as const;
+const entrySources = ["repeat", "filePage", "instructions", "system", "equipment"] as const;
 
 /** Today and Plans share the same target catalog and authoring controls. */
 export default async function NewPlanPage({ taskSearchParams, planSearchParams, intercepted = false }: {
@@ -45,16 +46,23 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
   const citation = filePage && !taskEntry ? parseFilePage(filePage) : null;
   const file = citation ? readScheduleFileStart(db, citation.fileId, citation.page) : null;
   const entry = instructions ? parseInstructionSource(instructions) : null;
-  const source = entry ? readProcedureStart(db, entry.versionId) : null;
+  const repeat = name === "repeat" && value && taskEntry ? readRepeatWork(db, value) : null;
+  const versionId = repeat?.procedureVersionId ?? entry?.versionId;
+  const source = versionId ? readProcedureStart(db, versionId) : null;
   const origin = source?.sourceEquipment ? undefined : entry?.fromEquipmentId;
   const unavailableInstructions = instructions !== null && !source;
   const unavailableFile = filePage !== null && !file;
   const targets = unavailableInstructions || unavailableFile ? [] : listPlanTargets(db);
   const sourceUnitId = source?.sourceEquipment?.id ?? equipment;
-  const target = system ? `system:${system}` : sourceUnitId ? `asset:${sourceUnitId}` : null;
+  const target = repeat?.target ?? (system ? `system:${system}` : sourceUnitId ? `asset:${sourceUnitId}` : null);
   const selected = target ? targets.find(option => option.value === target) : undefined;
 
-  const form = unavailableFile ? (
+  const form = name === "repeat" && (!repeat || !selected) ? (
+    <PageScroll>
+      <p role="status">This receipt is no longer available for new work.</p>
+      <Link className="text-accent-text underline" href="/history">View history</Link>
+    </PageScroll>
+  ) : unavailableFile ? (
     <PageScroll>
       <p role="status">This link does not identify an available source for a maintenance schedule.</p>
       {citation ? <Link className="text-accent-text underline" href={citedFileHref(citation.fileId, citation.page)}>Open the source file</Link>
@@ -70,10 +78,11 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
       <PlanForm key={session.user.id} accountId={session.user.id}
         mode="create"
         taskEntry={taskEntry}
+        repeatStart={repeat ?? undefined}
         targets={targets}
         procedureStart={source ? { ...source, fromEquipmentId: origin } : undefined}
         fileStart={file ? { ...file, fromEquipmentId: citation?.fromEquipmentId, expectedAccountId: session.user.id } : undefined}
-        initial={{ title: source?.title, procedureId: source?.procedureId, target: selected?.value }}
+        initial={{ title: repeat?.title ?? source?.title, procedureId: source?.procedureId, target: selected?.value }}
         unavailableTarget={selected ? undefined : system !== null ? "system" : sourceUnitId !== null ? "equipment" : undefined}
         procedures={loadProcedureOptions(db, { includeLinkedEquipment: Boolean(source) })}
         parts={listMaterialOptions(db)}
@@ -90,9 +99,10 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
     </PageScroll>
   );
   const title = taskEntry
-    ? source ? `Add work from ${source.title}` : selected ? `Add work for ${selected.label}` : "Add work"
+    ? repeat ? "Do again" : source ? `Add work from ${source.title}` : selected ? `Add work for ${selected.label}` : "Add work"
     : file ? `Schedule from ${file.name}${file.page === null ? "" : ` · page ${file.page}`}` : source ? `Schedule maintenance from ${source.title}` : selected ? `Schedule maintenance for ${selected.label}` : "New maintenance plan";
-  const hub = file ? citedFileHref(file.fileId, file.page, citation?.fromEquipmentId)
+  const hub = repeat ? `/history/completions/${encodeURIComponent(repeat.completionId)}` as const
+    : file ? citedFileHref(file.fileId, file.page, citation?.fromEquipmentId)
     : source ? procedureHref(source.procedureId, undefined, origin ? [origin] : [])
     : system && selected ? `/equipment/systems?system=${encodeURIComponent(system)}`
     : taskEntry ? "/today" : "/plans";

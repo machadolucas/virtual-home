@@ -14,6 +14,7 @@ export interface VoidDialogProps {
   occurrenceId: string;
   receipt: string;
   successor: { id: string; title: string; dueDate: string } | null;
+  hasMatchingTask?: boolean;
 }
 
 export function VoidDialog({
@@ -23,6 +24,7 @@ export function VoidDialog({
   occurrenceId,
   receipt,
   successor,
+  hasMatchingTask,
 }: VoidDialogProps) {
   const [reason, setReason] = useState("");
   const { run, pending, failure, requestKey } = useAction(voidTaskCompletion, {
@@ -65,6 +67,11 @@ export function VoidDialog({
     >
       <div className="flex flex-col gap-3">
         <p className="text-sm font-medium">{receipt}</p>
+        {hasMatchingTask && (
+          <p className="text-sm text-due">
+            Another task with the same name and target is open. Voiding this completion will leave both tasks open.
+          </p>
+        )}
         {successor && (
           <p className="break-words text-sm text-ink-2">
             This will also cancel the follow-up “{successor.title}” due {formatDate(successor.dueDate)}.

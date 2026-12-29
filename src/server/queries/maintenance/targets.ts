@@ -6,6 +6,7 @@ import { asset, system, type DatePrecision } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
 import { equipmentDirectoryLocationId, equipmentHouseDestinations } from "@/server/queries/equipmentHouse";
 import { mappedHouseLocations } from "@/server/queries/houseLocations";
+import { equipmentModels, equipmentProductLabel } from "../assets/haProduct";
 
 /**
  * A plan's or occurrence's target, resolved to something a person can read and click.
@@ -263,15 +264,16 @@ export function listPlanTargets(db: Db, only?: TargetRef): TargetOption[] {
       hint: property !== "missing" && property.name !== WHOLE_PROPERTY_LABEL ? `Whole home and grounds · ${property.name}` : "Whole home and grounds",
     });
   }
+  // Single-target checks run inside writes. Only the full picker needs searchable product details.
+  const models = !only && assets.length ? equipmentModels(db, assets.map(row => row.id)) : undefined;
   for (const row of assets) {
+    const product = models ? equipmentProductLabel(models.get(row.id)) : [row.manufacturer, row.modelName].filter(Boolean).join(" ");
     out.push({
       value: `asset:${row.id}`,
       label: row.name,
       installedOn: row.installedOn,
       installedOnPrecision: row.installedOnPrecision,
-      hint: [equipmentPlace(locationById, row), [row.manufacturer, row.modelName].filter(Boolean).join(" ")]
-        .filter((part) => part.length > 0)
-        .join(" — "),
+      hint: [equipmentPlace(locationById, row), product].filter(Boolean).join(" — "),
     });
   }
   for (const row of systems) {

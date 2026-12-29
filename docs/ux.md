@@ -495,9 +495,13 @@ and the pure helpers in `src/features/maintenance/*`. The helpers are React-free
 
 ### 10.1 The rule the whole slice is shaped by
 
-In **Today → Add work**, type a task title first. If it names one piece of equipment or one
-system unambiguously, **Use** selects it in one step. The picker remains available for places,
-duplicate names and other choices. **Whole property** is a shortcut for general work.
+In **Today → Add work** or **Maintenance plans → New plan**, type a title first.
+If it names one piece of equipment or one system unambiguously, **Use** selects it in one
+step. Editing the title leaves your choice in place. You can also search the picker by room,
+manufacturer, model or product code. It includes model details from Home Assistant when
+one linked device identifies the unit and agrees with its saved details.
+
+In **Add work**, **Whole property** is a shortcut for general work.
 **Today**, **Tomorrow** and **In a week** set the deadline using the household calendar.
 Applying a suggested repeat carries the deadline forward as the first due date. Undo keeps
 edits to that date. These shortcuts never set a date for previous work.
@@ -551,6 +555,15 @@ one, because every convenient shortcut is a way to write a lie. So, concretely:
   Closing a reschedule keeps the draft on the task. Loading a newer booking explicitly replaces
   the reviewed details if another member has changed the appointment.
 - **A recovered condition reading closes nothing.** §6.5's three choices are the only way out.
+- **Do again** on a completed one-time task or its History entry opens a new task for today
+  with its original title and target. Current instructions carry over. Choose a new version if
+  the old one is no longer available. Readings, notes, bookings, materials used and assignments
+  stay with the previous work. An existing open task with the same title and target gets an
+  **Open matching task** link. If someone finishes matching work while you edit, cancel
+  the draft and reopen the receipt to start again. **Ask me later** points to an existing
+  waiting schedule with the same name, target and repeat interval. Voiding the original
+  completion reopens its task and leaves separate work open. Voids, replacements and
+  recurring or condition work are excluded from **Do again**.
 - **Receipt actions → Void this completion** shows which follow-up would be cancelled. The
   original entry stays in History with the reason. Earlier work links to the recorded outcome
   and uses the original date precision.

@@ -1,3 +1,5 @@
+import { RepeatWorkLink } from "@/features/maintenance/RepeatWorkLink";
+import { readRepeatWork } from "@/server/queries/maintenance/repeatWork";
 import { VisitPaperwork } from "@/features/documents/VisitPaperwork";
 import type { Route } from "next";
 import { DocumentLink } from "@/features/documents/DocumentViewer";
@@ -79,7 +81,7 @@ export default async function HistoryPage(props: {
       />
 
       {filters.completionId && (
-        <p className="flex flex-wrap gap-x-4 gap-y-2 text-sm text-ink-2">
+        <p className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-ink-2">
           <Link href={`/history${listQuery}` as Route} className="text-accent-text underline">
             {listQuery ? "View filtered history" : "View all history"}
           </Link>
@@ -88,6 +90,7 @@ export default async function HistoryPage(props: {
               Open maintenance task
             </Link>
           )}
+          {rows[0]?.id === filters.completionId && <RepeatWorkLink prior={readRepeatWork(db, filters.completionId)} />}
         </p>
       )}
       {!filters.completionId && <HistoryFilters

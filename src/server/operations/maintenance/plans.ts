@@ -47,6 +47,7 @@ import { equipmentCare, reviewedManualOptions, matchingScheduleUnits, MAX_MANUAL
 import { maintenanceContext } from "@/server/queries/maintenance/context";
 import { plansWaitingForStart } from "@/server/queries/maintenance/planSetup";
 import { readProcedureStart } from "@/server/queries/maintenance/procedureStart";
+import { matchingOpenTask, matchingWaitingPlan, readRepeatWork, repeatTarget } from "@/server/queries/maintenance/repeatWork";
 import { listPlanTargets, parseTargetValue, resolveTargets, targetKey, targetOf, type TargetRef } from "@/server/queries/maintenance/targets";
 import {
   domainCall,
@@ -354,10 +355,15 @@ export const createPlan = action(
     expectedLinkedEquipmentId: id.optional(),
     instructionOriginId: id.optional(),
     sourceFile: planSourceFile.optional(),
+    repeatWork: z.strictObject({ completionId: id, review: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
     workRequestId: idempotencyKey.optional(),
     idempotencyKey: idempotencyKey.optional(),
   }).refine(input => !input.workRequestId || (input.expectedAccountId && !input.sourceFile && !input.idempotencyKey), {
     message: "An Add work request needs its original account and a single confirmation key.",
+  }).refine(input => !input.repeatWork || (input.workRequestId && !input.expectedLinkedEquipmentId &&
+    !input.instructionOriginId && input.plan.rule.kind === input.plan.scheduleFormKind &&
+    Boolean(input.plan.procedureId) === Boolean(input.expectedProcedureVersionId)), {
+    message: "Start repeated work from one receipt and review the schedule.",
   }).refine(input => !(input.sourceFile && input.idempotencyKey), {
     message: "A schedule from a file uses its own confirmation key.",
   }).refine(input => !input.sourceFile?.fromEquipmentId || input.sourceFile.fromEquipmentId === input.expectedLinkedEquipmentId, {
@@ -417,7 +423,24 @@ export const createPlan = action(
           throw new ValidationError("assignee_required", "pick who this plan is assigned to");
         }
         const ref = resolvePlanTarget(tx, ctx, plan.target);
-        if (sourceFile) {
+        if (input.repeatWork) {
+          // A lost reply replays above, even if the original receipt was subsequently voided.
+          const previous = readRepeatWork(tx, input.repeatWork.completionId);
+          if (!previous || previous.review !== input.repeatWork.review) {
+            throw new ConflictError("plan_repeat_changed", "Check the previous work before starting another task.");
+          }
+          const sameTarget = previous.target === targetKey(ref);
+          if (!sameTarget && !repeatTarget(tx, ref)) {
+            throw new ValidationError(ref.assetId ? "equipment_unavailable" : "plan_target_unavailable", "Choose another target for this work.");
+          }
+          const taskId = sameTarget && previous.title === plan.title
+            ? previous.openTaskId : matchingOpenTask(tx, ref, plan.title);
+          if (taskId) throw new ConflictError("plan_repeat_duplicate", "A matching task is already open.", { taskId });
+          if (seed.kind === "ask_later") {
+            const waitingPlanId = matchingWaitingPlan(tx, ref, plan.title, plan.rule);
+            if (waitingPlanId) throw new ConflictError("plan_repeat_duplicate", "A matching schedule is waiting to start.", { waitingPlanId });
+          }
+        } else if (sourceFile) {
           if (plan.scheduleFormKind === "one_off" || plan.scheduleFormKind !== plan.rule.kind) {
             throw new ValidationError("plan_file_requires_recurrence", "Choose a recurring schedule for this file.");
           }
@@ -449,6 +472,9 @@ export const createPlan = action(
           }
         } else if (input.expectedProcedureVersionId) {
           const source = readProcedureStart(tx, input.expectedProcedureVersionId, input.expectedLinkedEquipmentId ? "choose" : "save");
+          if (input.repeatWork && source?.sourceEquipment && source.sourceEquipment.id !== ref.assetId) {
+            throw new ConflictError("plan_repeat_instructions_target", "Choose instructions for this equipment or remove them.");
+          }
           if (!source || source.procedureId !== plan.procedureId || source.current?.id !== input.expectedProcedureVersionId) {
             throw new ConflictError("task_instructions_changed", "Review the instructions for this task.", {
               expected: input.expectedProcedureVersionId,
@@ -490,6 +516,7 @@ export const createPlan = action(
     if (assetId) revalidatePath(`/equipment/${assetId}`);
     if (plan.procedureId) revalidatePath(`/procedures/${plan.procedureId}`);
     if (sourceFile) revalidatePath(`/documents/${sourceFile.id}`);
+    if (input.repeatWork) revalidatePath(`/history/completions/${input.repeatWork.completionId}`);
     revalidateMaintenance(undefined, result.planId);
     return result;
   },

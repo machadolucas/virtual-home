@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { addDaysLocal } from "@/domain/time";
 import { formatDate } from "@/features/maintenance/dueDate";
-import { login, nextClientIp } from "./fixtures";
+import { haFixtureKey, login, nextClientIp } from "./fixtures";
 
 test("selects search without changing the committed value and keep keyboard focus orderly", async ({
   page,
@@ -50,6 +50,49 @@ test("selects search without changing the committed value and keep keyboard focu
   await search.press("Tab");
   await expect(search).toBeHidden();
   await expect(page.getByLabel(/^Delivery time/)).toBeFocused();
+});
+
+test("New plan searches equipment codes and offers a named target without choosing a schedule", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/plans/new" });
+  const editor = page.getByRole("dialog", { name: "New maintenance plan", exact: true });
+  const name = editor.getByLabel(/^What needs doing/);
+  const target = editor.getByRole("combobox", { name: /^What it is attached to/ });
+  const key = haFixtureKey(info.project.name);
+  const code = `AX-23-${key}`;
+  const unit = `Test ${key} air cleaner`;
+  await target.press("Space");
+  const search = page.getByRole("searchbox", { name: "Search options", exact: true });
+  await search.fill(`cleaner ${code}`);
+  const result = page.getByRole("option").filter({ has: page.getByText(unit, { exact: true }) });
+  await expect(result).toContainText(code);
+  await expect(result).not.toContainText(`SN-804-${key}`);
+  await search.press("Escape");
+  await expect(target).toContainText("Choose equipment");
+  const use = editor.getByRole("button", { name: `Use ${unit}`, exact: true });
+  await name.fill(`Inspect ${unit} and Yard lamp`);
+  await expect(use).toHaveCount(0);
+  await expect(editor.getByRole("button", { name: "Use Yard lamp", exact: true })).toHaveCount(0);
+  await expect(editor.getByRole("button", { name: "Whole property", exact: true })).toHaveCount(0);
+
+  const title = `Inspect ${unit} every 3 months`;
+  await name.fill(title);
+  await expect(use).toBeVisible();
+  await expect(target).toContainText("Choose equipment");
+  const every = editor.getByRole("spinbutton", { name: /^Every/ });
+  const original = await every.inputValue();
+  await use.click();
+  await expect(target).toBeFocused();
+  await expect(target).toHaveText(unit);
+  await expect(name).toHaveValue(title);
+  await expect(every).toHaveValue(original);
+  await editor.getByRole("button", { name: "Repeat every 3 months", exact: true }).click();
+  await expect(every).toHaveValue("3");
+  await expect(editor.getByRole("radiogroup", { name: "Starting point" }).getByRole("radio", { checked: true })).toHaveCount(0);
+  await expect(editor.getByRole("button", { name: "Create the plan" })).toBeDisabled();
+  await name.fill("Inspect Yard lamp");
+  await expect(target).toHaveText(unit);
+  await expect(editor.getByRole("button", { name: "Use Yard lamp", exact: true })).toHaveCount(0);
 });
 
 test("Add work offers an exact target without changing the picker or the deadline", async ({ page }, info) => {

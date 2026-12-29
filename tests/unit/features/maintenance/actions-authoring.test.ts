@@ -43,6 +43,7 @@ import { readSourceSchedules } from "@/server/queries/maintenance/sourceSchedule
 import { readPlanFileCitation, readScheduleFileStart } from "@/server/queries/maintenance/planFile";
 import { procedureReferenceEditorValue, procedureReferenceInput } from "@/features/maintenance/procedureReferenceInput";
 import { asset, system, systemAsset } from "@/db/schema/assets";
+import { haDevice } from "@/db/schema/ha";
 import { location } from "@/db/schema/model";
 import { registerRevision } from "@/server/house-model/revision";
 import { FIXTURE_DIR, loadManifest } from "../../house/glb";
@@ -51,6 +52,7 @@ import { completeOccurrence, voidCompletion } from "@/domain/completion";
 import { readEquipmentSupplies } from "@/server/queries/maintenance/equipmentSupplies";
 import { reorderSuggestions } from "@/domain/reorder";
 import { listPlanTargets } from "@/server/queries/maintenance/targets";
+import { readRepeatWork } from "@/server/queries/maintenance/repeatWork";
 import { readAssetDetail } from "@/server/queries/assets/detail";
 import { assetDeletionBlockers } from "@/server/queries/assets/trash";
 import { replaceAsset } from "@/domain/assets";
@@ -92,6 +94,7 @@ import {
 import { bookProfessional, createProvider, updateBooking } from "@/server/actions/maintenance/bookings";
 import { postponeTask } from "@/server/actions/maintenance/occurrence";
 import { addConsumable, addStock, makeAsset, makeOccurrence, makePart, makePlan, makeWorld, type TestWorld } from "../../domain/fixtures";
+import { linkDevice, seedLocations } from "../../ha-bridge/fixtures";
 import {
   clearTestDb,
   expectFail,
@@ -201,6 +204,46 @@ it("keeps every eligible room, system and supply searchable in a large household
   expect(materials).not.toContain("0");
 });
 
+it("keeps places and variant codes searchable without sharing serial numbers or guessing across devices", () => {
+  const { db, sqlite } = world.handle;
+  const first = makeAsset(world, { name: "Air cleaner" });
+  const second = makeAsset(world, { name: "Air cleaner" });
+  const { kitchen } = seedLocations(world.handle);
+  const deviceId = "cleaner-device";
+  const now = world.clock.now();
+  writeTx(db, tx => {
+    tx.update(asset).set({ locationId: kitchen, productCode: "SHOP-42" }).where(eq(asset.id, first)).run();
+    tx.update(asset).set({ manufacturer: "Demo", modelName: "Breeze", productCode: "AX-24" })
+      .where(eq(asset.id, second)).run();
+    tx.insert(haDevice).values({
+      deviceId, manufacturer: "Demo", model: "Breeze", modelCode: "AX-23", serialNumber: "Private serial",
+      firstSeenMs: now, lastSeenMs: now,
+    }).run();
+  });
+  linkDevice(world.handle, { assetId: first, deviceId, role: "status" });
+  const hints = () => new Map(listPlanTargets(db).map(option => [option.value, option.hint]));
+  const place = "Kitchen · Ground floor · Main house";
+  const options = hints();
+  expect(options.get(`asset:${first}`)).toBe(`${place} — Demo Breeze AX-23 SHOP-42`);
+  expect(options.get(`asset:${second}`)).toBe("Demo Breeze AX-24");
+
+  const queries = vi.spyOn(sqlite, "prepare");
+  try {
+    expect(listPlanTargets(db, { assetId: first, locationId: null, systemId: null })).toMatchObject([
+      { value: `asset:${first}`, hint: place },
+    ]);
+    expect(queries.mock.calls.some(([sql]) => sql.includes("ha_device"))).toBe(false);
+  } finally { queries.mockRestore(); }
+
+  writeTx(db, tx => tx.update(haDevice).set({ removedAtMs: now }).where(eq(haDevice.deviceId, deviceId)).run());
+  expect(hints().get(`asset:${first}`)).toBe(`${place} — SHOP-42`);
+  writeTx(db, tx => tx.update(haDevice).set({ removedAtMs: null }).where(eq(haDevice.deviceId, deviceId)).run());
+  linkDevice(world.handle, { assetId: second, deviceId });
+  const shared = hints();
+  expect(shared.get(`asset:${first}`)).toBe(`${place} — SHOP-42`);
+  expect(shared.get(`asset:${second}`)).toBe("Demo Breeze AX-24");
+});
+
 function planFields(assetId: string, overrides: Record<string, unknown> = {}) {
   return {
     target: `asset:${assetId}`,
@@ -220,6 +263,204 @@ function planFields(assetId: string, overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+describe("new work from a one-time receipt", () => {
+  const date = "2026-09-08";
+  const once = { scheduleFormKind: "one_off", rule: { v: 1, kind: "one_off" } };
+  const seed = { kind: "user_chosen", date };
+  const finish = (occurrenceId: string) => completeOccurrence(world.handle, world.ctx, {
+    occurrenceId, requestId: "finish-" + occurrenceId, completedAtMs: world.clock.now(),
+    performedByUserId: world.lucas.id, recordedByUserId: world.lucas.id, notes: "Previous visit",
+  }).completion.id;
+
+  async function original(unit = makeAsset(world), fields: Record<string, unknown> = {}) {
+    const saved = expectOk(await createPlan({ plan: planFields(unit, { ...once, ...fields }), seed }));
+    const completionId = finish(saved.firstOccurrenceId!);
+    const source = readRepeatWork(world.handle.db, completionId)!;
+    const request = {
+      expectedAccountId: world.lucas.id, workRequestId: "repeat-request", seed,
+      plan: planFields(unit, { ...once, title: source.title, target: source.target }),
+      repeatWork: { completionId, review: source.review },
+    };
+    return { saved, unit, source, request, completionId };
+  }
+
+  it("uses the frozen title and target, checks duplicates across members and confirms the first save", async () => {
+    const { db } = world.handle;
+    const unit = makeAsset(world);
+    const partId = makePart(world);
+    addStock(world, partId, 3000);
+    const { source, request, completionId, saved } = await original(unit, {
+      title: "Check Válve", materials: [{ partId, qtyMilli: 1000, isRequired: true }],
+      assignmentMode: "user", assigneeUserId: world.marja.id,
+    });
+    const before = db.select().from(stockTransaction).all();
+    expect(source).toMatchObject({ title: "Check Válve", target: `asset:${unit}`, procedureVersionId: null,
+      omittedInstructions: false, openTaskId: null });
+    writeTx(db, tx => tx.update(maintenancePlan).set({ title: "New plan name" }).where(eq(maintenancePlan.id, saved.planId)).run());
+    expect(readRepeatWork(db, completionId)).toEqual(source);
+    const repeated = expectOk(await createPlan(request));
+    expect(repeated.planId).not.toBe(saved.planId);
+    expect(readRepeatWork(db, completionId)?.openTaskId).toBe(repeated.firstOccurrenceId);
+    expect(db.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.id, repeated.firstOccurrenceId!)).get())
+      .toMatchObject({ title: source.title, assetId: unit, completionId: null, assignmentMode: "shared", serviceBookingId: null });
+    expect(db.select().from(planMaterial).where(eq(planMaterial.planId, repeated.planId)).all()).toEqual([]);
+    expect(db.select().from(stockTransaction).all()).toEqual(before);
+    expect(db.select().from(completion).all()).toHaveLength(1);
+    signIn(world.marja.id);
+    expect(expectFail(await createPlan(request)).error).toBe("plan_linked_account_changed");
+    const other = { ...request, plan: { ...request.plan, title: "CHECK   VA\u0301LVE" },
+      expectedAccountId: world.marja.id, workRequestId: "other-member" };
+    expect(expectFail(await createPlan(other))).toMatchObject({
+      error: "plan_repeat_duplicate", details: { taskId: repeated.firstOccurrenceId },
+    });
+    signIn(world.lucas.id);
+    voidCompletion(world.handle, world.ctx, { requestId: "void-work", completionId, reason: "Wrong date" });
+    expect(readRepeatWork(db, completionId)).toBeNull();
+    expect(expectFail(await createPlan({ ...request, workRequestId: "new-request" })).error).toBe("plan_repeat_changed");
+    expect(expectOk(await createPlan(request))).toEqual(repeated);
+    expect(expectFail(await createPlan({ ...request, plan: other.plan })).error).toBe("plan_work_request_conflict");
+    const tasks = db.select().from(maintenanceOccurrence).all();
+    expect(tasks).toHaveLength(2);
+    expect(tasks.every(task => task.status === "pending" || task.status === "due")).toBe(true);
+  });
+
+  it("replays a finished repeat, rejects a stale draft and allows a newly reviewed repeat", async () => {
+    const { db } = world.handle;
+    const { request, completionId, source } = await original();
+    // Both completions use the same clock instant. A date alone cannot identify the new work.
+    const repeated = expectOk(await createPlan(request));
+    expect(readRepeatWork(db, completionId)?.review).toBe(source.review);
+    finish(repeated.firstOccurrenceId!);
+    expect(expectOk(await createPlan(request))).toEqual(repeated);
+    const other = { ...request, workRequestId: "second-draft" };
+    expect(expectFail(await createPlan(other)).error).toBe("plan_repeat_changed");
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(2);
+    const fresh = readRepeatWork(db, completionId)!;
+    expect(fresh.review).not.toBe(source.review);
+    expect(fresh.openTaskId).toBeNull();
+    const next = expectOk(await createPlan({ ...other, repeatWork: { completionId, review: fresh.review } }));
+    expect(readRepeatWork(db, completionId)?.openTaskId).toBe(next.firstOccurrenceId);
+    expect(db.select().from(completion).all()).toHaveLength(2);
+  });
+
+  it("keeps a review valid when another target or a different task is completed", async () => {
+    const { db } = world.handle;
+    const { completionId, source, unit } = await original();
+    await original(unit, { title: "Test a different part" });
+    await original(makeAsset(world));
+    expect(readRepeatWork(db, completionId)).toEqual(source);
+  });
+
+  it("points a second Ask me later request to its waiting schedule and allows another interval", async () => {
+    const { db } = world.handle;
+    const { request, unit } = await original();
+    const waiting = { ...request, plan: planFields(unit), seed: { kind: "ask_later" } };
+    const saved = expectOk(await createPlan(waiting));
+    expect(saved.firstOccurrenceId).toBeNull();
+    expect(expectOk(await createPlan(waiting))).toEqual(saved);
+    signIn(world.marja.id);
+    const second = { ...waiting, expectedAccountId: world.marja.id, workRequestId: "another-waiting",
+      plan: planFields(unit, { title: "REPLACE   THE VENTILATION FILTERS" }) };
+    expect(expectFail(await createPlan(second))).toMatchObject({
+      error: "plan_repeat_duplicate", details: { waitingPlanId: saved.planId },
+    });
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(2);
+    const different = expectOk(await createPlan({ ...second, plan: planFields(unit, { rule: { ...SIX_MONTHS, every: 3 } }) }));
+    expect(different.planId).not.toBe(saved.planId);
+    expect(db.select().from(maintenanceOccurrence).all()).toHaveLength(1);
+    expect(db.select().from(completion).all()).toHaveLength(1);
+  });
+
+  it("requires one reviewed receipt, rejects changed targets and permits intentional edits before saving", async () => {
+    const { db } = world.handle;
+    const { request, completionId, unit, saved } = await original();
+    expectFail(await createPlan({ ...request, workRequestId: undefined }));
+    expectFail(await createPlan({ ...request, sourceFile: { id: "another", requestId: "repeat-file", page: null, expectedAccountId: world.lucas.id } }));
+    expectFail(await createPlan({ ...request, expectedLinkedEquipmentId: unit, expectedProcedureVersionId: "other" }));
+    expect(expectFail(await createPlan({ ...request, repeatWork: { completionId, review: "0".repeat(64) } })).error)
+      .toBe("plan_repeat_changed");
+    const next = makeAsset(world);
+    const plan = planFields(next, { title: "Another inspection" });
+    const planned = expectOk(await createPlan({ ...request, plan, seed: { kind: "first_due_date", date: "2026-09-30" } }));
+    expect(planned.firstDueDate).toBe("2026-09-30");
+    expect(expectFail(await createPlan({ ...request, plan, workRequestId: "same-edits" })).error).toBe("plan_repeat_duplicate");
+    writeTx(db, tx => tx.update(maintenancePlan).set({ assetId: next }).where(eq(maintenancePlan.id, saved.planId)).run());
+    expect(readRepeatWork(db, completionId)).toBeNull();
+    expect(expectFail(await createPlan({ ...request, workRequestId: "other-request" })).error).toBe("plan_repeat_changed");
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(2);
+  });
+
+  it("keeps whole-property and system tasks distinct even with the same title", async () => {
+    const { db } = world.handle;
+    writeTx(db, tx => tx.insert(system).values({ id: "system-a", name: "Lighting", kind: "electrical",
+      createdAtMs: world.clock.now(), updatedAtMs: world.clock.now() }).run());
+    const house = await original(undefined, { target: "property:whole" });
+    expect(house.source.target).toMatch(/^location:/);
+    const lights = await original(undefined, { target: "system:system-a" });
+    expect(lights.source.target).toBe("system:system-a");
+    const saved = expectOk(await createPlan(house.request));
+    expect(readRepeatWork(db, house.completionId)?.openTaskId).toBe(saved.firstOccurrenceId);
+    expect(readRepeatWork(db, lights.completionId)?.openTaskId).toBeNull();
+    writeTx(db, tx => tx.update(system).set({ name: "Garden lights" }).run());
+    expect(expectFail(await createPlan({ ...lights.request, workRequestId: "renamed-system" })).error).toBe("plan_repeat_changed");
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(3);
+  });
+
+  it("allows manual work with an installed target, excluding replacements, partial outcomes and retired units", () => {
+    const { db } = world.handle;
+    const unit = makeAsset(world);
+    const receipt = finish(makeOccurrence(world, { assetId: unit, dueDate: date }));
+    expect(readRepeatWork(db, receipt)?.target).toBe(`asset:${unit}`);
+    writeTx(db, tx => tx.update(completion).set({ outcome: "partial" }).run());
+    expect(readRepeatWork(db, receipt)).toBeNull();
+    writeTx(db, tx => tx.update(completion).set({ outcome: "done", isReplacement: true }).run());
+    expect(readRepeatWork(db, receipt)).toBeNull();
+    writeTx(db, tx => {
+      tx.update(completion).set({ isReplacement: false }).run();
+      tx.update(asset).set({ status: "retired" }).where(eq(asset.id, unit)).run();
+    });
+    expect(readRepeatWork(db, receipt)).toBeNull();
+  });
+
+  it("excludes recurring plans even if changed to a one-off after the next task is scheduled", async () => {
+    const { db } = world.handle;
+    const saved = expectOk(await createPlan({ plan: planFields(makeAsset(world)), seed: { kind: "first_due_date", date } }));
+    const receipt = finish(saved.firstOccurrenceId!);
+    expect(readRepeatWork(db, receipt)).toBeNull();
+    writeTx(db, tx => tx.update(maintenancePlan).set({ scheduleKind: "one_off", recurrenceJson: JSON.stringify(once.rule) }).run());
+    expect(readRepeatWork(db, receipt)).toBeNull();
+  });
+
+  it("omits superseded instructions and reviews a changed version separately from the work receipt", async () => {
+    const { db } = world.handle;
+    const unit = makeAsset(world);
+    const guide = expectOk(await createProcedure({ title: "Valve procedure", sourceAssetId: unit,
+      writtenSteps: [{ title: "Check the seal", bodyMd: null }] }));
+    const { request, completionId, source } = await original(unit, { procedureId: guide.procedureId });
+    expect(source.procedureVersionId).toBe(guide.versionId);
+    const input = { ...request, plan: { ...request.plan, procedureId: guide.procedureId }, expectedProcedureVersionId: guide.versionId };
+    expectFail(await createPlan({ ...input, expectedProcedureVersionId: undefined }));
+    const other = makeAsset(world);
+    expect(expectFail(await createPlan({ ...input, plan: { ...input.plan, target: `asset:${other}` } })).error)
+      .toBe("plan_repeat_instructions_target");
+    const published = expectOk(await saveProcedure({ procedureId: guide.procedureId, expectedVersionId: guide.versionId, content: {
+      title: "Revised valve procedure", steps: [{ title: "Inspect both seals", isOptional: false, checklist: [] }],
+      looseChecklist: [], tools: [], materials: [], equipmentNotes: [], references: [],
+    } }));
+    expect(readRepeatWork(db, completionId)).toMatchObject({ review: source.review, omittedInstructions: true, procedureVersionId: null });
+    expect(expectFail(await createPlan(input))).toMatchObject({
+      error: "task_instructions_changed", details: { expected: guide.versionId, current: { id: published.versionId } },
+    });
+    const task = expectOk(await createPlan({ ...request, plan: { ...request.plan, target: `asset:${other}` } }));
+    expect(db.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.id, task.firstOccurrenceId!)).get()?.procedureVersionId)
+      .toBeNull();
+    const updated = expectOk(await createPlan({ ...input, workRequestId: "use-current", expectedProcedureVersionId: published.versionId }));
+    expect(db.select().from(maintenanceOccurrence).where(eq(maintenanceOccurrence.id, updated.firstOccurrenceId!)).get()?.procedureVersionId)
+      .toBe(published.versionId);
+    expect(db.select().from(completion).get()?.procedureVersionId).toBe(guide.versionId);
+  });
+});
 
 describe("recurring schedules from a file", () => {
   function file(id = "manual", mime = "application/pdf") {
