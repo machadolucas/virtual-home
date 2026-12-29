@@ -1443,6 +1443,12 @@ choose an interval to review. The reader flags approximate intervals before you 
 On a scan, use **Read text** first and check
 the result against the original.
 
+On equipment, **Maintenance → Review manual suggestions** opens the same suggestions
+as Overview. **Select all fixed intervals** picks only unambiguous single intervals for
+this unit. Ranges, approximate intervals, assignment, guides and additional units remain
+individual choices. **Resume reminder draft** returns to the selection after checking
+existing work or editing equipment. Confirming an interrupted save uses its original request.
+
 When a new reminder matches an active or paused schedule on the same file and page, for the same
 target, title and repeat interval, the draft offers **Open existing schedule**. Choose **Create
 another schedule** only if you want both. A different target or interval is independent.

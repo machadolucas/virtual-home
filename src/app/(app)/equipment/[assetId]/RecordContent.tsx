@@ -9,6 +9,8 @@ import { ArrowLeft, MapPin } from "lucide-react";
 import { bookingDateText, BOOKING_STATUS_PREFIX } from "@/features/maintenance/bookingSummary";
 import { formatDate } from "@/features/maintenance/dueDate";
 import { EquipmentManualCare } from "@/features/assets/EquipmentManualCare";
+import { EquipmentCareProvider, EquipmentCareRecovery } from "@/features/assets/EquipmentCareSetup";
+import { equipmentCare } from "@/server/documents/equipmentCare";
 import { DocumentLink } from "@/features/documents/DocumentViewer";
 import { recordedOutcome, recordedWhen } from "@/features/maintenance/recordedWork";
 import { requireSessionPage } from "@/server/auth/session";
@@ -41,7 +43,7 @@ import { equipmentModels, reportedProducts } from "@/server/queries/assets/haPro
 import { readModelGroups } from "@/server/queries/assets/modelGroups";
 import type { EquipmentFormInitial } from "../EquipmentForm";
 import { EquipmentEditButton, EquipmentEditContent, EquipmentEditMode } from "../EquipmentEditMode";
-import { EquipmentTabs, EquipmentTabShortcut } from "../EquipmentTabs";
+import { EquipmentTabs, EquipmentTabShortcut, ManualCareShortcut } from "../EquipmentTabs";
 import { ConsumablesEditor } from "./ConsumablesEditor";
 import { ShareSupply } from "./ShareSupply";
 import { StockAmountDialog } from "@/features/inventory/StockAmountDialog";
@@ -121,6 +123,8 @@ export default async function EquipmentDetailPage({
   const nextTask = detail.openTasks[0];
   const manuals = detail.documents.filter(document => document.role === "manual");
   const singleManual = manuals.length === 1 ? manuals[0] : undefined;
+  const care = manuals.some(file => file.mime === "application/pdf") && asset.status === "installed"
+    ? equipmentCare(db, asset.id) : null;
   const addWork = asset.status === "installed" && (
     <Link href={{ pathname: "/tasks/new", query: { equipment: asset.id } }} scroll={false}
       className={buttonClasses({ variant: "secondary", size: "sm" })}>
@@ -202,6 +206,7 @@ export default async function EquipmentDetailPage({
   };
 
   return (
+    <EquipmentCareProvider key={JSON.stringify([assetId, session.user.id])} accountId={session.user.id} unitId={assetId}>
     <EquipmentEditMode initialEditing={editing} updatedAtMs={asset.updatedAtMs}>
     <PageScroll>
       <EquipmentEditContent form={editForm}>
@@ -255,6 +260,7 @@ export default async function EquipmentDetailPage({
           assetId={assetId} manuals={savedManuals}>
         <EquipmentTabs key={assetId} assetId={assetId}>
           <TabsPanel value="overview" className="flex flex-col gap-4 pt-4">
+          {!care?.items.length && <EquipmentCareRecovery />}
           {detail.replacedBy === null ? null : (
             <Panel title="This unit is no longer in service">
               <p className="max-w-prose text-sm leading-6 text-ink-2">
@@ -300,8 +306,7 @@ export default async function EquipmentDetailPage({
                 {manuals.length > 1 && (
                   <li><EquipmentTabShortcut tab="documents">View manuals ({manuals.length})</EquipmentTabShortcut></li>
                 )}
-                {manuals.some(file => file.mime === "application/pdf") && asset.status === "installed" &&
-                  <EquipmentManualCare db={db} accountId={session.user.id} unitId={asset.id}
+                {care && <EquipmentManualCare care={care} db={db} accountId={session.user.id} unitId={asset.id}
                     today={today} nowMs={nowMs} tz={household.timezone} />}
                 {hasHomeAssistant && (
                   <li>
@@ -454,7 +459,10 @@ export default async function EquipmentDetailPage({
           <Panel
             title="Scheduled work"
           >
-            {addWork && <div className="mb-3 flex flex-wrap gap-2">{scheduleMaintenance}{addWork}</div>}
+            <div className="mb-3 flex flex-wrap gap-2 empty:hidden">
+              {addWork && <>{scheduleMaintenance}{addWork}</>}
+              <ManualCareShortcut count={care?.items.length ?? 0} />
+            </div>
             {detail.openTasks.length === 0 ? (
               waitingPlans.length === 0 && <p className="text-sm text-ink-2">No open tasks for this equipment.</p>
             ) : (
@@ -830,6 +838,7 @@ export default async function EquipmentDetailPage({
       </EquipmentEditContent>
     </PageScroll>
     </EquipmentEditMode>
+    </EquipmentCareProvider>
   );
 }
 

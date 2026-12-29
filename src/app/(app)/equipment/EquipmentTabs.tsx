@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import { usePathname, useSearchParams } from "next/navigation";
 import { Tabs } from "@/ui/Tabs";
 import { Button } from "@/ui";
+import { useEquipmentCareDraft } from "@/features/assets/EquipmentCareSetup";
 
 const ITEMS = [
   { value: "overview", label: "Overview" },
@@ -14,7 +15,16 @@ const ITEMS = [
 ] as const;
 
 type EquipmentTab = typeof ITEMS[number]["value"];
-const TabNavigation = createContext<((tab: EquipmentTab) => void) | null>(null);
+const TabNavigation = createContext<((tab: EquipmentTab, manualCare?: boolean) => void) | null>(null);
+
+export function ManualCareShortcut({ count }: { count: number }) {
+  const navigate = useContext(TabNavigation);
+  const draft = useEquipmentCareDraft();
+  if (!draft && !count) return null;
+  return <Button size="sm" className="min-h-11 md:min-h-8" onClick={() => navigate?.("overview", true)}>
+    {draft ? "Resume reminder draft" : `Review manual suggestions (${count})`}
+  </Button>;
+}
 
 export function EquipmentTabShortcut({ tab, children }: { tab: EquipmentTab; children: ReactNode }) {
   const navigate = useContext(TabNavigation);
@@ -44,6 +54,7 @@ export function EquipmentTabs({ assetId, children }: { assetId: string; children
   const active = pathname === href;
   const tabsRoot = useRef<HTMLDivElement>(null);
   const focusTab = useRef<EquipmentTab | null>(null);
+  const showCare = useRef(false);
   // A parked record remains mounted. Don't switch its tab in response to another record's URL.
   if (active && requested !== null && lastTab !== urlTab) setLastTab(urlTab);
   // A list link reopens the parked record at a bare URL. Retain the reader's place
@@ -68,14 +79,27 @@ export function EquipmentTabs({ assetId, children }: { assetId: string; children
     }
     if (focusTab.current !== lastTab) return;
     focusTab.current = null;
-    // The shortcut was in Overview, which has just closed. Focus the new tab.
+    if (showCare.current) {
+      showCare.current = false;
+      // Radix may mount panel children in a second commit after the tab selection.
+      const frame = requestAnimationFrame(() => {
+        const card = tabsRoot.current?.querySelector<HTMLElement>("[data-manual-care]");
+        if (!card) { tab?.focus(); return; }
+        if (card instanceof HTMLDetailsElement) card.open = true;
+        (card.querySelector("summary") ?? card).focus({ preventScroll: true });
+        card.scrollIntoView({ block: "start" });
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    // The shortcut's original panel has closed. Focus the new tab.
     tab?.focus();
   }, [active, lastTab]);
 
   return (
     <div ref={tabsRoot}>
-      <TabNavigation.Provider value={tab => {
+      <TabNavigation.Provider value={(tab, manualCare) => {
         if (!active) return;
+        showCare.current = Boolean(manualCare);
         focusTab.current = tab;
         putTabInUrl(href, tab);
       }}>

@@ -3,11 +3,11 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { reviewedManualOptions, matchingScheduleUnits } from "@/server/documents/equipmentCare";
 import { startManualSchedules } from "@/server/actions/maintenance/plans";
 import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
-import { useAction } from "@/features/maintenance/useAction";
+import { newRequestKey, useAction } from "@/features/maintenance/useAction";
 import { formatDate } from "@/features/maintenance/dueDate";
 import { describeInterval } from "@/features/maintenance/schedule";
 import { citedFileHref } from "@/features/maintenance/fileScheduleSource";
@@ -19,32 +19,123 @@ type Draft = {
   offers: Offers; today: string; choices: string[]; shared: boolean;
   later: boolean; instructions: Record<string, string>;
   matches: Matches; alsoApply: string[]; resetUnits?: boolean;
+  maxPlans: number; omitted: boolean; partial: boolean;
 };
+type Instructions = { choice: string; version: string }[];
+
+function submission(draft: Draft, accountId: string, unitId: string, instructions: Instructions) {
+  return {
+    expectedAccountId: accountId, unitId, choices: draft.choices, requestId: newRequestKey(), shared: draft.shared,
+    ...(draft.later ? { otherUnitsOnly: true as const } : {}),
+    ...(instructions.length ? { instructions } : {}),
+    ...(draft.alsoApply.length ? { alsoApply: draft.alsoApply } : {}),
+  };
+}
 
 function eligible(units: Matches, choices: string[]) {
   return choices.length ? units.filter(unit => choices.every(key => unit.keys.includes(key))) : [];
 }
 
-export function EquipmentCareSetup({ accountId, unitId, offers, later, matches, maxPlans, omitted, today, children }: {
-  accountId: string; unitId: string; offers: Offers; later: Offers; matches: Matches; maxPlans: number; omitted: boolean; today: string; children: ReactNode;
-}) {
+// A tab panel can unmount while a save is in flight. Keep both the reviewed values
+// and the exact submitted request with the record, including its unsaved indicator.
+function useCareState(accountId: string, unitId: string, scope: RefObject<HTMLSpanElement | null>) {
   const router = useRouter();
-  const form = useRef<HTMLFormElement>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const submitted = useRef<ReturnType<typeof submission> | null>(null);
+  const inFlight = useRef(false);
   const action = useAction(startManualSchedules, { inlineErrors: true, success: "Reminders scheduled" });
   const failure = action.failure?.error;
-  const retry = failure === "connection_lost" || failure === "internal";
-  const locked = action.pending || retry;
-  const close = () => {
-    if (form.current) clearEditorDirty(form.current);
+  const accountChanged = failure === "unauthorized" || failure === "plan_file_account_changed";
+  const retry = failure === "connection_lost" || failure === "internal" || accountChanged;
+  const locked = action.pending || !!failure;
+  function close() {
+    if (scope.current) clearEditorDirty(scope.current);
+    submitted.current = null;
     setDraft(null);
     action.clearFailure();
-  };
+  }
+  function change(next: Draft) {
+    if (locked || inFlight.current) return;
+    if (scope.current) {
+      if (next.choices.length || next.shared) markEditorDirty(scope.current);
+      else clearEditorDirty(scope.current);
+    }
+    setDraft(next);
+  }
+  async function submit(instructions: Instructions) {
+    if (!draft || inFlight.current || (locked && !retry)) return;
+    inFlight.current = true;
+    try {
+      submitted.current ??= submission(draft, accountId, unitId, instructions);
+      if (await action.run(submitted.current)) close();
+    } finally { inFlight.current = false; }
+  }
+  function dismiss(refresh = false) {
+    if (inFlight.current || action.pending) return;
+    if (retry && !window.confirm("The reminders may have been saved. Leave without confirming?")) return;
+    close();
+    if (failure || refresh) router.refresh();
+  }
+  return { accountId, unitId, draft, change, submit, dismiss, pending: action.pending, failure, accountChanged, retry, locked };
+}
+
+const CareContext = createContext<ReturnType<typeof useCareState> | null>(null);
+export function EquipmentCareProvider({ accountId, unitId, children }: {
+  accountId: string; unitId: string; children: ReactNode;
+}) {
+  const scope = useRef<HTMLSpanElement>(null);
+  const state = useCareState(accountId, unitId, scope);
+  return <CareContext.Provider value={state}>
+    <span hidden data-unsaved data-preserve-on-refresh ref={scope} />
+    {children}
+  </CareContext.Provider>;
+}
+
+export function useEquipmentCareDraft() {
+  return Boolean(useContext(CareContext)?.draft);
+}
+
+export function EquipmentCareDetails({ children }: { children: ReactNode }) {
+  const details = useRef<HTMLDetailsElement>(null);
+  const drafting = useEquipmentCareDraft();
+  useLayoutEffect(() => {
+    if (drafting && details.current) details.current.open = true;
+  }, [drafting]);
+  return <details ref={details} data-manual-care className="rounded-lg border border-line bg-surface-2 px-3">
+    {children}
+  </details>;
+}
+
+/** A refresh can remove the last manual, including between submission and confirmation. */
+export function EquipmentCareRecovery() {
+  const state = useContext(CareContext);
+  if (!state?.draft) return null;
+  return <div data-manual-care tabIndex={-1} className="space-y-2 rounded-lg border border-line p-3 text-sm [overflow-wrap:anywhere]">
+    <p role="status">These suggestions are no longer listed. Check the original manual before continuing.</p>
+    {state.pending || state.retry ? <ReminderForm state={state} draft={state.draft} /> : <>
+      {state.draft.offers.filter(offer => offer.choices.some(item => state.draft?.choices.includes(item.key))).map(offer =>
+        <p key={offer.title}>{offer.title} · <Link href={citedFileHref(offer.source.id, offer.source.page, state.unitId)}
+          prefetch={false} scroll={false} className="text-accent-text underline">
+          {offer.source.name} · page {offer.source.page}
+        </Link></p>)}
+      <Button onClick={() => state.dismiss(true)}>Refresh suggestions</Button>
+    </>}
+  </div>;
+}
+
+export function EquipmentCareSetup({ accountId, unitId, offers, later, matches, maxPlans, omitted, partial, today, children }: {
+  partial: boolean;
+  accountId: string; unitId: string; offers: Offers; later: Offers; matches: Matches; maxPlans: number; omitted: boolean; today: string; children: ReactNode;
+}) {
+  const state = useContext(CareContext);
+  if (!state || state.accountId !== accountId || state.unitId !== unitId) return children;
+  const { change, draft } = state;
 
   function begin(otherUnits: boolean) {
     const list = otherUnits ? later : offers;
     const choices = otherUnits && list.length === 1 ? [list[0]!.choices[0]!.key] : [];
-    setDraft({ offers: list, matches, today, choices, alsoApply: [], shared: false, instructions: {}, later: otherUnits });
+    change({ offers: list, matches, today, choices, alsoApply: [], shared: false, instructions: {}, later: otherUnits,
+      maxPlans, omitted, partial });
   }
 
   if (!draft) return <>
@@ -57,23 +148,28 @@ export function EquipmentCareSetup({ accountId, unitId, offers, later, matches, 
     </div>}
     {children}
   </>;
+  return <ReminderForm state={state} draft={draft} />;
+}
+
+function ReminderForm({ state, draft }: { state: ReturnType<typeof useCareState>; draft: Draft }) {
+  const { unitId, locked, change, submit, dismiss, pending, failure, retry, accountChanged } = state;
+  const { maxPlans, omitted } = draft;
+  // Previously chosen intervals for other units can originate in a range. Only
+  // the original offers distinguish an exact interval from a reviewed choice.
+  const fixed = draft.later || draft.partial || draft.alsoApply.length ? [] : draft.offers.flatMap(offer =>
+    !offer.approximate && offer.choices.length === 1 ? [offer.choices[0]!.key] : []);
+  const allFixed = fixed.every(key => draft.choices.includes(key));
 
   function pick(offer: Offers[number], key: string) {
-    if (!draft || locked) return;
     const choices = draft.choices.filter(id => !offer.choices.some(item => item.key === id));
     if (!draft.choices.includes(key)) choices.push(key);
+    select(choices);
+  }
+
+  function select(choices: string[]) {
     const available = eligible(draft.matches, choices);
     const alsoApply = draft.alsoApply.filter(review => available.some(unit => unit.review === review));
     change({ ...draft, choices, alsoApply, resetUnits: draft.alsoApply.length !== alsoApply.length });
-  }
-
-  function change(next: Draft) {
-    if (locked) return;
-    if (form.current) {
-      if (next.choices.length || next.shared) markEditorDirty(form.current);
-      else clearEditorDirty(form.current);
-    }
-    setDraft(next);
   }
 
   const candidates = eligible(draft.matches, draft.choices);
@@ -89,22 +185,19 @@ export function EquipmentCareSetup({ accountId, unitId, offers, later, matches, 
   });
   const overLimit = count > maxPlans;
   const file = candidates.length ? draft.offers.find(offer => offer.source.id === candidates[0]!.fileId)?.source : null;
-  return <form ref={form} data-unsaved aria-label="Reminders from manuals" className="space-y-3 pb-3"
-    onSubmit={async event => {
+  return <form aria-label="Reminders from manuals" className="space-y-3 pb-3"
+    onSubmit={event => {
       event.preventDefault();
-      if (!count || overLimit || action.pending || (failure && !retry)) return;
-      const result = await action.run({
-        expectedAccountId: accountId, unitId, choices: draft.choices, requestId: action.requestKey, shared: draft.shared,
-        ...(draft.later ? { otherUnitsOnly: true as const } : {}),
-        ...(instructions.length ? { instructions } : {}),
-        ...(draft.alsoApply.length ? { alsoApply: draft.alsoApply } : {}),
-      });
-      if (result) close();
+      if (count && !overLimit && !pending) void submit(instructions);
     }}>
     <p className="text-sm text-ink-2">Choose the work you want to track. Dates count from {formatDate(draft.today)}.
       After that, each reminder follows the last time you record the work.</p>
     {draft.later && <p className="rounded-md bg-accent-soft p-3 text-sm">Choose the other units below. This unit’s dates, history and reminders stay as they are.</p>}
     {omitted && !draft.later && <p className="text-xs text-ink-2">Existing schedules and conflicting instructions are left out.</p>}
+    {fixed.length > 1 && <Button type="button" className="min-h-11 md:min-h-9" disabled={locked}
+      onClick={() => select(allFixed ? draft.choices.filter(key => !fixed.includes(key)) : [...new Set([...draft.choices, ...fixed])])}>
+      {allFixed ? "Clear" : "Select all"} {fixed.length} fixed intervals
+    </Button>}
     <div className="divide-y divide-line border-y border-line">
       {draft.offers.map(offer => <fieldset key={offer.title} disabled={locked} className="min-w-0 space-y-2 py-3">
         <legend className="float-left w-full font-medium">{offer.title}</legend>
@@ -181,19 +274,18 @@ export function EquipmentCareSetup({ accountId, unitId, offers, later, matches, 
       </p>
     </div>}
     {overLimit && <p role="alert" className="text-sm text-overdue">Select fewer units or tasks to start up to {maxPlans} schedules at once.</p>}
-    {failure && <p role="alert" className="text-sm text-overdue">{retry
+    {failure && <p role="alert" className="text-sm text-overdue">{accountChanged
+      ? "Sign-in changed. Check Maintenance plans under the original account before scheduling again."
+      : retry
       ? "No confirmation came back. Retry to check the same schedules without creating duplicates."
-      : failure === "plan_file_account_changed" || failure === "unauthorized"
-        ? "The signed-in account changed. Reopen this equipment after signing in."
-        : "The equipment, manuals or dates may have changed. Refresh the list before choosing again."}</p>}
+      : "The equipment, manuals or dates may have changed. Refresh the list before choosing again."}</p>}
     <div className="flex flex-wrap gap-2">
-      {(!failure || retry) && <Button variant="primary" type="submit" disabled={!count || overLimit || action.pending} loading={action.pending}>
+      {(!failure || retry) && <Button variant="primary" type="submit" disabled={!count || overLimit || pending} loading={pending}>
         {retry ? "Confirm saved schedules" : count ? `Start ${count} schedule${count === 1 ? "" : "s"}` : "Start schedules"}
       </Button>}
-      <Button type="button" variant="secondary" disabled={action.pending} onClick={() => {
-        close();
-        if (failure) router.refresh();
-      }}>{failure ? "Refresh suggestions" : "Back to suggestions"}</Button>
+      <Button type="button" variant="secondary" disabled={pending} onClick={() => dismiss()}>
+        {failure ? "Refresh suggestions" : "Back to suggestions"}
+      </Button>
     </div>
   </form>;
 }

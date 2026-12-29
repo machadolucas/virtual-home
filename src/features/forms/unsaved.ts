@@ -50,8 +50,10 @@ export function markActiveEditorDirty() {
   if (scope) markEditorDirty(scope);
 }
 
-export function recordHasUnsavedEdits(href: string, exceptScopes: readonly HTMLElement[] = []) {
+export function recordHasUnsavedEdits(href: string, exceptScopes: readonly HTMLElement[] = [], refresh = false) {
   return [...dirty.keys()].some(scope => scope.isConnected &&
+    // A provider that retains its own draft across new server props still prevents eviction.
+    !(refresh && scope.hasAttribute("data-preserve-on-refresh")) &&
     scope.closest<HTMLElement>("[data-record-scope]")?.dataset.recordScope === href &&
     !exceptScopes.includes(scope));
 }

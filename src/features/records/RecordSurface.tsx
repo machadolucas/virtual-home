@@ -174,7 +174,7 @@ export function RecordSurfaceProvider({ children }: { children: ReactNode }) {
       const next = new Map(previous);
       next.set(scope, {
         ...entry,
-        children: existing && recordHasUnsavedEdits(scope) ? existing.children : entry.children,
+        children: existing && recordHasUnsavedEdits(scope, [], true) ? existing.children : entry.children,
         generation: existing?.generation,
         navigation: navigation ?? existing?.navigation,
         sourceOpener: sourceOpener ?? (!navigation || existing?.navigation?.source === navigation.source ? existing?.sourceOpener : null),
