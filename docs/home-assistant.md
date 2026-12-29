@@ -132,6 +132,19 @@ values under `changes` (HA core issues #134613 and #152288). Only the authoritat
 the new binding. Unrelated devices continue updating. After confirmation the worker reads fresh
 states for affected addresses. A newer live event takes precedence over that recovery read.
 
+After an equipment import, link or repair, steady lights and quiet sensors can take a long time
+to emit their next change. Every two seconds the subscribed worker checks the local active links.
+It groups saves for a quiet interval, up to two deferrals, then requests `get_states` once if
+any newly connected light, switch, sensor or binary sensor still needs an observation. It retries
+a failed request once. An absent state waits for the next event or reconnect.
+
+The worker checks ownership, visibility and the current link again before saving a response.
+An incoming change or removal wins over the outstanding request. No battery signals or control
+commands are generated. This refresh skips ignored, hidden, disabled, diagnostic and configuration
+entities and never substitutes an old registry snapshot for a measurement.
+Pending device and entity registry changes suspend these reads. Each failed
+registry list gets one retry before waiting for a later refresh or reconnect.
+
 Open House and Quest viewers follow registry IDs across renames. A removed reading becomes
 unavailable in the open view, and loss of the worker’s HA connection marks cached readings as
 disconnected even when the browser can still reach Virtual Home.

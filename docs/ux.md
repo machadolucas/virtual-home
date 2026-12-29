@@ -1529,7 +1529,9 @@ room, model or system first to compare just those units. Pick Lights to see
 which are on, Power to rank individual meters, or a sensor type to compare
 readings. An equipment name opens its Connections. Map pins in the directory
 review locate a unit or its room in House. Refresh gets the latest worker
-snapshot. A new link may need to wait for its first report. Older readings and
+snapshot. A new link may need to wait for its first report. After an import,
+the open panel checks the cache once more if readings are still pending and
+the worker is connected. Closing or refreshing cancels that check. Older readings and
 disconnected snapshots are labelled and kept out of the current summaries.
 
 On the main **Home Assistant** page, expand the missing connection count.

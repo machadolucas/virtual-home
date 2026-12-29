@@ -6,6 +6,7 @@
  *   socket 'snapshot'      -> registry cache, state cache, battery signals, location suggestions
  *   socket 'registry'      -> a single re-listed registry
  *   socket 'state_changed' -> 250 ms coalescing buffer -> state cache -> ha.state outbox events
+ *   new equipment links    -> one batched state read for missing observations
  *   every hour             -> full re-list, as a safety net for a missed signal
  *
  * The low-battery engine receives readings through the injected `onBatterySignal` callback. The
@@ -45,6 +46,7 @@ import type {
   HaStatus,
 } from "@/worker/ha/socket";
 import type { HaState, HaStateChangedData } from "@/worker/ha/protocol";
+import { watchLinkedReadings } from "./linkedReadings";
 
 /** The slice of the timer API the bridge uses. `ManualClock` in tests satisfies it as-is. */
 export interface HaBridgeClock {
@@ -73,6 +75,8 @@ export interface HaBridgeOptions {
   coalesceMs?: number;
   /** Full re-list safety net. Default 1 h. `0` disables it. */
   relistIntervalMs?: number;
+  /** Check for newly active equipment links. Default 2 s. `0` disables it. */
+  linkedReadingsIntervalMs?: number;
   /** Redacted out of `integration_status.last_error`. */
   token?: string | null;
   /** Worker-only HTTP read of a bound sensor. No reading is reported for a failed request. */
@@ -153,6 +157,10 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
   let registryEpoch = 0;
   let socketEpoch = 0;
   let pendingRecovery: Set<string> | null = null;
+  const linkedReadings = watchLinkedReadings({
+    handle, socket, clock, stateItem, intervalMs: options.linkedReadingsIntervalMs ?? 2_000,
+    blocked: address => invalidEntityIds.has(address) || buffer.has(address) || !!pendingRecovery?.has(address),
+  });
   /** At most the two configured fan reads are in flight. */
   const fanReads = new Set<{ entityId: string; invalidated: boolean }>();
   let flushTimer: unknown = null;
@@ -234,7 +242,10 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
   /* --------------------------------------------------------------- handlers */
 
   const onState = (status: HaStatus): void => {
-    if (status.state !== "subscribed") socketEpoch += 1;
+    if (status.state !== "subscribed") {
+      socketEpoch += 1;
+      linkedReadings.reset();
+    }
     if (status.state === "connecting") {
       buffer.clear();
       if (sawConnecting) reconnectCount += 1;
@@ -260,13 +271,14 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
   };
 
   const onSnapshot = (snapshot: HaSnapshot): void => {
+    linkedReadings.reset();
     const at = snapshot.at;
     try {
       // Registry first: the state cache's "is this interesting" question needs the links and the
       // canonical battery pointers to already be right.
       const sync = applySnapshot(handle, snapshot, at);
 
-      const written = writeTx(handle.db, (tx) => {
+      const { written, startLinkChecks } = writeTx(handle.db, (tx) => {
         const records = applyStatesTx(tx, snapshot.states, at, { onlyInteresting: true });
         if (records.length > 0) {
           publish(
@@ -274,9 +286,11 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
             records.map((record) => stateItem(record, at)),
           );
         }
-        return records;
+        // Establish the link baseline in the same transaction as the connect snapshot.
+        return { written: records, startLinkChecks: linkedReadings.snapshot(tx) };
       });
 
+      startLinkChecks?.();
       invalidEntityIds.clear();
       pendingRecovery = null;
       emitBatterySignals(written);
@@ -313,9 +327,10 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
     }
   };
 
-  const onRegistryUpdated = ({ entityIds }: { entityIds?: readonly string[] }): void => {
+  const onRegistryUpdated = ({ registry, entityIds }: { registry: HaRegistryRefresh["registry"]; entityIds?: readonly string[] }): void => {
+    linkedReadings.registry(registry, false);
+    if (registry === "entity" || registry === "device") registryEpoch += 1;
     if (!entityIds?.length) return;
-    registryEpoch += 1;
     for (const entityId of entityIds) {
       invalidEntityIds.add(entityId);
       pendingRecovery?.delete(entityId);
@@ -400,6 +415,8 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
     try {
       const previous = refresh.registry === "entity" ? readInvalidBeforeSync() : [];
       applyRegistryList(handle, refresh.registry, refresh.records, refresh.at);
+      linkedReadings.registry(refresh.registry, true);
+      if (refresh.registry === "device") registryEpoch += 1;
       if (refresh.registry === "entity") {
         registryEpoch += 1;
         withdrawReusedReadings(previous);
@@ -418,6 +435,7 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
     if (stopped || invalidEntityIds.has(data.entity_id)) return;
     // The address is confirmed. This event (including a deletion) supersedes a pending snapshot.
     pendingRecovery?.delete(data.entity_id);
+    linkedReadings.supersede(data.entity_id);
     buffer.set(data.entity_id, data);
     scheduleFlush();
   };
@@ -470,7 +488,10 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
           const current = currentBindings.find((entity) => entity.registryId === registryId);
           if ((current?.entityId ?? null) !== entityId) continue;
           if (entityId && (readSnapshot(tx, [entityId])[0]?.observedAtMs ?? 0) > startedAt) continue;
-          if (entityId) pendingRecovery?.delete(entityId);
+          if (entityId) {
+            pendingRecovery?.delete(entityId);
+            linkedReadings.supersede(entityId);
+          }
           if (state) {
             items.push(...applyStatesTx(tx, [state], at, { onlyInteresting: false })
               .map((record) => stateItem(record, at)));
@@ -513,6 +534,8 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
       if (stopped || revision !== registryEpoch || session !== socketEpoch) return;
       const previous = readInvalidBeforeSync();
       applyRegistryLists(handle, lists, clock.now());
+      linkedReadings.registry("entity", true);
+      linkedReadings.registry("device", true);
       withdrawReusedReadings(previous);
       void restoreEntityReadings();
       suggestLocationMappings(handle, clock.now());
@@ -529,6 +552,7 @@ export function startHaBridge(options: HaBridgeOptions): HaBridge {
     stop() {
       if (stopped) return;
       stopped = true;
+      linkedReadings.reset();
       socket.off("state", onState);
       socket.off("snapshot", onSnapshot);
       socket.off("registry", onRegistry);

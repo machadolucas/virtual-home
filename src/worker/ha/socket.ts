@@ -811,7 +811,9 @@ export class HaSocket extends EventEmitter<HaSocketEventMap> {
       );
       this.#emitError(err instanceof Error ? err : new Error(this.#redact(errorText(err))));
       // A missed reply must not keep an affected reading fenced until the hourly refresh.
-      if (registry === "entity" && retry && current()) this.#scheduleRegistryRefresh(registry, revision, false);
+      if ((registry === "entity" || registry === "device") && retry && current()) {
+        this.#scheduleRegistryRefresh(registry, revision, false);
+      }
     }
   }
 

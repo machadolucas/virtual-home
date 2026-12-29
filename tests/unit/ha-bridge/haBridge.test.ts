@@ -91,6 +91,7 @@ function start(options?: {
     // The safety-net re-list is exercised explicitly; leaving it armed would fire on every
     // clock.advance in the other tests.
     relistIntervalMs: 0,
+    linkedReadingsIntervalMs: 0, // Separate fake-HA coverage in linkedReadings.test.ts.
     onBatterySignal: options?.onBatterySignal,
     fetchVentilationState: options?.fetchVentilationState,
     token: server.token,
@@ -553,6 +554,7 @@ describe("ha bridge", { retry: 2 }, () => {
       clock,
       coalesceMs: 250,
       relistIntervalMs: 3_600_000,
+      linkedReadingsIntervalMs: 0,
       token: server.token,
     });
     bridges.push(bridge);

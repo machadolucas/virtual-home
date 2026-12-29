@@ -27,6 +27,7 @@ export interface EquipmentReading {
 
 export interface EquipmentReadings {
   sampledAtMs: number;
+  awaitingReadings: boolean;
   connected: boolean;
   workerAlive: boolean;
   units: { id: string; name: string; room: string | null }[];
@@ -119,7 +120,7 @@ function measuredValue(kind: ReadingKind, unit: string | undefined, raw: string)
   return Number.isFinite(value) ? value : null;
 }
 
-function reading(row: Linked, owners: Map<string, number>, now: number, connected: boolean): EquipmentReading | null {
+function reading(row: Linked, owners: Map<string, number>, now: number, connected: boolean): EquipmentReading | "metadata" | null {
   const { address, observed, updated, raw } = row;
   if (!address.startsWith(row.domain + ".")) return null;
   // Never attribute an old observation to a newly connected owner. A duplicate path
@@ -134,6 +135,14 @@ function reading(row: Linked, owners: Map<string, number>, now: number, connecte
       (registryUnit && stateUnit && registryUnit !== stateUnit)) return null;
   const unit = registryUnit ?? stateUnit;
   const kind = readingKind(row.domain, registryClass ?? stateClass, unit);
+  // Keep the actual kind unknown until a current report supplies the missing
+  // metadata. A reporting switch can share a plug with a still-silent meter.
+  if (!kind && pending) {
+    if (row.domain === "binary_sensor" && !registryClass && !unit) return "metadata";
+    if (row.domain === "sensor" && (!registryClass || !unit) &&
+      (!registryClass || ["power", "temperature", "humidity"].includes(registryClass)) &&
+      (!unit || ["W", "mW", "kW", "°C", "°F", "%"].includes(unit))) return "metadata";
+  }
   if (!kind) return null;
   const name = readableEntityName(row.name?.trim() || state?.friendly_name?.trim() || row.originalName, address);
   const result: EquipmentReading = {
@@ -159,6 +168,7 @@ export function equipmentReadings(tx: Db, ids: string[], sampledAtMs: number, pe
   const connected = alive && status?.state === "subscribed";
   const units = selectedUnits(tx, ids);
   const readings: EquipmentReading[] = [];
+  let awaitingReadings = false;
   if (units.length) {
     const eligible = units.map(unit => unit.id);
     const shared = new Map<string, { row: Linked; owners: Map<string, number> }>();
@@ -172,9 +182,14 @@ export function equipmentReadings(tx: Db, ids: string[], sampledAtMs: number, pe
     }
     for (const { row, owners } of shared.values()) {
       const current = reading(row, owners, sampledAtMs, connected);
+      if (current === "metadata") {
+        awaitingReadings = true;
+        continue;
+      }
+      if (current?.status === "pending") awaitingReadings = true;
       if (current) readings.push(current);
     }
     readings.sort((a, b) => a.address.localeCompare(b.address));
   }
-  return { sampledAtMs, connected, workerAlive: alive, units, readings };
+  return { sampledAtMs, awaitingReadings, connected, workerAlive: alive, units, readings };
 }

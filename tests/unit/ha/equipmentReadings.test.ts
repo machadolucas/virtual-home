@@ -82,6 +82,22 @@ afterEach(() => {
 });
 
 describe("Check readings", () => {
+  it("waits for a meter on a plug that already reports its switch, without guessing the meter's type", async () => {
+    entity("switch.plug");
+    observe("switch.plug", "on");
+    entity("sensor.total", { stateClass: "total_increasing" });
+    entity("sensor.charge", { deviceClass: "battery" });
+    expect((await snapshot()).awaitingReadings).toBe(false);
+    entity("sensor.plug");
+    const first = await snapshot();
+    expect(first.awaitingReadings).toBe(true);
+    expect(first.readings.map(row => row.kind)).toEqual(["switch"]);
+    observe("sensor.plug", "42", { device_class: "power", unit_of_measurement: "W" });
+    const fresh = await snapshot();
+    expect(fresh.awaitingReadings).toBe(false);
+    expect(fresh.readings.map(row => row.kind)).toEqual(["power", "switch"]);
+  });
+
   it("uses the worker cache, normalizes measurements and returns only safe public fields", async () => {
     entity("sensor.draw");
     observe("sensor.draw", "-0.125", {

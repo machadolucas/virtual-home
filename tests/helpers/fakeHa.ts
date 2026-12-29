@@ -650,7 +650,7 @@ export class FakeHa {
   }
 
   /** Hold a snapshot reply as it looked at request time, or answer with a protocol error. */
-  holdNextRead(type: "config/entity_registry/list" | "get_states"): Promise<(success: boolean) => void> {
+  holdNextRead(type: "config/entity_registry/list" | "config/device_registry/list" | "get_states"): Promise<(success: boolean) => void> {
     return new Promise((resolve) => { this.#heldReads.set(type, resolve); });
   }
 
@@ -832,7 +832,7 @@ export class FakeHa {
         return;
       }
       case "config/device_registry/list": {
-        this.#ok(client, id, this.registry.devices);
+        this.#replyToRead(client, id, type, this.registry.devices);
         return;
       }
       case "config/area_registry/list": {

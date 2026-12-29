@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Route } from "next";
 import Link from "next/link";
 import { Activity, DoorOpen, Droplets, Lightbulb, MapPin, Radio, RefreshCw, Square, Thermometer, ToggleRight, Zap } from "lucide-react";
@@ -118,7 +118,6 @@ function Rows({ group, owners, sampledAtMs, visit }: {
 function Overview({ data, locations, visit }: {
   data: EquipmentReadings; locations?: PlaceLinks; visit: () => void;
 }) {
-  const [picked, setPicked] = useState<ReadingKind>();
   const { groups, owners, others } = useMemo(() => {
     const references = duplicateReferences(data.units, unit => JSON.stringify([unit.name, unit.room]));
     const owners = new Map(data.units.map(unit => [unit.id, {
@@ -133,7 +132,10 @@ function Overview({ data, locations, visit }: {
     });
     return { groups, owners, others };
   }, [data, locations]);
+  // A late meter reporting ahead of the visible type must not reset its search.
+  const [picked, setPicked] = useState<ReadingKind | undefined>(groups[0]?.kind);
   const current = groups.find(group => group.kind === picked) ?? groups[0];
+  if (current && current.kind !== picked) setPicked(current.kind);
   const cards = groups.slice(0, groups.length <= 4 ? 4 : 3);
   const rest = groups.slice(cards.length);
   const extra = rest.find(group => group === current);
@@ -177,15 +179,20 @@ export function CheckReadings({ scope, locations, disabled, onVisit }: {
   const [data, setData] = useState<EquipmentReadings>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  async function load(input: Scope) {
+  const [followUp, setFollowUp] = useState<Scope>();
+  const load = useCallback(async (input: Scope, mode: "open" | "manual" | "follow-up" = "manual") => {
     const id = ++ticket.current;
+    setFollowUp(undefined);
     setError("");
     setPending(true);
     try {
       const result = await readEquipmentReadings(input);
       if (id !== ticket.current) return;
-      if (result.ok) setData(result.data);
-      else {
+      if (result.ok) {
+        const snapshot = result.data;
+        setData(snapshot);
+        if (mode === "open" && !("ids" in input) && snapshot.connected && snapshot.awaitingReadings) setFollowUp(input);
+      } else {
         setData(undefined);
         setError(result.error === "unauthorized" || result.error === "ha_link_account_changed"
           ? "Sign back into the account that opened this page."
@@ -194,13 +201,22 @@ export function CheckReadings({ scope, locations, disabled, onVisit }: {
       }
     } catch {
       if (id === ticket.current) {
-        setData(undefined);
+        if (mode !== "follow-up") setData(undefined);
         setError("Could not reach Virtual Home. Refresh to try again.");
       }
     } finally { if (id === ticket.current) setPending(false); }
-  }
+  }, []);
+  useEffect(() => {
+    if (!followUp) return;
+    const request = ticket.current;
+    const timer = window.setTimeout(() => {
+      if (request === ticket.current) void load(followUp, "follow-up");
+    }, 6_000);
+    return () => window.clearTimeout(timer);
+  }, [followUp, load]);
   function close() {
     ++ticket.current;
+    setFollowUp(undefined);
     setActive(undefined);
     setData(undefined);
     setPending(false);
@@ -212,7 +228,7 @@ export function CheckReadings({ scope, locations, disabled, onVisit }: {
     <Button ref={trigger} disabled={disabled} aria-haspopup="dialog" size="sm" className={touch}
       icon={<Activity aria-hidden="true" />} onClick={() => {
         setActive({ scope, locations });
-        void load(scope);
+        void load(scope, "open");
       }}>Check readings</Button>
     {active && <Sheet open side="right" className="w-[min(36rem,100vw)]!" title="Equipment readings"
       description={"ids" in active.scope ? "Home Assistant · Shown equipment" : "Home Assistant · Just connected"}
@@ -225,6 +241,7 @@ export function CheckReadings({ scope, locations, disabled, onVisit }: {
           onClick={() => void load(active.scope)}>Refresh</Button>
       </div>
       {error && <p role="alert" className="text-overdue">{error}</p>}
+      {followUp && <p className="mb-3 text-sm text-ink-2">Checking once more for new readings shortly.</p>}
       {excluded > 0 && <p className="mb-3 text-sm text-ink-2">
         {excluded} excluded. Readings are available for installed physical equipment.
       </p>}

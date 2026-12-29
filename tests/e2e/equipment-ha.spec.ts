@@ -4073,12 +4073,29 @@ test("match several areas and review lighting across the matched rooms without l
   await batch.getByRole("button", { name: "Import 2", exact: true }).click();
   await expect(batch).toBeHidden();
   await expect(page.getByRole("button", { name: "Add 2 to system" })).toBeVisible();
+  const checks: string[] = [];
+  page.on("request", req => {
+    const body = req.postData();
+    if (req.headers()["next-action"] && body?.includes("requestIds") && body.includes("expectedCount")) checks.push(body);
+  });
   await page.getByRole("button", { name: "Check readings", exact: true }).click();
   const readings = page.getByRole("dialog", { name: "Equipment readings" });
   await expect(readings).toContainText("2 installed units");
   await expect(readings).toContainText(sconce + "west outer");
   await expect(readings).not.toContainText(sconce + "west inner");
   await expect(readings).toContainText("2 waiting for a first reading");
+  expect(checks).toHaveLength(1);
+  const scheduled = readings.getByText("Checking once more for new readings shortly.");
+  if (await readings.getByText("Showing last known readings", { exact: false }).isVisible()) {
+    await expect(scheduled).toHaveCount(0);
+  } else {
+    await expect(scheduled).toBeVisible();
+    if (info.project.use.isMobile) await readings.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect.poll(() => checks.length, { timeout: 10_000 }).toBe(2);
+    await expect(readings).toContainText("2 installed units");
+    await expect(scheduled).toHaveCount(0);
+    expect(checks[0]).toBe(checks[1]);
+  }
   await readings.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "Dismiss import summary" }).click();
   await expect(guide).toContainText("2 areas matched · 1 device to review");
