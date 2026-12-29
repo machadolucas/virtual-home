@@ -2,7 +2,8 @@
 
 import { useCallback, useLayoutEffect, useRef, useState, useTransition } from "react";
 import { savingEditor } from "@/features/forms/unsaved";
-import { toast } from "@/ui";
+import { dismissToast, toast } from "@/ui";
+import { createErrorToasts } from "@/ui/toastQueue";
 
 /**
  * Calling a server action from a client component: pending state, an error message that says what
@@ -146,20 +147,23 @@ export function useAction<I, O>(
   // State rather than a ref: the key is part of what the hook returns, and reading a ref during
   // render is exactly the pattern that makes a component miss an update.
   const [idempotencyKey, setIdempotencyKey] = useState(freshKey);
+  const [errors] = useState(() => createErrorToasts(dismissToast));
 
   const reset = useCallback(() => {
+    errors.clear();
     setIdempotencyKey(freshKey());
     setError(null);
     setFieldErrors({});
     setData(null);
     setUnconfirmed(false);
-  }, []);
+  }, [errors]);
 
   const run = useCallback(
     (input: I) => {
       // The response belongs to the editor that submitted, even if a different editor opens while it is pending.
       const options = committedOptions.current;
       const editorSaved = savingEditor();
+      const clearPrevious = errors.capturePrevious();
       setError(null);
       setFieldErrors({});
       const execute = async () => {
@@ -167,15 +171,17 @@ export function useAction<I, O>(
         try {
           result = await fn(input);
         } catch {
+          clearPrevious();
           setUnconfirmed(true);
           const message = "The connection was interrupted. Your edits are kept; retry to confirm the save.";
           setError(message);
           options.onError?.(message);
           if (options.showErrorToast !== false) {
-            toast({ title: "Save not confirmed", description: message, tone: "error", duration: 0 });
+            errors.remember(toast({ title: "Save not confirmed", description: message, tone: "error", duration: 0 }));
           }
           return;
         }
+        clearPrevious();
         setUnconfirmed(previous => !result.ok && (result.error === "internal" ||
           (previous && !!options.keepUnconfirmedOn?.includes(result.error))));
         if (result.ok) {
@@ -201,7 +207,7 @@ export function useAction<I, O>(
         setFieldErrors(extractFieldErrors(result.details));
         options.onError?.(message);
         if (options.showErrorToast !== false) {
-          toast({ title: "Not saved", description: message, tone: "error", duration: 0 });
+          errors.remember(toast({ title: "Not saved", description: message, tone: "error", duration: 0 }));
         }
       };
       if (options.backgroundRequest) {
@@ -211,7 +217,7 @@ export function useAction<I, O>(
         startTransition(execute);
       }
     },
-    [fn],
+    [fn, errors],
   );
 
   return { run, pending: transitionPending || backgroundCount > 0, error, fieldErrors, data, unconfirmed, reset, idempotencyKey };

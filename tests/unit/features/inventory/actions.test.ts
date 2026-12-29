@@ -40,7 +40,7 @@ vi.mock("@/server/auth/session", () => {
 import { writeTx } from "@/db/client";
 import { newId } from "@/db/ids";
 import {
-  appAlert, assetConsumable, auditLog, completion, completionMaterial, conditionRule, idempotencyKey,
+  appAlert, assetConsumable, auditLog, completion, completionMaterial, conditionRule, eventOutbox, idempotencyKey,
   maintenanceOccurrence, maintenancePlan, part, partCompatibility, partLot, partSupplier, planMaterial,
   procedure, procedureMaterial, procedureVersion, shoppingRequest, stockTransaction, storagePlace,
 } from "@/db/schema";
@@ -56,6 +56,7 @@ import { fakeClock } from "../../../helpers/clock";
 import { seedUser } from "../../../helpers/db";
 import {
   createPart,
+  createSupplyForShopping,
   createSupplyForWork,
   removeSupplier,
   setKitComponents,
@@ -1279,6 +1280,85 @@ describe("one-time shopping requests", () => {
   function current(partId: string) {
     return world.handle.db.select().from(shoppingRequest).where(eq(shoppingRequest.partId, partId)).get();
   }
+
+  it("creates a measured supply and one request, then confirms without restoring delivered quantities", async () => {
+    const { db } = world.handle;
+    const draft = { name: "Synthetic cleaner", unit: "l", remainingMilli: 1250,
+      expectedAccountId: world.user.id, requestId: "shopping-cleaner" };
+    mocks.userId.current = null;
+    expect(expectRefusal(await createSupplyForShopping(draft))).toBe("unauthorized");
+    mocks.userId.current = seedUser(world.handle, { username: "shopper", name: "Other shopper" }).id;
+    expect(expectRefusal(await createSupplyForShopping(draft))).toBe("shopping_account_changed");
+    expect(db.select().from(part).all()).toHaveLength(0);
+    mocks.userId.current = world.user.id;
+    mocks.revalidatePath.mockImplementationOnce(() => { throw new Error("fixture cache interruption after commit"); });
+    expect(expectRefusal(await createSupplyForShopping(draft))).toBe("internal");
+    const pending = db.select().from(shoppingRequest).get()!;
+    expect(pending).toMatchObject({ remainingMilli: 1250, createdBy: world.user.id });
+    const { partId } = pending;
+    expect(getPart(db, partId)).toMatchObject({ name: draft.name, unit: "l", trackingMode: "measured",
+      stockMode: "stocked", reorderThresholdMilli: null, reorderTargetMilli: null });
+    expect(db.select().from(stockTransaction).all()).toHaveLength(0);
+    expect(db.select().from(auditLog).where(eq(auditLog.entityId, partId)).all()).toHaveLength(2);
+    expect(db.select().from(eventOutbox).where(eq(eventOutbox.entityKey, partId)).all()).toMatchObject([{ topic: "inventory.changed" }]);
+    unwrap(await addPurchase({ partId, expectedAccountId: world.user.id, qtyMilli: 1250,
+      shoppingRequestVersion: pending.version, requestId: "receive-new-cleaner" }));
+    expect(current(partId)).toBeUndefined();
+    runHousekeeping({ handle: world.handle, clock: fakeClock(Date.now() + IDEMPOTENCY_RETENTION_MS + 1), checkpoint: false });
+    mocks.revalidatePath.mockClear();
+    expect(unwrap(await createSupplyForShopping(draft))).toEqual({ partId, name: draft.name, unit: draft.unit });
+    for (const path of ["/supplies", "/supplies/shopping", `/supplies/${partId}`]) {
+      expect(mocks.revalidatePath).toHaveBeenCalledWith(path);
+    }
+    expect(current(partId)).toBeUndefined();
+    const later = unwrap(await setShoppingRequest(edit(partId, 500, null, "another-cleaner")));
+    unwrap(await createSupplyForShopping(draft));
+    expect(current(partId)).toMatchObject(later);
+    expect(db.select().from(part).all()).toHaveLength(1);
+    expect(db.select().from(stockTransaction).all()).toHaveLength(1);
+  });
+
+  it("rolls back invalid quantities and refuses to reuse a creation receipt for different work", async () => {
+    const { db } = world.handle;
+    const supply = { name: "Cartridge", unit: "pcs", requestId: "shopping-cartridge", expectedAccountId: world.user.id };
+    for (const remainingMilli of [0, -1000, 1000.5]) {
+      expect(expectRefusal(await createSupplyForShopping({ ...supply, remainingMilli }))).toBe("invalid_request");
+    }
+    expect(expectRefusal(await createSupplyForShopping({ ...supply, remainingMilli: 750 }))).toBe("qty_not_whole_unit");
+    expect(db.select().from(part).all()).toHaveLength(0);
+    expect(db.select().from(shoppingRequest).all()).toHaveLength(0);
+    expect(db.select().from(auditLog).all()).toHaveLength(0);
+    expect(db.select().from(idempotencyKey).all()).toHaveLength(0);
+    const draft = { ...supply, remainingMilli: 2000 };
+    const saved = unwrap(await createSupplyForShopping(draft));
+    expect(getPart(db, saved.partId).trackingMode).toBe("discrete");
+    for (const patch of [{ remainingMilli: 3000 }, { name: "Other" }, { unit: "kg" }]) {
+      expect(expectRefusal(await createSupplyForShopping({ ...draft, ...patch }))).toBe("shopping_request_conflict");
+    }
+    expect(expectRefusal(await createSupplyForWork(supply))).toBe("plan_supply_request_conflict");
+    const work = { ...supply, name: "Seal", requestId: "work-supply" };
+    const seal = unwrap(await createSupplyForWork(work));
+    expect(expectRefusal(await createSupplyForShopping({ ...work, remainingMilli: 1000 }))).toBe("shopping_request_conflict");
+    expect(current(seal.partId)).toBeUndefined();
+    expect(current(saved.partId)?.remainingMilli).toBe(2000);
+  });
+
+  it("checks duplicate names on active stocked supplies without merging or changing requests", async () => {
+    const { db } = world.handle;
+    const existing = seedPart(world, { name: "  Käsi   saippua " });
+    const request = unwrap(await setShoppingRequest(edit(existing, 3000, null, "prior-soap-request")));
+    const draft = { name: "KASI saippua", unit: "ml", requestId: "shopping-soap", expectedAccountId: world.user.id, remainingMilli: 1200 };
+    expect(expectRefusal(await createSupplyForShopping(draft))).toBe("shopping_supply_exists");
+    expect(current(existing)).toMatchObject(request);
+    expect(db.select().from(part).all()).toHaveLength(1);
+    unwrap(await setShoppingRequest(edit(existing, 0, request.version, "clear-soap-request")));
+    writeTx(db, tx => tx.update(part).set({ archivedAtMs: Date.now() }).where(eq(part.id, existing)).run());
+    seedPart(world, { name: draft.name, isKit: true, stockMode: "not_stocked" });
+    const saved = unwrap(await createSupplyForShopping(draft));
+    expect(current(saved.partId)?.remainingMilli).toBe(1200);
+    expect(expectRefusal(await createSupplyForShopping({ ...draft, requestId: "another-soap-save" }))).toBe("shopping_supply_exists");
+    expect(db.select().from(shoppingRequest).all()).toHaveLength(1);
+  });
 
   it("replaces and clears the reviewed quantity without changing stock or reorder settings", async () => {
     const partId = seedPart(world, { reorderThresholdMilli: 1000, reorderTargetMilli: 3000 });

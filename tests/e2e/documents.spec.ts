@@ -499,6 +499,15 @@ test("a household invoice confirms a lost reply once and returns to the saved de
   await record.getByRole("button", { name: "Edit service record", exact: true }).click();
   await expect(record.getByLabel("Amount", { exact: true })).toHaveValue("27.45");
   await record.getByLabel("Notes", { exact: true }).fill("Filed the fixture invoice.");
+  await page.route("**/api/upload", route => route.fulfill({ status: 413, json: { error: "file_too_large" } }), { times: 1 });
+  await record.getByLabel("Choose service document file", { exact: true }).setInputFiles({
+    name: "Rejected.pdf", mimeType: "application/pdf", buffer: syntheticPdf(["Rejected service invoice"]),
+  });
+  const failure = page.locator(".vh-toast-stack li").filter({ hasText: "The file was not stored" });
+  await expect(failure).toBeVisible();
+  await failure.locator('button[aria-label="Dismiss"]').click();
+  await expect(failure).toHaveCount(0);
+  await expect(record.getByLabel("Notes", { exact: true })).toHaveValue("Filed the fixture invoice.");
   await record.getByText("More details", { exact: true }).press("Enter");
   await record.getByRole("button", { name: "Save service record", exact: true }).click();
   await expect(record.getByRole("button", { name: "Edit service record", exact: true })).toBeVisible();

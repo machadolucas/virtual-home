@@ -40,7 +40,7 @@ export default async function ShoppingListPage() {
           title="Shopping list"
           description={`One-time requests and supplies to restock for the next ${household.reorderHorizonDays} days.`}
           actions={<>
-            {options.length > 0 ? <ShoppingRequestButton /> : <Link href="/supplies/new" className={buttonClasses({ variant: "primary" })}>Add a supply</Link>}
+            <ShoppingRequestButton />
             <Link href="/supplies" className={buttonClasses({ variant: "secondary" })}>
               <ArrowLeft aria-hidden="true" className="size-4" />
               All supplies

@@ -4,9 +4,11 @@ import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react"
 import { Check, CircleAlert, Info, TriangleAlert, X } from "lucide-react";
 import { cn } from "./cn";
 import { IconButton } from "./IconButton";
+import { enqueueToast, routineSuccess, type ToastInput, type ToastItem, type ToastTone } from "./toastQueue";
+export type { ToastInput, ToastItem, ToastTone } from "./toastQueue";
 
 /**
- * A 60-line toast system: one module-scope store, one viewport, no dependency.
+ * One module-scope store and one viewport.
  *
  * Toasts are for the outcome of an action the user just took ("Completion
  * recorded", "Could not reach Home Assistant"). They are never used for
@@ -14,26 +16,6 @@ import { IconButton } from "./IconButton";
  * toast that nobody sees is a lost message.
  */
 
-export type ToastTone = "info" | "success" | "warning" | "error";
-
-export interface ToastInput {
-  title: string;
-  /** One extra line. Keep it short; long text belongs on the page. */
-  description?: string;
-  tone?: ToastTone;
-  /** Milliseconds before auto-dismiss. `0` keeps it until dismissed. */
-  duration?: number;
-  /** A single undo/retry affordance. */
-  action?: { label: string; onClick: () => void };
-}
-
-export interface ToastItem extends ToastInput {
-  id: string;
-  tone: ToastTone;
-  duration: number;
-}
-
-const MAX_VISIBLE = 4;
 const DEFAULT_DURATION: Record<ToastTone, number> = {
   info: 4500,
   success: 3500,
@@ -73,7 +55,7 @@ export function toast(input: ToastInput): string {
     id: `t${counter}`,
     duration: input.duration ?? DEFAULT_DURATION[tone],
   };
-  items = [...items, item].slice(-MAX_VISIBLE);
+  items = enqueueToast(items, item);
   emit();
   return item.id;
 }
@@ -113,6 +95,7 @@ const TONE_STYLE: Record<ToastTone, { border: string; fg: string; Icon: typeof I
 
 function Toast({ item }: { item: ToastItem }) {
   const { border, fg, Icon } = TONE_STYLE[item.tone];
+  const compact = routineSuccess(item);
 
   useEffect(() => {
     if (item.duration <= 0) return;
@@ -124,14 +107,14 @@ function Toast({ item }: { item: ToastItem }) {
     <li
       role={item.tone === "error" ? "alert" : "status"}
       className={cn(
-        "pointer-events-auto flex w-full items-start gap-2.5 rounded-md border bg-surface",
-        "px-3 py-2.5 shadow-pop",
+        "pointer-events-auto flex max-w-full rounded-md border bg-surface px-3 shadow-pop [overflow-wrap:anywhere]",
+        compact ? "w-fit items-center gap-2 self-center md:self-end md:py-1" : "w-full items-start gap-2.5 py-2.5",
         "animate-[vh-pop-in_150ms_var(--vh-ease-out)]",
         border,
       )}
     >
-      <Icon aria-hidden="true" className={cn("mt-0.5 size-4 shrink-0", fg)} />
-      <div className="min-w-0 flex-1">
+      <Icon aria-hidden="true" className={cn("size-4 shrink-0", !compact && "mt-0.5", fg)} />
+      <div className={cn("min-w-0", compact ? "py-1" : "flex-1")}>
         <p className="text-sm font-medium text-ink">{item.title}</p>
         {item.description ? (
           <p className="mt-0.5 text-xs leading-5 text-ink-2">{item.description}</p>
@@ -159,7 +142,7 @@ function Toast({ item }: { item: ToastItem }) {
         size="sm"
         icon={<X aria-hidden="true" />}
         onClick={() => dismissToast(item.id)}
-        className="-mr-1 -mt-0.5"
+        className={cn("-mr-1", !compact && "-mt-0.5")}
       />
     </li>
   );
@@ -180,7 +163,12 @@ export function ToastViewport() {
     const observer = new ResizeObserver(publishHeight);
     publishHeight();
     observer.observe(list);
+    // Radix listens for outside pointer presses on document. Stop them at the actual list
+    // before they reach that listener. Click handlers still receive Dismiss and Undo.
+    const keepSheetOpen = (event: PointerEvent) => event.stopPropagation();
+    list.addEventListener("pointerdown", keepSheetOpen);
     return () => {
+      list.removeEventListener("pointerdown", keepSheetOpen);
       observer.disconnect();
       style.removeProperty("--vh-toast-height");
     };
@@ -196,7 +184,9 @@ export function ToastViewport() {
         "md:inset-x-auto md:right-[max(1rem,env(safe-area-inset-right))] md:justify-end md:px-0",
       )}
     >
-      <ul ref={stack} className="vh-toast-stack pointer-events-auto flex w-full max-w-sm list-none flex-col gap-2 overflow-y-auto overscroll-contain [&>li]:shrink-0">
+      <ul ref={stack}
+        className={cn("vh-toast-stack flex w-full max-w-sm list-none flex-col gap-2 overflow-y-auto overscroll-contain [&>li]:shrink-0",
+          queue.every(routineSuccess) ? "pointer-events-none" : "pointer-events-auto")}>
         {queue.map((item) => (
           <Toast key={item.id} item={item} />
         ))}

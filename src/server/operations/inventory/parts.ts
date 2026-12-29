@@ -3,7 +3,7 @@ import "server-only";
 import { saveLot } from "./lot";
 import { createHash } from "node:crypto";
 import { revalidatePath } from "@/server/operations/core";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, writeTx } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
@@ -20,7 +20,10 @@ import {
 } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { getPart, writeAudit } from "@/domain/inventory";
+import { changeShoppingRequest } from "@/domain/shoppingRequest";
 import { isWholeUnit } from "@/features/inventory/units";
+import { searchTerms } from "@/features/search/terms";
+import { EVENT_TOPICS, publish } from "@/server/events/outbox";
 import { defineOperation as action, type OperationActor } from "@/server/operations/core";
 import { userContext } from "@/server/queries/settings/household";
 import { quantityUses } from "@/server/queries/inventory/quantityUses";
@@ -28,6 +31,7 @@ import { mapDomainErrors } from "@/server/actions/inventory/errors";
 import {
   archivePartInput,
   createPartInput,
+  positiveMilli,
   removeSupplierInput,
   setKitComponentsInput,
   updatePartInput,
@@ -115,17 +119,31 @@ const supplyForWorkInput = createPartInput.pick({ name: true, unit: true }).exte
 
 export const createSupplyForWork = action(supplyForWorkInput, (draft, session) => {
   if (draft.expectedAccountId !== session.user.id) throw new HttpError(403, "plan_supply_account_changed");
+  return saveSimpleSupply(draft, session);
+});
+
+export const createSupplyForShopping = action(supplyForWorkInput.extend({ remainingMilli: positiveMilli }), (draft, session) => {
+  if (draft.expectedAccountId !== session.user.id) throw new HttpError(403, "shopping_account_changed");
+  return saveSimpleSupply(draft, session, draft.remainingMilli);
+});
+
+function saveSimpleSupply(draft: z.output<typeof supplyForWorkInput>, session: OperationActor, remainingMilli?: number) {
   const input = createPartInput.parse({
     name: draft.name, unit: draft.unit, trackingMode: draft.unit === "pcs" ? "discrete" : "measured",
   });
+  // Keep the original work receipts valid and reject a retry under a different operation.
+  const payload = remainingMilli === undefined ? [draft.name, draft.unit] : ["shopping", draft.name, draft.unit, remainingMilli];
   const receipt = {
     key: PART_CREATE_RECEIPT_PREFIX + createHash("sha256").update(JSON.stringify([session.user.id, draft.requestId])).digest("hex"),
-    payloadHash: createHash("sha256").update(JSON.stringify([draft.name, draft.unit])).digest("hex"),
+    payloadHash: createHash("sha256").update(JSON.stringify(payload)).digest("hex"),
+    remainingMilli,
   };
   return savePart(input, session, receipt);
-});
+}
 
-function savePart(input: z.output<typeof createPartInput>, session: OperationActor, receipt?: { key: string; payloadHash: string }) {
+function savePart(input: z.output<typeof createPartInput>, session: OperationActor, receipt?: {
+  key: string; payloadHash: string; remainingMilli?: number;
+}) {
   const { db } = getDb();
   // Inside `mapDomainErrors` even though it runs before the transaction: a `ValidationError` that
   // escapes it reaches `action()` as a generic failure, and the screen would say "something went
@@ -165,12 +183,25 @@ function savePart(input: z.output<typeof createPartInput>, session: OperationAct
           .where(and(eq(idempotencyKey.key, receipt.key), eq(idempotencyKey.userId, session.user.id))).get();
         if (previous) {
           const saved = JSON.parse(previous.response) as { partId: string; payloadHash: string };
-          if (saved.payloadHash !== receipt.payloadHash) throw new ConflictError("plan_supply_request_conflict", "This request already saved different supply details.");
+          if (saved.payloadHash !== receipt.payloadHash) {
+            const code = receipt.remainingMilli === undefined ? "plan_supply_request_conflict" : "shopping_request_conflict";
+            throw new ConflictError(code, "This request already saved different supply details.");
+          }
+          // A later arrival can reduce or clear the request. Confirm only the original save.
+          if (receipt.remainingMilli !== undefined) return { partId: saved.partId, name: input.name, unit: input.unit };
           const current = getPart(tx, saved.partId);
           if (current.archivedAtMs !== null || current.unit !== input.unit) {
             throw new ConflictError("plan_supply_changed", "The saved supply’s unit or availability changed. Choose it again in Supplies.");
           }
           return { partId: current.id, name: current.name, unit: current.unit };
+        }
+        if (receipt.remainingMilli !== undefined) {
+          const key = searchTerms(input.name).join(" ");
+          const active = tx.select({ name: part.name }).from(part)
+            .where(and(isNull(part.archivedAtMs), eq(part.stockMode, "stocked"))).all();
+          if (active.some(row => searchTerms(row.name).join(" ") === key)) {
+            throw new ConflictError("shopping_supply_exists", "Choose the existing supply or use a more specific name.");
+          }
         }
       }
       assertWholeReorder(input);
@@ -257,6 +288,10 @@ function savePart(input: z.output<typeof createPartInput>, session: OperationAct
         action: "created",
         summary: `part ${input.name} created`,
       });
+      if (receipt?.remainingMilli !== undefined) {
+        changeShoppingRequest(tx, ctx, getPart(tx, id), null, { remainingMilli: receipt.remainingMilli });
+        publish(tx, [{ topic: EVENT_TOPICS.inventoryChanged, entityKey: id, payload: { partId: id }, atMs: at }]);
+      }
       if (receipt) tx.insert(idempotencyKey).values({
         key: receipt.key, userId: session.user.id, createdAtMs: at,
         responseJson: JSON.stringify({ payloadHash: receipt.payloadHash, partId: id }),

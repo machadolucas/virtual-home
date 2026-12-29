@@ -1741,6 +1741,82 @@ test("resolve only competing equipment details and preserve independent edits", 
   } finally { await peer.close(); }
 });
 
+test("add a new supply and its shopping request together, then reuse the existing entry", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/supplies/shopping" });
+  const name = `Synthetic säilö ${info.project.name} ${Date.now()}`;
+  const start = page.getByRole("button", { name: "Add to shopping list", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Add to shopping list", exact: true });
+  const create = dialog.getByRole("button", { name: "New supply", exact: true });
+  await start.click();
+  await expect(dialog).toBeVisible();
+  if (await create.isVisible()) await create.click();
+  const field = dialog.getByRole("textbox", { name: /^Supply name/ });
+  await field.fill(name);
+  const amount = dialog.getByRole("textbox", { name: "Quantity to buy" });
+  const save = dialog.getByRole("button", { name: "Save supply and add to list" });
+  await expect(amount).toHaveValue("1");
+  await field.press("Enter");
+  await expect(amount).toBeFocused();
+  await amount.fill("1,25");
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("combobox", { name: "Unit" }).click();
+  await page.getByRole("option", { name: "Litres (l)", exact: true }).click();
+  await expect(save).toBeEnabled();
+  const existing = dialog.getByRole("button", { name: "Choose existing supply" });
+  if (await existing.isVisible()) {
+    await existing.click();
+    await dialog.getByRole("button", { name: "Back to new supply" }).click();
+    await expect(field).toHaveValue(name);
+    await expect(amount).toHaveValue("1,25");
+    await expect(dialog.getByRole("combobox", { name: "Unit" })).toContainText("Litres");
+  }
+  await info.attach("new-shopping-supply", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await page.keyboard.press("Escape");
+  const resume = page.getByRole("button", { name: "Resume shopping request", exact: true });
+  await resume.click();
+  await expect(field).toHaveValue(name);
+  await expect(amount).toHaveValue("1,25");
+  const posts: string[] = [];
+  await page.route(url => url.pathname === "/supplies/shopping", async route => {
+    const request = route.request();
+    if (!request.headers()["next-action"]) return route.continue();
+    posts.push(request.postData() ?? "");
+    if (posts.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
+  await amount.press("Enter");
+  await expect(field).toBeDisabled();
+  await expect(amount).toBeDisabled();
+  await dialog.getByRole("button", { name: "Close for now" }).click();
+  await resume.click();
+  await dialog.getByRole("button", { name: "Confirm request" }).click();
+  await expect(dialog).toBeHidden();
+  expect(posts).toHaveLength(2);
+  expect(posts[0]).toBe(posts[1]);
+  const row = page.getByRole("listitem").filter({ has: page.getByRole("link", { name, exact: true }) });
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("One-time request for 1.25 l");
+  await start.click();
+  await create.click();
+  await field.fill(name.replace("säilö", "SAILO ").toUpperCase());
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("button", { name: `Use ${name} · l` }).click();
+  const edit = page.getByRole("dialog", { name: "Edit shopping request", exact: true });
+  await expect(edit.getByRole("textbox", { name: "Quantity to buy" })).toHaveValue("1.25");
+  await edit.getByRole("button", { name: "Remove request" }).click();
+  await expect(row).toHaveCount(0);
+  await start.click();
+  await dialog.getByRole("combobox", { name: "Supply", exact: true }).click();
+  await page.getByRole("option", { name, exact: true }).click();
+  await amount.fill("0,5");
+  await amount.press("Enter");
+  await expect(row).toContainText("One-time request for 0.5 l");
+});
+
 test("edit the supplies for a unit without losing notes or a newer edit", async ({ page }, info) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
@@ -2818,6 +2894,8 @@ test("start a reminder directly from a connected battery and manage its saved ru
   await expect(manage).toBeVisible();
   await expect(start).toHaveCount(0);
   await expect(reminders).toContainText("This reading");
+  await expect(page.locator(".vh-toast-stack")).toContainText("Battery reminder on");
+  await expect(page.locator(".vh-toast-stack")).not.toContainText("Linked to Home Assistant");
   await info.attach("battery-active", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
   const origin = new URL(page.url()).pathname;
   await manage.click();

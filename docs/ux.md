@@ -402,7 +402,10 @@ checking a supply, finding a piece of equipment. Desktop is for planning and for
   not centred dialogs.
 - `viewport-fit=cover` plus safe-area padding on the top bar, the tab bar and bottom sheets, so the
   notch and home indicator never overlap content.
-- Toasts sit above the tab bar, centred, within thumb reach.
+- Toasts sit above the tab bar, centred, within thumb reach. Only the latest routine success
+  occupies a slot. Messages with descriptions, warnings, errors and actions take priority.
+  Dismissing an upload error leaves the underlying editor open. Retrying a failed action
+  clears its previous error on reply while preserving unrelated messages.
 - Tables hide `desktopOnly` columns rather than shrinking to unreadable; wide content scrolls inside
   its own container so the page never scrolls sideways.
 - The account menu, search hint key caps and tooltips degrade gracefully: nothing important is
@@ -889,6 +892,11 @@ Everything is integer thousandths in the database and unit-aware on screen
 
 Shopping forecasts include required quantities from open tasks. Optional supplies appear in
 the outlook with a separate total. Open a task directly from that list to check its requirements.
+In **Add to shopping list**, choose **New supply** to save an item and request it once
+in the same step. An empty catalog opens that form directly. If an active supply has
+the same name, choose it to review its existing request. The stock balance stays unchanged.
+Enter in the name moves to quantity. Enter on a valid quantity saves the request.
+You can check the list of existing supplies and return to what you typed before choosing one.
 Shopping accepts a one-time quantity from the list or from a stocked supply record. It shows
 the larger of that request and the forecast restock amount, since one purchase covers both.
 Recording an arrival reduces the reviewed request by the quantity actually received. A partial
