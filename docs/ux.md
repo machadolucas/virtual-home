@@ -728,6 +728,15 @@ Open **Systems** in the sidebar or under **More** on phones. The header search f
 member’s name. The preview identifies the member when it explains the match. Project and search
 links open the matching group directly.
 
+Search equipment, places and systems with or without accents. For example, `ylakerta`
+finds `Yläkerta`. Combine a floor and a room name to distinguish rooms with the same name.
+An equipment result explains when a previous name, House symbol or Home Assistant detail
+helped find the match.
+
+The header also finds installed and planned **Routes** in the current House model. Combine a
+route name or type with a room, floor, endpoint or size. Open a result to review its assignment
+in Systems. The result shows the status and location so you can tell similar runs apart.
+
 Choose **View active equipment** on an active system to open Equipment with the group already selected.
 Search within that group, open a record and return to the same selection. An unavailable or
 ambiguous system link keeps the results empty until you clear the filter or choose another system.

@@ -42,7 +42,7 @@ export default async function SearchPage({ searchParams }: {
 
   return (
     <PageScroll>
-      <PageHeader title="Search" description="Find a record by name, room, model number or words in a document." />
+      <PageHeader title="Search" description="Find a record by name, room, route, model number or words in a document." />
       <SearchResultsForm query={q} kind={kind}>
         {kind ? (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
@@ -92,7 +92,7 @@ export default async function SearchPage({ searchParams }: {
               <ul className="divide-y divide-line">
                 {group.hits.map(hit => (
                   <li key={hit.id}>
-                    <Link href={hit.href as Route} className="block min-h-11 break-words px-4 py-2.5 hover:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+                    <Link href={hit.href as Route} prefetch={false} className="block min-h-11 [overflow-wrap:anywhere] px-4 py-2.5 hover:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
                       <span className="text-sm font-semibold text-ink">{hit.label}</span>
                       {hit.secondary && <span className="mt-0.5 block text-xs leading-5 text-ink-2">{hit.secondary}</span>}
                     </Link>

@@ -11,6 +11,7 @@ import { SYSTEM_ROUTES_RECEIPT_PREFIX } from "@/server/api/action";
 import { changeSystemRoutes } from "@/server/actions/assets/systemRoutes";
 import { addSystemMembers } from "@/server/actions/assets/systems";
 import { listSystemRoutes } from "@/server/queries/assets/systemRoutes";
+import { searchRecords } from "@/server/queries/search";
 import { seedUser } from "../../../helpers/db";
 import { expectRefusal, makeWorld, teardown, unwrap, type World } from "../inventory/actionSetup";
 
@@ -108,6 +109,71 @@ it("shows verified choices in point order and keeps unavailable links visible wh
   });
   writeTx(db, tx => tx.update(householdSetting).set({ currentModelId: "other" }).run());
   expect(listSystemRoutes(db).map(row => row.id)).toEqual(["Old model", "Retained"]);
+});
+
+it("finds linked and unassigned routes across rooms, levels, media and endpoints without a House visit", () => {
+  const { db } = world.handle;
+  seed("loop:a", { name: "Lämpöpiiri", systemId: "a" });
+  seed("future", { name: "Lämpöpiiri", medium: "extract_air", lifecycle: "planned" });
+  writeTx(db, tx => {
+    tx.insert(modelNode).values({ id: "middle", revisionId: "rev", nodeId: "m", kind: "room",
+      name: "Käytävä", parentNodeId: "f" }).run();
+    tx.update(infraRoutePoint).set({ roomId: "m", modelNodeId: "m" }).where(eq(infraRoutePoint.id, "loop:a2")).run();
+    tx.update(infraEndpoint).set({ name: "Mätare" }).where(eq(infraEndpoint.id, "end")).run();
+  });
+  const routes = (q: string) => searchRecords(db, q, { kind: "routes" });
+  expect(routes("matare lower KAYTAVA DN20 lampo pump water pipes")).toMatchObject([{
+    label: "Routes", kind: "routes", hasMore: false,
+    hits: [{ id: "loop:a", label: "Lämpöpiiri", href: "/equipment/systems?route=loop%3Aa",
+      secondary: expect.stringContaining("Käytävä") }],
+  }]);
+  expect(routes("matare lampo installed")[0]?.hits[0]?.secondary).toContain("Mätare");
+  expect(routes("hall ventilation planned lampo")[0]?.hits).toEqual([{
+    id: "future", label: "Lämpöpiiri", href: "/equipment/systems?route=future",
+    secondary: expect.stringContaining("Extract air · DN20 · Planned"),
+  }]);
+  expect(routes("hall original")).toEqual([]);
+  expect(routes("extract heating")).toEqual([]);
+});
+
+it("keeps historical, unresolved and invalid route links out of search and ignores missing place labels", () => {
+  const { db } = world.handle;
+  const name = "Test run";
+  seed("current", { name });
+  seed("retired", { name, lifecycle: "removed", removedOn: "2026-03-01", systemId: "a" });
+  seed("old", { name, modelRevisionId: "old", systemId: "b" });
+  seed("review", { name, needsReconciliation: true });
+  seed("surface", { name, offsetSurfaceId: "r", systemId: "a" });
+  seed("invalid id", { name });
+  seed("x".repeat(65), { name });
+  writeTx(db, tx => tx.update(infraRoutePoint).set({ floorId: null, modelNodeId: null, roomId: null }).run());
+  const routes = (q: string) => searchRecords(db, q, { kind: "routes" });
+  expect(routes(name)[0]?.hits.map(hit => hit.id)).toEqual(["current"]);
+  expect(routes("location")).toEqual([]);
+  expect(routes("not recorded")).toEqual([]);
+  expect(routes("\u0301\u0300")).toEqual([]);
+  writeTx(db, tx => tx.update(householdSetting).set({ currentModelRevisionId: null }).run());
+  expect(routes(name)).toEqual([]);
+});
+
+it("ranks exact names first, distinguishes twins across pages and batches route reads", () => {
+  const { db, sqlite } = world.handle;
+  for (let index = 0; index < 24; index++) seed(`row-${index}`, { name: "A side loop" });
+  seed("twin-a-00000000", { name: "Síde loop" });
+  seed("twin-b-00000000", { name: "Síde loop" });
+  const page = (offset: number, limit = 1) => searchRecords(db, " SIDE   loop ", { kind: "routes", offset, limit })[0];
+  const prepare = vi.spyOn(sqlite, "prepare");
+  try {
+    expect(page(0)).toMatchObject({ hasMore: true, hits: [{ id: "twin-a-00000000", secondary: expect.stringContaining("twin-a") }] });
+    expect(prepare.mock.calls.filter(([statement]) => /^select/i.test(statement)).length).toBeLessThanOrEqual(5);
+  } finally {
+    prepare.mockRestore();
+  }
+  expect(page(1)).toMatchObject({ hasMore: true, hits: [{ id: "twin-b-00000000", secondary: expect.stringContaining("twin-b") }] });
+  const last = page(2, 24);
+  expect(last?.hasMore).toBe(false);
+  expect(new Set(last?.hits.map(hit => hit.id)).size).toBe(24);
+  expect(page(26)).toBeUndefined();
 });
 
 it("links a reviewed batch once, preserving path data and refusing a replay after sign-out", async () => {

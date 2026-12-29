@@ -554,7 +554,7 @@ test("group equipment across filters, review members and reopen a saved system",
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/equipment" });
   page.setDefaultTimeout(10_000);
-  const title = `Outside lights ${info.project.name}`;
+  const title = `Outside lights Mäki ${info.project.name}`;
   const filter = page.getByRole("searchbox", { name: "Filter equipment" });
   const select = page.getByRole("button", { name: "Select equipment", exact: true });
   const group = page.getByRole("button", { name: "Add to system", exact: true });
@@ -686,7 +686,7 @@ test("group equipment across filters, review members and reopen a saved system",
   await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
 
   const header = page.getByRole("combobox", { name: "Search the house" });
-  await header.fill("electrical porch light");
+  await header.fill("maki electrical porch light");
   const hits = page.getByRole("group", { name: "Systems", exact: true });
   const result = hits.getByRole("option", { name: new RegExp(title) });
   await expect(result).toContainText("Includes Porch light");
@@ -807,7 +807,7 @@ test("review a category change across filters and distinguish a matching name fr
   page.setDefaultTimeout(10_000);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/equipment/new" });
-  const prefix = `Network sample ${info.project.name}`;
+  const prefix = `Network sample Yläkerta ${info.project.name}`;
   for (const suffix of ["A", "B"]) {
     if (suffix === "B") await page.goto("/equipment/new");
     const create = page.getByRole("dialog", { name: "New equipment", exact: true });
@@ -819,6 +819,11 @@ test("review a category change across filters and distinguish a matching name fr
   const search = page.getByRole("searchbox", { name: "Filter equipment" });
   const first = page.getByRole("link", { name: new RegExp(`^${prefix} A`) });
   const second = page.getByRole("link", { name: new RegExp(`^${prefix} B`) });
+  const header = page.getByRole("combobox", { name: "Search the house" });
+  await header.fill(`ylakerta ${info.project.name} network`);
+  const hits = page.getByRole("group", { name: "Equipment", exact: true });
+  await expect(hits.getByRole("option", { name: new RegExp(prefix) })).toHaveCount(2);
+  await header.press("Escape");
   await search.fill(prefix);
   await expect(first).toContainText("Appliance");
   await expect(second).toContainText("Appliance");
@@ -1686,7 +1691,15 @@ test("open a specific House route in Systems and follow its current assignment",
     ids.push((await saved.json()).route.id);
   }
   const target = `/equipment/systems?route=${encodeURIComponent(ids[1]!)}`;
-  await page.goto(target);
+  const search = page.getByRole("combobox", { name: "Search the house" });
+  await search.fill(title);
+  const routes = page.getByRole("group", { name: "Routes", exact: true });
+  await expect(routes.getByRole("option")).toHaveCount(2);
+  const planned = routes.getByRole("option").filter({ hasText: "Planned" });
+  await expect(planned).toContainText("Room A");
+  await info.attach("route-search", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await planned.click();
+  await expect(page).toHaveURL(target);
   const review = page.getByRole("dialog", { name: "Add 1 route to a system" });
   await expect(review.getByRole("list", { name: "Selected routes" })).toContainText(title);
   await expect(review).toContainText("0 installed · 1 planned");

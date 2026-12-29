@@ -2,10 +2,9 @@ import "server-only";
 /**
  * `GET /api/search?q=…` — the header search's index.
  *
- * Deliberately not a search engine: one `LIKE` per table over the columns a household member
- * would actually type, each capped, each result carrying the href that opens the thing. SQLite's
- * FTS5 would be the answer at a hundred thousand rows; at this size it would be a second copy of
- * the data to keep in sync for no measurable gain.
+ * The small household directories share accent-insensitive matching with their pickers.
+ * Larger collections such as work history and document text are filtered in SQLite.
+ * Each group is capped and each result carries the href that opens the thing.
  *
  * Two rules from AGENTS.md shape it:
  *  - **Rule 2**: `authed()` wraps the handler, so an unauthenticated caller gets 401 and never a
@@ -16,8 +15,12 @@ import "server-only";
  *    the reader can act on.
  */
 import { reportedProducts } from "./assets/haProduct";
-import { matchesSearchTerms } from "@/features/search/terms";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, like, min, not, or, sql, type SQL } from "drizzle-orm";
+import { matchesSearchTerms, normaliseSearchText, searchTerms } from "@/features/search/terms";
+import { kindOfMedium, MEDIUM_LABELS, systemOfMedium } from "@/features/projects/infraMedium";
+import { ROUTE_KIND_LABEL, ROUTE_SYSTEM_LABEL } from "@/house/model/propertyTree";
+import { decodeSelection } from "@/house/store/urlSync";
+import { listSystemRoutes } from "./assets/systemRoutes";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, like, not, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { findSectionDestination } from "@/ui/shell/sectionDestinations";
 import type { Db } from "@/db/client";
@@ -35,7 +38,6 @@ import { formatDate } from "@/features/maintenance/dueDate";
 import { system, systemAsset } from "@/db/schema/assets";
 import { equipmentSearchNames } from "./assets/searchNames";
 import { equipmentMatchReason } from "@/features/assets/searchNames";
-import { searchTerms } from "@/features/search/terms";
 import { ASSET_STATUS_LABEL, SYSTEM_KIND_LABEL, SYSTEM_STATUS_LABEL } from "@/features/assets/labels";
 import { HOUSE_DOCUMENT_LABELS, HOUSE_DOCUMENT_TERMS, HOUSE_DOCUMENT_TYPES, type HouseDocumentType } from "@/domain/houseDocuments";
 import { asset, location, maintenancePlan, maintenanceOccurrence, completion, part, partLot, procedure, project, serviceProvider, storagePlace } from "@/db/schema";
@@ -49,6 +51,7 @@ export const SEARCH_GROUP_LABELS = {
   sections: "Go to section",
   equipment: "Equipment",
   systems: "Systems",
+  routes: "Routes",
   supplies: "Supplies",
   rooms: "Places",
   projects: "Projects",
@@ -94,6 +97,12 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
   const groups: SearchGroup[] = [];
 
   const terms = [...new Set(query.split(/\s+/))];
+  const words = searchTerms(query);
+  const exactName = words.join(" ");
+  function nameRank(label: string) {
+    const name = normaliseSearchText(label).replace(/\s+/gu, " ");
+    return name === exactName ? 0 : words.every(word => name.includes(word)) ? 1 : 2;
+  }
   function matchesFields(...fields: Parameters<typeof contains>[0][]) {
     return and(...terms.map(term => or(...fields.map(field => contains(field, term)))));
   }
@@ -118,79 +127,76 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
     }]);
   }
 
-  // Equipment: the nameplate fields, because "which humidifier was it" is usually answered by a
-  // model number rather than by the name someone typed a year ago.
   collect("equipment", () => {
-    const reasons = new Map<string, string>();
-    const words = searchTerms(query);
-    for (const [id, names] of equipmentSearchNames(db, words.length === 1 && query.includes("."))) {
-      const match = equipmentMatchReason(names, words);
-      if (match) reasons.set(id, match);
-    }
+    if (!words.length) return [];
+    const names = equipmentSearchNames(db, words.length === 1 && query.includes("."));
     const products = reportedProducts(db);
     // Skip placement reads for searches unrelated to any saved marker label.
     const symbols = words.some(word => symbolIndex.some(label => label.includes(word)))
       ? equipmentHouseSymbols(db) : null;
-    // Allow mixed searches such as "kitchen M123" without including a serial in the text index.
-    const context = new Map<string, (string | null)[]>();
-    if ((products.size || symbols?.size) && words.length > 1) {
-      const equipment = db.select({ id: asset.id, name: asset.name, room: location.name, make: asset.manufacturer,
-        model: asset.modelName, code: asset.productCode }).from(asset)
-        .leftJoin(location, eq(location.id, equipmentDirectoryLocationId)).all();
-      for (const row of equipment) context.set(row.id, [row.name, row.room, row.make, row.model, row.code]);
-    }
-    if (symbols) {
-      for (const [id, symbol] of symbols) {
-        if (matchesSearchTerms(words, [symbolTerms(symbol), ...(context.get(id) ?? [])])) {
-          reasons.set(id, `House symbol · ${SYMBOL_LABEL[symbol]}`);
-        }
-      }
-    }
-    for (const [id, product] of products) {
-      // Only a complete serial can locate equipment. Keep the actual value out of result lists.
-      if (product.serialNumber && query.toLowerCase() === product.serialNumber.toLowerCase()) {
-        reasons.set(id, "Serial number from Home Assistant");
-      } else if (matchesSearchTerms(words, [
-        product.manufacturer ?? null, product.modelName ?? null, product.modelCode ?? null, ...(context.get(id) ?? []),
-      ])) {
-        reasons.set(id, product.modelCode ? `Home Assistant model · ${product.modelCode}` : "Product details from Home Assistant");
-      }
-    }
-    const direct = matchesFields(asset.name, asset.manufacturer, asset.modelName, asset.serialNumber, asset.productCode, location.name);
-    return db
+    // Keep saved serial searches on their original literal SQLite terms. Never fold a serial
+    // into the searchable name, room or product, or put it in a result.
+    const literal = matchesFields(asset.name, asset.manufacturer, asset.modelName, asset.serialNumber, asset.productCode, location.name);
+    const parent = alias(location, "equipment_parent");
+    const rows = db
       .select({
         id: asset.id,
-        direct: reasons.size ? sql<number>`case when ${direct} then 1 else 0 end` : sql<number>`1`,
+        literalMatch: sql<number>`case when ${asset.serialNumber} is not null and ${literal} then 1 else 0 end`,
         name: asset.name,
         manufacturer: asset.manufacturer,
         modelName: asset.modelName,
+        productCode: asset.productCode,
         assignedLocationId: asset.locationId,
         locationName: location.name,
         locationKind: location.kind,
+        floor: parent.name,
         status: asset.status,
         replacedByAssetId: asset.replacedByAssetId,
       })
       .from(asset)
       .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
-      .where(or(direct, reasons.size ? inArray(asset.id, [...reasons.keys()]) : undefined))
+      .leftJoin(parent, and(eq(parent.id, location.parentId), eq(parent.kind, "floor")))
       .orderBy(
-        sql`case when ${asset.name} = ${query} collate nocase then 0 when ${contains(asset.name, query)} then 1 else 2 end`,
         asc(asset.name),
         // Prefer the unit in service when a replacement inherits the old name.
         sql`case when ${asset.replacedByAssetId} is null and ${asset.status} = 'installed' then 0 else 1 end`,
         asc(asset.id),
       )
-      .limit(limit + 1)
-      .offset(offset)
-      .all()
-      .map((row) => ({
+      .all();
+    const matches = rows.flatMap(row => {
+      const saved = [row.name, row.locationName, row.floor, row.manufacturer, row.modelName, row.productCode];
+      let reason: string | null = null;
+      if (!row.literalMatch && !matchesSearchTerms(words, saved)) {
+        const symbol = symbols?.get(row.id);
+        const product = products.get(row.id);
+        reason = equipmentMatchReason(names.get(row.id), words);
+        if (!reason && symbol && matchesSearchTerms(words, [...saved, symbolTerms(symbol)])) {
+          reason = `House symbol · ${SYMBOL_LABEL[symbol]}`;
+        }
+        if (!reason && product) {
+          const details = [...saved, product.manufacturer ?? null, product.modelName ?? null];
+          if (product.serialNumber?.toLowerCase() === query.toLowerCase()) {
+            reason = "Serial number from Home Assistant";
+          } else if (matchesSearchTerms(words, details)) {
+            reason = "Product details from Home Assistant";
+          } else if (product.modelCode && matchesSearchTerms(words, [...details, product.modelCode])) {
+            reason = `Home Assistant model · ${product.modelCode}`;
+          }
+        }
+        if (!reason) return [];
+      }
+      return [{ row, reason, rank: nameRank(row.name) }];
+    });
+    return matches.sort((a, b) => a.rank - b.rank).slice(offset, offset + limit + 1)
+      .map(({ row, reason }) => ({
         id: row.id,
         label: row.name,
         secondary: [
           row.replacedByAssetId ? "Replaced" : ASSET_STATUS_LABEL[row.status],
-          row.direct ? null : reasons.get(row.id),
+          reason,
           row.locationName && !row.assignedLocationId
             ? `${row.locationKind === "floor" ? "Map level" : "Mapped room"} · ${row.locationName}` : row.locationName,
+          row.floor,
           [row.manufacturer || products.get(row.id)?.manufacturer, row.modelName || products.get(row.id)?.modelName].filter(Boolean).join(" "),
         ].filter(Boolean).join(" · "),
         href: `/equipment/${row.id}`,
@@ -198,31 +204,84 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
   });
 
   collect("systems", () => {
-    const direct = sql<number>`case when ${matchesFields(system.name, system.kind)} then 1 else 0 end`;
+    if (!words.length) return [];
     // Match all remaining words on one member. Group before paging so several matching
     // units yield one system and a stable example of why it appeared.
-    return db.select({
+    const rows = db.select({
       id: system.id, name: system.name, kind: system.kind, status: system.status,
-      direct, member: min(asset.name),
+      member: asset.name,
     }).from(system)
       .leftJoin(systemAsset, eq(systemAsset.systemId, system.id))
       .leftJoin(asset, eq(asset.id, systemAsset.assetId))
-      .where(matchesFields(system.name, system.kind, asset.name))
-      .groupBy(system.id)
-      .orderBy(
-        sql`case when ${system.name} = ${query} collate nocase then 0 else 1 end`,
-        desc(direct), asc(system.status), asc(system.name), asc(system.id),
-      )
-      .limit(limit + 1).offset(offset).all()
-      .map(row => ({
+      .orderBy(asc(system.status), asc(system.name), asc(system.id), asc(asset.name)).all();
+    const matches = [];
+    for (const units of Map.groupBy(rows, row => row.id).values()) {
+      const row = units[0]!;
+      const fields = [row.name, SYSTEM_KIND_LABEL[row.kind], row.kind];
+      const direct = matchesSearchTerms(words, fields);
+      const member = direct ? null : units.find(unit => unit.member && matchesSearchTerms(words, [...fields, unit.member]))?.member;
+      if (!direct && !member) continue;
+      matches.push({ row, member, rank: direct ? nameRank(row.name) : 3 });
+    }
+    return matches.sort((a, b) => a.rank - b.rank).slice(offset, offset + limit + 1)
+      .map(({ row, member }) => ({
         id: row.id,
         label: row.name,
         secondary: [
           SYSTEM_KIND_LABEL[row.kind], SYSTEM_STATUS_LABEL[row.status],
-          !row.direct && row.member && `Includes ${row.member}`,
+          member && `Includes ${member}`,
         ].filter(Boolean).join(" · "),
         href: `/equipment/systems?system=${encodeURIComponent(row.id)}`,
       }));
+  });
+
+  collect("routes", () => {
+    const words = searchTerms(query);
+    if (!words.length) return [];
+    const fullName = words.join(" ");
+    // The Systems catalogue verifies the current model, points and endpoints in batches.
+    // Historical links remain in that catalogue but cannot be opened in House.
+    const matches = listSystemRoutes(db).flatMap(route => {
+      if (!route.available || route.lifecycle === "removed" || route.id.length > 64 ||
+          !decodeSelection(`route:${route.id}`)) return [];
+      const medium = MEDIUM_LABELS[route.medium];
+      const stage = route.lifecycle === "planned" ? "Planned" : "Installed";
+      const places = route.places.filter(place => place !== "Location not recorded");
+      const fields = [route.name, medium, stage, route.nominalSize, ROUTE_SYSTEM_LABEL[systemOfMedium(route.medium)],
+        ROUTE_KIND_LABEL[kindOfMedium(route.medium)]];
+      if (!matchesSearchTerms(words, [...fields, ...places, ...route.endpoints])) return [];
+
+      const name = normaliseSearchText(route.name).replace(/\s+/gu, " ");
+      const rank = name === fullName ? 0 : words.every(word => name.includes(word)) ? 1 : 2;
+      // Prefer a matching waypoint to a long list of rooms, including for cross-floor runs.
+      const contextWords = words.filter(word => !name.includes(word));
+      let waypoint = "";
+      let score = 0;
+      for (const place of places) {
+        if (score === contextWords.length) break;
+        const text = normaliseSearchText(place);
+        const weight = contextWords.filter(word => text.includes(word)).length;
+        if (weight > score) { waypoint = place; score = weight; }
+      }
+      const path = waypoint || [...new Set([places[0], places.at(-1)])].filter(Boolean).join(" → ");
+      const endpoint = route.endpoints.find(label => {
+        const text = normaliseSearchText(label);
+        return contextWords.some(word => text.includes(word));
+      });
+      const secondary = [medium, route.nominalSize, stage, endpoint, path].filter(Boolean).join(" · ");
+      return [{ id: route.id, label: route.name, secondary, key: JSON.stringify([name, secondary]), rank }];
+    });
+    // Preserve the catalogue's name and ID order within each rank. Count twins before paging.
+    const twins = Map.groupBy(matches, hit => hit.key);
+    return matches.sort((a, b) => a.rank - b.rank).slice(offset, offset + limit + 1)
+      .map(({ id, label, secondary, key }) => {
+        const same = twins.get(key)!;
+        if (same.length > 1) {
+          const short = id.length > 8 && !same.some(row => row.id !== id && row.id.endsWith(id.slice(-8)));
+          secondary += ` · Ref ${short ? "…" + id.slice(-8) : id}`;
+        }
+        return { id, label, secondary, href: `/equipment/systems?route=${encodeURIComponent(id)}` };
+      });
   });
 
   collect("supplies", () => {
@@ -271,6 +330,7 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
   });
 
   collect("rooms", () => {
+    if (!words.length) return [];
     const parent = alias(location, "parent_place");
     const rows = db
       .select({
@@ -281,11 +341,12 @@ export function searchRecords(db: Db, query: string, options: { limit?: number; 
       })
       .from(location)
       .leftJoin(parent, eq(parent.id, location.parentId))
-      .where(contains(location.name, query))
       .orderBy(asc(location.name), asc(location.id))
-      .limit(limit + 1)
-      .offset(offset)
-      .all();
+      .all()
+      .flatMap(row => matchesSearchTerms(words, [row.name, row.parentName])
+        ? [{ ...row, rank: nameRank(row.name) }] : [])
+      .sort((a, b) => a.rank - b.rank)
+      .slice(offset, offset + limit + 1);
     const mapped = mappedHouseLocations(db, rows.map(row => row.id));
     return rows.map(row => ({
       id: row.id,

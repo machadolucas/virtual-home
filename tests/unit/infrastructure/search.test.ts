@@ -23,7 +23,10 @@ vi.mock("@/server/auth/session", () => ({
 
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
-import { asset, location, part, partLot, projectLink, storagePlace, system, systemAsset } from "@/db/schema";
+import {
+  asset, assetHaLink, assetPlacement, haDevice, householdSetting, location, modelNode,
+  part, partLot, projectLink, storagePlace, system, systemAsset,
+} from "@/db/schema";
 import { readProject } from "@/server/queries/infrastructure/projects";
 import { searchRecords } from "@/server/queries/search";
 import { GET } from "@/app/api/search/route";
@@ -91,6 +94,75 @@ describe("global search", () => {
     expect(equipment?.hits[0]?.href).toBe(`/equipment/${assetId}`);
   });
 
+  it("ranks normalized equipment names before partial matches and the current unit before its predecessor", () => {
+    const partial = seedAsset(h.handle, "A: Mäki fan");
+    const old = seedAsset(h.handle, "Mäki");
+    const current = seedAsset(h.handle, "Mäki");
+    writeTx(h.handle.db, tx => {
+      tx.update(asset).set({ replacedByAssetId: current, status: "retired" }).where(eq(asset.id, old)).run();
+    });
+    const page = (offset: number) => searchRecords(h.handle.db, "MAKI", { kind: "equipment", limit: 1, offset })[0];
+    expect(page(0)).toMatchObject({ hasMore: true, hits: [{ id: current, secondary: "In service" }] });
+    expect(page(1)).toMatchObject({ hasMore: true, hits: [{ id: old, secondary: "Replaced" }] });
+    expect(page(2)).toMatchObject({ hasMore: false, hits: [{ id: partial }] });
+    expect(page(3)).toBeUndefined();
+  });
+
+  it("uses the floor to distinguish rooms and their equipment, without widening literal serial matches", () => {
+    const upper = seedAsset(h.handle, "Säätö");
+    const lower = seedAsset(h.handle, "Säätö");
+    const stamps = { createdAtMs: 1, updatedAtMs: 1 };
+    writeTx(h.handle.db, tx => {
+      tx.insert(location).values([
+        { id: "site", kind: "property", slug: "site", name: "Site", ...stamps },
+        { id: "house", kind: "building", slug: "house", parentId: "site", name: "House", ...stamps },
+        { id: "up", kind: "floor", slug: "up", parentId: "house", name: "Yläkerta", ...stamps },
+        { id: "down", kind: "floor", slug: "down", parentId: "house", name: "Alakerta", ...stamps },
+        { id: "a", kind: "room", slug: "a", parentId: "down", name: "Käytävä", ...stamps },
+        { id: "b", kind: "room", slug: "b", parentId: "up", name: "Käytävä", ...stamps },
+      ]).run();
+      tx.update(asset).set({ locationId: "a", serialNumber: "FÖ-5_8" }).where(eq(asset.id, lower)).run();
+      tx.update(asset).set({ locationId: "b", modelName: "Sää 43" }).where(eq(asset.id, upper)).run();
+    });
+    const hits = (query: string, kind = "equipment") => searchRecords(h.handle.db, query, { kind })[0]?.hits ?? [];
+    expect(hits("kaytava", "rooms").map(hit => hit.id)).toEqual(["a", "b"]);
+    expect(hits("kaytava  YLA", "rooms")).toMatchObject([{ id: "b", secondary: "Yläkerta · Equipment list" }]);
+    expect(hits("yla saa 43 kaytava")).toMatchObject([{ id: upper, secondary: "In service · Käytävä · Yläkerta · Sää 43" }]);
+    expect(hits("kaytava alaker saato")).toMatchObject([{ id: lower }]);
+    expect(hits("sa_to")).toEqual([]);
+    expect(hits("kay%va", "rooms")).toEqual([]);
+    expect(hits("FO-5_8")).toEqual([]);
+    expect(hits("FÖ-5%8")).toEqual([]);
+    expect(hits("Säätö FÖ-5_8")).toMatchObject([{ id: lower, secondary: "In service · Käytävä · Alakerta" }]);
+  });
+
+  it("explains a marker or reported product only when the typed words need it", () => {
+    const id = seedAsset(h.handle, "Mäki pump");
+    const stamps = { createdAtMs: 1, updatedAtMs: 1 };
+    writeTx(h.handle.db, tx => {
+      tx.update(householdSetting).set({ currentModelRevisionId: h.revisionId, currentModelId: h.modelId })
+        .where(eq(householdSetting.id, "household")).run();
+      tx.insert(modelNode).values({ id: "node", revisionId: h.revisionId, nodeId: "room", kind: "room", name: "Room" }).run();
+      tx.insert(assetPlacement).values({
+        id: "pin", assetId: id, modelRevisionId: h.revisionId, modelNodeId: "room", placementKind: "body",
+        posX: 1, posY: 1, posZ: 1, symbol: "heat_pump_indoor", ...stamps,
+      }).run();
+      tx.insert(haDevice).values({
+        deviceId: "device", firstSeenMs: 1, lastSeenMs: 1, modelCode: "AC-112", model: "Lämpö", serialNumber: "Example-778",
+      }).run();
+      tx.insert(assetHaLink).values({
+        id: "link", assetId: id, linkKind: "device", haDeviceId: "device", role: "primary", linkState: "active", ...stamps,
+      }).run();
+    });
+    const hits = (query: string) => searchRecords(h.handle.db, query, { kind: "equipment" })[0]?.hits ?? [];
+    expect(hits("maki pump")).toMatchObject([{ id, secondary: "In service · Lämpö" }]);
+    expect(hits("maki heating")).toMatchObject([{ id, secondary: expect.stringContaining("House symbol") }]);
+    expect(hits("maki lampo")).toMatchObject([{ id, secondary: "In service · Product details from Home Assistant · Lämpö" }]);
+    expect(hits("maki ac-112")).toMatchObject([{ id, secondary: expect.stringContaining("Home Assistant model · AC-112") }]);
+    expect(hits("example-77")).toEqual([]);
+    expect(hits("example-778")).toMatchObject([{ id, secondary: "In service · Serial number from Home Assistant · Lämpö" }]);
+  });
+
   it("finds empty and decommissioned systems by name or kind and opens the exact system", async () => {
     const stamps = { createdAtMs: 1, updatedAtMs: 1 };
     const projectId = seedProject(h.handle);
@@ -141,6 +213,33 @@ describe("global search", () => {
     expect(results("east loop")[0]?.hits[0]?.secondary).toBe("Heating · Active");
     expect(results("hall porch")).toEqual([]);
     expect(results("pu%")).toEqual([]);
+  });
+
+  it("normalizes the system and one member together before paging, with one query for all members", () => {
+    const unit = seedAsset(h.handle, "Tähtipumppu");
+    const second = seedAsset(h.handle, "Käytävä");
+    const stamps = { createdAtMs: 1, updatedAtMs: 1 };
+    writeTx(h.handle.db, tx => {
+      tx.insert(system).values([
+        { id: "direct", name: "Lämmitys", kind: "heating", ...stamps },
+        { id: "other", name: "A Lämmitys", kind: "heating", ...stamps },
+      ]).run();
+      tx.insert(systemAsset).values([
+        { systemId: "direct", assetId: unit }, { systemId: "direct", assetId: second },
+      ]).run();
+    });
+    const page = (q: string) => searchRecords(h.handle.db, q, { kind: "systems", limit: 1 })[0];
+    expect(page("lammitys")).toMatchObject({ hasMore: true, hits: [{ id: "direct", secondary: "Heating · Active" }] });
+    expect(page("tahti kaytava")).toBeUndefined();
+    const queries = vi.spyOn(h.handle.sqlite, "prepare");
+    try {
+      expect(page("tahti heating lammitys")).toMatchObject({
+        hasMore: false, hits: [{ id: "direct", secondary: "Heating · Active · Includes Tähtipumppu" }],
+      });
+      expect(queries).toHaveBeenCalledTimes(1);
+    } finally {
+      queries.mockRestore();
+    }
   });
 
   it("finds equipment and supplies from words split across the name, room, shelf and model", async () => {

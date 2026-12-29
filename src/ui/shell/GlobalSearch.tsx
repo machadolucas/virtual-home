@@ -347,7 +347,7 @@ export function GlobalSearch({ registerInput, className }: GlobalSearchProps) {
                         const index = group.start + position;
                         const isActive = index === activeIndex;
                         const showContext = Boolean(hit.secondary) &&
-                          ["equipment", "systems", "supplies", "plans", "tasks", "history"].includes(group.kind);
+                          ["equipment", "systems", "routes", "supplies", "plans", "tasks", "history"].includes(group.kind);
                         return (
                           <li key={`${group.kind}:${hit.id}`} role="presentation">
                             <button
