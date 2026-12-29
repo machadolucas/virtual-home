@@ -7,7 +7,7 @@ import { houseSymbolGroups, matchesSymbol } from "@/features/assets/houseSymbols
 import type { PlacementSymbol } from "@/house/model/placementSymbols";
 import { equipmentDirectoryLocationId, equipmentHouseSymbols } from "@/server/queries/equipmentHouse";
 import { equipmentPlaceFields, equipmentPlaceHint, equipmentPlaceParent } from "./equipmentChoices";
-import { equipmentModels, type EquipmentModel } from "./haProduct";
+import { equipmentModels, equipmentProductLabel, type EquipmentModel } from "./haProduct";
 
 export interface HouseGroupCandidate {
   id: string;
@@ -48,11 +48,12 @@ export function houseGroupCandidates(
     const houseSymbol = symbols.get(id)!;
     const locationPath = equipmentPlaceHint(row);
     const model = models.get(id);
-    const product = [model?.manufacturer, model?.modelName || model?.modelCode].filter(Boolean).join(" ");
+    const product = equipmentProductLabel(model);
     const reference = [status === "planned" && "Planned", product, row.repeatedName && `Ref …${id.slice(-8)}`]
       .filter(Boolean).join(" · ");
     const reviewHash = createHash("sha256").update(JSON.stringify([
-      id, name, status, version, placeId, assignedLocationId, locationPath, houseSymbol, product,
+      id, name, status, version, placeId, assignedLocationId, locationPath, houseSymbol,
+      model?.manufacturer, model?.modelName, model?.modelCode, model?.productCode,
     ])).digest("hex");
     return { id, name, locationPath, houseSymbol, reference, reviewHash };
   });

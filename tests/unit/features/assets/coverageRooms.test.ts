@@ -1,12 +1,49 @@
 import { describe, expect, it } from "vitest";
-import { directoryRooms, equipmentRooms, keepEquipmentRooms } from "@/features/assets/coverageRooms";
-import { SYSTEM_LOCATION_LIMIT } from "@/features/assets/systemLimits";
+import { directoryRooms, equipmentRooms, keepEquipmentRooms, systemRemovals } from "@/features/assets/coverageRooms";
+import { SYSTEM_LOCATION_LIMIT, SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 
 const assets = ["up", "down", "down", null, "gone", "manual"].map((coverageRoomId, index) => ({
   value: String(index), coverageRoomId,
 }));
 const places = ["down", "up", "manual"].map(value => ({ value, hint: value, label: "Hall" }));
 const draft = { memberAssetIds: assets.map(asset => asset.value), locationIds: ["manual"] };
+
+describe("undo removals from a saved system", () => {
+  it("counts removed IDs even after equally many additions and restores only the missing choices", () => {
+    const saved = { memberAssetIds: ["0", "1", "2"], locationIds: ["up", "down", "manual"] };
+    const selection = { memberAssetIds: ["1", "3", "4"], locationIds: ["new", "other"] };
+    // The user explicitly added a previously saved room again via the shortcut.
+    const current = { ...selection, ...equipmentRooms(selection, assets, places).selection };
+    const result = systemRemovals(saved, current);
+    expect(result).toMatchObject({ units: 2, places: 2 });
+    const restored = result!.restored!;
+    expect(restored).toEqual({
+      memberAssetIds: ["1", "3", "4", "0", "2"],
+      locationIds: ["new", "other", "down", "up", "manual"],
+      coverageSources: [{ assetId: "1", locationId: "down" }],
+    });
+    expect(systemRemovals(saved, restored)).toBeNull();
+    // Only the explicit shortcut still follows its member. Restoring unit 0
+    // and its saved room together does not make that room depend on unit 0.
+    expect(keepEquipmentRooms(restored, []).locationIds).toEqual(["new", "other", "up", "manual"]);
+  });
+
+  it("never drops additions to make room, and allows undo exactly at both limits", () => {
+    const members = Array.from({ length: SYSTEM_MEMBER_LIMIT }, (_, i) => String(i));
+    const locations = Array.from({ length: SYSTEM_LOCATION_LIMIT }, (_, i) => String(i));
+    const saved = { memberAssetIds: ["original"], locationIds: ["first", "second"] };
+    const current = { memberAssetIds: members, locationIds: locations };
+    expect(systemRemovals(saved, current)).toEqual({
+      units: 1, places: 2, excessUnits: 1, excessPlaces: 2, restored: null,
+    });
+    const restored = systemRemovals(saved, {
+      memberAssetIds: members.slice(1), locationIds: locations.slice(2),
+    })!.restored!;
+    expect(restored.memberAssetIds).toHaveLength(SYSTEM_MEMBER_LIMIT);
+    expect(restored.locationIds).toHaveLength(SYSTEM_LOCATION_LIMIT);
+    expect(systemRemovals(saved, restored)).toBeNull();
+  });
+});
 
 describe("suggest equipment rooms for coverage", () => {
   it("uses only verified rooms in the reviewed directory selection and keeps every source", () => {

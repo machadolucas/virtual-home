@@ -79,11 +79,12 @@ function GroupDialog({ draft, opener, close }: {
 }
 
 /** Only explicit House symbols suggest a group. Keep the reviewed candidates stable across refreshes. */
-export function HouseGroups({ accountId, candidates, systems, destination, assets, locations }: Places & {
+export function HouseGroups({ accountId, candidates, systems, destination, assets, locations, firstSystem }: Places & {
   accountId: string;
   candidates: HouseGroupCandidate[];
   systems: SystemRow[];
   destination?: SystemRow;
+  firstSystem?: boolean;
 }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -112,7 +113,9 @@ export function HouseGroups({ accountId, candidates, systems, destination, asset
   const choices = (
     <>
       <p className="mt-1 text-xs leading-5 text-ink-2">
-        {total} {total === 1 ? "unit" : "units"} without an active system, grouped by saved symbol
+        {total} {total === 1 ? "unit" : "units"} {firstSystem
+          ? "grouped by saved symbol. Open a group to choose equipment before saving."
+          : "without an active system, grouped by saved symbol"}
       </p>
       <div className="mt-2 grid gap-x-4 gap-y-1 sm:grid-cols-2 xl:grid-cols-3">
         {groups.map(group => (
@@ -134,7 +137,8 @@ export function HouseGroups({ accountId, candidates, systems, destination, asset
           {group.rows.length > 1 && group.rows.length <= capacity && (
             <button type="button" aria-haspopup="dialog" aria-label={`Review all ${group.rows.length} · ${group.name}`}
               onClick={event => open(event.currentTarget, group, true)}
-              className={cn("min-h-11 shrink-0 rounded-md px-2 text-xs font-medium text-accent-text hover:bg-surface-2", focusRingInset)}>
+              className={cn("min-h-11 shrink-0 rounded-md font-medium text-accent-text", focusRingInset,
+                firstSystem ? "bg-accent-soft px-3 text-sm hover:underline" : "px-2 text-xs hover:bg-surface-2")}>
               Review all
             </button>
           )}

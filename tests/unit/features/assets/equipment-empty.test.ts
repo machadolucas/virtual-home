@@ -132,6 +132,7 @@ it("links to current ungrouped equipment before setup and counts overlapping mem
   });
   const first = await overview();
   expect(first).toContain("0 of 2 units in an active system");
+  expect(first).toContain("see their open tasks together");
   expect(first).toContain('href="/equipment?ungrouped=1"');
   expect(first).toContain("Review 2 ungrouped units");
   expect(await directory({ ungrouped: "1" })).toContain("Select 2 shown");

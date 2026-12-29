@@ -859,11 +859,15 @@ room, floor, role, model or saved House symbol. The location filter distinguishe
 on different floors. Former members remain available with their status while the location
 summary counts only installed and planned units. A level-only marker does not establish a room.
 
+Before the first active system, eligible equipment groups appear above unassigned
+routes. Open a group to review its members. The page keeps the sections in place
+while you work, even after you create your first system.
+
 **Group equipment from House** starts with current equipment that has an explicit House
 symbol and no active system. Heating and ventilation have separate groups with editable
-names and matching kinds. A single unit opens directly in review. Use **Back** to change
-the selection. Open a larger group to filter and choose units, or use **Review all**
-to start with the whole group selected when it fits. Back lets you refine the selection.
+names and matching kinds. A single unit opens directly in review. Open a larger group
+to filter and choose units, or use **Review all** to start with the whole group
+selected when it fits. Use **Edit selection** to change which units are included.
 Review the rooms and symbols, then select an existing system or edit the suggested name
 and kind. When creating a system, optionally include verified equipment rooms in coverage.
 Returning to selection clears this choice. Categories and placements stay unchanged.
@@ -887,6 +891,10 @@ the equipment selection until Save. Saved coverage then stays independent of equ
 Bulk changes affect only the visible matches. **Selected only** helps review the result before Save.
 That review starts with all checked items and has its own search. Leave the review to restore
 your original search. **Deselect hidden** drops only the items outside the current results.
+When you uncheck saved units or places, the footer shows how many will be removed.
+**Undo removals** restores them and keeps any new selections. New systems created by
+hand start with type **Other**. The House shortcuts suggest a type from the chosen
+symbols or routes. Use a model or product code to distinguish similar units.
 Closing a changed dialog pauses it on the current Systems page. **Resume** reopens the
 draft with its original checks. Cancel discards edits. A paused draft blocks deletion.
 Deleting a system rechecks the account, version, members and coverage you reviewed.

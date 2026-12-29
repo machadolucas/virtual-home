@@ -1,4 +1,4 @@
-import { SYSTEM_LOCATION_LIMIT } from "./systemLimits";
+import { SYSTEM_LOCATION_LIMIT, SYSTEM_MEMBER_LIMIT } from "./systemLimits";
 
 type Source = { assetId: string; locationId: string };
 type Selection = {
@@ -6,6 +6,26 @@ type Selection = {
   locationIds: string[];
   coverageSources?: Source[];
 };
+
+/** Compare the whole draft to the opened system, regardless of tab or picker filters.
+ * Restoring saved IDs keeps every new choice and its original room evidence. */
+export function systemRemovals(saved: Selection, draft: Selection) {
+  const members = new Set(draft.memberAssetIds);
+  const places = new Set(draft.locationIds);
+  const units = saved.memberAssetIds.filter(id => !members.has(id));
+  const locations = saved.locationIds.filter(id => !places.has(id));
+  if (!units.length && !locations.length) return null;
+  const excessUnits = Math.max(0, members.size + units.length - SYSTEM_MEMBER_LIMIT);
+  const excessPlaces = Math.max(0, places.size + locations.length - SYSTEM_LOCATION_LIMIT);
+  return {
+    units: units.length, places: locations.length, excessUnits, excessPlaces,
+    restored: excessUnits || excessPlaces ? null : {
+      memberAssetIds: [...draft.memberAssetIds, ...units],
+      locationIds: [...draft.locationIds, ...locations],
+      coverageSources: draft.coverageSources,
+    },
+  };
+}
 
 /** Match on IDs even if labels repeat across floors. A manually selected place is
  * never turned into a suggestion, so undo cannot take it away. */

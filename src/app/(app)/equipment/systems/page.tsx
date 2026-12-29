@@ -4,7 +4,7 @@ import { pageContext } from "@/server/queries/settings/household";
 import { listLocationOptions } from "@/server/queries/assets/list";
 import { listSystems, systemEquipmentOptions } from "@/server/queries/assets/systems";
 import { houseGroupCandidates } from "@/server/queries/assets/houseGroups";
-import { equipmentModels } from "@/server/queries/assets/haProduct";
+import { equipmentModels, equipmentProductLabel } from "@/server/queries/assets/haProduct";
 import { readModelGroups } from "@/server/queries/assets/modelGroups";
 import { systemHouseData } from "@/server/queries/equipmentHouse";
 import { SYMBOL_LABEL } from "@/house/model/placementSymbols";
@@ -27,8 +27,7 @@ export default async function SystemsPage() {
   function productHint(id: string) {
     const model = models.get(id);
     const symbol = symbols.get(id);
-    return [[...new Set([model?.manufacturer, model?.modelName, model?.modelCode, model?.productCode])]
-      .filter(Boolean).join(" "), symbol && SYMBOL_LABEL[symbol]].filter(Boolean).join(" · ");
+    return [equipmentProductLabel(model), symbol && SYMBOL_LABEL[symbol]].filter(Boolean).join(" · ");
   }
   const assets = systemEquipmentOptions(db).map(unit => {
     return {

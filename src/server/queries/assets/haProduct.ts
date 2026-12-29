@@ -94,6 +94,13 @@ export interface EquipmentModel {
   haDeviceId: string | null;
 }
 
+/** Keep both variant codes searchable even when two products share a marketing name. */
+export function equipmentProductLabel(model: EquipmentModel | undefined) {
+  if (!model) return "";
+  return [...new Set([model.manufacturer, model.modelName, model.modelCode, model.productCode])]
+    .filter(Boolean).join(" ");
+}
+
 /** Match manuals only on a complete, current product. Identical marketing names
  * can hide different variants. Keep the HA model code even if the editor hides a
  * duplicate display value. A household product code is not HA model evidence. */

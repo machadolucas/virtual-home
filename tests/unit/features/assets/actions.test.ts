@@ -1702,6 +1702,22 @@ describe("systems", () => {
     return { a, b, review: { accountId: world.user.id, group: "sensors", rows } };
   }
 
+  it("retains product and model codes when reviewing same-name variants from House", () => {
+    const { a, b } = houseReview();
+    const model = {
+      manufacturer: "Fixture", modelName: "Sensor", modelCode: "VX-1", productCode: "P01",
+      category: "appliance" as const, key: null, haDeviceId: "example",
+    };
+    const rows = (code: string) => houseGroupCandidates(world.handle.db, undefined, new Map([
+      [a, { ...model, modelCode: code }], [b, { ...model, modelCode: "VX-2", productCode: "VX-2" }],
+    ]));
+    const first = rows("VX-1");
+    const reviewed = first.find(row => row.id === a)!;
+    expect(reviewed.reference).toContain("Fixture Sensor VX-1 P01");
+    expect(first.find(row => row.id === b)!.reference.match(/VX-2/g)).toHaveLength(1);
+    expect(rows("VX-3").find(row => row.id === a)!.reviewHash).not.toBe(reviewed.reviewHash);
+  });
+
   it("checks the exact House selection, account and group on both system actions", async () => {
     const { a, b, review } = houseReview();
     const { systemId } = unwrap(await upsertSystem({ name: "Existing", kind: "other" }));

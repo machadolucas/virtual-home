@@ -36,6 +36,18 @@ test("set up multiple systems from reviewed route types in one recoverable save"
   }
   await page.goto("/equipment/systems");
   const start = page.getByRole("button", { name: /^Review \d+ systems$/ });
+  const groups = page.getByRole("region", { name: "Group equipment from House" });
+  await expect(groups).toBeVisible();
+  const firstSystem = page.getByText(/^Group equipment to see open work together/);
+  if (await firstSystem.isVisible()) {
+    await expect(groups.getByText("Open a group to choose equipment before saving.")).toBeVisible();
+    const routes = page.getByRole("region", { name: "Unassigned routes" });
+    await expect(routes).toBeVisible();
+    expect((await groups.boundingBox())!.y).toBeLessThan((await routes.boundingBox())!.y);
+    await info.attach("systems-first-visit", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  } else {
+    await expect(page.getByText(/of \d+ units? in an active system/)).toBeVisible();
+  }
   await start.click();
   const dialog = page.getByRole("dialog", { name: "Create systems from routes" });
   const plans = dialog.getByRole("checkbox", { name: "Include planned routes" });
@@ -1018,6 +1030,13 @@ test("group equipment across filters, review members and reopen a saved system",
   await expect(dialog.getByRole("checkbox", { name: /^Yard lamp/ })).not.toBeChecked();
   await details.click();
   await expect(name).toHaveValue("Discard this change");
+  const undoRemovals = dialog.getByRole("button", { name: "Undo removals", exact: true });
+  await expect(dialog).toContainText("Removing 1 saved unit");
+  await undoRemovals.click();
+  await expect(undoRemovals).toHaveCount(0);
+  await expect(name).toHaveValue("Discard this change");
+  await dialog.getByRole("tab", { name: /Equipment/ }).click();
+  await expect(dialog.getByRole("checkbox", { name: /^Yard lamp/ })).toBeChecked();
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await edit.click();
   await details.click();
@@ -1038,10 +1057,16 @@ test("group equipment across filters, review members and reopen a saved system",
   await expect(search).toHaveValue("LÁMP outdoor");
   await expect(dialog.getByRole("button", { name: "Deselect 1 hidden" })).toBeVisible();
   await info.attach("system-members", { body: await page.screenshot(), contentType: "image/png" });
+  await dialog.getByRole("button", { name: "Deselect 1 hidden" }).click();
+  await expect(dialog).toContainText("Removing 1 saved unit");
   await dialog.getByRole("tab", { name: /Coverage/ }).click();
   await dialog.getByRole("checkbox").first().check();
+  await info.attach("system-removals", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  await undoRemovals.click();
+  await expect(dialog.getByRole("checkbox").first()).toBeChecked();
   await dialog.getByRole("tab", { name: /Equipment/ }).click();
   await expect(search).toHaveValue("LÁMP outdoor");
+  await expect(dialog.getByRole("status")).toContainText("3 selected");
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(dialog).toBeHidden();
   await page.reload();
@@ -2407,6 +2432,9 @@ test("link installed and planned routes to a system without changing their drawi
   await page.getByRole("button", { name: "New system" }).click();
   const create = page.getByRole("dialog", { name: "New system" });
   await create.getByRole("textbox", { name: /^Name/ }).fill(name);
+  await expect(create.getByRole("combobox", { name: /^Kind/ })).toHaveText("Other");
+  await create.getByRole("combobox", { name: /^Kind/ }).click();
+  await page.getByRole("option", { name: "Ventilation", exact: true }).click();
   await create.getByRole("button", { name: "Create system" }).click();
   await expect(page).toHaveURL(/\/equipment\/systems\?system=.+/);
   const systemId = new URL(page.url()).searchParams.get("system");
@@ -2568,7 +2596,7 @@ test("resume a new system and review only the matching ventilation equipment", a
   if (await newGroup.isVisible()) await newGroup.click();
   await expect(fanReview.getByRole("textbox", { name: /^Name/ })).toHaveValue("Ventilation");
   await expect(fanReview.getByRole("combobox", { name: /^Kind/ })).toHaveText("Ventilation");
-  await fanReview.getByRole("button", { name: "Back" }).click();
+  await fanReview.getByRole("button", { name: "Edit selection" }).click();
   const pick = page.getByRole("dialog", { name: "Ventilation in House" });
   await expect(pick.getByRole("checkbox", { checked: true })).toHaveCount(1);
   await pick.getByRole("button", { name: "Cancel" }).click();
@@ -2576,6 +2604,8 @@ test("resume a new system and review only the matching ventilation equipment", a
   const create = page.getByRole("dialog", { name: "New system", exact: true });
   const input = create.getByRole("textbox", { name: /^Name/ });
   await input.fill(prefix);
+  await create.getByRole("combobox", { name: /^Kind/ }).click();
+  await page.getByRole("option", { name: "Ventilation", exact: true }).click();
   await create.getByRole("button", { name: "Close", exact: true }).click();
   const resume = page.getByRole("button", { name: "Resume new system", exact: true });
   await resume.click();
@@ -2648,13 +2678,15 @@ test("start a system from ungrouped House lighting without changing other equipm
   await expect(allReview.getByRole("list", { name: "Selected equipment" }).getByRole("listitem")).toHaveCount(previous);
   const cover = allReview.getByRole("checkbox", { name: /^Also cover / });
   await expect(cover).not.toBeChecked();
+  await expect(allReview.getByRole("button", { name: "Edit selection" })).toBeInViewport();
+  await info.attach("system-edit-selection", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
   await cover.check();
-  await allReview.getByRole("button", { name: "Back" }).click();
+  await allReview.getByRole("button", { name: "Edit selection" }).click();
   const selection = page.getByRole("dialog", { name: "Lighting in House" });
   await expect(selection.getByRole("checkbox", { checked: true })).toHaveCount(previous);
   await selection.getByRole("button", { name: `Review ${previous} units` }).click();
   await expect(cover).not.toBeChecked();
-  await allReview.getByRole("button", { name: "Back" }).click();
+  await allReview.getByRole("button", { name: "Edit selection" }).click();
   await selection.getByRole("button", { name: "Cancel" }).click();
   await expect(all).toBeFocused();
   await lighting.click();
@@ -2666,7 +2698,7 @@ test("start a system from ungrouped House lighting without changing other equipm
   await picker.getByRole("button", { name: "Review 2 units" }).click();
   const review = page.getByRole("dialog", { name: "Add to system", exact: true });
   await expect(review.getByRole("listitem")).toHaveCount(2);
-  await review.getByRole("button", { name: "Back" }).click();
+  await review.getByRole("button", { name: "Edit selection" }).click();
   await expect(picker.getByRole("checkbox", { checked: true })).toHaveCount(2);
   await picker.getByRole("button", { name: "Review 2 units" }).click();
   const create = review.getByText("New system", { exact: true });
@@ -2719,7 +2751,7 @@ test("start a system from ungrouped House lighting without changing other equipm
   const singleton = await section.getByRole("button", { name: "Network equipment 1", exact: true }).isVisible();
   await networkGroup.click();
   const network = page.getByRole("dialog", { name: /Network equipment in House/ });
-  if (singleton) await review.getByRole("button", { name: "Back" }).click();
+  if (singleton) await review.getByRole("button", { name: "Edit selection" }).click();
   await network.getByRole("searchbox", { name: "Find equipment" }).fill(prefix);
   await expect(network.getByRole("checkbox")).toHaveCount(1);
   await network.getByRole("button", { name: "Cancel" }).click();
@@ -2738,7 +2770,7 @@ test("start a system from ungrouped House lighting without changing other equipm
   await expect(review.getByText(title, { exact: true })).toBeVisible();
   await expect(review.getByRole("combobox")).toHaveCount(0);
   await expect(review.getByText("New system")).toHaveCount(0);
-  await review.getByRole("button", { name: "Back" }).click();
+  await review.getByRole("button", { name: "Edit selection" }).click();
   await expect(network.getByRole("checkbox")).toBeChecked();
   await network.getByRole("button", { name: "Review 1 unit" }).click();
   await info.attach("add-from-house", { body: await page.screenshot(), contentType: "image/png" });
@@ -3612,6 +3644,8 @@ test("reuse an active system by name while keeping a reviewed selection", async 
   const editor = page.getByRole("dialog", { name: "New system", exact: true });
   const save = editor.getByRole("button", { name: "Create system", exact: true });
   await editor.getByRole("textbox", { name: /^Name/ }).fill(name);
+  await editor.getByRole("combobox", { name: /^Kind/ }).click();
+  await page.getByRole("option", { name: "Ventilation", exact: true }).click();
   await save.click();
   await expect(page).toHaveURL(/\/equipment\/systems\?system=.+/);
   const url = page.url();

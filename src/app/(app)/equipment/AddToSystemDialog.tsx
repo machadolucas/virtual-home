@@ -153,7 +153,7 @@ export function AddToSystemDialog({
         <>
           {picker && !choosing && !call.unconfirmed && !stale
             ? <Button variant="ghost" className="min-h-11 md:min-h-9" disabled={call.pending}
-                onClick={() => { call.reset(); setCoverRooms(false); setChoosing(true); }}>Back</Button>
+                onClick={() => { call.reset(); setCoverRooms(false); setChoosing(true); }}>Edit selection</Button>
             : <Button variant="ghost" className="min-h-11 md:min-h-9" disabled={call.pending} onClick={cancel}>
                 Cancel
               </Button>}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ComponentProps } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import type { Route } from "next";
@@ -22,7 +22,11 @@ import type { HouseGroupCandidate } from "@/server/queries/assets/houseGroups";
 import type { ModelGroup } from "@/server/queries/assets/modelGroups";
 import { MemberList, memberDetails } from "./MemberList";
 
-function MembershipSummary({ assets, systems }: { assets: PickerOption[]; systems: SystemRow[] }) {
+function MembershipSummary({ assets, systems, firstSystem }: {
+  assets: PickerOption[];
+  systems: SystemRow[];
+  firstSystem: boolean;
+}) {
   // Start with directory-eligible equipment. Historical units and multiple memberships
   // do not increase the count, and a retired system does not hide a current unit.
   const remaining = new Set(assets.map(asset => asset.value));
@@ -33,7 +37,9 @@ function MembershipSummary({ assets, systems }: { assets: PickerOption[]; system
   }
   return (
     <span className="flex flex-wrap items-center gap-x-3">
-      <span>{total - remaining.size} of {total} {total === 1 ? "unit" : "units"} in an active system</span>
+      {firstSystem
+        ? <span>Group equipment to see open work together and schedule maintenance for the whole system.</span>
+        : <span>{total - remaining.size} of {total} {total === 1 ? "unit" : "units"} in an active system</span>}
       {remaining.size > 0 && (
         <Link href="/equipment?ungrouped=1"
           className="inline-flex min-h-11 items-center gap-1 font-medium text-accent-text hover:underline sm:min-h-8">
@@ -43,6 +49,15 @@ function MembershipSummary({ assets, systems }: { assets: PickerOption[]; system
       )}
     </span>
   );
+}
+
+function SystemSetup({ choices, ...props }: ComponentProps<typeof HouseGroups> & { choices: SystemRoute[] }) {
+  // Keep the order for this visit so a refresh cannot move an open review or its return target.
+  const [equipmentFirst] = useState(props.firstSystem);
+  const equipment = <HouseGroups key="equipment" {...props} />;
+  const routes = <UnassignedRoutes key="routes" choices={choices} systems={props.systems}
+    accountId={props.accountId} candidates={props.candidates} />;
+  return equipmentFirst ? [equipment, routes] : [routes, equipment];
 }
 
 export function SystemsView({ systems, assets, historicalHints, locations, units, places, work, memberWork, routes, accountId, candidates, models }: {
@@ -73,6 +88,7 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
   const hints = new Map(historicalHints);
   for (const item of assets) hints.set(item.value, item.hint);
   const activeNames = systems.filter(row => row.status === "active").map(({ id, name, kind }) => ({ id, name, kind }));
+  const firstSystem = !activeNames.length && candidates.length > 0;
 
   return (
     <PageScroll>
@@ -80,7 +96,7 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
         eyebrow="Equipment"
         title="Systems"
         description={overview && (assets.length
-          ? <MembershipSummary assets={assets} systems={systems} />
+          ? <MembershipSummary assets={assets} systems={systems} firstSystem={firstSystem} />
           : "Group equipment across rooms and schedule maintenance for the whole system.")}
         actions={
           <>
@@ -103,15 +119,14 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
         <FocusedRoute key={last.routeId} active={active} focus={focus} choices={routes.get(null) ?? []} systems={systems}
           accountId={accountId} candidates={candidates} />
       )}
-      {overview && <UnassignedRoutes choices={routes.get(null) ?? []} systems={systems} accountId={accountId} candidates={candidates} />}
-      {overview && <HouseGroups accountId={accountId} candidates={candidates} systems={systems}
-        assets={assets} locations={locations} />}
+      {overview && <SystemSetup choices={routes.get(null) ?? []} firstSystem={firstSystem}
+        accountId={accountId} candidates={candidates} systems={systems} assets={assets} locations={locations} />}
       {last.routeId === undefined && focused.length === 0 && (!overview || (!routes.get(null)?.length && !candidates.length)) && (
         <EmptyState
           icon={<Network />}
           title={overview ? "No systems yet" : "System unavailable"}
           description={overview
-            ? "Start with a group like heating or ventilation. You can also select several records in Equipment and choose Add to system."
+            ? "Group units such as a ventilation fan and its controls to see their open tasks together. Select them in Equipment and choose Add to system."
             : "This system may have been deleted. Open All systems to see the current list."}
         />
       )}

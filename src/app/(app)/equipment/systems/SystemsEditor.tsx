@@ -1,13 +1,13 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { SYSTEM_KINDS, SYSTEM_STATUSES, type SystemKind, type SystemStatus } from "@/db/schema";
 import { Button, Dialog, Field, Input, Select, Tabs, TabsPanel, Textarea } from "@/ui";
 import { SYSTEM_KIND_LABEL, SYSTEM_STATUS_LABEL } from "@/features/assets/labels";
 import { SYSTEM_LOCATION_LIMIT, SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
-import { equipmentRooms, keepEquipmentRooms } from "@/features/assets/coverageRooms";
+import { equipmentRooms, keepEquipmentRooms, systemRemovals } from "@/features/assets/coverageRooms";
 import { useAction } from "@/features/settings/actionClient";
 import { hasSystemDraft, showSavedSystem, SystemSaveGuard, systemSessionMessages } from "./SystemSaveGuard";
 import { deleteSystem, upsertSystem } from "@/server/actions/assets/systems";
@@ -30,9 +30,16 @@ interface SystemDraft {
 }
 
 const emptySystem: SystemDraft = {
-  name: "", kind: "ventilation", status: "active", description: "",
+  name: "", kind: "other", status: "active", description: "",
   memberAssetIds: [], locationIds: [],
 };
+
+function selectionCounts(units: number, places: number, qualifier: "saved" | "new") {
+  return [
+    units && `${units} ${qualifier} ${units === 1 ? "unit" : "units"}`,
+    places && `${places} ${qualifier} ${places === 1 ? "place" : "places"}`,
+  ].filter(Boolean).join(" and ");
+}
 
 function sameSelection(a: string[], b: string[]) {
   if (a === b) return true;
@@ -66,6 +73,8 @@ export function SystemDialog({
   const editing = initial.systemId !== undefined;
   const [tab, setTab] = useState(editing ? "members" : "details");
   const [snapshot, setSnapshot] = useState({ accountId, names: activeNames, initial });
+  const editor = useRef<HTMLDivElement>(null);
+  const removals = open && editing ? systemRemovals(snapshot.initial, draft) : null;
   const [separate, setSeparate] = useState(false);
   const checkName = open && draft.status === "active" && (!editing || snapshot.initial.status !== "active" ||
     systemNameKey(snapshot.initial.name) !== systemNameKey(draft.name));
@@ -139,6 +148,23 @@ export function SystemDialog({
       footer={
         <>
           {call.error && <p role="alert" className="w-full text-sm text-overdue">{call.error}</p>}
+          {removals && (
+            <div className="mr-auto flex min-w-0 flex-1 basis-64 items-center gap-2">
+              <p aria-live="polite" aria-atomic="true" className="min-w-0 flex-1 text-xs leading-5 text-ink">
+                Removing {selectionCounts(removals.units, removals.places, "saved")}.
+                {!removals.restored && <> To undo, deselect {selectionCounts(removals.excessUnits, removals.excessPlaces, "new")} first.</>}
+              </p>
+              <Button variant="ghost" size="sm" className="min-h-11 shrink-0 text-accent-text md:min-h-8"
+                aria-label="Undo removals" disabled={!removals.restored || call.pending || call.unconfirmed}
+                onClick={() => {
+                  if (!removals.restored || call.pending || call.unconfirmed) return;
+                  setDraft({ ...draft, ...removals.restored });
+                  editor.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+                }}>
+                Undo
+              </Button>
+            </div>
+          )}
           <Button variant="ghost" className="min-h-11 md:min-h-9" onClick={discard} disabled={call.pending}>
             Cancel
           </Button>
@@ -172,7 +198,7 @@ export function SystemDialog({
         </>
       }
     >
-      <div className="flex flex-col gap-3" inert={call.pending || call.unconfirmed}>
+      <div ref={editor} className="flex flex-col gap-3" inert={call.pending || call.unconfirmed}>
         <Tabs
           key={`selection-${open}`}
           ariaLabel="System settings"
@@ -190,8 +216,7 @@ export function SystemDialog({
               <Field label="Name" required className="sm:col-span-2">
                 {({ id }) => (
                   <Input id={id} value={draft.name} maxLength={200} autoFocus={!draft.name.trim()}
-                    onChange={(event) => { setSeparate(false); set("name", event.target.value); }}
-                    placeholder="Whole-house ventilation" />
+                    onChange={(event) => { setSeparate(false); set("name", event.target.value); }} />
                 )}
               </Field>
               <Field label="Kind">
