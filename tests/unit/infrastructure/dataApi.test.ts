@@ -44,6 +44,15 @@ function route(over: Partial<RouteSave> = {}): RouteSave {
 }
 
 describe("routeWrite", () => {
+  it("omits a draft's cached functional system when saving its geometry", () => {
+    for (const systemId of [undefined, null, "previous-system"]) {
+      const body = routeWrite(route({ systemId }));
+      expect(body).not.toHaveProperty("systemId");
+      expect(body).not.toHaveProperty("expectedSystemId");
+      expect(body.system).toBe("water");
+    }
+  });
+
   it("retains the final riser vertex's floor instead of inheriting its lower span", () => {
     const pointPlaces = [
       { floorId: "f-lower", roomId: "r-l-a" },

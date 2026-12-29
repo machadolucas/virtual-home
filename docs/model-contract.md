@@ -333,6 +333,13 @@ lose information:
 | `endpoints[]` | `from_endpoint_id` / `to_endpoint_id` | An endpoint naming a piece of equipment is answered as `{kind:'equipment', placementId}` via that equipment's body placement; everything else is `{kind:'free'}`. The workspace's surface+uv variant has no column |
 | `flowDirection`, `flowBasis`, `flowState` | `infra_route.flow_direction`, `flow_basis`, `flow_state` | Defaults to unknown. Forward follows the stored point order. Declared and inferred identify the basis for a direction. Service state describes documented operation independently of physical lifecycle. An abandoned pipe still in place is installed and inactive. |
 | `renovationId` | `infra_route.project_id` | Same thing under two names; both are accepted on write |
+| Equipment system | `infra_route.system_id` | Optional explicit association with one equipment group. A medium can filter candidates but never assigns a group. |
+
+House drawing edits omit `systemId` and preserve existing group links. An API caller changing
+an existing link through PUT must supply `expectedSystemId` with the reviewed ID or null. A
+stale assignment returns a 409 conflict. Systems manages batches through a separate action that
+changes only links and audit fields. Soft removal retains the link. Hard deletion needs a fresh
+session and requires unlinking any equipment system and incoming project links first.
 
 `partialFields` is `["kind", "endpoints", "segments.roomId"]`: `kind` is derived rather than stored,
 and the two endpoint descriptors above are coarser than what the workspace can express.

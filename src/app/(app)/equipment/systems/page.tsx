@@ -6,6 +6,7 @@ import { listSystems, systemEquipmentOptions } from "@/server/queries/assets/sys
 import { equipmentHouseDestinations } from "@/server/queries/equipmentHouse";
 import { mappedHouseLocations } from "@/server/queries/houseLocations";
 import { readSystemWork } from "@/server/queries/maintenance/systemWork";
+import { listSystemRoutes } from "@/server/queries/assets/systemRoutes";
 import { ASSET_STATUS_LABEL, CATEGORY_LABEL } from "@/features/assets/labels";
 import { equipmentPlace } from "./place";
 import { SystemsView } from "./SystemsView";
@@ -35,5 +36,6 @@ export default async function SystemsPage() {
   }));
 
   return <SystemsView systems={systems} assets={assets} locations={locations}
+    routes={Map.groupBy(systems.length ? listSystemRoutes(db) : [], route => route.systemId)}
     units={units} places={places} work={readSystemWork(db, systems, today)} />;
 }

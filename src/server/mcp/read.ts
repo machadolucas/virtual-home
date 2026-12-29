@@ -10,7 +10,7 @@ import { hashSecret } from "./auth";
 const datasets = {
   equipment: { table: "asset", label: "name", summary: ["category", "status", "location_id", "manufacturer", "model_name"], href: "/equipment/" },
   locations: { table: "location", label: "name", summary: ["kind", "parent_id", "model_node_id"], href: "/house" },
-  systems: { table: "system", label: "name", summary: ["kind", "status"], href: "/equipment/systems#" },
+  systems: { table: "system", label: "name", summary: ["kind", "status"], href: "/equipment/systems?system=" },
   supplies: { table: "part", label: "name", summary: ["spec", "unit", "tracking_mode", "archived_at_ms"], href: "/supplies/" },
   storage: { table: "storage_place", label: "name", summary: ["location_id"], href: "/supplies" },
   procedures: { table: "procedure", label: "title", summary: ["summary", "current_version_id", "source_asset_id", "archived_at_ms"], href: "/procedures/" },
@@ -139,10 +139,11 @@ const relationships:Record<string,string>={
   "routes.points":"SELECT * FROM infra_route_point WHERE route_id=?",
   "documents.links":"SELECT * FROM attachment_link WHERE attachment_id=?",
   "systems.equipment":"SELECT a.id,a.name,a.status,a.location_id FROM system_asset sa JOIN asset a ON a.id=sa.asset_id WHERE sa.system_id=?",
+  "systems.routes":"SELECT id,name,medium,lifecycle,certainty,is_estimated,needs_reconciliation,updated_at_ms FROM infra_route WHERE system_id=?",
 };
 const documentKinds:Partial<Record<EntityKind,string>>={equipment:"asset",supplies:"part",projects:"project",tasks:"occurrence",history:"completion",locations:"location",annotations:"annotation",routes:"infra_route"};
 export const relatedInput=z.object({kind:entityKind,id:z.string().min(1).max(128),
-  relation:z.enum(["equipment","instructions","children","plans","tasks","history","consumables","placements","systems","stock_movements","suppliers","versions","links","bookings","documents","points"]),
+  relation:z.enum(["equipment","instructions","children","plans","tasks","history","consumables","placements","systems","stock_movements","suppliers","versions","links","bookings","documents","points","routes"]),
   limit:z.number().int().min(1).max(100).default(20),cursor:z.string().max(600).optional()}).strict();
 export function listRelated(handle:DbHandle,raw:unknown){
   const input=relatedInput.parse(raw),key=`${input.kind}.${input.relation}`;

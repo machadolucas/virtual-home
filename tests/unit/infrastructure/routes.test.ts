@@ -14,9 +14,10 @@ const { SESSION_USER_ID } = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/server/auth/session", () => ({
   requireSession: async () => ({ user: { id: SESSION_USER_ID } }),
-  requireFreshSession: async () => ({ user: { id: SESSION_USER_ID } }),
+  requireFreshSession: vi.fn(async () => ({ user: { id: SESSION_USER_ID } })),
   getSession: async () => ({ user: { id: SESSION_USER_ID } }),
   UnauthorizedError: class UnauthorizedError extends Error {
     readonly status = 401 as const;
@@ -29,7 +30,11 @@ import { GET as infrastructure } from "@/app/api/house-model/[modelId]/infrastru
 import { PUT as saveEndpoint } from "@/app/api/house-model/[modelId]/endpoints/route";
 import { getCurrentPackage } from "@/server/house-model/package";
 import { infrastructureSnapshot } from "@/server/queries/infrastructure/snapshot";
-import { infraRoute, infraRoutePoint, modelRevision } from "@/db/schema";
+import { writeTx } from "@/db/client";
+import { newId } from "@/db/ids";
+import { householdSetting, infraRoute, infraRoutePoint, modelNode, modelRevision, projectLink, system } from "@/db/schema";
+import { requireFreshSession, UnauthorizedError } from "@/server/auth/session";
+import { changeSystemRoutes } from "@/server/actions/assets/systemRoutes";
 import { GET, PUT } from "@/app/api/house-model/[modelId]/routes/route";
 import { DELETE } from "@/app/api/house-model/[modelId]/routes/[routeId]/route";
 import type { RouteDto } from "@/features/projects/wire";
@@ -81,6 +86,26 @@ const put = (body: unknown) =>
 const list = () =>
   GET(jsonRequest(`/api/house-model/${h.modelId}/routes`, "GET"), ctx({ modelId: h.modelId }));
 
+function seedSystem(status: "active" | "decommissioned" = "active"): string {
+  const id = newId();
+  writeTx(h.handle.db, tx => {
+    // The basic geometry harness has a package and a revision. The Systems picker also
+    // checks the household pointer and the imported nodes for every referenced place.
+    tx.update(householdSetting).set({ currentModelId: h.modelId, currentModelRevisionId: h.revisionId })
+      .where(eq(householdSetting.id, "household")).run();
+    const revisionId = h.revisionId;
+    tx.insert(modelNode).values([
+      { id: newId(), revisionId, kind: "floor", nodeId: "f-lower", name: "Lower" },
+      { id: newId(), revisionId, kind: "room", nodeId: "r-l-a", parentNodeId: "f-lower", name: "Kitchen" },
+      { id: newId(), revisionId, kind: "room", nodeId: "r-l-b", parentNodeId: "f-lower", name: "Hall" },
+    ]).onConflictDoNothing().run();
+    tx.insert(system).values({
+      id, name: "Kitchen supply", kind: "water", status, createdAtMs: 1, updatedAtMs: 1,
+    }).run();
+  });
+  return id;
+}
+
 describe("native infrastructure", () => {
   it("binds the active runs and endpoint catalog to a session, detects corrections and excludes household notes", async () => {
     const read = async () => {
@@ -129,6 +154,51 @@ describe("native infrastructure", () => {
 });
 
 describe("PUT routes", () => {
+  it("keeps a newer link on a House save and requires the reviewed system for a change", async () => {
+    const first = seedSystem();
+    const second = seedSystem();
+    const { route } = await bodyOf<{ route: RouteDto }>(await put(routeBody({ systemId: first })));
+    const { id } = route;
+    expect(route.systemId).toBe(first);
+    const edit = (values: Record<string, unknown>) => put(routeBody({ ...routeWrite(route), id, ...values }));
+    expect((await edit({ systemId: first })).status).toBe(200);
+    expect((await edit({ systemId: second, expectedSystemId: first })).status).toBe(200);
+    const saved = await bodyOf<{ route: RouteDto }>(await edit({ name: "Updated" }));
+    expect(saved.route).toMatchObject({ name: "Updated", systemId: second });
+
+    for (const stale of [
+      { systemId: null }, { systemId: first }, { systemId: null, expectedSystemId: first },
+      { systemId: second, expectedSystemId: null },
+    ]) {
+      const res = await edit({ ...stale, name: "Stale" });
+      expect(res.status).toBe(409);
+      expect(await bodyOf(res)).toMatchObject({ error: "route_system_changed" });
+    }
+    expect(h.handle.db.select().from(infraRoute).get()).toMatchObject({ name: "Updated", systemId: second });
+    expect((await edit({ systemId: null, expectedSystemId: second })).status).toBe(200);
+    expect((await edit({ systemId: second })).status).toBe(409);
+    expect(h.handle.db.select().from(infraRoute).get()?.systemId).toBeNull();
+    expect((await edit({ systemId: first, expectedSystemId: null })).status).toBe(200);
+  });
+
+  it("rejects unavailable systems and stale or removed routes for new assignments", async () => {
+    const active = seedSystem();
+    const inactive = seedSystem("decommissioned");
+    expect(await bodyOf(await put(routeBody({ systemId: newId() })))).toMatchObject({ error: "unknown_system" });
+    expect(await bodyOf(await put(routeBody({ systemId: inactive })))).toMatchObject({ error: "inactive_system" });
+    expect((await put(routeBody({ systemId: active, lifecycle: "removed" }))).status).toBe(409);
+    expect((await put(routeBody({ id: newId(), systemId: active, expectedSystemId: null }))).status).toBe(409);
+    const { route } = await bodyOf<{ route: RouteDto }>(await put(routeBody({ lifecycle: "removed" })));
+    const assign = (id: string, systemId = active) => put(routeBody({ id, systemId, expectedSystemId: null }));
+    expect((await assign(route.id)).status).toBe(409);
+    const planned = await bodyOf<{ route: RouteDto }>(await put(routeBody({ lifecycle: "planned", installedOn: null })));
+    expect((await assign(planned.route.id, inactive)).status).toBe(409);
+    writeTx(h.handle.db, tx => tx.update(infraRoutePoint).set({ needsReconciliation: true })
+      .where(eq(infraRoutePoint.routeId, planned.route.id)).run());
+    expect((await assign(planned.route.id)).status).toBe(409);
+    expect(h.handle.db.select().from(infraRoute).all().map(row => row.systemId)).toEqual([null, null]);
+  });
+
   it("retains a selected outlet identity across insertion and movement, rejecting another route's point", async () => {
     const { route } = await bodyOf<{ route: RouteDto }>(await put(routeBody()));
     const points = routeWrite(route).points as {id: string; position: number[]}[];
@@ -510,6 +580,48 @@ describe("GET routes", () => {
 });
 
 describe("DELETE routes/[routeId]", () => {
+  const remove = (routeId: string, hard = true) => DELETE(
+    jsonRequest(`/api/house-model/${h.modelId}/routes/${routeId}${hard ? "?hard=1" : ""}`, "DELETE"),
+    ctx({ modelId: h.modelId, routeId }),
+  );
+
+  it("requires a fresh session before erasing a route", async () => {
+    const { route } = await bodyOf<{ route: RouteDto }>(await put(routeBody()));
+    vi.mocked(requireFreshSession).mockRejectedValueOnce(new UnauthorizedError());
+    expect((await remove(route.id)).status).toBe(401);
+    expect(h.handle.db.select().from(infraRoute).get()?.id).toBe(route.id);
+  });
+
+  it("keeps historical links on removal and allows erasure only after unlinking", async () => {
+    const systemId = seedSystem();
+    const projectId = seedProject(h.handle);
+    const { route } = await bodyOf<{ route: RouteDto }>(await put(routeBody({ systemId, projectId })));
+    const { id } = route;
+    writeTx(h.handle.db, tx => tx.insert(projectLink).values({
+      id: newId(), projectId, entityKind: "infra_route", entityId: id,
+    }).run());
+    const removed = await bodyOf<{ route: RouteDto }>(await remove(id, false));
+    expect(removed.route).toMatchObject({ lifecycle: "removed", systemId, projectId, pointIds: route.pointIds });
+    const linked = await remove(id);
+    expect(linked.status).toBe(409);
+    expect(await bodyOf(linked)).toMatchObject({ error: "route_has_system" });
+    const reviewed = h.handle.db.select().from(infraRoute).where(eq(infraRoute.id, id)).get()!;
+    const target = h.handle.db.select().from(system).where(eq(system.id, systemId)).get()!;
+    expect(await changeSystemRoutes({
+      systemId, expectedSystemUpdatedAtMs: target.updatedAtMs, operation: "unlink", idempotencyKey: newId(),
+      routes: [{ id, modelRevisionId: reviewed.modelRevisionId, updatedAtMs: reviewed.updatedAtMs }],
+    })).toMatchObject({ ok: true, data: { changedCount: 1 } });
+    expect(h.handle.db.select().from(infraRoute).get()).toMatchObject({
+      systemId: null, lifecycle: "removed", removedOn: removed.route.removedAt, projectId,
+    });
+    const referenced = await remove(id);
+    expect(referenced.status).toBe(409);
+    expect(await bodyOf(referenced)).toMatchObject({ error: "route_has_projects" });
+    expect(h.handle.db.select().from(infraRoutePoint).all()).toHaveLength(2);
+    writeTx(h.handle.db, tx => tx.delete(projectLink).where(eq(projectLink.entityId, id)).run());
+    expect((await remove(id)).status).toBe(204);
+  });
+
   it("is soft by default: lifecycle becomes removed and the date is stamped", async () => {
     const created = await bodyOf<{ route: RouteDto }>(await put(routeBody()));
     const res = await DELETE(

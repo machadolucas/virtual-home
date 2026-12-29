@@ -39,14 +39,15 @@ export function SystemDialog({
   const [draft, setDraft] = useState(initial);
   const editing = initial.systemId !== undefined;
   const call = useAction(upsertSystem, {
-    successTitle: editing ? "System saved" : "System created",
+    successTitle: editing ? "System saved" : undefined,
     messages: {
       system_changed: "This system changed since you opened it. Reload to review the latest members before editing again.",
       equipment_changed: "Some equipment is no longer available. Reload to review the current list.",
     },
-    onSuccess: () => {
+    onSuccess: result => {
       setOpen(false);
-      router.refresh();
+      if (editing) router.refresh();
+      else router.push(`/equipment/systems?system=${encodeURIComponent(result.systemId)}`);
     },
   });
 
@@ -200,6 +201,8 @@ export function DeleteSystemButton({
     messages: {
       system_has_work: "A task or its history references this system. Change its status to decommissioned to keep the record.",
       system_has_plans: "A maintenance plan references this system. Decommission it to keep the plan history.",
+      system_has_routes: "Routes still link to this system. Unlink them first or decommission the system to keep those links.",
+      system_has_projects: "A project references this system. Remove that link first or decommission the system.",
     },
     onSuccess: () => {
       setOpen(false);
@@ -241,7 +244,7 @@ export function DeleteSystemButton({
     >
       <p className="text-sm leading-6 text-ink-2">
         {memberCount > 0 && `This removes the grouping for ${memberCount} equipment record${memberCount === 1 ? "" : "s"}. `}
-        Systems linked to maintenance plans or tasks must be kept.
+        Systems linked to routes, projects, maintenance plans or tasks must be kept.
       </p>
       {call.error === null ? null : (
         <p role="alert" className="mt-3 text-sm font-medium text-overdue">

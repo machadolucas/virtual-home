@@ -7,6 +7,7 @@ import type { Route } from "next";
 import { ArrowLeft, ChevronRight, MapPin, Network } from "lucide-react";
 import type { EquipmentHouseDestination } from "@/server/queries/equipmentHouse";
 import type { SystemWork } from "@/server/queries/maintenance/systemWork";
+import type { SystemRoute } from "@/server/queries/assets/systemRoutes";
 import { Badge, EmptyState, Panel, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
 import type { SystemMember, SystemRow } from "@/server/queries/assets/systems";
@@ -15,6 +16,7 @@ import type { PickerOption } from "./SystemPicker";
 import { DeleteSystemButton, SystemDialog } from "./SystemsEditor";
 import { equipmentPlace } from "./place";
 import { SystemMaintenance } from "./SystemMaintenance";
+import { SystemRoutes } from "./SystemRoutes";
 
 function memberDetails(member: SystemMember) {
   return [
@@ -24,13 +26,14 @@ function memberDetails(member: SystemMember) {
   ].filter(Boolean).join(" · ");
 }
 
-export function SystemsView({ systems, assets, locations, units, places, work }: {
+export function SystemsView({ systems, assets, locations, units, places, work, routes }: {
   systems: SystemRow[];
   assets: PickerOption[];
   locations: PickerOption[];
   units: ReadonlyMap<string, EquipmentHouseDestination>;
   places: ReadonlyMap<string, { href: string }>;
   work: ReadonlyMap<string, SystemWork>;
+  routes: ReadonlyMap<string | null, SystemRoute[]>;
 }) {
   // The intercepted hub can remain mounted through a query-only navigation.
   // Read its live filter, keeping the previous scope behind an open member record.
@@ -78,6 +81,7 @@ export function SystemsView({ systems, assets, locations, units, places, work }:
       {focused.map((system) => {
         const memberAssetIds = system.members.map((member) => member.assetId);
         const activity = work.get(system.id) ?? { tasks: [], schedules: [] };
+        const linked = routes.get(system.id) ?? [];
         const overview = last === undefined;
         const historical = system.members.filter((member) => !current.has(member.assetId)).map((member) => ({
           value: member.assetId,
@@ -151,8 +155,10 @@ export function SystemsView({ systems, assets, locations, units, places, work }:
                 </dd>
               </div>
             </dl>
+            {!overview && <SystemRoutes system={system} linked={linked} available={routes.get(null) ?? []} />}
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3">
               <h3 className="font-medium">Equipment ({memberAssetIds.length})</h3>
+              {overview && linked.length > 0 && <span>{linked.length} linked {linked.length === 1 ? "route" : "routes"}</span>}
               {overview && (activity.tasks.length > 0 || activity.schedules.length > 0) && (
                 <span>Whole system · {activity.tasks.length} open · {activity.schedules.length} {activity.schedules.length === 1 ? "schedule" : "schedules"}</span>
               )}

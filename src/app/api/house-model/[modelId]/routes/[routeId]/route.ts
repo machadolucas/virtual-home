@@ -14,8 +14,9 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb, writeTx } from "@/db/client";
 import { nowMs } from "@/db/ids";
-import { attachmentLink, infraRoute } from "@/db/schema";
-import { authed, notFound } from "@/server/api/handler";
+import { attachmentLink, infraRoute, projectLink } from "@/db/schema";
+import { authed, conflict, notFound } from "@/server/api/handler";
+import { requireFreshSession } from "@/server/auth/session";
 import { currentPackageForRequest, NO_STORE } from "@/server/house-model/http";
 import { manifestIndexOf } from "@/server/house-model/package";
 import { householdToday, revisionIdsFor } from "@/server/queries/infrastructure/model";
@@ -24,26 +25,29 @@ import { readRoute } from "@/server/queries/infrastructure/routes";
 type Ctx = { params: Promise<{ modelId: string; routeId: string }> };
 
 export const DELETE = authed<Ctx>(async (session, req, ctx) => {
+  const hard = new URL(req.url).searchParams.get("hard") === "1";
+  if (hard) await requireFreshSession();
   const { modelId, routeId } = await ctx.params;
   const pkg = await currentPackageForRequest(modelId);
   const index = manifestIndexOf(pkg);
 
   const db = getDb().db;
-  const revisionIds = revisionIdsFor(db, modelId);
-  if (revisionIds.length === 0) throw notFound("unknown_route");
-
-  const existing = db
-    .select({ id: infraRoute.id, lifecycle: infraRoute.lifecycle, removedOn: infraRoute.removedOn })
-    .from(infraRoute)
-    .where(and(eq(infraRoute.id, routeId), inArray(infraRoute.modelRevisionId, revisionIds)))
-    .get();
-  if (!existing) throw notFound("unknown_route");
-
-  const hard = new URL(req.url).searchParams.get("hard") === "1";
   const actor = typeof session.user.id === "string" ? session.user.id : null;
 
-  if (hard) {
-    writeTx(db, (tx) => {
+  writeTx(db, (tx) => {
+    const revisionIds = revisionIdsFor(tx, modelId);
+    const existing = tx
+      .select({ systemId: infraRoute.systemId, removedOn: infraRoute.removedOn, updatedAtMs: infraRoute.updatedAtMs })
+      .from(infraRoute)
+      .where(and(eq(infraRoute.id, routeId), inArray(infraRoute.modelRevisionId, revisionIds)))
+      .get();
+    if (!existing) throw notFound("unknown_route");
+
+    if (hard) {
+      if (existing.systemId !== null) throw conflict("route_has_system", { systemId: existing.systemId });
+      const link = tx.select({ projectId: projectLink.projectId }).from(projectLink)
+        .where(and(eq(projectLink.entityKind, "infra_route"), eq(projectLink.entityId, routeId))).get();
+      if (link) throw conflict("route_has_projects", { projectId: link.projectId });
       tx
         .delete(attachmentLink)
         .where(
@@ -51,19 +55,19 @@ export const DELETE = authed<Ctx>(async (session, req, ctx) => {
         )
         .run();
       tx.delete(infraRoute).where(eq(infraRoute.id, routeId)).run();
-    });
-    return new Response(null, { status: 204, headers: NO_STORE });
-  }
+      return;
+    }
 
-  // Keep an existing removal date: re-deleting an already-removed run must not rewrite history.
-  const removedOn = existing.removedOn ?? householdToday(db);
-  writeTx(db, (tx) => {
+    // Keep an existing removal date: re-deleting an already-removed run must not rewrite history.
+    const removedOn = existing.removedOn ?? householdToday(tx);
+    const updatedAtMs = Math.max(nowMs(), existing.updatedAtMs + 1);
     tx
       .update(infraRoute)
-      .set({ lifecycle: "removed", flowState: "unknown", removedOn, updatedAtMs: nowMs(), updatedBy: actor })
+      .set({ lifecycle: "removed", flowState: "unknown", removedOn, updatedAtMs, updatedBy: actor })
       .where(eq(infraRoute.id, routeId))
       .run();
   });
+  if (hard) return new Response(null, { status: 204, headers: NO_STORE });
 
   const route = readRoute(db, modelId, index, routeId);
   return Response.json({ route, softDeleted: true }, { headers: NO_STORE });

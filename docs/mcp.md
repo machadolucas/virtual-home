@@ -90,6 +90,8 @@ the database stays on the server.
 1. Use `search` with a record kind and a short query. Pages default to 20 records, maximum 100.
 2. Use `get` for one record, asking only for needed related sections. It includes `updatedAtMs`.
 3. Use `list_related` to page through longer relationships. Cursors are bound to the source/filter.
+   For a system, use `equipment` for member units and `routes` for explicitly linked runs. Check each
+   route's lifecycle and certainty. A route medium alone does not establish membership.
 4. Use `read_document` for bounded text, following `nextOffset`/`nextPage`. The default is 4,000
    characters and the MCP maximum is 12,000 per read. Cached PDF extraction runs in the worker;
    `pending`, `scan`, `truncated` and failure states must not be mistaken for an understood document.

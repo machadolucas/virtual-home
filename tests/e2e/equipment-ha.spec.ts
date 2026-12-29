@@ -721,3 +721,82 @@ test("filter by saved House symbols across rooms and review only the intended eq
   await expect(links).toHaveCount(1);
   await expect(links).toContainText("Wall lamp");
 });
+
+test("link installed and planned routes to a system without changing their drawings", async ({ page }, info) => {
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/systems" });
+  page.setDefaultTimeout(10_000);
+  const base = "/api/house-model/fixture-house";
+  const { fingerprint } = await (await page.request.get(`${base}/status`)).json();
+  const prefix = `Sample ${info.project.name}`;
+  const name = `${prefix} ventilation`;
+  const points = [1, 2].map(x => ({ position: [x, 1, 1], floorId: "f-lower", roomId: "r-l-a" }));
+  const makeRoute = async (label: string, medium: string, lifecycle = "installed") => {
+    const saved = await page.request.put(`${base}/routes`, { data: {
+      fingerprint, viewMode: "normal", route: { name: `${prefix} ${label}`, medium, lifecycle, certainty: "inferred", points },
+    } });
+    expect(saved.ok(), await saved.text()).toBe(true);
+    return (await saved.json()).route;
+  };
+  const intake = await makeRoute("Intake", "supply_air");
+  const outlet = await makeRoute("Outlet", "extract_air");
+  const future = await makeRoute("Extension", "supply_air", "planned");
+  const water = await makeRoute("Feed", "cold_water");
+  await page.reload();
+  await page.getByRole("button", { name: "New system" }).click();
+  const create = page.getByRole("dialog", { name: "New system" });
+  await create.getByRole("textbox", { name: /^Name/ }).fill(name);
+  await create.getByRole("button", { name: "Create system" }).click();
+  await expect(page).toHaveURL(/\/equipment\/systems\?system=.+/);
+  const systemId = new URL(page.url()).searchParams.get("system");
+  const region = page.getByRole("region", { name: "System routes" });
+  const start = region.getByRole("button", { name: "Link routes", exact: true });
+  const picker = page.getByRole("dialog", { name: `Link routes to ${name}` });
+  const search = picker.getByRole("searchbox", { name: "Find routes" });
+  await start.click();
+  await expect(picker.getByRole("combobox", { name: "Route type" })).toHaveText("Ventilation");
+  await search.fill(prefix);
+  await expect(picker.getByRole("checkbox")).toHaveCount(2);
+  await expect(picker.getByText(/1\.0 m drawn/)).toHaveCount(2);
+  await info.attach("route-filter", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await expect(picker.getByText(/Cold water/)).toHaveCount(0);
+  await expect(picker.getByRole("button", { name: "Link routes", exact: true })).toBeDisabled();
+  await picker.getByRole("button", { name: "Select 2 shown" }).click();
+  await picker.getByText(/^Planned \(/).click();
+  await expect(picker.getByRole("status")).toContainText("2 hidden");
+  await picker.getByRole("checkbox", { name: new RegExp(future.name) }).check();
+  await picker.getByRole("button", { name: "Selected only" }).click();
+  await expect(picker.getByRole("checkbox", { checked: true })).toHaveCount(3);
+  await expect(picker.getByRole("status")).not.toContainText("hidden");
+  await info.attach("route-selection", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await picker.getByRole("button", { name: "Link 3 routes" }).click({ timeout: 2000 });
+  await expect(picker).toBeHidden();
+  await expect(region).toContainText("2 installed · 1 planned");
+  await page.reload();
+  await region.locator("summary").click();
+  await expect(region.getByRole("listitem")).toHaveCount(3);
+  await expect(region).toContainText("Room A");
+  await expect(region).toContainText("Path inferred");
+  const fetchRoutes = async () => {
+    const result = await (await page.request.get(`${base}/routes`)).json();
+    return result.routes as { id: string; systemId: string | null; pointIds: string[]; lifecycle: string }[];
+  };
+  const linked = await fetchRoutes();
+  for (const route of [intake, outlet, future]) {
+    expect(linked.find(row => row.id === route.id)).toMatchObject({ systemId, pointIds: route.pointIds, lifecycle: route.lifecycle });
+  }
+  expect(linked.find(row => row.id === water.id)?.systemId).toBeNull();
+  const remove = region.getByRole("button", { name: "Unlink routes" });
+  await remove.click();
+  const unlink = page.getByRole("dialog", { name: `Unlink routes from ${name}` });
+  await unlink.getByRole("checkbox", { name: new RegExp(outlet.name) }).check();
+  await unlink.getByRole("button", { name: "Cancel" }).click();
+  await remove.click();
+  await expect(unlink.getByRole("checkbox", { checked: true })).toHaveCount(0);
+  await unlink.getByRole("checkbox", { name: new RegExp(outlet.name) }).check();
+  await unlink.getByRole("button", { name: "Unlink 1 route" }).click();
+  await expect(unlink).toBeHidden();
+  await expect(region).toContainText("1 installed · 1 planned");
+  expect((await fetchRoutes()).find(row => row.id === outlet.id)).toMatchObject({ systemId: null, pointIds: outlet.pointIds });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

@@ -206,6 +206,8 @@ export const RouteWriteSchema = z.object({
   ductFitting: z.enum(DUCT_FITTINGS).nullish(),
   /** FK to a functional `system` row, which is a different thing from the category above. */
   systemId: RowIdSchema.nullish(),
+  /** Required to change an existing link. Null means the reviewed route was unassigned. */
+  expectedSystemId: RowIdSchema.nullish(),
   nominalSize: z.string().trim().max(60).nullish(),
   diameterM: Finite.positive().nullish(),
   widthM: Finite.positive().nullish(),

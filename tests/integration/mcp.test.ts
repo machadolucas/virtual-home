@@ -109,7 +109,7 @@ describe("MCP authoring and bounded reads",()=>{
     expect(recordHref("endpoints",{id:"endpoint"})).toBeNull();
     expect(recordHref("bookings",{id:"booking",occurrence_id:"task"})).toBe("/tasks/task");
     expect(recordHref("bookings",{id:"booking",provider_id:"provider"})).toBe("/providers/provider#booking-booking");
-    expect(recordHref("systems",{id:"system"})).toBe("/equipment/systems#system");
+    expect(recordHref("systems",{id:"system"})).toBe("/equipment/systems?system=system");
     expect(recordHref("storage",{id:"bin",name:"Tool cupboard"})).toBe("/supplies?filter=all&q=Tool%20cupboard");
   });
   it("reads every supported dataset using actual migrations",()=>{
@@ -117,7 +117,7 @@ describe("MCP authoring and bounded reads",()=>{
   });
   it("provides bounded relationship pages for every supported family",()=>{
     const pairs=["locations.equipment","locations.children","equipment.plans","equipment.instructions","equipment.tasks","equipment.history","equipment.consumables","equipment.placements","equipment.systems","equipment.documents","supplies.stock_movements","supplies.suppliers","supplies.equipment","procedures.versions","projects.links","providers.bookings","providers.documents","plans.tasks","tasks.history","routes.points","documents.links","systems.equipment"];
-    for(const pair of pairs){const [kind,relation]=pair.split(".");expect(listRelated(handle,{kind,relation,id:"missing"}).items).toEqual([]);}
+    for(const pair of [...pairs, "systems.routes"]){const [kind,relation]=pair.split(".");expect(listRelated(handle,{kind,relation,id:"missing"}).items).toEqual([]);}
     const created=write("procedures.create",{title:"Fixture procedure"});
     const id=String((created.result as {procedureId:string}).procedureId);
     expect(getRecord(handle,{kind:"procedures",id,include:["procedure"]}).record.versions).toBeInstanceOf(Array);

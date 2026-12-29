@@ -40,6 +40,7 @@ import { ROUTE_PARTIAL_FIELDS, RoutePutSchema } from "@/features/projects/wire";
 import { authed, badRequest, conflict, HttpError } from "@/server/api/handler";
 import { currentPackageForRequest, NO_STORE } from "@/server/house-model/http";
 import { manifestIndexOf } from "@/server/house-model/package";
+import { systemRoutesInTransaction } from "@/server/queries/assets/systemRoutes";
 import {
   assertInBounds,
   assertKnownSurface,
@@ -117,8 +118,6 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
   // ---- references ------------------------------------------------------
   // Checked here rather than left to SQLite, which would only say "FOREIGN KEY constraint failed"
   // and leave the caller guessing which of five references was wrong.
-  if (r.systemId != null && !exists(db.select({ id: systemTable.id }).from(systemTable).where(eq(systemTable.id, r.systemId)).get()))
-    throw conflict("unknown_system", { systemId: r.systemId });
   if (r.projectId != null && !exists(db.select({ id: project.id }).from(project).where(eq(project.id, r.projectId)).get()))
     throw conflict("unknown_project", { projectId: r.projectId });
   for (const endpointId of [r.fromEndpointId, r.toEndpointId]) {
@@ -231,7 +230,7 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
 
   const shared = {
     name: r.name,
-    systemId: r.systemId ?? null,
+    ...(r.systemId !== undefined ? { systemId: r.systemId } : {}),
     medium,
     airStream,
     ductFitting,
@@ -258,14 +257,38 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
   };
 
   writeTx(db, (tx) => {
+    // House drafts predate the separate Systems editor. An old client may echo either a
+    // stale ID or null. Only a deliberate change carries the assignment the caller reviewed.
+    const live = r.id ? tx.select({
+      systemId: infraRoute.systemId, modelRevisionId: infraRoute.modelRevisionId,
+      updatedAtMs: infraRoute.updatedAtMs,
+    }).from(infraRoute).where(eq(infraRoute.id, routeId)).get() : undefined;
+    if (live?.modelRevisionId !== existing?.modelRevisionId) throw conflict("route_unavailable");
+    if (r.expectedSystemId !== undefined) {
+      if (r.expectedSystemId !== live?.systemId) throw conflict("route_system_changed");
+    } else if (live && r.systemId !== undefined && r.systemId !== live.systemId) {
+      throw conflict("route_system_changed");
+    }
+
+    const newSystemId = r.systemId != null && r.systemId !== live?.systemId ? r.systemId : null;
+    if (newSystemId !== null) {
+      const target = tx.select({ status: systemTable.status }).from(systemTable)
+        .where(eq(systemTable.id, newSystemId)).get();
+      if (!target) throw conflict("unknown_system", { systemId: newSystemId });
+      if (target.status !== "active") throw conflict("inactive_system");
+      // Replacing the geometry below resets reconciliation flags. Check the original path first.
+      if (live && !systemRoutesInTransaction(tx, [routeId])[0]?.available) throw conflict("route_unavailable");
+    }
+
     const ids = r.points.flatMap((p) => p.id ? [p.id] : []);
     if (ids.length) {
       const owned = new Set(tx.select({ id: infraRoutePoint.id }).from(infraRoutePoint)
         .where(eq(infraRoutePoint.routeId, routeId)).all().map((p) => p.id));
       if (new Set(ids).size !== ids.length || ids.some((id) => !owned.has(id))) throw conflict("route_point_identity_changed");
     }
-    if (existing) {
-      tx.update(infraRoute).set(shared).where(eq(infraRoute.id, routeId)).run();
+    if (live) {
+      tx.update(infraRoute).set({ ...shared, updatedAtMs: Math.max(at, live.updatedAtMs + 1) })
+        .where(eq(infraRoute.id, routeId)).run();
       // The polyline is replaced wholesale: `seq` is dense and a partial update would leave a hole
       // that the unique (route, seq) index turns into a confusing constraint error.
       tx.delete(infraRoutePoint).where(eq(infraRoutePoint.routeId, routeId)).run();
@@ -281,6 +304,11 @@ export const PUT = authed<Ctx>(async (session, req, ctx) => {
         .insert(infraRoutePoint)
         .values({ id: r.points[p.seq]?.id ?? newId(), routeId, needsReconciliation: false, ...p })
         .run();
+
+    // Validate the new path and endpoints using the same rules as the Systems picker.
+    if (newSystemId !== null && !systemRoutesInTransaction(tx, [routeId])[0]?.available) {
+      throw conflict("route_unavailable");
+    }
 
     // Photos are a set, so the write is authoritative: links absent from the payload are removed.
     tx

@@ -1,7 +1,7 @@
 "use client";
 
 import { Search } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 import { Button, Input, cn } from "@/ui";
 
@@ -13,7 +13,7 @@ export interface PickerOption {
 
 /** Limit bulk changes to the rows on screen. Never silently take just the first N matches. */
 export function SystemPicker({
-  label, placeholder, options, selected, limit, onChange,
+  label, placeholder, options, selected, limit, onChange, scope,
 }: {
   label: string;
   placeholder: string;
@@ -21,6 +21,7 @@ export function SystemPicker({
   selected: string[];
   limit: number;
   onChange: (selection: string[]) => void;
+  scope?: { controls: ReactNode; ids: ReadonlySet<string> };
 }) {
   const [query, setQuery] = useState("");
   const [onlySelected, setOnlySelected] = useState(false);
@@ -30,7 +31,8 @@ export function SystemPicker({
     const terms = searchTerms(query);
     return options.filter((item) => matchesSearchTerms(terms, [item.label, item.hint]));
   }, [options, query]);
-  const shown = onlySelected ? matches.filter((item) => ids.has(item.value)) : matches;
+  const shown = onlySelected ? matches.filter((item) => ids.has(item.value))
+    : scope ? matches.filter(item => scope.ids.has(item.value)) : matches;
   const visible = new Set(shown.map((item) => item.value));
   const hiddenCount = selected.filter((id) => !visible.has(id)).length;
   const allChecked = shown.length > 0 && shown.length + hiddenCount === ids.size;
@@ -42,6 +44,7 @@ export function SystemPicker({
 
   return (
     <div className="flex flex-col gap-2">
+      {!onlySelected && scope?.controls}
       <Input
         type="search"
         aria-label={label}
@@ -61,6 +64,7 @@ export function SystemPicker({
           variant={onlySelected ? "primary" : "secondary"}
           aria-pressed={onlySelected}
           onClick={() => {
+            if (scope && !onlySelected) setQuery("");
             setOnlySelected(!onlySelected);
             resetScroll();
           }}
@@ -113,7 +117,9 @@ export function SystemPicker({
         {shown.length === 0 && (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-ink-2">
             {onlySelected && !ids.size ? "Nothing selected yet." : "No matches."}
-            <Button size="sm" onClick={() => { setOnlySelected(false); setQuery(""); }}>Show all</Button>
+            <Button size="sm" onClick={() => { setOnlySelected(false); setQuery(""); }}>
+              {scope ? "Reset search" : "Show all"}
+            </Button>
           </div>
         )}
       </div>

@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
-import { asset, location, maintenanceOccurrence, maintenancePlan, system, systemAsset, systemLocation } from "@/db/schema";
+import { asset, infraRoute, location, maintenanceOccurrence, maintenancePlan, projectLink, system, systemAsset, systemLocation } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { writeAudit } from "@/domain/inventory";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
@@ -195,6 +195,17 @@ export const deleteSystem = freshAction(deleteSystemInput, async (input, session
         .where(eq(maintenanceOccurrence.systemId, input.systemId)).get();
       if (work) {
         throw new ValidationError("system_has_work", "a task references this system", { taskId: work.id });
+      }
+      // The route FK would silently clear history, and project links have no FK to a system.
+      const route = tx.select({ id: infraRoute.id }).from(infraRoute)
+        .where(eq(infraRoute.systemId, input.systemId)).get();
+      if (route) {
+        throw new ValidationError("system_has_routes", "a route references this system", { routeId: route.id });
+      }
+      const link = tx.select({ projectId: projectLink.projectId }).from(projectLink)
+        .where(and(eq(projectLink.entityKind, "system"), eq(projectLink.entityId, input.systemId))).get();
+      if (link) {
+        throw new ValidationError("system_has_projects", "a project references this system", { projectId: link.projectId });
       }
       // `system_asset` / `system_location` cascade; the system row itself is the only delete.
       tx.delete(system).where(eq(system.id, input.systemId)).run();

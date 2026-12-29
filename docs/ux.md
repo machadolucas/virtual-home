@@ -626,6 +626,14 @@ Bulk changes affect only the visible matches. **Selected only** helps review the
 Cancel discards edits. A system can hold 200 units and 100 places. A saved role stays with its
 member. Equipment that has gone out of service stays listed until explicitly removed.
 
+**Link routes** in a system opens available runs from the current House model. The type filter
+starts on a matching group when possible. Choose **All types** to see other media. Review installed
+and planned runs separately. **Selected only** shows the entire selection across both lists.
+**Link** saves up to 200 at once. Each run belongs to at most one system. **Unlink routes** lets
+you correct a link, including on an old drawing, without changing its points, photos or dates.
+Removed and unresolved runs are counted separately from current ones. Length refers to the path
+drawn on the map. Route links never change system members or coverage.
+
 ### 10.2 Quantities
 
 Everything is integer thousandths in the database and unit-aware on screen

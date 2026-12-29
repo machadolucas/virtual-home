@@ -183,6 +183,10 @@ const REQUEST_ERRORS: Record<string, string> = {
   unknown_attachment: "That photo is not in this household's files",
   unknown_asset: "The linked equipment is no longer available. Choose another unit.",
   unknown_endpoint: "This endpoint is no longer available. Refresh the house view to update the list.",
+  route_has_system: "Unlink this route in Equipment → Systems before erasing it, or mark it removed to keep its history.",
+  route_has_projects: "Remove the project links before erasing this route, or mark it removed to keep its history.",
+  route_system_changed: "The linked system has changed. Reopen House to review this route.",
+  route_unavailable: "This route has changed. Reopen House to review it.",
   stale_fingerprint: "The model has changed. Reopen House and check the location before saving.",
   unknown_model: "This model is no longer installed. Reopen House to load the current model.",
   endpoint_already_saved: "The original endpoint was already saved. Reopen the endpoint list to see it.",
@@ -553,6 +557,7 @@ export function createRestDataApi(opts: RestDataApiOptions = {}): HouseDataApi {
 
 /**
  * `Route` (what the 3D view holds) → the endpoint's write shape.
+ * Omit systemId. A separate Systems edit may have changed the link since this draft opened.
  *
  * Two translations happen here, both documented under `src/features/projects/`:
  *  - `system` → `medium`, keeping an explicit medium when the caller has one, so re-saving a hot
@@ -579,7 +584,6 @@ export function routeWrite(route: RouteSave): Record<string, unknown> {
     medium: route.medium ?? mediumForSystem(route.system, null),
     airStream: route.airStream,
     ductFitting: route.ductFitting,
-    systemId: route.systemId ?? null,
     nominalSize: route.nominalSize ?? null,
     diameterM: route.diameterM ?? null,
     widthM: route.widthM ?? null,

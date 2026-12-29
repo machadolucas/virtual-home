@@ -60,11 +60,14 @@ import {
   haEntityState,
   haReview,
   householdSetting,
+  infraRoute,
   locationMapping,
   maintenanceOccurrence,
   maintenancePlan,
   modelNode,
   modelRevision,
+  project,
+  projectLink,
   system,
   systemAsset,
   systemLocation,
@@ -1300,6 +1303,39 @@ describe("systems", () => {
     });
     expect(expectRefusal(await deleteSystem({ systemId }))).toBe("system_has_work");
     expect(readSystem(systemId).name).toBe("Heating");
+  });
+
+  it("keeps historical routes linked until explicitly unlinked", async () => {
+    const { systemId } = unwrap(await upsertSystem({ name: "Water", kind: "water" }));
+    const db = world.handle.db;
+    writeTx(db, tx => {
+      tx.insert(modelRevision).values({
+        id: "rev", modelId: "fixture", contentHash: "fixture", status: "current", schemaVersion: "1.0",
+        generatedAtMs: 1, importedAtMs: 1, coordinateSystemJson: "{}", nodeCount: 1,
+      }).run();
+      tx.insert(infraRoute).values({
+        id: "run", name: "Old pipe", modelRevisionId: "rev", medium: "cold_water", systemId,
+        lifecycle: "removed", removedOn: "2025-01-01", createdAtMs: 1, updatedAtMs: 1,
+      }).run();
+    });
+    expect(expectRefusal(await deleteSystem({ systemId }))).toBe("system_has_routes");
+    expect(db.select().from(infraRoute).get()?.systemId).toBe(systemId);
+    writeTx(db, tx => tx.update(infraRoute).set({ systemId: null }).where(eq(infraRoute.id, "run")).run());
+    unwrap(await deleteSystem({ systemId }));
+    expect(db.select().from(infraRoute).get()?.name).toBe("Old pipe");
+  });
+
+  it("refuses to orphan a project link when deleting a system", async () => {
+    const { systemId } = unwrap(await upsertSystem({ name: "Water", kind: "water" }));
+    const projectId = newId();
+    writeTx(world.handle.db, tx => {
+      tx.insert(project).values({
+        id: projectId, name: "Repairs", kind: "renovation", createdAtMs: 1, updatedAtMs: 1,
+      }).run();
+      tx.insert(projectLink).values({ id: newId(), projectId, entityKind: "system", entityId: systemId }).run();
+    });
+    expect(expectRefusal(await deleteSystem({ systemId }))).toBe("system_has_projects");
+    expect(readSystem(systemId).name).toBe("Water");
   });
 
   it("deletes a system with a fresh session without touching its members", async () => {
