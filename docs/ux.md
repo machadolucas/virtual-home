@@ -717,6 +717,8 @@ Open a system for its full equipment list. **Locate** goes to a verified marker 
 from each unit’s location. The system page also shows its own open tasks and recurring schedules.
 Choose **Add work** or **Schedule maintenance** on an active system to preselect the group.
 The task and supply totals apply once to the whole system. Each system has separate drafts.
+Expand **Equipment work** for tasks on current members. The attention count uses the same
+rules as Today. Each task opens on the unit being serviced. The group's own work stays separate.
 
 **Group equipment from House** starts with current equipment that has an explicit House
 symbol and no active system. Open a group, filter the equipment and choose the units to
@@ -732,10 +734,14 @@ the listed rooms once. An assigned room takes precedence over a marker. You can 
 individual rooms or undo the addition without losing manual choices. These additions follow
 the equipment selection until Save. Saved coverage then stays independent of equipment moves.
 Bulk changes affect only the visible matches. **Selected only** helps review the result before Save.
+That review starts with all checked items and has its own search. Leave the review to restore
+your original search. **Deselect hidden** drops only the items outside the current results.
 Cancel discards edits. A system can hold 200 units and 100 places. A saved role stays with its
 member. Equipment that has gone out of service stays listed until explicitly removed.
 
 On the **Systems** list, **Unassigned routes in House** groups the available drawings by type.
+Inside a system, expand **Routes** to find linked runs by name, medium, room, endpoint or
+installation status. **Show more** reveals the next matches. These filters leave links intact.
 Choose a type, select the runs you want and review them together. Choose an active system or
 create one in the same save. A selection of one known type can suggest an editable name and
 kind for a new group. A change to a reviewed route prevents the entire save, including creation.

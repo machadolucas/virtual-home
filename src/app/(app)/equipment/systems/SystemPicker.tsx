@@ -24,8 +24,11 @@ export function SystemPicker({
   onChange: (selection: string[]) => void;
   scope?: { controls: ReactNode; ids: ReadonlySet<string> };
 }) {
-  const [query, setQuery] = useState("");
+  const [browseQuery, setBrowseQuery] = useState("");
+  const [reviewQuery, setReviewQuery] = useState("");
   const [onlySelected, setOnlySelected] = useState(false);
+  const query = onlySelected ? reviewQuery : browseQuery;
+  const setQuery = onlySelected ? setReviewQuery : setBrowseQuery;
   const list = useRef<HTMLDivElement>(null);
   const ids = new Set(selected);
   const matches = useMemo(() => {
@@ -65,7 +68,9 @@ export function SystemPicker({
           variant={onlySelected ? "primary" : "secondary"}
           aria-pressed={onlySelected}
           onClick={() => {
-            if (scope && !onlySelected) setQuery("");
+            // Every review begins with all checks visible. Keep the original
+            // search for another pass through the full list.
+            setReviewQuery("");
             setOnlySelected(!onlySelected);
             resetScroll();
           }}
@@ -84,11 +89,19 @@ export function SystemPicker({
           {allChecked ? "Clear" : "Select"} {shown.length} shown
         </Button>
       </div>
-      <p role="status" className="text-xs leading-5 text-ink-3">
-        {ids.size} selected{hiddenCount > 0 && ` · ${hiddenCount} hidden by filters`}
-        {ids.size >= limit ? ` · Limit of ${limit} reached`
-          : exceedsLimit ? ` · Narrow the search to select up to ${limit - ids.size} more` : ""}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
+        <p role="status" className="text-xs leading-5 text-ink-3">
+          {ids.size} selected{hiddenCount > 0 && ` · ${hiddenCount} hidden by filters`}
+          {ids.size >= limit ? ` · Limit of ${limit} reached`
+            : exceedsLimit ? ` · Narrow the search to select up to ${limit - ids.size} more` : ""}
+        </p>
+        {hiddenCount > 0 && (
+          <Button size="sm" variant="ghost" className="min-h-11 px-1 text-accent-text md:min-h-8"
+            onClick={() => onChange(selected.filter(id => visible.has(id)))}>
+            Deselect {hiddenCount} hidden
+          </Button>
+        )}
+      </div>
       <div ref={list} className="h-[clamp(10rem,30dvh,18rem)] divide-y divide-line overflow-y-auto rounded-md border border-line">
         {shown.map(({ value, label, hint }) => {
           const checked = ids.has(value);
@@ -118,7 +131,9 @@ export function SystemPicker({
         {shown.length === 0 && (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-ink-2">
             {onlySelected && !ids.size ? "Nothing selected yet." : "No matches."}
-            <Button size="sm" onClick={() => { setOnlySelected(false); setQuery(""); }}>
+            <Button size="sm" onClick={() => {
+              setOnlySelected(false); setReviewQuery(""); setBrowseQuery(""); resetScroll();
+            }}>
               {scope ? "Reset search" : "Show all"}
             </Button>
           </div>

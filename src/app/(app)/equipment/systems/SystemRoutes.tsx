@@ -6,6 +6,7 @@ import { ChevronRight, MapPin } from "lucide-react";
 import { houseRouteHref } from "@/house/store/urlSync";
 import { SYSTEM_KIND_LABEL } from "@/features/assets/labels";
 import { systemsScope, type RouteFocus } from "@/features/assets/routeFocus";
+import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 import { useAction } from "@/features/settings/actionClient";
 import { MEDIUM_LABELS, systemOfMedium } from "@/features/projects/infraMedium";
 import { ROUTE_SYSTEM_LABEL } from "@/house/model/propertyTree";
@@ -328,6 +329,7 @@ export function SystemRoutes({ system, linked, available }: {
   available: SystemRoute[];
 }) {
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [expanded, setExpanded] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
   const canLink = system.status === "active" && available.length > 0;
   if (!linked.length && !canLink && !draft) return null;
@@ -352,26 +354,73 @@ export function SystemRoutes({ system, linked, available }: {
           }}>Unlink routes</Button>}
         </div>
       </div>
-      {linked.length > 0 && <details>
+      {linked.length > 0 && <details onToggle={event => setExpanded(event.currentTarget.open)}>
         <summary className="cursor-pointer py-2 text-accent-text">{counts}</summary>
-        <ul className="grid gap-x-4 sm:grid-cols-2">
-          {linked.map(route => {
-            const href = route.available && houseRouteHref(route.id);
-            return <li className="flex min-w-0 items-center gap-1 py-2" key={route.id}>
-              <div className="min-w-0 flex-1">
-                <span className="font-medium">{route.name}</span>
-                <span className="block text-xs leading-5 text-ink-2">{routeDetails(route)}</span>
-              </div>
-              {href && <Link href={href as Route} prefetch={false}
-                aria-label={`Locate ${route.name} in House`}
-                className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-accent-text hover:bg-surface-2">
-                <MapPin aria-hidden="true" className="size-4" /> Locate
-              </Link>}
-            </li>;
-          })}
-        </ul>
+        {expanded && <LinkedRoutes routes={linked} installed={installed} planned={planned} historical={historical} />}
       </details>}
       {draft && <RouteDialog draft={draft} opener={opener} onClose={() => setDraft(null)} />}
     </section>
   );
+}
+
+const pageSize = 12;
+
+/** Leave long route lists out of the DOM until opened. Browsing never starts an edit. */
+function LinkedRoutes({ routes, installed, planned, historical }: {
+  routes: SystemRoute[]; installed: number; planned: number; historical: number;
+}) {
+  const [query, setQuery] = useState("");
+  const [stage, setStage] = useState("all");
+  const [limit, setLimit] = useState(pageSize);
+  const indexed = useMemo(() => routes.map(route => ({
+    route,
+    stage: route.available && route.lifecycle !== "removed" ? route.lifecycle : "historical",
+    detail: routeDetails(route),
+  })), [routes]);
+  const terms = searchTerms(query);
+  const matches = indexed.filter(item => (stage === "all" || item.stage === stage) &&
+    matchesSearchTerms(terms, [item.route.name, item.detail, ROUTE_SYSTEM_LABEL[systemOfMedium(item.route.medium)]]));
+  const filtered = stage !== "all" || Boolean(query);
+  const options = [
+    { value: "all", label: `All (${routes.length})` },
+    { value: "installed", label: `Installed (${installed})`, count: installed },
+    { value: "planned", label: `Planned (${planned})`, count: planned },
+    { value: "historical", label: `Removed or needs review (${historical})`, count: historical },
+  ].filter(item => item.count !== 0 || item.value === stage);
+  return <>
+    {(routes.length > 6 || options.length > 2 || filtered) && (
+      <div className="my-1 flex flex-wrap items-center gap-2">
+        <Input type="search" aria-label="Find linked routes" placeholder="Name, medium, room or endpoint"
+          className="min-h-11 min-w-0 md:min-h-9" value={query} onChange={event => {
+            setQuery(event.target.value); setLimit(pageSize);
+          }} />
+        {(options.length > 2 || stage !== "all") && <Select ariaLabel="Linked route status" value={stage}
+          className="min-h-11 min-w-36 flex-1 md:min-h-9" options={options}
+          onValueChange={value => { setStage(value); setLimit(pageSize); }} />}
+        {filtered && <Button variant="ghost" size="sm" className="min-h-11 md:min-h-9"
+          onClick={() => { setQuery(""); setStage("all"); setLimit(pageSize); }}>Clear filters</Button>}
+      </div>
+    )}
+    {(filtered || matches.length > pageSize) && <p role="status" className="text-xs leading-5 text-ink-2">
+      {matches.length ? `${Math.min(limit, matches.length)} of ${quantity(matches.length)} shown` : "No matching routes."}
+    </p>}
+    <ul className="grid gap-x-4 sm:grid-cols-2">
+      {matches.slice(0, limit).map(({ route, detail }) => {
+        const href = route.available && route.lifecycle !== "removed" && houseRouteHref(route.id);
+        return <li className="flex min-w-0 items-center gap-1 py-2" key={route.id}>
+          <div className="min-w-0 flex-1">
+            <span className="font-medium">{route.name}</span>
+            <span className="block text-xs leading-5 text-ink-2">{detail}</span>
+          </div>
+          {href && <Link href={href as Route} prefetch={false}
+            aria-label={`Locate ${route.name} in House`}
+            className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-accent-text hover:bg-surface-2">
+            <MapPin aria-hidden="true" className="size-4" /> Locate
+          </Link>}
+        </li>;
+      })}
+    </ul>
+    {matches.length > limit && <Button size="sm" className="min-h-11 md:min-h-9"
+      onClick={() => setLimit(limit + pageSize)}>Show {Math.min(pageSize, matches.length - limit)} more</Button>}
+  </>;
 }

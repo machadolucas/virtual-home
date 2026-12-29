@@ -609,6 +609,14 @@ test("group equipment across filters, review members and reopen a saved system",
   await expect(dialog.getByRole("status")).toContainText("1 hidden");
   await dialog.getByRole("button", { name: "Select 2 shown" }).click();
   await expect(dialog.getByRole("status")).toContainText("3 selected");
+  await dialog.getByRole("button", { name: "Selected only" }).click();
+  await expect(search).toHaveValue("");
+  await expect(dialog.getByRole("checkbox", { checked: true })).toHaveCount(3);
+  await search.fill("eave");
+  await expect(dialog.getByRole("checkbox", { checked: true })).toHaveCount(1);
+  await dialog.getByRole("button", { name: "Selected only" }).click();
+  await expect(search).toHaveValue("LÁMP outdoor");
+  await expect(dialog.getByRole("button", { name: "Deselect 1 hidden" })).toBeVisible();
   await info.attach("system-members", { body: await page.screenshot(), contentType: "image/png" });
   await dialog.getByRole("tab", { name: /Coverage/ }).click();
   await dialog.getByRole("checkbox").first().check();
@@ -737,6 +745,8 @@ test("open a system’s active equipment and keep filters while checking a recor
   await expect(chip).toBeVisible();
   await expect(lamp).toBeVisible();
   await expect(other).toHaveCount(0);
+  const memberUrl = await lamp.getAttribute("href");
+  const equipmentId = new URL(memberUrl!, page.url()).pathname.split("/").at(-1)!;
   await page.getByRole("link", { name: "Open system", exact: true }).click();
   await expect(page).toHaveURL(hub);
   await view.click();
@@ -774,6 +784,23 @@ test("open a system’s active equipment and keep filters while checking a recor
   await page.reload();
   await expect(other).toBeVisible();
   await expect(chip).toHaveCount(0);
+  const taskName = `Inspect yard wiring ${info.project.name} ${Date.now()}`;
+  await page.goto(`/tasks/new?equipment=${equipmentId}`);
+  const add = page.getByRole("dialog", { name: "Add work for Yard lamp", exact: true });
+  await add.getByLabel(/^What needs doing/).fill(taskName);
+  await add.getByRole("button", { name: "Create task", exact: true }).click();
+  await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]+$/);
+  const taskPath = new URL(page.url()).pathname;
+  await page.goto(hub);
+  const memberWork = page.getByRole("region", { name: "Equipment work", exact: true });
+  await memberWork.locator("summary").click();
+  const taskLink = memberWork.getByRole("link", { name: new RegExp(taskName) });
+  await expect(taskLink).toHaveAttribute("href", taskPath);
+  await expect(taskLink).toContainText("Yard lamp");
+  await expect(page.getByRole("region", { name: "Work for the whole system" })).not.toContainText(taskName);
+  await info.attach("member-work", { body: await page.screenshot(), contentType: "image/png" });
+  await taskLink.click();
+  await expect(page).toHaveURL(url => url.pathname === taskPath);
 });
 
 test("review a category change across filters and distinguish a matching name from the category", async ({ page }, info) => {
@@ -1316,7 +1343,19 @@ test("link installed and planned routes to a system without changing their drawi
   await expect(picker).toBeHidden();
   await expect(region).toContainText("2 installed · 1 planned");
   await page.reload();
+  await expect(region.getByRole("listitem", { includeHidden: true })).toHaveCount(0);
   await region.locator("summary").click();
+  await expect(region.getByRole("listitem")).toHaveCount(3);
+  const linkedSearch = region.getByRole("searchbox", { name: "Find linked routes" });
+  await linkedSearch.fill("Róom extension");
+  await expect(region.getByRole("listitem")).toHaveCount(1);
+  await expect(region.getByRole("listitem")).toContainText(future.name);
+  await region.getByRole("combobox", { name: "Linked route status" }).click();
+  await page.getByRole("option", { name: "Installed (2)" }).click();
+  await expect(region.getByText("No matching routes.")).toBeVisible();
+  await linkedSearch.clear();
+  await expect(region.getByRole("listitem")).toHaveCount(2);
+  await region.getByRole("button", { name: "Clear filters" }).click();
   await expect(region.getByRole("listitem")).toHaveCount(3);
   await expect(region).toContainText("Room A");
   await expect(region).toContainText("Path inferred");

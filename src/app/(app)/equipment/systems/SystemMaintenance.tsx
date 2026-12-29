@@ -1,7 +1,8 @@
 import Link from "next/link";
-import type { ReactNode } from "react";
-import type { SystemWork } from "@/server/queries/maintenance/systemWork";
+import { useState, type ReactNode } from "react";
+import type { MemberWork, SystemWork } from "@/server/queries/maintenance/systemWork";
 import { buttonClasses } from "@/ui";
+import { equipmentPlace } from "./place";
 
 function WorkList({ label, rows }: { label: string; rows: ReactNode[] }) {
   if (!rows.length) return null;
@@ -20,6 +21,33 @@ function WorkList({ label, rows }: { label: string; rows: ReactNode[] }) {
 }
 
 const workLink = "flex min-h-11 flex-col justify-center py-1 text-accent-text hover:underline";
+
+export function EquipmentWork({ work, overview }: { work: MemberWork; overview?: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const { tasks, attention } = work;
+  const note = attention > 0 ? ` · ${attention} ${attention === 1 ? "needs" : "need"} attention` : "";
+  if (overview) return <span>Equipment work · {tasks.length} open{note}</span>;
+  return (
+    <section aria-label="Equipment work" className="mb-3 border-b border-line text-sm [overflow-wrap:anywhere]">
+      <details onToggle={event => setExpanded(event.currentTarget.open)}>
+        <summary className="min-h-11 cursor-pointer py-3 font-medium text-accent-text">
+          Equipment work ({tasks.length}){note}
+        </summary>
+        {expanded && <ul className="grid gap-x-4 gap-y-1 pb-3 sm:grid-cols-2">
+          {tasks.map(({ id, title, member, detail, attention }) => (
+            <li key={id} className="min-w-0">
+              <Link href={`/tasks/${id}`} prefetch={false} scroll={false} className={workLink}>
+                <span>{title}</span>
+                <span className="text-xs leading-5 text-ink-2">{member.assetName} · {equipmentPlace(member)}</span>
+                <span className={attention ? "text-xs font-medium text-ink" : "text-xs text-ink-2"}>{detail}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>}
+      </details>
+    </section>
+  );
+}
 
 export function SystemMaintenance({ systemId, active, work }: {
   systemId: string;

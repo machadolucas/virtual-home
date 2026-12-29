@@ -6,7 +6,7 @@ import Link from "next/link";
 import type { Route } from "next";
 import { ArrowLeft, ChevronRight, MapPin, Network } from "lucide-react";
 import type { EquipmentHouseDestination } from "@/server/queries/equipmentHouse";
-import type { SystemWork } from "@/server/queries/maintenance/systemWork";
+import type { MemberWork, SystemWork } from "@/server/queries/maintenance/systemWork";
 import type { SystemRoute } from "@/server/queries/assets/systemRoutes";
 import { Badge, EmptyState, Panel, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
@@ -16,7 +16,7 @@ import { resolveRouteFocus, systemsScope } from "@/features/assets/routeFocus";
 import type { PickerOption } from "./SystemPicker";
 import { DeleteSystemButton, SystemDialog } from "./SystemsEditor";
 import { equipmentPlace } from "./place";
-import { SystemMaintenance } from "./SystemMaintenance";
+import { EquipmentWork, SystemMaintenance } from "./SystemMaintenance";
 import { FocusedRoute, SystemRoutes, UnassignedRoutes } from "./SystemRoutes";
 import { HouseGroups } from "./HouseGroups";
 import type { HouseGroupCandidate } from "@/server/queries/assets/houseGroups";
@@ -29,7 +29,7 @@ function memberDetails(member: SystemMember) {
   ].filter(Boolean).join(" · ");
 }
 
-export function SystemsView({ systems, assets, locations, units, places, work, routes, accountId, candidates }: {
+export function SystemsView({ systems, assets, locations, units, places, work, memberWork, routes, accountId, candidates }: {
   accountId: string;
   candidates: HouseGroupCandidate[];
   systems: SystemRow[];
@@ -38,6 +38,7 @@ export function SystemsView({ systems, assets, locations, units, places, work, r
   units: ReadonlyMap<string, EquipmentHouseDestination>;
   places: ReadonlyMap<string, { href: string }>;
   work: ReadonlyMap<string, SystemWork>;
+  memberWork: ReadonlyMap<string, MemberWork>;
   routes: ReadonlyMap<string | null, SystemRoute[]>;
 }) {
   // The intercepted hub can remain mounted through a query-only navigation.
@@ -93,6 +94,7 @@ export function SystemsView({ systems, assets, locations, units, places, work, r
       {focused.map((system) => {
         const memberAssetIds = system.members.map((member) => member.assetId);
         const activity = work.get(system.id) ?? { tasks: [], schedules: [] };
+        const equipmentWork = memberWork.get(system.id);
         const linked = routes.get(system.id) ?? [];
         const historical = system.members.filter((member) => !current.has(member.assetId)).map((member) => ({
           value: member.assetId,
@@ -144,6 +146,7 @@ export function SystemsView({ systems, assets, locations, units, places, work, r
             )}
           >
             {!overview && <SystemMaintenance systemId={system.id} active={system.status === "active"} work={activity} />}
+            {!overview && equipmentWork && <EquipmentWork work={equipmentWork} />}
             <dl className="grid gap-3 border-b border-line pb-3 text-sm [overflow-wrap:anywhere] sm:grid-cols-2">
               <div>
                 <dt className="text-xs font-medium text-ink-3">Serves</dt>
@@ -180,6 +183,7 @@ export function SystemsView({ systems, assets, locations, units, places, work, r
               {overview && (activity.tasks.length > 0 || activity.schedules.length > 0) && (
                 <span>Whole system · {activity.tasks.length} open · {activity.schedules.length} {activity.schedules.length === 1 ? "schedule" : "schedules"}</span>
               )}
+              {overview && equipmentWork && <EquipmentWork work={equipmentWork} overview />}
             </div>
             {memberAssetIds.length === 0 ? (
               <p className="mt-1 text-sm text-ink-2">Edit this system to add equipment.</p>
