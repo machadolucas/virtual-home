@@ -5,6 +5,7 @@ import type CameraControlsImpl from "camera-controls";
 import type { RefObject } from "react";
 import { boxForSelection, buildingBox3, equipmentBox3, floorBox3, planBox3, propertyBox3, roomBox3 } from "@/house/scene/framing";
 import type { CameraApi, HouseRuntime } from "../runtime";
+import { clipGroupOf } from "../model/explodeGroups";
 
 /**
  * Deterministic overview pose. An explicit pose rather than `controls.reset()`, so "reset" always
@@ -194,6 +195,11 @@ export function makeCameraApi(
       const placement = runtime.store.getState().placements.find((p) => p.id === placementId);
       if (!placement) return;
       const box = equipmentBox3(placement);
+      // Match the marker's display group. Its saved position stays in physical metres.
+      const group = placement.surfaceId && runtime.manifest
+        ? clipGroupOf(runtime.manifest, placement.surfaceId) : placement.floorId;
+      const offset = runtime.offsets.get(group);
+      if (offset) box.translate(new THREE.Vector3(0, offset, 0));
       await withControls(async (controls) => {
         await controls.rotatePolarTo(THREE.MathUtils.degToRad(EQUIPMENT_FOCUS_POLAR_DEG), false);
         controls.update(0);

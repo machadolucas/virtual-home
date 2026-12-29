@@ -29,7 +29,14 @@ import {
 import type { Placement } from "@/house/model/types";
 import { dragCandidates, intersectHorizontalPlane } from "@/house/scene/picker";
 import { projectGroundReference } from "@/house/scene/groundProjection";
-import { assertPhysicalY, resolveSnap, WALL_STANDOFF, type SnapIndicatorState } from "@/house/scene/snap";
+import {
+  assertPhysicalY,
+  resolveNudge,
+  resolveSnap,
+  WALL_STANDOFF,
+  type NudgeAxis,
+  type SnapIndicatorState,
+} from "@/house/scene/snap";
 import { NotPersistedError } from "@/house/store/dataApi";
 import { useHouseRuntime, useHouseStore, useShallow } from "../../hooks/useHouseStore";
 import { useIsPhone } from "../../hooks/useReducedMotion";
@@ -363,20 +370,9 @@ export function PlacementEditor() {
   // Leaving the editor by any path (save, cancel, unmount) clears the in-canvas indicator.
   useEffect(() => () => runtime.setSnapIndicator(null), [runtime]);
 
-  const nudge = useCallback(
-    (dx: number, dz: number, dRot: number) => {
-      if (!editing) return;
-      updateDraft({
-        physical: [
-          snapValue(editing.physical[0] + dx, snap.grid),
-          editing.physical[1],
-          snapValue(editing.physical[2] + dz, snap.grid),
-        ],
-        rotationYDeg: editing.rotationYDeg + dRot,
-      });
-    },
-    [editing, snap.grid, updateDraft],
-  );
+  const nudge = (axis: NudgeAxis, delta: number) => {
+    if (editing && index) updateDraft(resolveNudge(index, editing, axis, delta));
+  };
 
   const save = useCallback(async () => {
     if (saving || !editing || !index || !modelId || !fingerprint) return false;
@@ -530,12 +526,12 @@ export function PlacementEditor() {
       <fieldset disabled={saving} className="flex flex-col gap-1 text-xs">
         <legend className="text-ink-3">Nudge</legend>
         <div className="flex flex-wrap gap-1">
-          <NudgeButton onClick={() => nudge(-snap.grid, 0, 0)} label="X −5 cm" />
-          <NudgeButton onClick={() => nudge(snap.grid, 0, 0)} label="X +5 cm" />
-          <NudgeButton onClick={() => nudge(0, -snap.grid, 0)} label="Z −5 cm" />
-          <NudgeButton onClick={() => nudge(0, snap.grid, 0)} label="Z +5 cm" />
-          <NudgeButton onClick={() => nudge(0, 0, -snap.rotationStep)} label="Rotate −15°" />
-          <NudgeButton onClick={() => nudge(0, 0, snap.rotationStep)} label="Rotate +15°" />
+          <NudgeButton onClick={() => nudge("x", -snap.grid)} label="X −5 cm" />
+          <NudgeButton onClick={() => nudge("x", snap.grid)} label="X +5 cm" />
+          <NudgeButton onClick={() => nudge("z", -snap.grid)} label="Z −5 cm" />
+          <NudgeButton onClick={() => nudge("z", snap.grid)} label="Z +5 cm" />
+          <NudgeButton onClick={() => nudge("rotation", -snap.rotationStep)} label="Rotate −15°" />
+          <NudgeButton onClick={() => nudge("rotation", snap.rotationStep)} label="Rotate +15°" />
         </div>
       </fieldset>
 

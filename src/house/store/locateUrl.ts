@@ -1,4 +1,5 @@
 import { requestEditSwitch } from "@/house/components/edit/confirmSwitch";
+import { selectPlacedEquipment } from "@/house/components/equipmentFrame";
 import { routeVisibilityBlockers } from "@/house/model/routeVisibility";
 import type { HouseRuntime } from "@/house/runtime";
 import type { Selection } from "@/house/model/types";
@@ -138,6 +139,21 @@ export function houseUrlNavigation(runtime: HouseRuntime, address: Address) {
             address.notify("This route is unavailable on the current house map.");
             return;
           }
+          const placement = selection?.kind === "equipment"
+            ? state.placements.find(p => p.id === selection.id && p.modelId === state.modelId && p.isCurrentPlacement)
+            : undefined;
+          if (selection?.kind === "equipment") {
+            if (!placement || placementLoad === "failed") {
+              runtime.select(null);
+              address.notify(placementLoad === "failed" ? "Equipment placements could not be loaded." : "This placement is unavailable on the current house map.");
+              return;
+            }
+            if (state.canvasUnavailable || !runtime.camera) {
+              appliedWithoutCanvas = true;
+              runtime.select(selection);
+              return;
+            }
+          }
           if (url.activeFloorId && state.index?.floors.has(url.activeFloorId)) state.isolateFloor(url.activeFloorId);
           if (url.viewMode) state.setViewMode(url.viewMode);
           if (url.projection) state.setProjection(url.projection);
@@ -148,16 +164,6 @@ export function houseUrlNavigation(runtime: HouseRuntime, address: Address) {
             return;
           }
           if (!selection) return;
-          if (selection.kind === "equipment") {
-            const placement = state.placements.find(p => p.id === selection.id && p.modelId === state.modelId && p.isCurrentPlacement);
-            if (!placement || placementLoad === "failed") {
-              runtime.select(null);
-              address.notify(placementLoad === "failed" ? "Equipment placements could not be loaded." : "This placement is unavailable on the current house map.");
-              return;
-            }
-            const layer = placement.symbol === "tree" ? "trees" : "equipment";
-            if (!state.layers[layer]) state.setLayer(layer, true);
-          }
           if (!selectionExists(state, selection)) {
             runtime.select(null);
             address.notify("This location is unavailable on the current house map.");
@@ -169,7 +175,8 @@ export function houseUrlNavigation(runtime: HouseRuntime, address: Address) {
             if (selection.kind !== "building") state.setWallMode("contextual", false);
           }
           appliedWithoutCanvas = state.canvasUnavailable;
-          runtime.select(selection, state.canvasUnavailable ? { focus: true } : { frame: true });
+          if (placement) selectPlacedEquipment(runtime, placement);
+          else runtime.select(selection, state.canvasUnavailable ? { focus: true } : { frame: true });
         };
         if ((selection || wholeHouse) && editing) {
           if (!await requestEditSwitch(runtime, focus) && address.read() === search) write(search, runtime.store.getState());

@@ -215,6 +215,34 @@ export function resolveSnap(input: SnapInput): SnapSolution {
   };
 }
 
+export type NudgeAxis = "x" | "z" | "rotation";
+
+/** One relative step. Grid rounding here would move off-grid fixtures even during rotation. */
+export function resolveNudge(
+  manifest: ManifestIndex,
+  draft: SnapInput["draft"] & { roomId: RoomId | null },
+  axis: NudgeAxis,
+  delta: number,
+): Partial<Pick<SnapSolution, "physical" | "rotationYDeg" | "roomId" | "surfaceId">> {
+  if (axis === "rotation") return { rotationYDeg: draft.rotationYDeg + delta };
+
+  const physical: Vec3 = [...draft.physical];
+  const i = axis === "x" ? 0 : 2;
+  physical[i] = snapValue(physical[i] + delta, 0);
+
+  // An explicit mount owns its room and height, even at an exterior wall or under an eave.
+  if ("surfaceId" in draft.mount && draft.mount.surfaceId) return { physical };
+
+  const roomId = roomAt(manifest, draft.floorId, physical[0], physical[2]);
+  if (roomId === draft.roomId) return { physical };
+
+  // Keep the installed height when crossing a step. A floor hit from the old room is now stale.
+  const base = (roomId ? manifest.rooms.get(roomId)?.floorElevation : undefined)
+    ?? manifest.floors.get(draft.floorId)?.elevation ?? 0;
+  physical[1] = snapValue(base + draft.mount.height, 0);
+  return { physical, roomId, surfaceId: null };
+}
+
 /**
  * Numeric-mode resolution: no ray, the user typed the numbers. Reuses the same room resolution and
  * the same rounding so the two paths cannot drift.

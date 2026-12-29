@@ -3,8 +3,9 @@
  * "Locate equipment" — the phone's whole point.
  *
  * One tap runs a single orchestrated action so it cannot half-apply: isolate the floor, switch to
- * a locked top-down plan, cut at 1.6 m, roof and ceilings off, select the marker, wait for the
- * visibility resolver, then fit a small box around the marker.
+ * a locked top-down plan, cut at 1.6 m or above a high fixture, roof and ceilings off, select the marker, wait for the
+ * visibility resolver, then fit a small box around the marker. Roof fixtures need
+ * their own 3D view because the plan would hide their entire group.
  *
  * The **written note and the close-up photo are the primary locating aids** and are shown below
  * the canvas without requiring any interaction with the 3D view; the plan is context. Ordinary
@@ -12,15 +13,40 @@
  */
 import { useCallback, useState } from "react";
 import * as THREE from "three";
-import type { PlacementId } from "@/house/model/types";
+import type { Placement, PlacementId } from "@/house/model/types";
+import type { HouseRuntime } from "@/house/runtime";
+import { isRoofFixture, revealPointInSection, selectPlacedEquipment } from "../equipmentFrame";
 import { useHouseRuntime, useHouseStore, useShallow } from "../../hooks/useHouseStore";
+
+export function preparePhoneLocation(runtime: HouseRuntime, placement: Placement) {
+  const s = runtime.store.getState();
+  if (!s.index || !runtime.camera || s.canvasUnavailable || !placement.isCurrentPlacement ||
+      placement.modelId !== s.modelId) return null;
+  if (isRoofFixture(s.index, placement)) {
+    if (s.projection !== "perspective") s.setProjection("perspective");
+    selectPlacedEquipment(runtime, placement);
+    return "roof";
+  }
+  const floor = s.index.floors.get(placement.floorId);
+  const layer = placement.symbol === "tree" ? "trees" : "equipment";
+  if (!s.layers[layer]) s.setLayer(layer, true);
+  s.isolateFloor(placement.floorId, "ortho");
+  s.setViewMode("plan");
+  s.setRoofVisible(false);
+  s.setCeilingsVisible(false);
+  s.setCut({ enabled: true, y: (floor?.elevation ?? 0) + 1.6, vertical: null });
+  revealPointInSection(runtime.store.getState(), placement.position);
+  s.setExplode({ enabled: false, gap: 0 });
+  runtime.select({ kind: "equipment", id: placement.id });
+  return "plan";
+}
 
 export function LocateSheet({ placementId }: { placementId: PlacementId }) {
   const runtime = useHouseRuntime();
-  const { placements, index } = useHouseStore(
-    useShallow((s) => ({ placements: s.placements, index: s.index })),
+  const { placements, index, canvasUnavailable } = useHouseStore(
+    useShallow((s) => ({ placements: s.placements, index: s.index, canvasUnavailable: s.canvasUnavailable })),
   );
-  const [located, setLocated] = useState(false);
+  const [locatedId, setLocatedId] = useState<PlacementId | null>(null);
   const [unlocked, setUnlocked] = useState(false);
 
   const placement = placements.find((p) => p.id === placementId);
@@ -29,19 +55,17 @@ export function LocateSheet({ placementId }: { placementId: PlacementId }) {
     const s = runtime.store.getState();
     const p = s.placements.find((x) => x.id === placementId);
     if (!p) return;
-    const floor = s.index?.floors.get(p.floorId);
-    s.isolateFloor(p.floorId);
-    s.setViewMode("plan");
-    s.setProjection("ortho");
-    s.setRoofVisible(false);
-    s.setCeilingsVisible(false);
-    s.setCut({ enabled: true, y: (floor?.elevation ?? 0) + 1.6, vertical: null });
-    s.setExplode({ enabled: false, gap: 0 });
-    runtime.select({ kind: "equipment", id: p.id });
-    setLocated(true);
+    const view = preparePhoneLocation(runtime, p);
+    if (!view) return;
+    setLocatedId(p.id);
+    setUnlocked(false);
+    if (view === "roof") return;
     // The visibility resolver runs synchronously in a store subscription; one frame hands the
     // camera the applied matrices before it fits.
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const current = runtime.store.getState();
+    if (current.canvasUnavailable || current.viewMode !== "plan" ||
+        current.selection?.kind !== "equipment" || current.selection.id !== p.id) return;
     await runtime.camera?.fitBox(
       new THREE.Box3().setFromCenterAndSize(
         new THREE.Vector3(...p.position),
@@ -52,6 +76,8 @@ export function LocateSheet({ placementId }: { placementId: PlacementId }) {
 
   if (!placement || !index) return null;
   const room = placement.roomId ? index.rooms.get(placement.roomId) : undefined;
+  const located = locatedId === placementId;
+  const plan = located && !isRoofFixture(index, placement);
 
   return (
     <section className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-3">
@@ -64,7 +90,7 @@ export function LocateSheet({ placementId }: { placementId: PlacementId }) {
         </p>
       </header>
 
-      <div className="flex flex-wrap gap-2">
+      {!canvasUnavailable && placement.isCurrentPlacement && <div className="flex flex-wrap gap-2">
         <button
           type="button"
           onClick={() => void locate()}
@@ -72,7 +98,7 @@ export function LocateSheet({ placementId }: { placementId: PlacementId }) {
         >
           {located ? "Show me again" : "Show me where it is"}
         </button>
-        {located ? (
+        {plan ? (
           <button
             type="button"
             onClick={() => {
@@ -86,8 +112,8 @@ export function LocateSheet({ placementId }: { placementId: PlacementId }) {
             Show in 3D
           </button>
         ) : null}
-      </div>
-      {unlocked ? (
+      </div>}
+      {plan && unlocked && !canvasUnavailable ? (
         <p className="text-[11px] text-ink-3">
           The orbit is unlocked. Tap &ldquo;Show me where it is&rdquo; to go back to the plan.
         </p>

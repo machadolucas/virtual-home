@@ -88,7 +88,9 @@ test("open placed and unplaced equipment from a room, with the room still select
   const secondary = roomEquipment.getByRole("link", { name: secondaryName, exact: true });
   await expect(secondary).toHaveAttribute("href", `/equipment/${secondaryId}`);
   await expect(secondary).toHaveAccessibleDescription("No current model position");
-  await expect(roomEquipment.getByRole("button")).toHaveCount(1);
+  await expect(roomEquipment.getByRole("button")).toHaveCount(2);
+  await expect(roomEquipment.getByRole("button", { name: `Place ${assignedName} in this room` })).toBeVisible();
+  await expect(roomEquipment.getByRole("button", { name: `Place ${secondaryName} in this room` })).toHaveCount(0);
 
   const origin = page.url();
   await assigned.press("Enter");

@@ -280,7 +280,10 @@ describe("property browser search", () => {
     expect(visiblePlaceableRows(unplaced, undefined, []).map(row => row.assetId)).toEqual(["spare", "gauge"]);
     expect(visiblePlaceableRows(unplaced, nodes.get("room:r-l-b"), [])).toEqual([]);
     expect(visiblePlaceableRows(unplaced, nodes.get("room:r-l-b"), propertyTerms("sénsor   huone")))
-      .toEqual([{ ...items[0], locationName: "Studio" }]);
+      .toEqual([{ ...items[0], locationName: "Studio", assignedRoomId: "r-l-a" }]);
+    const page = placeablePage(visiblePlaceableRows(unplaced, undefined, []), PLACEMENT_PAGE);
+    expect(page.shown[0]?.item.assignedRoomId).toBe("r-l-a");
+    expect(page.shown[1]?.item.assignedRoomId).toBeUndefined();
     expect(visiblePlaceableRows(unplaced, room, propertyTerms("gauge studio")).map(row => row.assetId)).toEqual(["gauge"]);
   });
 });

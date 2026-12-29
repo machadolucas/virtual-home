@@ -17,6 +17,7 @@ import { PlaceableList } from "./edit/PlaceableList";
 import { PlacementEditor } from "./edit/PlacementEditor";
 import { requestEditSwitch } from "./edit/confirmSwitch";
 import { frameBrowserRoute } from "./routeFrame";
+import { framePlacedEquipment } from "./equipmentFrame";
 import { NewEquipmentForm } from "./edit/NewEquipmentForm";
 import { NewTreeForm } from "./edit/NewTreeForm";
 import { RouteCreateControl } from "./routeEditor/RouteCreateControl";
@@ -41,8 +42,9 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
       ? s.roomEquipmentLoad.status : null,
     routeStatus: s.routeCatalogLoad && s.routeCatalogLoad.modelId === s.modelId && s.routeCatalogLoad.fingerprint === s.fingerprint
       ? s.routeCatalogLoad.status : null,
-    routes: s.routes, labels: s.labelPreferences, selection: s.selection, editing: s.editing,
-    routeDraft: s.routeDraft, routeNew: s.routeDraftIsNew,
+    routes: s.routes, labels: s.labelPreferences, selection: s.selection,
+    creatingPlacement: !!s.editing && !s.editing.placementId,
+    creatingRoute: !!s.routeDraft && s.routeDraftIsNew,
   })));
   const furniture = useFurnishings();
   const editor = useFurnitureEditor();
@@ -97,6 +99,10 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
   const inspect=(node:PropertyTreeNode)=>{void requestEditSwitch(runtime,()=>{furniture.select(null);if(node.furnishingId)furniture.select(node.furnishingId);else runtime.select(node.selection);onInspect?.();});};
   function frame({ selection }: PropertyTreeNode) {
     if (!selection) return;
+    if (selection.kind === "equipment") {
+      void framePlacedEquipment(runtime, selection.id, { beforeSelect: () => furniture.select(null), onInspect });
+      return;
+    }
     if (selection.kind === "route") {
       void frameBrowserRoute(runtime, selection.id, () => furniture.select(null), onInspect);
       return;
@@ -108,9 +114,8 @@ export function ScopedBrowser({ searchRef, onInspect }: { searchRef?: RefObject<
     });
   }
   const browse=(node:PropertyTreeNode)=>{setScope(node.id);changeQuery("");if(node.kind==="outside")setCategory("trees");};
-  const creatingPlacement=!!state.editing&&!state.editing.placementId;
+  const { creatingPlacement, creatingRoute } = state;
   const creatingFurniture=editor.catalogOpen||!!editor.draft&&!editor.draft.id;
-  const creatingRoute=!!state.routeDraft&&state.routeNew;
   const activeCreation=creatingPlacement||creatingFurniture||creatingRoute;
   const begin=(kind:AddKind)=>{setMenu(false);requestEditSwitch(runtime,()=>{if(current?.selection)runtime.select(current.selection);setAdd(kind==="furniture"?null:kind);if(kind==="furniture")editor.setCatalogOpen(true);});};
   return <div className="flex min-h-0 flex-1 flex-col gap-3">

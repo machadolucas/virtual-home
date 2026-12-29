@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { requestEditSwitch } from "../edit/confirmSwitch";
+import { framePlacedEquipment } from "../equipmentFrame";
 import { useStore } from "zustand";
 import { EquipmentHaControls } from "@/features/assets/EquipmentHaControls";
 import { Focus, Move3d } from "lucide-react";
@@ -141,7 +142,7 @@ export function EquipmentInspector({ placementId }: { placementId: PlacementId }
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          onClick={() => runtime.select({ kind: "equipment", id: placement.id }, { frame: true })}
+          onClick={() => void framePlacedEquipment(runtime, placement.id)}
           className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-line bg-surface px-3 text-xs font-medium text-ink hover:bg-surface-3"
         >
           <Focus aria-hidden="true" className="size-3.5" />

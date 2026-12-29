@@ -1245,6 +1245,14 @@ A run can cross multiple rooms and floors and still appears only once per search
 crossing a room on screen does not establish a connection. Search also recognizes saved
 equipment symbols. In **Not placed yet**, use **Show more** to reach matching units past
 the first twelve. Similar units include location, category and a short reference when needed.
+**Place** on a unit with a confirmed room starts an editable draft in that room, including
+from the room inspector. If the current floor view hides the room, the camera moves to it.
+The placement is saved only after confirmation. **Frame** and **Show me** reveal the
+appropriate equipment or tree layer and use the displayed height on exploded floors.
+Framing a fixture under the eaves also reveals the roof. On a phone, **Show me where it is**
+uses a top-down plan indoors and a 3D view for roof fixtures. If a section cut hides the
+requested marker or a new draft in an assigned room, the view adjusts that cut. Inspecting a record
+or selecting equipment without a working canvas leaves layer visibility alone.
 
 The workspace is three landmark regions — tree · canvas · inspector — around one store and one
 imperative scene. It is the only part of the app that draws pixels we do not own, and it once had
@@ -1444,6 +1452,11 @@ Placement also accepts door frames, door leaves and other visible model objects.
 face to attach with a **Free / other surface** mount. The height and X/Y/Z fields allow fine
 adjustment; editing Y now updates the mounting height too. Model scans and equipment markers are
 not attachment surfaces.
+
+**Nudge** moves just the chosen axis. Rotation keeps the position fixed. For floor and
+unattached markers, crossing a room boundary updates the room and keeps the same height
+above the new floor. Undo restores the position and room together. Attached markers keep
+their mounting surface and room.
 
 Daylight controls live under Rendering: Live time follows the model location; Studio keeps a steady
 architectural light; date/time and morning/noon/night shortcuts preview another time. The time zone

@@ -15,6 +15,7 @@ import type { PickResult } from "@/house/scene/picker";
 import {
   assertPhysicalY,
   isSoffitSurface,
+  resolveNudge,
   resolveNumeric,
   resolveSnap,
   WALL_STANDOFF,
@@ -252,6 +253,68 @@ describe("free placement (fixture)", () => {
     );
     expect(typed.physical).toEqual(dragged.physical);
     expect(typed.roomId).toBe(dragged.roomId);
+  });
+});
+
+describe("equipment nudges", () => {
+  const { manifestIndex } = buildScene(FIXTURE_DIR);
+
+  it.each(["floor", "free"] as const)("tracks room and installed height across the gap for a %s mount", (kind) => {
+    const start: EditDraft = {
+      ...draft(),
+      physical: [2.99, 1.2, 2.013],
+      mount: { kind, height: 1.2 },
+      surfaceId: kind === "floor" ? "s-r-l-a-floor" : null,
+    };
+    const right = (current: EditDraft) => ({
+      ...current, ...resolveNudge(manifestIndex, current, "x", SNAP.grid),
+    });
+    const gap = right(start);
+    expect(gap).toMatchObject({ physical: [3.04, 1.2, 2.013], roomId: null, surfaceId: null });
+    const lowerRoom = right(right(gap));
+    expect(lowerRoom).toMatchObject({
+      physical: [3.14, 1, 2.013], roomId: "r-l-b", floorId: "f-lower", mount: start.mount,
+    });
+    expect(resolveNudge(manifestIndex, lowerRoom, "x", -SNAP.grid)).toMatchObject({
+      physical: [3.09, 1.2, 2.013], roomId: null,
+    });
+  });
+
+  it("rotates in place and moves only the requested axis from an off-grid position", () => {
+    const start: EditDraft = { ...draft(), physical: [1.029, 0, 2.013], rotationYDeg: 7 };
+    expect(resolveNudge(manifestIndex, start, "rotation", SNAP.rotationStep)).toEqual({ rotationYDeg: 22 });
+    expect(resolveNudge(manifestIndex, start, "z", -SNAP.grid)).toEqual({ physical: [1.029, 0, 1.963] });
+  });
+
+  it("keeps explicit attachments and their elevations when moving beyond the room footprint", () => {
+    const mounts = [
+      { kind: "wall", surfaceId: "s-w-l-ab--r-l-a", height: 1.2, offset: WALL_STANDOFF },
+      { kind: "ceiling", surfaceId: "s-r-l-a-ceiling", height: 0.3, offset: 0 },
+      { kind: "free", surfaceId: "frame", height: 1.2 },
+    ] satisfies PlacementMount[];
+    for (const mount of mounts) {
+      const y = mount.kind === "ceiling" ? 2.2 : 1.2;
+      const start: EditDraft = {
+        ...draft(), mount, physical: [2.98, y, 2.013], surfaceId: mount.surfaceId,
+      };
+      expect(resolveNudge(manifestIndex, start, "x", SNAP.grid)).toEqual({ physical: [3.03, y, 2.013] });
+    }
+  });
+
+  it("undoes and redoes a room change with its coordinates in one step", () => {
+    const store = createHouseStore();
+    const start: EditDraft = { ...draft(), physical: [3.09, 0, 2], roomId: null };
+    store.getState().beginEdit(start);
+    store.getState().updateDraft(resolveNudge(manifestIndex, start, "x", SNAP.grid));
+    expect(store.getState().undo).toHaveLength(1);
+    const undo = store.getState().popUndo();
+    if (undo?.t !== "draft") throw new Error("expected a draft entry");
+    store.getState().setDraft(undo.before);
+    expect(store.getState().editing).toEqual(start);
+    const redo = store.getState().popRedo();
+    if (redo?.t !== "draft") throw new Error("expected a draft entry");
+    store.getState().setDraft(redo.after);
+    expect(store.getState().editing).toMatchObject({ physical: [3.14, -0.2, 2], roomId: "r-l-b" });
   });
 });
 

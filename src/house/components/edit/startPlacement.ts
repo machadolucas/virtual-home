@@ -8,10 +8,11 @@
  * act on. The draft this builds is a *starting point*, not a claim about where the thing is: the
  * user drags or types the real position before saving.
  */
-import { confirmEditSwitch } from "./confirmSwitch";
+import { confirmEditSwitch, requestEditSwitch } from "./confirmSwitch";
+import { revealPointInSection } from "../equipmentFrame";
 import type { HouseRuntime } from "@/house/runtime";
 import type { PlaceableEquipment } from "@/house/store/dataApi";
-import type { FloorId, Vec3 } from "@/house/model/types";
+import type { FloorId, RoomId, Vec3 } from "@/house/model/types";
 import { roomAt } from "@/house/model/manifestIndex";
 
 /** Mean of a footprint ring — good enough for "somewhere in this room, now move me". */
@@ -73,20 +74,84 @@ export function initialPosition(
 }
 
 /**
- * Opens the placement editor on a new draft for `equipment`. Returns false when there is no model
- * loaded to place into, so the caller can say so instead of appearing to do nothing.
+ * Browsing a room doesn't change the canvas selection. Use the assignment
+ * shown on the row, including when a search has crossed room boundaries.
+ * The separate Add form can supply a placeable item without a room hint.
  */
-export function startPlacement(runtime: HouseRuntime, equipment: PlaceableEquipment): boolean {
+export async function requestCatalogPlacement(
+  runtime: HouseRuntime, equipment: PlaceableEquipment, expectedRoomId?: RoomId | null,
+): Promise<boolean> {
+  const { modelId, fingerprint, index, roomAssignments } = runtime.store.getState();
+  const original = roomAssignments.find(row => row.assetId === equipment.assetId);
+  const roomId = expectedRoomId === undefined ? original?.roomId ?? null : expectedRoomId;
+  const currentItem = () => {
+    const state = runtime.store.getState();
+    const assignment = state.roomAssignments.find(row => row.assetId === equipment.assetId);
+    const item = state.placeable.find(row => row.assetId === equipment.assetId);
+    if (!modelId || !fingerprint || !index || index.modelId !== modelId ||
+        state.modelId !== modelId || state.fingerprint !== fingerprint || state.index !== index ||
+        state.roomEquipmentLoad?.fingerprint !== fingerprint || state.roomEquipmentLoad.status !== "ready" ||
+        !item || item.name !== equipment.name || item.category !== equipment.category || item.status !== equipment.status ||
+        (assignment && assignment.name !== item.name) || (assignment?.roomId ?? null) !== roomId ||
+        assignment?.sourcePlacementId !== original?.sourcePlacementId ||
+        state.placements.some(placement => placement.equipmentId === item.assetId)) return null;
+    return item;
+  };
+  const unavailable = () => runtime.store.getState().announce(
+    "This equipment or its room is unavailable. Refresh the house before placing it.",
+  );
+  if (!currentItem()) {
+    unavailable();
+    return false;
+  }
+  let started = false;
+  await requestEditSwitch(runtime, () => {
+    // Saving a previous edit can change the model, assignment or position.
+    const item = currentItem();
+    if (!item || !startPlacement(runtime, item, roomId)) return unavailable();
+    const state = runtime.store.getState();
+    if (!state.canvasUnavailable && runtime.camera) {
+      if (!state.layers.equipment) state.setLayer("equipment", true);
+      // Entering edit mode synchronously removes transient focus. Only a higher
+      // floor still hidden by manual isolation needs a new viewing context.
+      const draft = state.editing;
+      if (roomId && draft) revealPointInSection(state, draft.physical);
+      if (roomId && draft && runtime.index?.hiddenGroups.has(draft.floorId)) {
+        runtime.store.setState({
+          activeFloorId: draft.floorId, selection: { kind: "room", id: roomId }, focusSelection: null,
+        });
+        void runtime.camera.frameRoom(roomId);
+      }
+    }
+    started = true;
+  });
+  return started;
+}
+
+/** No assignment is supplied when adding new equipment or a tree. */
+export function startPlacement(runtime: HouseRuntime, equipment: PlaceableEquipment, assignedRoomId?: RoomId | null): boolean {
   const s = runtime.store.getState();
   const index = s.index;
   if (s.editorSaving || s.furnishingsEditing || !index || !s.modelId) return false;
   if (!confirmEditSwitch(runtime)) return false;
 
   const selectedFloor=s.selection?.kind==="room"?index.rooms.get(s.selection.id)?.floorId:s.selection?.kind==="floor"?s.selection.id:null;
-  const floorId = selectedFloor ?? s.activeFloorId ?? index.floorOrder[0] ?? null;
+  const room = assignedRoomId ? index.rooms.get(assignedRoomId) : undefined;
+  const floorId = room?.floorId ?? selectedFloor ?? s.activeFloorId ?? index.floorOrder[0] ?? null;
   if (!floorId) return false;
 
-  const { position, roomId } = initialPosition(runtime, floorId);
+  let seed: { position: Vec3; roomId: RoomId | null };
+  if (assignedRoomId) {
+    // The label anchor stays inside concave footprints. Only use its X/Z,
+    // since label height is unrelated to the room's physical floor datum.
+    const point = index.roomAnchors.get(assignedRoomId)?.point;
+    if (!room || !point || !index.floors.has(floorId) ||
+        roomAt(index, floorId, point[0], point[2]) !== assignedRoomId) return false;
+    seed = { position: [point[0], room.floorElevation, point[2]], roomId: assignedRoomId };
+  } else {
+    seed = initialPosition(runtime, floorId);
+  }
+  const { position, roomId } = seed;
 
   s.beginEdit({
     placementId: null,

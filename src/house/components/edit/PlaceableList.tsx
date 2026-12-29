@@ -1,5 +1,4 @@
 "use client";
-import { requestEditSwitch } from "./confirmSwitch";
 /**
  * "Not placed yet" — the equipment that exists in the household but has no position in the model.
  *
@@ -14,14 +13,14 @@ import Link from "next/link";
 import { MapPin } from "lucide-react";
 import { Input } from "@/ui";
 import { useHouseRuntime, useHouseStore, useShallow } from "../../hooks/useHouseStore";
-import { startPlacement } from "./startPlacement";
-import { PLACEMENT_PAGE, placeablePage, placeableRows, propertyTerms, visiblePlaceableRows } from "../../model/propertySearch";
-import type { PlaceableEquipment } from "../../store/dataApi";
+import { requestCatalogPlacement } from "./startPlacement";
+import { PLACEMENT_PAGE, placeablePage, placeableRows, propertyTerms, visiblePlaceableRows, type PlaceableRow } from "../../model/propertySearch";
 
-export function PlaceableList({ items, searching = false }: { items?: PlaceableEquipment[]; searching?: boolean }) {
+export function PlaceableList({ items, searching = false }: { items?: PlaceableRow[]; searching?: boolean }) {
   const runtime = useHouseRuntime();
-  const { placeable, saving } = useHouseStore(
-    useShallow((s) => ({ placeable: s.placeable, saving: s.editorSaving })),
+  const { placeable, saving, status } = useHouseStore(
+    useShallow((s) => ({ placeable: s.placeable, saving: s.editorSaving,
+      status: s.roomEquipmentLoad && s.roomEquipmentLoad.fingerprint === s.fingerprint ? s.roomEquipmentLoad.status : null })),
   );
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(PLACEMENT_PAGE);
@@ -56,6 +55,9 @@ export function PlaceableList({ items, searching = false }: { items?: PlaceableE
 
       <div id={listId} hidden={!expanded}>
         <div className="flex flex-col gap-1">
+          {status !== "ready" && <p role="status" className="text-xs text-ink-2">
+            {status === "partial" ? "Refresh the house to check positions before placing equipment." : "Checking positions…"}
+          </p>}
           {!items && (catalog.length > PLACEMENT_PAGE || query) ? (
             <Input
               type="search"
@@ -73,7 +75,7 @@ export function PlaceableList({ items, searching = false }: { items?: PlaceableE
             <ul className="flex flex-col gap-0.5">
               {shown.map(({ item: equipment, hint }, index) => (
                 <li key={equipment.assetId} className="flex items-center gap-1">
-                  <Link href={`/equipment/${encodeURIComponent(equipment.assetId)}`} scroll={false}
+                  <Link href={`/equipment/${encodeURIComponent(equipment.assetId)}`} scroll={false} prefetch={false}
                     className="min-w-0 flex-1 py-2 text-xs text-accent-text hover:underline [overflow-wrap:anywhere]"
                     aria-label={`Open record for ${equipment.name}`} title={equipment.name} aria-describedby={`${listId}-hint-${index}`}>
                     {equipment.name}
@@ -81,15 +83,15 @@ export function PlaceableList({ items, searching = false }: { items?: PlaceableE
                   </Link>
                   <button
                     type="button"
-                    disabled={saving}
-                    onClick={() => void requestEditSwitch(runtime,()=>{startPlacement(runtime,equipment);})}
+                    disabled={saving || status !== "ready"}
+                    onClick={() => void requestCatalogPlacement(runtime, equipment, items ? equipment.assignedRoomId ?? null : undefined)}
                     className="flex min-h-11 shrink-0 items-center gap-1 rounded border border-line px-2 text-xs font-medium text-ink hover:bg-surface-3 disabled:opacity-50 md:min-h-8"
                     aria-describedby={`${listId}-hint-${index}`}
                     // "Place" alone is the same name on every row; the equipment has to be in the
                     // accessible name for a screen reader (or a test) to tell the buttons apart.
                     aria-label={`Place ${equipment.name} in the model`}
                     title={
-                      !saving
+                      status !== "ready" ? "Equipment positions are unavailable." : !saving
                         ? `Place ${equipment.name} in the model`
                         : "Wait for the current save to finish"
                     }

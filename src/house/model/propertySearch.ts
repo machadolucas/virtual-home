@@ -117,16 +117,20 @@ export function placeableRows(items: readonly PlaceableEquipment[], assignments:
   });
 }
 
-export function visiblePlaceableRows(rows: ReturnType<typeof placeableRows>, current: PropertyTreeNode | undefined, terms: string[]) {
+/** Only carry a semantic room when this row came from a confirmed assignment. */
+export type PlaceableRow = PlaceableEquipment & { assignedRoomId?: string };
+
+export function visiblePlaceableRows(rows: ReturnType<typeof placeableRows>, current: PropertyTreeNode | undefined, terms: string[]): PlaceableRow[] {
   // Unassigned records remain discoverable property-wide. Only a confirmed room establishes scope.
   const scoped = terms.length || !current ? rows : rows.filter(({ room }) => room?.node === current || room?.places.includes(current));
-  return ranked(scoped, terms).map(({ item, room }) => room ? { ...item, locationName: room.node.label } : item);
+  return ranked(scoped, terms).map(({ item, room }) => room?.node.selection?.kind === "room"
+    ? { ...item, locationName: room.node.label, assignedRoomId: room.node.selection.id } : item);
 }
 
 /** Keep the initial list short without making identical names beyond the first page unreachable. */
 export const PLACEMENT_PAGE = 12;
 
-export function placeablePage(items: readonly PlaceableEquipment[], limit: number) {
+export function placeablePage(items: readonly PlaceableRow[], limit: number) {
   const keyOf = (item: PlaceableEquipment) => fold([item.name, item.locationName, item.category, item.status].join(" "));
   const counts = new Map<string, number>();
   for (const item of items) {
