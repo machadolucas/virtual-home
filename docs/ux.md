@@ -768,6 +768,8 @@ Everything is integer thousandths in the database and unit-aware on screen
   action. It is how a noticed discrepancy is recorded honestly (§1.8), and clamping it to zero
   would hide exactly the row somebody needs to see.
 
+Shopping forecasts include required quantities from open tasks. Optional supplies appear in
+the outlook with a separate total. Open a task directly from that list to check its requirements.
 Shopping accepts a one-time quantity from the list or from a stocked supply record. It shows
 the larger of that request and the forecast restock amount, since one purchase covers both.
 Recording an arrival reduces the reviewed request by the quantity actually received. A partial

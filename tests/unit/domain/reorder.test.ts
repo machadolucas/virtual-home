@@ -6,7 +6,7 @@
  * exist, never from a speculatively re-run recurrence rule, so every assertion here is about which
  * tasks a date range does and does not sweep in.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { maintenanceOccurrence, part, shoppingRequest } from "@/db/schema";
 import { ValidationError } from "@/domain/errors";
@@ -198,6 +198,90 @@ describe("reorderSuggestions", () => {
       expect(line.suggest).toBe(true);
       expect(line.suggestedOrderMilli).toBe(4_000);
       expect(line.reason).toContain("2 tasks in 30 days need 2 pcs");
+    });
+  });
+
+  describe("required and optional amounts", () => {
+    it("keeps optional tasks visible without using the stock needed for a required task", () => {
+      const partId = f.addPart({ name: "Seal" });
+      f.tx(tx => purchase(tx, f.ctx, { partId, qtyMilli: 1000 }));
+      const optional = f.addPlan({ title: "Check seals" });
+      f.addPlanMaterial(optional, partId, 2000, false);
+      const first = f.addOccurrence({ planId: optional });
+      const required = f.addPlan({ title: "Replace seal" });
+      f.addPlanMaterial(required, partId, 1000);
+      const second = f.addOccurrence({ planId: required, dueDate: "2026-06-11" });
+
+      const forecast = row(partId);
+      expect(forecast).toMatchObject({
+        expectedDemandMilli: 1000, projectedBalanceMilli: 0, suggest: false, suggestedOrderMilli: 0,
+        demandSources: [
+          { occurrenceId: first, qtyMilli: 2000, isRequired: false },
+          { occurrenceId: second, qtyMilli: 1000, isRequired: true },
+        ],
+      });
+      expect(forecast.reason).toContain("1 task in 30 days needs 1 pc");
+      expect(forecast.reason).toContain("2 pcs optional (excluded)");
+    });
+
+    it("does not invent a shortage before a future delivery when the plan makes a procedure supply optional", () => {
+      const partId = f.addPart({ name: "Oil", unit: "l", trackingMode: "measured" });
+      const { procedureId, versionId } = f.addProcedure({ materials: [{ partId, qtyMilli: 1000 }] });
+      const planId = f.addPlan({ title: "Inspect oil", procedureId });
+      f.addPlanMaterial(planId, partId, 625, false);
+      f.addOccurrence({ planId, procedureVersionId: versionId });
+      f.tx(tx => purchase(tx, f.ctx, {
+        partId, qtyMilli: 2000, occurredAtMs: instantOf("2026-06-15", "12:00", f.ctx.tz),
+      }));
+
+      const forecast = row(partId);
+      expect(forecast).toMatchObject({
+        expectedDemandMilli: 0, projectedBalanceMilli: 2000, suggest: false,
+        demandSources: [{ qtyMilli: 625, isRequired: false }],
+      });
+      expect(forecast.reason).toContain("0.625 l optional (excluded)");
+      expect(forecast.reason).toContain("2 l due in");
+      expect(forecast.reason).not.toMatch(/short by|needs?/);
+    });
+
+    it("still covers a threshold or explicit shopping request when the only task is optional", () => {
+      const partId = f.addPart({ name: "Filter", reorderThresholdMilli: 1000, reorderTargetMilli: 2000 });
+      const planId = f.addPlan({ title: "Inspect filters" });
+      f.addPlanMaterial(planId, partId, 4000, false);
+      f.addOccurrence({ planId });
+      expect(row(partId)).toMatchObject({ expectedDemandMilli: 0, suggestedOrderMilli: 2000 });
+      f.tx(tx => tx.insert(shoppingRequest).values({
+        partId, remainingMilli: 3000, version: "first", createdAtMs: 1, updatedAtMs: 1,
+      }).run());
+      expect(row(partId)).toMatchObject({ suggestedOrderMilli: 3000, reason: expect.stringContaining("One-time request") });
+    });
+
+    it("reads each material source once for a mix of plans and battery tasks", () => {
+      const filter = f.addPart({ name: "Filter" });
+      const battery = f.addPart({ name: "AAA" });
+      const fallback = f.addPart({ name: "Coin cell" });
+      const { procedureId, versionId } = f.addProcedure({ materials: [{ partId: filter, qtyMilli: 1000 }] });
+      const rule = f.addConditionRule({ defaultPartId: fallback });
+      for (let i = 0; i < 24; i++) {
+        const assetId = f.addAsset({ name: `Sensor ${i}` });
+        if (i % 2 === 0) f.addConsumable(assetId, battery, "battery", 2000);
+        f.addOccurrence({ source: "condition", conditionRuleId: rule, assetId });
+        const planId = f.addPlan({ title: `Service ${i}`, assetId, procedureId });
+        if (i % 2 === 0) f.addPlanMaterial(planId, filter, 3000, false);
+        f.addOccurrence({ planId, procedureVersionId: versionId, assetId });
+      }
+
+      const prepare = vi.spyOn(f.handle.sqlite, "prepare");
+      try {
+        const forecasts = new Map(suggestions().map(item => [item.partId, item]));
+        expect(forecasts.get(filter)?.expectedDemandMilli).toBe(12_000);
+        expect(forecasts.get(filter)?.demandSources).toHaveLength(24);
+        expect(forecasts.get(battery)?.expectedDemandMilli).toBe(24_000);
+        expect(forecasts.get(fallback)?.expectedDemandMilli).toBe(12_000);
+        expect(prepare.mock.calls.filter(([statement]) => /^select/i.test(statement)).length).toBeLessThanOrEqual(8);
+      } finally {
+        prepare.mockRestore();
+      }
     });
   });
 

@@ -25,7 +25,7 @@ import {
 } from "@/db/schema";
 import { ValidationError } from "@/domain/errors";
 import { addDaysLocal, isValidLocalDate, type LocalDate } from "@/domain/time";
-import { expectedMaterialsFor } from "@/domain/inventory";
+import { expectedMaterialsForTasks } from "@/domain/inventory";
 
 export interface DemandSource {
   /** `'plan'` for scheduled work, `'condition'` for a battery task, `'manual'` for ad-hoc. */
@@ -43,7 +43,7 @@ export interface ReorderSuggestion {
   unit: PartUnit;
   isKit: boolean;
   onHandMilli: number;
-  /** Everything the open tasks in the horizon are expected to consume. */
+  /** Required quantities only. Optional lines remain visible in demandSources. */
   expectedDemandMilli: number;
   /** Shelf stock plus recorded movements due within the horizon, less expected demand. */
   projectedBalanceMilli: number;
@@ -94,7 +94,16 @@ export function reorderSuggestions(tx: Db, options: ReorderOptions): ReorderSugg
   // Every open task that lands inside the horizon (overdue ones included — their due date is in
   // the past, which is still ≤ the horizon end).
   const occurrences = tx
-    .select()
+    .select({
+      id: maintenanceOccurrence.id,
+      source: maintenanceOccurrence.source,
+      title: maintenanceOccurrence.title,
+      dueDate: maintenanceOccurrence.dueDate,
+      planId: maintenanceOccurrence.planId,
+      procedureVersionId: maintenanceOccurrence.procedureVersionId,
+      assetId: maintenanceOccurrence.assetId,
+      conditionRuleId: maintenanceOccurrence.conditionRuleId,
+    })
     .from(maintenanceOccurrence)
     .where(
       and(
@@ -106,18 +115,24 @@ export function reorderSuggestions(tx: Db, options: ReorderOptions): ReorderSugg
     .all();
 
   const demand = new Map<string, DemandSource[]>();
-  for (const occurrence of occurrences) {
-    for (const line of expectedMaterialsFor(tx, occurrence)) {
-      const rows = demand.get(line.partId) ?? [];
-      rows.push({
-        kind: occurrence.source,
-        occurrenceId: occurrence.id,
-        title: occurrence.title,
-        dueDate: occurrence.dueDate,
-        qtyMilli: line.qtyMilli,
-        isRequired: line.isRequired,
-      });
-      demand.set(line.partId, rows);
+  // Bound SQL parameters even for a long horizon with many overdue tasks.
+  const batchSize = 500;
+  for (let start = 0; start < occurrences.length; start += batchSize) {
+    const batch = occurrences.slice(start, start + batchSize);
+    const materials = expectedMaterialsForTasks(tx, batch);
+    for (const occurrence of batch) {
+      for (const line of materials.get(occurrence.id)!) {
+        const rows = demand.get(line.partId) ?? [];
+        rows.push({
+          kind: occurrence.source,
+          occurrenceId: occurrence.id,
+          title: occurrence.title,
+          dueDate: occurrence.dueDate,
+          qtyMilli: line.qtyMilli,
+          isRequired: line.isRequired,
+        });
+        demand.set(line.partId, rows);
+      }
     }
   }
 
@@ -144,10 +159,18 @@ export function reorderSuggestions(tx: Db, options: ReorderOptions): ReorderSugg
     if (row.stockMode !== "stocked") continue;
 
     const demandSources = demand.get(row.id) ?? [];
-    const expectedDemandMilli = demandSources.reduce((sum, line) => sum + line.qtyMilli, 0);
+    let requiredCount = 0;
+    let expectedDemandMilli = 0;
+    let optionalMilli = 0;
     const days = stockByPart.get(row.id) ?? new Map<string, number>();
     const onHandMilli = days.get(today) ?? 0;
     for (const task of demandSources) {
+      if (!task.isRequired) {
+        optionalMilli += task.qtyMilli;
+        continue;
+      }
+      requiredCount++;
+      expectedDemandMilli += task.qtyMilli;
       const due = task.dueDate < today ? today : task.dueDate;
       days.set(due, (days.get(due) ?? 0) - task.qtyMilli);
     }
@@ -180,13 +203,16 @@ export function reorderSuggestions(tx: Db, options: ReorderOptions): ReorderSugg
     if (scheduledMilli !== 0) {
       fragments.push(`${quantityLabel(Math.abs(scheduledMilli), row.unit, row.isKit)} ${scheduledMilli > 0 ? "due in" : "due out"} within ${horizonDays} days`);
     }
-    if (demandSources.length > 0) {
-      const taskWord = demandSources.length === 1 ? "task" : "tasks";
-      const need = demandSources.length === 1 ? "needs" : "need";
+    if (requiredCount > 0) {
+      const taskWord = requiredCount === 1 ? "task" : "tasks";
+      const need = requiredCount === 1 ? "needs" : "need";
       fragments.push(
-        `${demandSources.length} ${taskWord} in ${horizonDays} days ${need} ` +
+        `${requiredCount} ${taskWord} in ${horizonDays} days ${need} ` +
           quantityLabel(expectedDemandMilli, row.unit, row.isKit),
       );
+    }
+    if (optionalMilli > 0) {
+      fragments.push(`${quantityLabel(optionalMilli, row.unit, row.isKit)} optional (excluded)`);
     }
     if (shortageMilli > 0 && shortageMilli > -projectedBalanceMilli) {
       fragments.push(`short by ${quantityLabel(shortageMilli, row.unit, row.isKit)} on ${shortageDay}`);

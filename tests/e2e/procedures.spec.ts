@@ -526,6 +526,7 @@ test("edit procedure and plan supply amounts inline and start optional supplies 
   await create.getByRole("textbox", { name: /^Name/ }).fill(part);
   await create.getByRole("button", { name: "Add the item", exact: true }).click();
   await expect(page).toHaveURL(/\/supplies\/[0-9a-f-]+$/);
+  const clipPath = new URL(page.url()).pathname;
   await page.goto("/procedures");
   await page.getByRole("button", { name: "New procedure", exact: true }).click();
   await page.getByRole("dialog", { name: "New procedure", exact: true }).getByLabel(/^Title/).fill(title);
@@ -549,7 +550,16 @@ test("edit procedure and plan supply amounts inline and start optional supplies 
   await procedure.getByRole("button", { name: "Edit procedure", exact: true }).click();
   await expect(amount).toHaveValue("2");
   await expect(procedure.getByRole("checkbox", { name: "Required", exact: true })).not.toBeChecked();
-  await openProcedureTask(page, title);
+  const taskPath = await openProcedureTask(page, title);
+  await page.goto(clipPath);
+  const outlook = page.locator("summary").filter({ hasText: "Shopping outlook" });
+  await expect(outlook).toContainText("No purchase suggested");
+  await outlook.press("Enter");
+  const source = page.getByRole("list", { name: "Tasks using this supply" }).getByRole("link", { name: new RegExp(title) });
+  await expect(source).toContainText("2 pcs");
+  await expect(source).toContainText("Optional");
+  await expect(source).toHaveAttribute("href", taskPath);
+  await source.click();
   await page.getByRole("dialog", { name: "Task", exact: true }).getByRole("button", { name: "Complete…", exact: true }).click();
   const record = page.getByRole("dialog", { name: "Record work" });
   await expect(record.getByRole("spinbutton", { name: `Quantity of ${part} used, in pcs` })).toHaveValue("0");

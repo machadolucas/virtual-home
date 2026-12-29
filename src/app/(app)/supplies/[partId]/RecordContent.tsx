@@ -307,22 +307,22 @@ export default async function PartDetailPage({
                   No open task in the horizon expects to use this.
                 </p>
               ) : (
-                <ul className="mt-4 flex list-none flex-col gap-1.5 border-t border-line pt-4">
+                <ul aria-label="Tasks using this supply" className="mt-4 divide-y divide-line border-t border-line">
                   {suggestion.demandSources.map((source) => (
-                    <li
-                      key={`${source.occurrenceId}-${source.qtyMilli}`}
-                      className="flex flex-wrap items-baseline gap-x-2 text-sm"
-                    >
-                      <span className="vh-tnum font-medium text-ink">
-                        {formatQuantity(source.qtyMilli, part.unit, part.isKit)}
-                      </span>
-                      <span className="text-ink-2">{source.title}</span>
-                      <span className="vh-tnum text-xs text-ink-3">due {source.dueDate}</span>
-                      {source.isRequired ? null : (
-                        <Badge tone="neutral" size="sm">
-                          optional
-                        </Badge>
-                      )}
+                    <li key={source.occurrenceId}>
+                      <Link href={`/tasks/${source.occurrenceId}`} prefetch={false} scroll={false}
+                        className="group flex min-h-11 items-center gap-3 py-2 text-sm">
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-accent-text group-hover:underline [overflow-wrap:anywhere]">{source.title}</span>
+                          <span className="vh-tnum text-xs text-ink-3">Due {source.dueDate}</span>
+                        </span>
+                        <span className="flex flex-col items-end gap-1">
+                          <span className="vh-tnum font-medium text-ink">
+                            {formatQuantity(source.qtyMilli, part.unit, part.isKit)}
+                          </span>
+                          {!source.isRequired && <Badge tone="neutral" size="sm">Optional</Badge>}
+                        </span>
+                      </Link>
                     </li>
                   ))}
                 </ul>

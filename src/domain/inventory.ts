@@ -15,7 +15,7 @@
  * Every function takes a `tx` that is already inside `writeTx()` (AGENTS.md rule 3); the top-level
  * entry points that open their own transaction live in `completion.ts` and `condition.ts`.
  */
-import { and, desc, eq, gt, isNull, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { newId } from "@/db/ids";
 import {
@@ -865,87 +865,86 @@ export function expectedMaterialsFor(
   occurrence: OccurrenceLike,
   options: ExpectedMaterialsOptions = {},
 ): ExpectedMaterial[] {
-  const out: ExpectedMaterial[] = [];
-  const seen = new Set<string>();
+  return expectedMaterialsForTasks(tx, [occurrence], options).get(occurrence.id)!;
+}
 
-  const push = (line: ExpectedMaterial): void => {
-    if (seen.has(line.partId)) return;
-    seen.add(line.partId);
-    out.push(line);
-  };
+/** Resolve one batch of tasks with at most one read per material source. Preserve the order
+ * within each source so the completion form and previously offered notification actions agree. */
+export function expectedMaterialsForTasks(
+  tx: Db,
+  tasks: readonly OccurrenceLike[],
+  options: ExpectedMaterialsOptions = {},
+): Map<string, ExpectedMaterial[]> {
+  const rolesFor = (task: OccurrenceLike): readonly ConsumableRole[] =>
+    options.consumableRoles ?? (task.source === "condition" ? ["battery"] : []);
+  const planIds = new Set<string>();
+  const versionIds = new Set<string>();
+  const assetIds = new Set<string>();
+  for (const task of tasks) {
+    if (task.planId !== null) planIds.add(task.planId);
+    if (task.procedureVersionId !== null) versionIds.add(task.procedureVersionId);
+    if (task.assetId !== null && rolesFor(task).length) assetIds.add(task.assetId);
+  }
+  const plans = Map.groupBy(planIds.size ? tx.select({
+    planId: planMaterial.planId, partId: planMaterial.partId,
+    qtyMilli: planMaterial.qtyMilli, isRequired: planMaterial.isRequired,
+  }).from(planMaterial).where(inArray(planMaterial.planId, [...planIds]))
+    .orderBy(planMaterial.id).all() : [], row => row.planId);
+  const versions = Map.groupBy(versionIds.size ? tx.select({
+    versionId: procedureMaterial.versionId, partId: procedureMaterial.partId,
+    qtyMilli: procedureMaterial.qtyMilli, isRequired: procedureMaterial.isRequired,
+  }).from(procedureMaterial).where(inArray(procedureMaterial.versionId, [...versionIds]))
+    .orderBy(procedureMaterial.id).all() : [], row => row.versionId);
+  const assets = Map.groupBy(assetIds.size ? tx.select({
+    assetId: assetConsumable.assetId, partId: assetConsumable.partId,
+    qtyMilli: assetConsumable.qtyMilli, role: assetConsumable.role,
+  }).from(assetConsumable).where(inArray(assetConsumable.assetId, [...assetIds]))
+    .orderBy(assetConsumable.id).all() : [], row => row.assetId);
 
-  if (occurrence.planId !== null) {
-    for (const row of tx
-      .select()
-      .from(planMaterial)
-      .where(eq(planMaterial.planId, occurrence.planId))
-      .orderBy(planMaterial.id)
-      .all()) {
-      push({
-        partId: row.partId,
-        qtyMilli: row.qtyMilli,
-        isRequired: row.isRequired,
-        source: "plan",
-      });
+  const result = new Map<string, ExpectedMaterial[]>();
+  const tasksByFallbackRule = new Map<string, string[]>();
+  for (const task of tasks) {
+    const lines = new Map<string, ExpectedMaterial>();
+    const push = (line: ExpectedMaterial) => {
+      if (!lines.has(line.partId)) lines.set(line.partId, line);
+    };
+    if (task.planId !== null) {
+      for (const { partId, qtyMilli, isRequired } of plans.get(task.planId) ?? []) {
+        push({ partId, qtyMilli, isRequired, source: "plan" });
+      }
+    }
+    if (task.procedureVersionId !== null) {
+      for (const { partId, qtyMilli, isRequired } of versions.get(task.procedureVersionId) ?? []) {
+        push({ partId, qtyMilli, isRequired, source: "procedure" });
+      }
+    }
+    if (task.assetId !== null) {
+      const roles = rolesFor(task);
+      for (const { partId, qtyMilli, role } of assets.get(task.assetId) ?? []) {
+        if (roles.includes(role)) push({ partId, qtyMilli, isRequired: true, source: "asset_consumable", role });
+      }
+    }
+    const resolved = [...lines.values()];
+    result.set(task.id, resolved);
+    // Even an optional instruction suppresses the fallback, as it does at completion.
+    if (!resolved.length && task.conditionRuleId !== null) {
+      const waiting = tasksByFallbackRule.get(task.conditionRuleId) ?? [];
+      waiting.push(task.id);
+      tasksByFallbackRule.set(task.conditionRuleId, waiting);
     }
   }
 
-  if (occurrence.procedureVersionId !== null) {
-    for (const row of tx
-      .select()
-      .from(procedureMaterial)
-      .where(eq(procedureMaterial.versionId, occurrence.procedureVersionId))
-      .orderBy(procedureMaterial.id)
-      .all()) {
-      push({
-        partId: row.partId,
-        qtyMilli: row.qtyMilli,
-        isRequired: row.isRequired,
-        source: "procedure",
-      });
+  if (tasksByFallbackRule.size) {
+    const rules = tx.select({ id: conditionRule.id, defaultPartId: conditionRule.defaultPartId })
+      .from(conditionRule).where(inArray(conditionRule.id, [...tasksByFallbackRule.keys()])).all();
+    for (const { id, defaultPartId } of rules) {
+      if (!defaultPartId) continue;
+      for (const taskId of tasksByFallbackRule.get(id) ?? []) {
+        result.set(taskId, [{ partId: defaultPartId, qtyMilli: 1000, isRequired: true, source: "condition_rule" }]);
+      }
     }
   }
-
-  const roles: readonly ConsumableRole[] =
-    options.consumableRoles ?? (occurrence.source === "condition" ? (["battery"] as const) : []);
-
-  if (occurrence.assetId !== null && roles.length > 0) {
-    const consumables = tx
-      .select()
-      .from(assetConsumable)
-      .where(eq(assetConsumable.assetId, occurrence.assetId))
-      .orderBy(assetConsumable.id)
-      .all()
-      .filter((row) => roles.includes(row.role));
-    for (const row of consumables) {
-      push({
-        partId: row.partId,
-        qtyMilli: row.qtyMilli,
-        isRequired: true,
-        source: "asset_consumable",
-        role: row.role,
-      });
-    }
-  }
-
-  // A battery task with no `asset_consumable` row still needs a part: the rule's default, ×1.
-  if (out.length === 0 && occurrence.conditionRuleId !== null) {
-    const rule = tx
-      .select()
-      .from(conditionRule)
-      .where(eq(conditionRule.id, occurrence.conditionRuleId))
-      .get();
-    if (rule?.defaultPartId) {
-      push({
-        partId: rule.defaultPartId,
-        qtyMilli: 1000,
-        isRequired: true,
-        source: "condition_rule",
-      });
-    }
-  }
-
-  return out;
+  return result;
 }
 
 /** Load an occurrence in the shape `expectedMaterialsFor` wants. */

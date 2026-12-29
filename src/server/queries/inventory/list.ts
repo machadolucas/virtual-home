@@ -211,7 +211,7 @@ export function listSupplies(
       projectedBalanceMilli:
         suggestion?.projectedBalanceMilli ?? level?.onHandMilli ?? 0,
       suggestedOrderMilli: suggestion?.suggestedOrderMilli ?? 0,
-      demandTaskCount: suggestion?.demandSources.length ?? 0,
+      demandTaskCount: suggestion?.demandSources.filter(source => source.isRequired).length ?? 0,
       reorderThresholdMilli: row.reorderThresholdMilli,
       reorderTargetMilli: row.reorderTargetMilli,
       leadTimeDays: row.leadTimeDays,
