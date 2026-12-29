@@ -8,6 +8,7 @@ import { getDb, writeTx, type Db } from "@/db/client";
 import { newId } from "@/db/ids";
 import { idempotencyKey, infraRoute, system, systemAsset } from "@/db/schema";
 import { writeAudit } from "@/domain/inventory";
+import { systemNameKey } from "@/features/assets/systemName";
 import { RowIdSchema } from "@/features/projects/wire";
 import { freshAction, SYSTEM_ROUTES_RECEIPT_PREFIX } from "@/server/api/action";
 import { conflict, HttpError } from "@/server/api/handler";
@@ -44,14 +45,13 @@ const input = z.discriminatedUnion("operation", [
 
 type Result = { changedCount: number; createdSystemId?: string; addedCount?: number };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const nameKey = (name: string) => name.normalize().trim().replace(/\s+/gu, " ").toLowerCase();
 
 function reviewedTarget(tx: Db, selection: z.infer<typeof input>["selection"]) {
   if (selection.operation === "create") {
     // Compare inside BEGIN IMMEDIATE so a second create sees the first one, even across sessions.
-    const key = nameKey(selection.name);
+    const key = systemNameKey(selection.name);
     const active = tx.select({ name: system.name }).from(system).where(eq(system.status, "active")).all();
-    if (active.some(row => nameKey(row.name) === key)) throw conflict("system_name_taken");
+    if (active.some(row => systemNameKey(row.name) === key)) throw conflict("system_name_taken");
     return { id: newId(), name: selection.name, updatedAtMs: 0 };
   }
   const target = tx.select().from(system).where(eq(system.id, selection.systemId)).get();

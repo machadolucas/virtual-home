@@ -9,6 +9,7 @@ import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { writeAudit } from "@/domain/inventory";
 import { houseSymbolGroups, matchesSymbol } from "@/features/assets/houseSymbols";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
+import { systemNameKey } from "@/features/assets/systemName";
 import { action, freshAction } from "@/server/api/action";
 import { HttpError } from "@/server/api/handler";
 import { houseGroupCandidates } from "@/server/queries/assets/houseGroups";
@@ -120,10 +121,6 @@ export const upsertSystem = action(upsertSystemInput, async (input, session) => 
       if (input.expectedHouseGroup) {
         if (before || input.status !== "active") throw new ConflictError("house_group_changed");
         requireHouseGroup(tx, session.user.id, ids, input);
-        const key = (name: string) => name.normalize().trim().replace(/\s+/gu, " ").toLowerCase();
-        const name = key(input.name);
-        const active = tx.select({ name: system.name }).from(system).where(eq(system.status, "active")).all();
-        if (active.some(row => key(row.name) === name)) throw new ConflictError("system_name_taken");
       }
       if (before && input.expectedImport) throw new ConflictError("ha_import_unavailable");
       requireImportedEquipment(tx, session.user.id, input.expectedImport, ids);
@@ -138,6 +135,22 @@ export const upsertSystem = action(upsertSystemInput, async (input, session) => 
       if (locations.length > 0 && tx.select({ id: location.id }).from(location)
         .where(inArray(location.id, locations)).all().length !== locations.length) {
         throw new ConflictError("equipment_location_unavailable");
+      }
+
+      // House groups require a distinct name. Other callers can explicitly review all matches.
+      // Omission preserves older callers, and pre-existing duplicates can still be maintained.
+      const reviewed = input.expectedHouseGroup ? [] : input.reviewedActiveNames;
+      if (reviewed && input.status === "active") {
+        const key = systemNameKey(input.name);
+        if (before?.status !== "active" || systemNameKey(before.name) !== key) {
+          const matches = tx.select({ id: system.id, name: system.name }).from(system)
+            .where(eq(system.status, "active")).all()
+            .filter(row => row.id !== id && systemNameKey(row.name) === key);
+          const expected = new Set(reviewed);
+          if (matches.length !== expected.size || matches.some(row => !expected.has(row.id))) {
+            throw new ConflictError("system_name_taken");
+          }
+        }
       }
 
       const at = nowMs();

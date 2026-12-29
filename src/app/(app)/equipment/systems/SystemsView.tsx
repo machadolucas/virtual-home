@@ -4,33 +4,26 @@ import { useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import type { Route } from "next";
-import { ArrowLeft, ChevronRight, MapPin, Network } from "lucide-react";
+import { ArrowLeft, ChevronRight, Network } from "lucide-react";
 import type { EquipmentHouseDestination } from "@/server/queries/equipmentHouse";
 import type { MemberWork, SystemWork } from "@/server/queries/maintenance/systemWork";
 import type { SystemRoute } from "@/server/queries/assets/systemRoutes";
 import { Badge, EmptyState, Panel, buttonClasses } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell";
-import type { SystemMember, SystemRow } from "@/server/queries/assets/systems";
-import { ASSET_STATUS_LABEL, SYSTEM_KIND_LABEL, SYSTEM_STATUS_LABEL } from "@/features/assets/labels";
+import type { SystemRow } from "@/server/queries/assets/systems";
+import { SYSTEM_KIND_LABEL, SYSTEM_STATUS_LABEL } from "@/features/assets/labels";
 import { resolveRouteFocus, systemsScope } from "@/features/assets/routeFocus";
 import type { PickerOption } from "./SystemPicker";
 import { DeleteSystemButton, SystemDialog } from "./SystemsEditor";
-import { equipmentPlace } from "./place";
 import { EquipmentWork, SystemMaintenance } from "./SystemMaintenance";
 import { FocusedRoute, SystemRoutes, UnassignedRoutes } from "./SystemRoutes";
 import { HouseGroups } from "./HouseGroups";
 import type { HouseGroupCandidate } from "@/server/queries/assets/houseGroups";
 import type { ModelGroup } from "@/server/queries/assets/modelGroups";
+import { MemberList, memberDetails } from "./MemberList";
 
-function memberDetails(member: SystemMember) {
-  return [
-    member.replaced ? "Replaced" : member.status !== "installed" && ASSET_STATUS_LABEL[member.status],
-    equipmentPlace(member),
-    member.role,
-  ].filter(Boolean).join(" · ");
-}
-
-export function SystemsView({ systems, assets, locations, units, places, work, memberWork, routes, accountId, candidates, models }: {
+export function SystemsView({ systems, assets, historicalHints, locations, units, places, work, memberWork, routes, accountId, candidates, models }: {
+  historicalHints: ReadonlyMap<string, string>;
   models: ModelGroup[];
   accountId: string;
   candidates: HouseGroupCandidate[];
@@ -54,7 +47,9 @@ export function SystemsView({ systems, assets, locations, units, places, work, m
   const overview = last.routeId === undefined && last.systemId === undefined;
   const focus = last.routeId === undefined ? null : resolveRouteFocus(last.routeId, routes, systems);
   const focused = overview ? systems : systems.filter(row => row.id === (focus?.system?.id ?? last.systemId));
-  const current = new Set(assets.map((item) => item.value));
+  const hints = new Map(historicalHints);
+  for (const item of assets) hints.set(item.value, item.hint);
+  const activeNames = systems.filter(row => row.status === "active").map(({ id, name, kind }) => ({ id, name, kind }));
 
   return (
     <PageScroll>
@@ -69,7 +64,7 @@ export function SystemsView({ systems, assets, locations, units, places, work, m
               All equipment
             </Link>
             {overview ? (
-              <SystemDialog assets={assets} locations={locations} models={models} />
+              <SystemDialog assets={assets} locations={locations} models={models} activeNames={activeNames} />
             ) : (
               <Link href="/equipment/systems" className={`${buttonClasses({ variant: "secondary" })} min-h-11 sm:min-h-9`}>
                 All systems
@@ -100,10 +95,10 @@ export function SystemsView({ systems, assets, locations, units, places, work, m
         const activity = work.get(system.id) ?? { tasks: [], schedules: [] };
         const equipmentWork = memberWork.get(system.id);
         const linked = routes.get(system.id) ?? [];
-        const historical = system.members.filter((member) => !current.has(member.assetId)).map((member) => ({
+        const historical = system.members.filter((member) => historicalHints.has(member.assetId)).map((member) => ({
           value: member.assetId,
           label: member.assetName,
-          hint: memberDetails(member),
+          hint: [memberDetails(member), hints.get(member.assetId)].filter(Boolean).join(" · "),
         }));
         const activeCount = memberAssetIds.length - historical.length;
         return (
@@ -122,6 +117,7 @@ export function SystemsView({ systems, assets, locations, units, places, work, m
             actions={
               <>
                 <SystemDialog
+                  activeNames={activeNames}
                   models={models}
                   assets={historical.length ? [...historical, ...assets] : assets}
                   locations={locations}
@@ -158,12 +154,13 @@ export function SystemsView({ systems, assets, locations, units, places, work, m
                 <dd className="mt-1 text-ink-2">
                   {system.declaredLocations.length === 0 ? "Coverage not specified" : system.declaredLocations.map((location, i) => {
                     const destination = places.get(location.id);
+                    const label = [location.parentName, location.name].filter(Boolean).join(" · ");
                     return <span key={location.id}>
                       {i > 0 && ", "}
                       {!overview && destination ? (
                         <Link href={destination.href as Route} prefetch={false} title="Show in House"
-                          className="text-accent-text underline decoration-line-strong underline-offset-2">{location.name}</Link>
-                      ) : location.name}
+                          className="text-accent-text underline decoration-line-strong underline-offset-2">{label}</Link>
+                      ) : label}
                     </span>;
                   })}
                 </dd>
@@ -192,39 +189,7 @@ export function SystemsView({ systems, assets, locations, units, places, work, m
             </div>
             {!overview && <HouseGroups key={system.id} accountId={accountId} candidates={candidates}
               systems={systems} destination={system} />}
-            {memberAssetIds.length === 0 ? (
-              <p className="mt-1 text-sm text-ink-2">Edit this system to add equipment.</p>
-            ) : (
-              <ul className="mt-1 grid list-none gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
-                {(overview ? system.members.slice(0, 3) : system.members).map((member) => {
-                  const unit = !overview && units.get(member.assetId);
-                  return <li key={member.assetId} className="flex min-w-0 items-center gap-1">
-                    <Link
-                      href={`/equipment/${member.assetId}`}
-                      prefetch={false}
-                      className="min-w-0 flex-1 rounded-md py-2 text-sm text-accent-text [overflow-wrap:anywhere] hover:bg-surface-2"
-                    >
-                      <span className="underline decoration-line-strong underline-offset-2">{member.assetName}</span>
-                      <span className="block text-xs leading-5 text-ink-3">{memberDetails(member)}</span>
-                    </Link>
-                    {unit && <Link href={unit.href as Route} prefetch={false} title={unit.label}
-                      aria-label={`${unit.label} for ${member.assetName}`}
-                      className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-accent-text hover:bg-surface-2">
-                      <MapPin aria-hidden="true" className="size-4" />
-                      {unit.selection.kind === "equipment" ? "Locate" : "Room"}
-                    </Link>}
-                  </li>;
-                })}
-                {overview && memberAssetIds.length > 3 && (
-                  <li className="col-span-full">
-                    <Link href={`/equipment/systems?system=${encodeURIComponent(system.id)}`}
-                      className="inline-flex min-h-11 items-center text-sm text-accent-text hover:underline">
-                      Show all {memberAssetIds.length} equipment records
-                    </Link>
-                  </li>
-                )}
-              </ul>
-            )}
+            <MemberList system={system} overview={overview} units={units} hints={hints} />
           </Panel>
         );
       })}

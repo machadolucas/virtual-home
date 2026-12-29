@@ -2,6 +2,7 @@ import "server-only";
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { equipmentDirectoryLocationId } from "../equipmentHouse";
 import { mappedHouseLocations } from "../houseLocations";
+import { equipmentPlaceFields, equipmentPlaceParent } from "./equipmentChoices";
 import type { Db } from "@/db/client";
 import {
   asset,
@@ -17,7 +18,9 @@ import {
 export interface SystemMember {
   assetId: string;
   assetName: string;
+  locationId?: string | null;
   locationName: string | null;
+  parentName?: string | null;
   role: string | null;
   status: AssetStatus;
   replaced: boolean;
@@ -33,8 +36,21 @@ export interface SystemRow {
   updatedAtMs: number;
   members: SystemMember[];
   /** Locations the system declares it spans, plus the locations its members sit in. */
-  declaredLocations: { id: string; name: string }[];
+  declaredLocations: { id: string; name: string; parentName?: string | null }[];
   memberLocationNames: string[];
+}
+
+/** A room can contain many units, and different floors can have rooms with the same name. */
+function memberLocationNames(members: SystemMember[]) {
+  const places = new Map<string, { name: string; parent: string | null }>();
+  for (const member of members) {
+    if (member.replaced || (member.status !== "installed" && member.status !== "planned") ||
+      member.mappedKind === "floor" || !member.locationId || !member.locationName) continue;
+    places.set(member.locationId, { name: member.locationName, parent: member.parentName ?? null });
+  }
+  const byName = Map.groupBy(places.values(), place => place.name);
+  return [...byName.values()].flatMap(group => group.map(({ name, parent }) =>
+    group.length > 1 && parent ? `${parent} · ${name}` : name)).sort();
 }
 
 /**
@@ -56,7 +72,8 @@ export function listSystems(tx: Db): SystemRow[] {
       systemId: systemAsset.systemId,
       assetId: asset.id,
       assetName: asset.name,
-      ...placeColumns,
+      locationId: location.id,
+      ...equipmentPlaceFields,
       status: asset.status,
       replacedBy: asset.replacedByAssetId,
       role: systemAsset.role,
@@ -64,14 +81,17 @@ export function listSystems(tx: Db): SystemRow[] {
     .from(systemAsset)
     .innerJoin(asset, eq(asset.id, systemAsset.assetId))
     .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
+    .leftJoin(equipmentPlaceParent, eq(equipmentPlaceParent.id, location.parentId))
     .where(inArray(systemAsset.systemId, ids))
-    .orderBy(asc(asset.name))
+    .orderBy(asc(asset.name), asc(equipmentPlaceParent.name), asc(location.name), asc(asset.id))
     .all()) {
     const members = membersBySystem.get(row.systemId) ?? [];
     members.push({
       assetId: row.assetId,
       assetName: row.assetName,
+      locationId: row.locationId,
       locationName: row.locationName,
+      parentName: row.parentName,
       mappedKind: mappedKind(row),
       role: row.role,
       status: row.status,
@@ -80,20 +100,22 @@ export function listSystems(tx: Db): SystemRow[] {
     membersBySystem.set(row.systemId, members);
   }
 
-  const locationsBySystem = new Map<string, { id: string; name: string }[]>();
+  const locationsBySystem = new Map<string, SystemRow["declaredLocations"]>();
   for (const row of tx
     .select({
       systemId: systemLocation.systemId,
       id: location.id,
       name: location.name,
+      parentName: equipmentPlaceParent.name,
     })
     .from(systemLocation)
     .innerJoin(location, eq(location.id, systemLocation.locationId))
+    .leftJoin(equipmentPlaceParent, eq(equipmentPlaceParent.id, location.parentId))
     .where(inArray(systemLocation.systemId, ids))
-    .orderBy(asc(location.name))
+    .orderBy(asc(location.name), asc(equipmentPlaceParent.name), asc(location.id))
     .all()) {
     const places = locationsBySystem.get(row.systemId) ?? [];
-    places.push({ id: row.id, name: row.name });
+    places.push({ id: row.id, name: row.name, parentName: row.parentName });
     locationsBySystem.set(row.systemId, places);
   }
 
@@ -108,14 +130,7 @@ export function listSystems(tx: Db): SystemRow[] {
       updatedAtMs: row.updatedAtMs,
       members,
       declaredLocations: locationsBySystem.get(row.id) ?? [],
-      memberLocationNames: [
-        ...new Set(
-          members
-            .filter((member) => member.mappedKind !== "floor")
-            .map((member) => member.locationName)
-            .filter((value): value is string => value !== null),
-        ),
-      ].sort(),
+      memberLocationNames: memberLocationNames(members),
     };
   });
 }
@@ -123,12 +138,6 @@ export function listSystems(tx: Db): SystemRow[] {
 export function readSystem(tx: Db, systemId: string): SystemRow | null {
   return listSystems(tx).find((row) => row.id === systemId) ?? null;
 }
-
-const placeColumns = {
-  assignedLocationId: asset.locationId,
-  locationName: location.name,
-  locationKind: location.kind,
-};
 
 function mappedKind(row: { assignedLocationId: string | null; locationKind: string | null }): SystemMember["mappedKind"] {
   if (row.assignedLocationId !== null) return null;
@@ -146,12 +155,13 @@ export function systemEquipmentOptions(tx: Db, ids?: readonly string[]) {
     status: asset.status,
     isVirtual: asset.isVirtual,
     placeId: location.id,
-    ...placeColumns,
+    ...equipmentPlaceFields,
   }).from(asset)
     .leftJoin(location, eq(location.id, equipmentDirectoryLocationId))
+    .leftJoin(equipmentPlaceParent, eq(equipmentPlaceParent.id, location.parentId))
     .where(and(isNull(asset.replacedByAssetId), inArray(asset.status, ["installed", "planned"]),
       ids && inArray(asset.id, [...ids])))
-    .orderBy(asc(asset.name))
+    .orderBy(asc(asset.name), asc(equipmentPlaceParent.name), asc(location.name), asc(asset.id))
     .all();
 
   // Coverage is a suggestion from the directory's effective room. An explicit assignment,

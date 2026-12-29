@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { SYSTEM_KIND_LABEL } from "@/features/assets/labels";
+import { matchingSystems, NameReview, systemOptions } from "./systems/NameReview";
 import { SYMBOL_LABEL, type PlacementSymbol } from "@/house/model/placementSymbols";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import type { equipmentRooms } from "@/features/assets/coverageRooms";
@@ -43,10 +44,6 @@ function units(count: number) {
   return `${count} ${count === 1 ? "unit" : "units"}`;
 }
 
-function nameKey(name: string) {
-  return name.normalize().trim().replace(/\s+/gu, " ").toLowerCase();
-}
-
 export function AddToSystemDialog({
   review: { systems, rows, expectedImport, expectedHouseGroup },
   picker,
@@ -67,7 +64,7 @@ export function AddToSystemDialog({
   const [coverRooms, setCoverRooms] = useState(false);
   const rooms = picker?.rooms;
   const step = useRef<HTMLDivElement>(null);
-  const sameName = picker ? systems.filter(choice => nameKey(choice.name) === nameKey(picker.name)) : [];
+  const sameName = picker ? matchingSystems(systems, picker.name) : [];
   const fixed = picker?.destinationId;
   const [mode, setMode] = useState<"existing" | "new">(fixed || (picker ? sameName : systems).length ? "existing" : "new");
   const exact = sameName.length === 1 ? sameName[0] : undefined;
@@ -75,6 +72,8 @@ export function AddToSystemDialog({
   const [name, setName] = useState(sameName.length ? "" : picker?.name ?? "");
   const [kind, setKind] = useState(picker?.kind ?? "");
   const creating = mode === "new";
+  const matches = creating ? matchingSystems(systems, name) : [];
+  const [separate, setSeparate] = useState(false);
   const system = creating ? undefined : systems.find(choice => choice.id === systemId);
   const members = new Set(system?.memberAssetIds);
   const additions = rows.filter(row => !members.has(row.id));
@@ -96,7 +95,7 @@ export function AddToSystemDialog({
   const stale = Boolean(picker && (call.error === messages.house_group_changed ||
     call.error === messages.equipment_changed || call.error === messages.system_changed));
   const locked = call.pending || call.unconfirmed || stale;
-  const ready = !tooMany && (creating ? Boolean(name.trim() && kind) : Boolean(system && additions.length));
+  const ready = !tooMany && (creating ? Boolean(name.trim() && kind && (!matches.length || (separate && !picker))) : Boolean(system && additions.length));
 
   // Keep the search, checks and edited destination when moving between the two steps.
   useLayoutEffect(() => {
@@ -110,6 +109,7 @@ export function AddToSystemDialog({
     if (creating) {
       create.run({
         name: name.trim(), kind,
+        ...(!picker && { reviewedActiveNames: matches.map(row => row.id) }),
         ...checks,
         ...(coverRooms && rooms && !rooms.tooMany ? rooms.selection : {}),
         members: rows.map(row => ({ assetId: row.id })),
@@ -177,6 +177,7 @@ export function AddToSystemDialog({
             onValueChange={next => {
               call.reset();
               setCoverRooms(false);
+              setSeparate(false);
               setMode(next);
             }}
             items={[
@@ -193,6 +194,7 @@ export function AddToSystemDialog({
                   aria-invalid={invalid} aria-describedby={describedBy}
                   value={name} onChange={event => {
                     if (create.error === messages.system_name_taken) create.reset();
+                    setSeparate(false);
                     setName(event.target.value);
                   }} />
               )}
@@ -218,14 +220,22 @@ export function AddToSystemDialog({
                   add.reset();
                   setSystemId(id);
                 }}
-                options={systems.map(choice => ({
-                  value: choice.id, label: choice.name,
-                  hint: `${SYSTEM_KIND_LABEL[choice.kind]} · ${units(choice.memberCount ?? choice.memberAssetIds.length)}`,
-                }))}
+                options={systemOptions(systems, choice =>
+                  `${SYSTEM_KIND_LABEL[choice.kind]} · ${units(choice.memberCount ?? choice.memberAssetIds.length)}`)}
               />
             )}
           </Field>
         )}
+        {creating && <NameReview matches={matches} disabled={locked} keepSeparate={separate}
+          onKeepSeparate={picker ? undefined : setSeparate}
+          onUse={id => {
+            create.reset();
+            add.reset();
+            setSeparate(false);
+            setCoverRooms(false);
+            setSystemId(id);
+            setMode("existing");
+          }} />}
         {creating && rooms && !rooms.tooMany && rooms.labels.length > 0 && (
           <div className="[overflow-wrap:anywhere]">
             <Checkbox disabled={locked} checked={coverRooms} onCheckedChange={value => setCoverRooms(value === true)}

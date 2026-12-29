@@ -311,6 +311,9 @@ const expectedHouseGroup = z.strictObject({
 export const upsertSystemInput = z.object({
   expectedImport: importSystemReviewInput.optional(),
   expectedHouseGroup,
+  /** Other active system IDs reviewed for this name. A blank list expects no matches. */
+  reviewedActiveNames: z.array(z.string().min(1).max(128)).max(1000)
+    .refine(ids => new Set(ids).size === ids.length).optional(),
   coverageSources: z.array(z.strictObject({
     assetId: z.string().min(1).max(128),
     locationId: z.string().min(1).max(128),

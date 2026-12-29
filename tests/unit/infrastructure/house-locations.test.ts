@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
-import { asset, assetPlacement, householdSetting, location, modelNode, system, systemAsset } from "@/db/schema";
+import { asset, assetPlacement, householdSetting, location, modelNode, system, systemAsset, systemLocation } from "@/db/schema";
 import { equipmentLocationScope, installedMapMatches, locationRecordLinks, mappedHouseLocations } from "@/server/queries/houseLocations";
 import { listPlanTargets, resolveTargets } from "@/server/queries/maintenance/targets";
 import { listSystems, systemEquipmentOptions } from "@/server/queries/assets/systems";
@@ -110,10 +110,71 @@ it("distinguishes a mapped room from a reference level in system members and cho
   expect(result.memberLocationNames).toEqual(["Studio"]);
   expect(result.declaredLocations).toEqual([]);
   expect(result.members).toMatchObject([
-    { assetId: level, mappedKind: "floor", locationName: "Lower level" },
-    { assetId: room, mappedKind: "room", locationName: "Studio" },
+    { assetId: level, mappedKind: "floor", locationId: "lower", locationName: "Lower level", parentName: "Fixture house" },
+    { assetId: room, mappedKind: "room", locationId: "studio", locationName: "Studio", parentName: "Lower level" },
   ]);
   expect(systemEquipmentOptions(db)).toMatchObject([
-    { id: level, mappedKind: "floor" }, { id: room, mappedKind: "room" },
+    { id: level, mappedKind: "floor", parentName: "Fixture house", coverageRoomId: null },
+    { id: room, mappedKind: "room", parentName: "Lower level", coverageRoomId: "studio" },
+  ]);
+  writeTx(db, tx => tx.update(assetPlacement).set({ needsReconciliation: true }).where(eq(assetPlacement.id, room)).run());
+  const stale = listSystems(db)[0]!;
+  expect(stale.memberLocationNames).toEqual([]);
+  expect(stale.members.find(row => row.assetId === room)).toMatchObject({
+    locationId: null, locationName: null, parentName: null, mappedKind: null,
+  });
+  expect(systemEquipmentOptions(db, [room])).toMatchObject([{ id: room, parentName: null, coverageRoomId: null }]);
+});
+
+it("keeps duplicate room names on separate floors and historical members out of current places in three queries", () => {
+  const { db, sqlite } = h.handle;
+  const lower = seedAsset(h.handle, "Fan");
+  const upper = seedAsset(h.handle, "Fan");
+  const other = seedAsset(h.handle, "Switch");
+  const retired = seedAsset(h.handle, "Retired gauge");
+  const replaced = seedAsset(h.handle, "Former fan");
+  const stamps = { createdAtMs: 1, updatedAtMs: 1 };
+  writeTx(db, tx => {
+    tx.insert(location).values({ id: "upper", name: "Upper level", kind: "floor", slug: "upper", parentId: "house", ...stamps }).run();
+    tx.insert(location).values({ id: "upstairs", name: "Studio", kind: "room", slug: "upstairs", parentId: "upper", ...stamps }).run();
+    tx.update(asset).set({ locationId: "studio", replacesAssetId: replaced }).where(eq(asset.id, lower)).run();
+    tx.update(asset).set({ locationId: "studio" }).where(eq(asset.id, other)).run();
+    tx.update(asset).set({ locationId: "upstairs", status: "planned" }).where(eq(asset.id, upper)).run();
+    tx.update(asset).set({ locationId: "yard", status: "retired", removedOn: "2026-09-10" }).where(eq(asset.id, retired)).run();
+    tx.update(asset).set({ locationId: "garage", status: "removed", removedOn: "2026-09-10", replacedByAssetId: lower })
+      .where(eq(asset.id, replaced)).run();
+    tx.insert(system).values([
+      { id: "fans", name: "Fans", kind: "ventilation", ...stamps },
+      { id: "lights", name: "Lights", kind: "electrical", ...stamps },
+    ]).run();
+    tx.insert(systemAsset).values([lower, upper, other, retired, replaced].map(assetId => ({
+      systemId: "fans", assetId, role: assetId === lower ? "Extract" : null,
+    }))).run();
+    tx.insert(systemAsset).values({ systemId: "lights", assetId: other, role: "Control" }).run();
+    tx.insert(systemLocation).values([
+      { systemId: "fans", locationId: "upstairs" }, { systemId: "fans", locationId: "studio" },
+    ]).run();
+  });
+  const queries = vi.spyOn(sqlite, "prepare");
+  try {
+    const [fans, lights] = listSystems(db);
+    expect(queries).toHaveBeenCalledTimes(3);
+    expect(fans?.memberLocationNames).toEqual(["Lower level · Studio", "Upper level · Studio"]);
+    expect(fans?.declaredLocations).toEqual([
+      { id: "studio", name: "Studio", parentName: "Lower level" },
+      { id: "upstairs", name: "Studio", parentName: "Upper level" },
+    ]);
+    expect(fans?.members).toHaveLength(5);
+    expect(fans?.members.find(row => row.assetId === lower)).toMatchObject({
+      locationId: "studio", locationName: "Studio", parentName: "Lower level", role: "Extract",
+    });
+    expect(fans?.members.find(row => row.assetId === replaced)).toMatchObject({ replaced: true, locationId: "garage" });
+    expect(lights).toMatchObject({ memberLocationNames: ["Studio"], members: [{ assetId: other, role: "Control" }] });
+  } finally {
+    queries.mockRestore();
+  }
+  expect(systemEquipmentOptions(db, [upper, lower, retired, replaced])).toMatchObject([
+    { id: lower, locationName: "Studio", parentName: "Lower level", coverageRoomId: "studio" },
+    { id: upper, locationName: "Studio", parentName: "Upper level", coverageRoomId: null },
   ]);
 });

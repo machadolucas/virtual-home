@@ -21,8 +21,9 @@ export interface HouseGroupCandidate {
 /** Reuse the directory's positioned, current physical markers. Never infer a group from a name or category. */
 export function houseGroupCandidates(
   db: Db, ids?: string[], sharedModels?: ReadonlyMap<string, EquipmentModel>,
+  sharedSymbols?: ReadonlyMap<string, PlacementSymbol>,
 ): HouseGroupCandidate[] {
-  const symbols = equipmentHouseSymbols(db, ids);
+  const symbols = sharedSymbols && !ids ? sharedSymbols : equipmentHouseSymbols(db, ids);
   const grouped = [...symbols].filter(([, symbol]) => houseSymbolGroups.some(group => matchesSymbol(group.value, symbol)));
   if (!grouped.length) return [];
   const assigned = db.select({ id: systemAsset.assetId }).from(systemAsset)

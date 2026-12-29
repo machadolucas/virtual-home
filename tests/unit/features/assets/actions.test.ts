@@ -1595,12 +1595,83 @@ describe("systems", () => {
     const details = { name: "ROOM    Sensors", kind: "other" };
     const { systemId } = unwrap(await upsertSystem(details));
     expect(expectRefusal(await upsertSystem(input))).toBe("system_name_taken");
+    expect(expectRefusal(await upsertSystem({ ...input, reviewedActiveNames: [systemId] }))).toBe("system_name_taken");
     unwrap(await upsertSystem({ ...details, systemId, status: "decommissioned" }));
     const created = unwrap(await upsertSystem(input));
     expect(unwrap(await upsertSystem(input))).toEqual(created);
     expect(readMembers(created.systemId)).toEqual([{ systemId: created.systemId, assetId: first.assetId, role: null }]);
     expect(houseGroupCandidates(world.handle.db).map(row => row.id)).toEqual([review.rows[1]!.assetId]);
     unwrap(await upsertSystem(details));
+  });
+
+  it("accepts just one concurrent save when both editors reviewed equivalent names as unused", async () => {
+    const assetId = seedAsset(world);
+    const results = await Promise.all([
+      upsertSystem({ name: "Lämpö pumppu", kind: "heating", idempotencyKey: newId(), reviewedActiveNames: [] }),
+      upsertSystem({ name: "  LA\u0308MPO\u0308   PUMPPU ", kind: "other", idempotencyKey: newId(),
+        members: [{ assetId }], expectedSymbols: [{ assetId, houseSymbol: null }], reviewedActiveNames: [] }),
+    ]);
+    expect(results.filter(result => result.ok)).toHaveLength(1);
+    expect(results).toContainEqual(expect.objectContaining({ ok: false, error: "system_name_taken" }));
+    const active = world.handle.db.select().from(system).all();
+    expect(active).toHaveLength(1);
+    expect(readMembers(active[0]!.id)).toHaveLength(results[1]?.ok ? 1 : 0);
+    // Distinct spellings with and without accents need not refer to the same system.
+    unwrap(await upsertSystem({ name: "Lampo pumppu", kind: "heating", reviewedActiveNames: [] }));
+  });
+
+  it("allows a separate system only for the exact reviewed matches, and confirms a lost reply once", async () => {
+    const details = { name: "Kitchen lights", kind: "electrical" };
+    const { systemId: one } = unwrap(await upsertSystem(details));
+    const { systemId: two } = unwrap(await upsertSystem({ ...details, reviewedActiveNames: [one] }));
+    for (const reviewedActiveNames of [[one], [two, newId()], [one, two, newId()]]) {
+      expect(expectRefusal(await upsertSystem({ ...details, reviewedActiveNames }))).toBe("system_name_taken");
+    }
+    expect(expectRefusal(await upsertSystem({ ...details, reviewedActiveNames: [one, one] }))).toBe("invalid_request");
+    const submit = { ...details, reviewedActiveNames: [two, one], idempotencyKey: newId() };
+    const third = unwrap(await upsertSystem(submit));
+    expect(unwrap(await upsertSystem(submit))).toEqual(third);
+    expect(world.handle.db.select().from(system).all()).toHaveLength(3);
+    unwrap(await upsertSystem({ ...details, systemId: two, status: "decommissioned" }));
+    expect(expectRefusal(await upsertSystem({ ...details, reviewedActiveNames: [one, two, third.systemId] })))
+      .toBe("system_name_taken");
+  });
+
+  it("protects renames and reactivation while allowing decommissioned names to be reused", async () => {
+    const assetId = seedAsset(world);
+    const details = { name: "Water", kind: "water" };
+    const { systemId: original } = unwrap(await upsertSystem(details));
+    const { systemId } = unwrap(await upsertSystem({
+      name: "Garden", kind: "irrigation", members: [{ assetId, role: "Tap" }], locationIds: [world.locationId],
+    }));
+    const before = readSystem(systemId);
+    const rename = { systemId, name: "WATER", kind: "irrigation", reviewedActiveNames: [] };
+    expect(expectRefusal(await upsertSystem(rename))).toBe("system_name_taken");
+    expect(readSystem(systemId)).toEqual(before);
+    expect(readMembers(systemId)).toEqual([{ systemId, assetId, role: "Tap" }]);
+    expect(world.handle.db.select().from(systemLocation).where(eq(systemLocation.systemId, systemId)).all())
+      .toEqual([{ systemId, locationId: world.locationId }]);
+    unwrap(await upsertSystem({ ...rename, status: "decommissioned" }));
+    expect(expectRefusal(await upsertSystem(rename))).toBe("system_name_taken");
+    expect(readSystem(systemId).status).toBe("decommissioned");
+    unwrap(await upsertSystem({ ...details, systemId: original, status: "decommissioned" }));
+    unwrap(await upsertSystem(rename));
+    expect(readSystem(systemId).status).toBe("active");
+  });
+
+  it("lets a pre-existing duplicate keep its name while editing or take a distinct name", async () => {
+    const details = { name: "Lights", kind: "electrical" };
+    const { systemId } = unwrap(await upsertSystem(details));
+    const legacy = newId();
+    writeTx(world.handle.db, tx => tx.insert(system).values({
+      id: legacy, name: "LIGHTS", kind: "electrical", createdAtMs: 1, updatedAtMs: 1,
+    }).run());
+    unwrap(await upsertSystem({ ...details, systemId, description: "Inside", reviewedActiveNames: [] }));
+    expect(readSystem(systemId).description).toBe("Inside");
+    unwrap(await upsertSystem({ ...details, systemId: legacy, name: "Outdoor lights", reviewedActiveNames: [] }));
+    expect(readSystem(legacy).name).toBe("Outdoor lights");
+    expect(expectRefusal(await upsertSystem({ ...details, systemId: legacy, reviewedActiveNames: [] }))).toBe("system_name_taken");
+    unwrap(await upsertSystem({ ...details, systemId: legacy, reviewedActiveNames: [systemId] }));
   });
 
   it.each(["symbol", "name", "room", "model", "status", "system"])(

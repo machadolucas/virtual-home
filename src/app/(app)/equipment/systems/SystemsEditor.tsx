@@ -13,6 +13,8 @@ import { deleteSystem, upsertSystem } from "@/server/actions/assets/systems";
 import { SystemPicker, type PickerOption } from "./SystemPicker";
 import type { ModelGroup } from "@/server/queries/assets/modelGroups";
 import { ModelFilter } from "../EquipmentFilters";
+import { matchingSystems, NameReview, type ActiveSystem } from "./NameReview";
+import { systemNameKey } from "@/features/assets/systemName";
 
 interface SystemDraft {
   systemId?: string;
@@ -32,9 +34,10 @@ const emptySystem: SystemDraft = {
 };
 
 export function SystemDialog({
-  initial = emptySystem, assets, locations, models,
+  initial = emptySystem, assets, locations, models, activeNames,
 }: {
   initial?: SystemDraft;
+  activeNames: ActiveSystem[];
   models: ModelGroup[];
   assets: readonly PickerOption[];
   locations: readonly PickerOption[];
@@ -46,10 +49,17 @@ export function SystemDialog({
   const rooms = open ? equipmentRooms(draft, assets, locations) : null;
   const editing = initial.systemId !== undefined;
   const [tab, setTab] = useState(editing ? "members" : "details");
+  const [snapshot, setSnapshot] = useState({ names: activeNames, name: initial.name, status: initial.status });
+  const [separate, setSeparate] = useState(false);
+  const checkName = open && draft.status === "active" && (!editing || snapshot.status !== "active" ||
+    systemNameKey(snapshot.name) !== systemNameKey(draft.name));
+  const matches = checkName ? matchingSystems(snapshot.names, draft.name, draft.systemId) : [];
+  const needsReview = !!matches.length && !separate;
   const call = useAction(upsertSystem, {
     successTitle: editing ? "System saved" : undefined,
     messages: {
       system_changed: "This system changed since you opened it. Reload to review the latest members before editing again.",
+      system_name_taken: "The systems using this name changed. Choose a different name or refresh and review again.",
       equipment_changed: "Equipment or its room changed. Reload to review the current list.",
     },
     onSuccess: result => {
@@ -68,6 +78,8 @@ export function SystemDialog({
     if (next) {
       // Snapshot both the selection and its expected version for this editing session.
       setDraft(initial);
+      setSnapshot({ names: activeNames, name: initial.name, status: initial.status });
+      setSeparate(false);
       setTab(editing ? "members" : "details");
       setModel("");
       call.reset();
@@ -99,19 +111,20 @@ export function SystemDialog({
           <Button variant="ghost" className="min-h-11 md:min-h-9" onClick={() => changeOpen(false)} disabled={call.pending}>
             Cancel
           </Button>
-          {!draft.name.trim() && tab !== "details" ? (
+          {(!draft.name.trim() || needsReview) && tab !== "details" ? (
             <Button variant="primary" className="min-h-11 md:min-h-9" onClick={() => setTab("details")}>
-              Name system
+              {needsReview ? "Review name" : "Name system"}
             </Button>
           ) : <Button
             variant="primary"
             className="min-h-11 md:min-h-9"
             loading={call.pending}
-            disabled={!draft.name.trim() || draft.memberAssetIds.length > SYSTEM_MEMBER_LIMIT ||
+            disabled={!draft.name.trim() || needsReview || draft.memberAssetIds.length > SYSTEM_MEMBER_LIMIT ||
               draft.locationIds.length > SYSTEM_LOCATION_LIMIT}
             onClick={() => call.run({
               systemId: draft.systemId ?? null,
               expected: draft.expected,
+              ...(checkName && { reviewedActiveNames: matches.map(row => row.id) }),
               idempotencyKey: call.idempotencyKey,
               name: draft.name,
               kind: draft.kind,
@@ -145,7 +158,7 @@ export function SystemDialog({
               <Field label="Name" required className="sm:col-span-2">
                 {({ id }) => (
                   <Input id={id} value={draft.name} maxLength={200} autoFocus={!draft.name.trim()}
-                    onChange={(event) => set("name", event.target.value)}
+                    onChange={(event) => { setSeparate(false); set("name", event.target.value); }}
                     placeholder="Whole-house ventilation" />
                 )}
               </Field>
@@ -158,11 +171,12 @@ export function SystemDialog({
                 )}
               </Field>
             </div>
+            <NameReview matches={matches} keepSeparate={separate} onKeepSeparate={setSeparate} />
             <div className="grid items-start gap-3 sm:grid-cols-3">
               <Field label="Status">
                 {({ id }) => (
                   <Select id={id} value={draft.status}
-                    onValueChange={(value) => set("status", value as SystemStatus)}
+                    onValueChange={(value) => { setSeparate(false); set("status", value as SystemStatus); }}
                     options={SYSTEM_STATUSES.map((status) => ({ value: status, label: SYSTEM_STATUS_LABEL[status] }))}
                   />
                 )}

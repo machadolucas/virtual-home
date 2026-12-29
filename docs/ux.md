@@ -772,6 +772,10 @@ Choose **Add work** or **Schedule maintenance** on an active system to preselect
 The task and supply totals apply once to the whole system. Each system has separate drafts.
 Expand **Equipment work** for tasks on current members. The attention count uses the same
 rules as Today. Each task opens on the unit being serviced. The group's own work stays separate.
+Systems with more than 12 members show the first 12. Search the whole list by name,
+room, floor, role, model or saved House symbol. The location filter distinguishes rooms
+on different floors. Former members remain available with their status while the location
+summary counts only installed and planned units. A level-only marker does not establish a room.
 
 **Group equipment from House** starts with current equipment that has an explicit House
 symbol and no active system. Open a group to filter and choose units, or use **Review all**
@@ -785,6 +789,10 @@ Tasks keep their original target if a schedule moves later. **View system** retu
 group from either a task or a plan.
 
 In **Systems → Edit**, change the name or status under Details. Search Equipment by name, room, manufacturer, model or category.
+When an active system already has the name you typed, review the match. In Add to system
+you can reuse it without losing the selection. Ordinary creation and editing still allow
+a separate same-named system after confirmation. The House grouping and route shortcuts
+require distinct names. A change to the matching systems during review requires a fresh check.
 Use Coverage for places served even if the equipment is elsewhere. Each tab counts its selection.
 If the rooms with installed equipment are served, choose **Add equipment rooms** to include
 the listed rooms once. An assigned room takes precedence over a marker. You can uncheck

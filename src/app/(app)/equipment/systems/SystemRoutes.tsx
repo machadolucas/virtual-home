@@ -20,6 +20,7 @@ import type { SystemRoute } from "@/server/queries/assets/systemRoutes";
 import type { SystemRow } from "@/server/queries/assets/systems";
 import { Button, Dialog, EmptyState, Field, Input, SegmentedControl, Select } from "@/ui";
 import { SystemPicker } from "./SystemPicker";
+import { matchingSystems, NameReview, systemOptions } from "./NameReview";
 
 type Target = Pick<SystemRow, "id" | "name" | "kind" | "status" | "updatedAtMs">;
 type EquipmentReview = { accountId: string; candidates: HouseGroupCandidate[] };
@@ -60,7 +61,7 @@ function destinationFor(reviewed: SystemRoute[], systems: Target[]): Destination
   const kind = group === "network" ? "networking" : group === "drainage" ? "wastewater"
     : group && group !== "other" ? group : "";
   const label = kind ? SYSTEM_KIND_LABEL[kind] : "";
-  const taken = systems.some(row => row.name.trim().toLowerCase() === label.toLowerCase());
+  const taken = matchingSystems(systems, label).length > 0;
   const existing = taken || systems.some(row => !kind || row.kind === kind);
   return { mode: existing ? "existing" : "new", id: "", name: taken ? "" : label, kind };
 }
@@ -137,10 +138,11 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
     ? systems.find(row => row.id === destination.id) : draft.system;
   const choosing = operation === "organize" && !review;
   const creating = review && destination.mode === "new";
+  const matches = creating ? matchingSystems(systems, destination.name) : [];
   const [expanded, setExpanded] = useState(false);
   const [equipment, setEquipment] = useState<string[]>([]);
   const ready = selected.length > 0 && (choosing || (creating
-    ? Boolean(destination.name.trim() && destination.kind) : Boolean(target)));
+    ? Boolean(destination.name.trim() && destination.kind && !matches.length) : Boolean(target)));
   const call = useAction(changeSystemRoutes, {
     messages: {
       system_changed: "This system changed. Close and refresh to review it again.",
@@ -245,9 +247,10 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
             <Field label="System" required>
               {({ id }) => <Select id={id} required placeholder="Choose a system" value={destination.id}
                 onValueChange={id => update({ id })}
-                options={systems.map(row => ({ value: row.id, label: row.name, hint: SYSTEM_KIND_LABEL[row.kind] }))} />}
+                options={systemOptions(systems, row => SYSTEM_KIND_LABEL[row.kind])} />}
             </Field>
           )}
+          {creating && <NameReview matches={matches} onUse={id => update({ mode: "existing", id })} />}
           {creating && draft.operation === "organize" && draft.candidates.length > 0 && (
             <details className="rounded-md border border-line px-3" open={expanded}
               onToggle={event => setExpanded(event.currentTarget.open)}>

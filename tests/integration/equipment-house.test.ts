@@ -10,7 +10,7 @@ import { saveHouseRooms } from "@/server/actions/assets/roomDifferences";
 import { houseGroupCandidates } from "@/server/queries/assets/houseGroups";
 import { systemEquipmentOptions } from "@/server/queries/assets/systems";
 import { equipmentRoomDifferences } from "@/server/queries/assets/roomDifferences";
-import { equipmentHouseDestinations, equipmentHouseSymbols, legacyEquipmentHouseHref } from "@/server/queries/equipmentHouse";
+import { equipmentHouseDestinations, equipmentHouseSymbols, legacyEquipmentHouseHref, systemHouseData } from "@/server/queries/equipmentHouse";
 import { listEquipment } from "@/server/queries/assets/list";
 import { loadTodayWork } from "@/server/queries/maintenance/today";
 import { listSpareOptions } from "@/server/queries/assets/detail";
@@ -305,6 +305,11 @@ describe("saved House symbols in the equipment directory", () => {
     });
     const rows = houseGroupCandidates(db);
     expect(rows).toHaveLength(2);
+    const snapshot = systemHouseData(db, ["both-rooms", "both-rooms"]);
+    expect(snapshot.symbols).toEqual(equipmentHouseSymbols(db));
+    expect(snapshot.destinations).toEqual(equipmentHouseDestinations(db, ["both-rooms"]));
+    expect(houseGroupCandidates(db, undefined, undefined, snapshot.symbols)).toEqual(rows);
+    expect(systemHouseData(db, []).destinations.size).toBe(0);
     const placed = rows.find(row => row.id === "placed");
     expect(placed).toMatchObject({
       name: "Monitor", locationPath: "Room from House · Site · Workshop", houseSymbol: "sensor",
