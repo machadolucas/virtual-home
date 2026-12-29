@@ -1,6 +1,7 @@
 import "server-only";
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { readTx, type Db } from "@/db/client";
+import { routeReferences } from "@/features/projects/routeReferences";
 import {
   HOUSEHOLD_SETTING_ID, householdSetting, infraEndpoint, infraRoute, infraRoutePoint,
   location, modelNode, modelRevision, type InfraCertainty, type InfraLifecycle, type InfraMedium,
@@ -8,6 +9,7 @@ import {
 
 export interface SystemRoute {
   id: string;
+  reference?: string;
   name: string;
   medium: InfraMedium;
   lifecycle: InfraLifecycle;
@@ -24,7 +26,9 @@ export interface SystemRoute {
 }
 
 export function listSystemRoutes(db: Db): SystemRoute[] {
-  return readTx(db, tx => systemRoutesInTransaction(tx));
+  const rows = readTx(db, tx => systemRoutesInTransaction(tx));
+  const references = routeReferences(rows);
+  return rows.map(row => references.has(row.id) ? { ...row, reference: references.get(row.id) } : row);
 }
 
 /** Reuse the picker checks at save time, scoped to the reviewed rows inside the write lock. */

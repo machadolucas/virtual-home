@@ -9,7 +9,7 @@ import { SYSTEM_KIND_LABEL, SYSTEM_STATUS_LABEL } from "@/features/assets/labels
 import { SYSTEM_LOCATION_LIMIT, SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { equipmentRooms, keepEquipmentRooms } from "@/features/assets/coverageRooms";
 import { useAction } from "@/features/settings/actionClient";
-import { SystemSaveGuard, systemSessionMessages } from "./SystemSaveGuard";
+import { hasSystemDraft, showSavedSystem, SystemSaveGuard, systemSessionMessages } from "./SystemSaveGuard";
 import { deleteSystem, upsertSystem } from "@/server/actions/assets/systems";
 import { SystemPicker, type PickerOption } from "./SystemPicker";
 import type { ModelGroup } from "@/server/queries/assets/modelGroups";
@@ -34,6 +34,18 @@ const emptySystem: SystemDraft = {
   memberAssetIds: [], locationIds: [],
 };
 
+function sameSelection(a: string[], b: string[]) {
+  if (a === b) return true;
+  const ids = new Set(a);
+  return a.length === b.length && b.every(id => ids.has(id));
+}
+
+function hasChanges(draft: SystemDraft, opened: SystemDraft) {
+  return draft.name.trim() !== opened.name.trim() || draft.kind !== opened.kind || draft.status !== opened.status ||
+    draft.description.trim() !== opened.description.trim() || !sameSelection(draft.memberAssetIds, opened.memberAssetIds) ||
+    !sameSelection(draft.locationIds, opened.locationIds);
+}
+
 export function SystemDialog({
   initial = emptySystem, accountId, assets, locations, models, activeNames,
 }: {
@@ -45,16 +57,18 @@ export function SystemDialog({
   locations: readonly PickerOption[];
 }) {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const [state, setState] = useState<"closed" | "open" | "paused">("closed");
+  const open = state === "open";
+  const paused = state === "paused";
   const [draft, setDraft] = useState(initial);
   const [model, setModel] = useState("");
   const rooms = open ? equipmentRooms(draft, assets, locations) : null;
   const editing = initial.systemId !== undefined;
   const [tab, setTab] = useState(editing ? "members" : "details");
-  const [snapshot, setSnapshot] = useState({ accountId, names: activeNames, name: initial.name, status: initial.status });
+  const [snapshot, setSnapshot] = useState({ accountId, names: activeNames, initial });
   const [separate, setSeparate] = useState(false);
-  const checkName = open && draft.status === "active" && (!editing || snapshot.status !== "active" ||
-    systemNameKey(snapshot.name) !== systemNameKey(draft.name));
+  const checkName = open && draft.status === "active" && (!editing || snapshot.initial.status !== "active" ||
+    systemNameKey(snapshot.initial.name) !== systemNameKey(draft.name));
   const matches = checkName ? matchingSystems(snapshot.names, draft.name, draft.systemId) : [];
   const needsReview = !!matches.length && !separate;
   const call = useAction(upsertSystem, {
@@ -64,38 +78,47 @@ export function SystemDialog({
     messages: {
       ...systemSessionMessages,
       system_request_conflict: "The first save used different details. Close and reopen Systems to check the result.",
-      system_changed: "This system changed since you opened it. Reload to review the latest members before editing again.",
+      system_changed: "This system changed. Your edits are still here. Cancel to discard them and see the latest version.",
       system_name_taken: "The systems using this name changed. Choose a different name or refresh and review again.",
-      equipment_changed: "Equipment or its room changed. Reload to review the current list.",
+      equipment_changed: "Equipment or its room changed. Cancel to discard your edits and review the current list.",
     },
     onSuccess: result => {
-      setOpen(false);
+      setState("closed");
       if (editing) router.refresh();
-      else router.push(`/equipment/systems?system=${encodeURIComponent(result.systemId)}`);
+      else showSavedSystem(router, result.systemId);
     },
   });
 
   const set = <K extends keyof SystemDraft>(key: K, value: SystemDraft[K]): void =>
     setDraft((current) => ({ ...current, [key]: value }));
 
+  const protect = state !== "closed" && (call.unconfirmed || hasChanges(draft, snapshot.initial));
+
   function changeOpen(next: boolean) {
     if (call.pending) return;
-    if (!next && call.unconfirmed && !window.confirm("The save may have succeeded. Close without confirming it?")) return;
-    if (next) {
-      // Snapshot both the selection and its expected version for this editing session.
+    // Escape, the corner close button and the backdrop pause the current submission.
+    // Reopening must keep both its original version and its confirmation key.
+    if (next && !paused) {
       setDraft(initial);
-      setSnapshot({ accountId, names: activeNames, name: initial.name, status: initial.status });
+      setSnapshot({ accountId, names: activeNames, initial });
       setSeparate(false);
       setTab(editing ? "members" : "details");
       setModel("");
       call.reset();
     }
-    setOpen(next);
+    setState(next ? "open" : protect ? "paused" : "closed");
+  }
+
+  function discard() {
+    if (call.pending) return;
+    if (call.unconfirmed && !window.confirm("The save may have succeeded. Close without confirming it?")) return;
+    setState("closed");
+    if (call.error) router.refresh();
   }
 
   return (
     <>
-    <SystemSaveGuard active={open && call.unconfirmed} />
+    <SystemSaveGuard active={protect} paused={paused} systemId={draft.systemId} />
     <Dialog
       open={open}
       onOpenChange={changeOpen}
@@ -105,18 +128,18 @@ export function SystemDialog({
           variant={editing ? "secondary" : "primary"}
           size="sm"
           className="min-h-11 md:min-h-8"
-          aria-label={editing ? `Edit ${initial.name}` : undefined}
+          aria-label={editing ? `${paused ? "Resume editing" : "Edit"} ${initial.name}` : undefined}
           icon={editing ? <Pencil aria-hidden="true" /> : <Plus aria-hidden="true" />}
         >
-          {editing ? "Edit" : "New system"}
+          {editing ? paused ? "Resume" : "Edit" : paused ? "Resume new system" : "New system"}
         </Button>
       }
-      title={<span className="line-clamp-2 [overflow-wrap:anywhere]">{editing ? `Edit ${initial.name}` : "New system"}</span>}
+      title={<span className="line-clamp-2 [overflow-wrap:anywhere]">{editing ? `Edit ${snapshot.initial.name}` : "New system"}</span>}
       description={<span className="max-sm:sr-only">Group equipment and choose the places it serves.</span>}
       footer={
         <>
           {call.error && <p role="alert" className="w-full text-sm text-overdue">{call.error}</p>}
-          <Button variant="ghost" className="min-h-11 md:min-h-9" onClick={() => changeOpen(false)} disabled={call.pending}>
+          <Button variant="ghost" className="min-h-11 md:min-h-9" onClick={discard} disabled={call.pending}>
             Cancel
           </Button>
           {(!draft.name.trim() || needsReview) && tab !== "details" ? (
@@ -132,7 +155,7 @@ export function SystemDialog({
             onClick={() => call.run({
               systemId: draft.systemId ?? null,
               expectedAccountId: snapshot.accountId,
-              expected: draft.expected,
+              expected: draft.expected && { ...draft.expected, locationIds: snapshot.initial.locationIds },
               ...(checkName && { reviewedActiveNames: matches.map(row => row.id) }),
               idempotencyKey: call.idempotencyKey,
               name: draft.name,
@@ -254,67 +277,85 @@ export function SystemDialog({
   );
 }
 
-export function DeleteSystemButton({
-  systemId,
-  systemName,
-  memberCount,
-}: {
+type DeleteReview = {
   systemId: string;
   systemName: string;
-  memberCount: number;
-}) {
+  accountId: string;
+  updatedAtMs: number;
+  memberAssetIds: string[];
+  locationIds: string[];
+};
+
+export function DeleteSystemButton(current: DeleteReview) {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const [review, setReview] = useState<(DeleteReview & { blocked: boolean }) | null>(null);
+  const memberCount = review?.memberAssetIds.length ?? 0;
   const call = useAction(deleteSystem, {
     successTitle: "System deleted",
+    showErrorToast: false,
     messages: {
+      ...systemSessionMessages,
+      invalid_request: "Reload Systems and review the current equipment and coverage before deleting.",
+      system_changed: "This system changed. Close and review its latest details before deleting it.",
       system_has_work: "A task or its history references this system. Change its status to decommissioned to keep the record.",
       system_has_plans: "A maintenance plan references this system. Decommission it to keep the plan history.",
       system_has_routes: "Routes still link to this system. Unlink them first or decommission the system to keep those links.",
       system_has_projects: "A project references this system. Remove that link first or decommission the system.",
     },
     onSuccess: () => {
-      setOpen(false);
+      setReview(null);
       router.refresh();
     },
   });
 
+  function close() {
+    if (call.pending) return;
+    setReview(null);
+    if (call.error) router.refresh();
+  }
+
   return (
     <Dialog
-      open={open}
+      open={review !== null}
       onOpenChange={(next) => {
         if (call.pending) return;
-        if (next) call.reset();
-        setOpen(next);
+        if (!next) return close();
+        call.reset();
+        setReview({ ...current, blocked: hasSystemDraft(current.systemId) });
       }}
       trigger={
         <Button
           variant="ghost"
           size="sm"
           className="min-h-11 sm:min-h-8"
-          aria-label={`Delete ${systemName}`}
+          aria-label={`Delete ${current.systemName}`}
           icon={<Trash2 aria-hidden="true" />}
         >
           Delete system
         </Button>
       }
-      title={`Delete ${systemName}?`}
+      title={`Delete ${review?.systemName ?? current.systemName}?`}
       description="Deleting a system keeps its equipment and history."
       footer={
         <>
-          <Button variant="ghost" className="min-h-11 md:min-h-9" onClick={() => setOpen(false)} disabled={call.pending}>
+          <Button variant="ghost" className="min-h-11 md:min-h-9" onClick={close} disabled={call.pending}>
             Cancel
           </Button>
-          <Button variant="danger" loading={call.pending} onClick={() => call.run({ systemId })}>
+          {review && !review.blocked && <Button variant="danger" loading={call.pending} onClick={() => call.run({
+            systemId: review.systemId, expectedAccountId: review.accountId,
+            expected: { updatedAtMs: review.updatedAtMs, memberAssetIds: review.memberAssetIds, locationIds: review.locationIds },
+          })}>
             Delete it
-          </Button>
+          </Button>}
         </>
       }
     >
-      <p className="text-sm leading-6 text-ink-2">
+      {review?.blocked ? <p className="text-sm leading-6 text-ink-2">
+        Resume editing this system and save or cancel your changes before deleting it.
+      </p> : <p className="text-sm leading-6 text-ink-2">
         {memberCount > 0 && `This removes the grouping for ${memberCount} equipment record${memberCount === 1 ? "" : "s"}. `}
         Systems linked to routes, projects, maintenance plans or tasks must be kept.
-      </p>
+      </p>}
       {call.error === null ? null : (
         <p role="alert" className="mt-3 text-sm font-medium text-overdue">
           {call.error}

@@ -12,7 +12,7 @@ import type { HouseGroupCandidate } from "@/server/queries/assets/houseGroups";
 import { systemsScope, type RouteFocus } from "@/features/assets/routeFocus";
 import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 import { useAction } from "@/features/settings/actionClient";
-import { SystemSaveGuard, systemSessionMessages } from "./SystemSaveGuard";
+import { showSavedSystem, SystemSaveGuard, systemSessionMessages } from "./SystemSaveGuard";
 import { routeSetupConflict, routeSetupTarget } from "@/features/assets/routeSetup";
 import { RouteSetupDialog, type RouteSetup } from "./RouteSetupDialog";
 import { MEDIUM_LABELS, systemOfMedium } from "@/features/projects/infraMedium";
@@ -29,7 +29,8 @@ type Target = Pick<SystemRow, "id" | "name" | "kind" | "status" | "updatedAtMs">
 type EquipmentReview = { accountId: string; candidates: HouseGroupCandidate[] };
 type Draft = { initialRoute?: SystemRoute } & (
   | { system: Target; accountId: string; choices: SystemRoute[]; operation: "link" | "unlink" }
-  | (EquipmentReview & { group: RouteSystem; systems: Target[]; choices: SystemRoute[]; operation: "organize"; reviewAll?: boolean })
+  | (EquipmentReview & { group: RouteSystem | "all"; systems: Target[]; choices: SystemRoute[]; operation: "organize";
+      reviewAll?: boolean; source?: Target })
 );
 type Destination = { mode: "existing" | "new"; id: string; name: string; kind: string };
 type Stage = "installed" | "planned" | "all";
@@ -38,7 +39,7 @@ const routeLimit = 200;
 function routeDetails(route: SystemRoute) {
   const state = route.lifecycle === "removed" ? "Removed" : route.lifecycle === "planned" ? "Planned" : "Installed";
   return [
-    MEDIUM_LABELS[route.medium], route.nominalSize, state,
+    MEDIUM_LABELS[route.medium], route.nominalSize, state, route.reference,
     !route.available && route.lifecycle !== "removed" && "Needs review",
     route.certainty === "unknown" ? "Path unknown" : `Path ${route.certainty}`,
     route.isEstimated && route.certainty !== "inferred" && "Estimated",
@@ -102,16 +103,18 @@ function RouteEquipment({ candidates, kind, selected, onChange }: {
   );
 }
 
-function RouteDialog({ draft, onClose, opener, active = true }: {
+function RouteDialog({ draft, onClose, opener, active = true, onMove }: {
   draft: Draft;
+  onMove?: (id: string, count: number) => void;
   active?: boolean;
   onClose: () => void;
   opener: React.RefObject<HTMLElement | null>;
 }) {
   const router = useRouter();
   const { choices, operation, initialRoute } = draft;
+  const source = draft.operation === "organize" ? draft.source : undefined;
   const link = operation !== "unlink";
-  const verb = link ? "Link" : "Unlink";
+  const verb = source ? "Move" : link ? "Link" : "Unlink";
   const types = [...new Set(choices.map(route => systemOfMedium(route.medium)))];
   const [type, setType] = useState<RouteSystem | "all">(() => draft.operation === "organize" ? draft.group
     : link ? initialType(draft.system.kind, types) : "all");
@@ -134,13 +137,16 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
   })), [choices]);
   const [review, setReview] = useState(operation === "organize" && Boolean(initialRoute || reviewAll));
   const [edited, setEdited] = useState<Destination | null>(null);
-  const systems = draft.operation === "organize" ? draft.systems : [];
-  const destination = edited ?? destinationFor(reviewed, systems);
+  const activeSystems = draft.operation === "organize" ? draft.systems : [];
+  const systems = source ? activeSystems.filter(row => row.id !== source.id) : activeSystems;
+  const destination: Destination = edited ?? (source
+    ? { mode: systems.length ? "existing" : "new", id: "", name: "", kind: source.kind }
+    : destinationFor(reviewed, systems));
   const target = draft.operation === "organize"
     ? systems.find(row => row.id === destination.id) : draft.system;
   const choosing = operation === "organize" && !review;
   const creating = review && destination.mode === "new";
-  const matches = creating ? matchingSystems(systems, destination.name) : [];
+  const matches = creating ? matchingSystems(activeSystems, destination.name) : [];
   const [expanded, setExpanded] = useState(false);
   const [equipment, setEquipment] = useState<string[]>([]);
   const shortcuts = creating && draft.operation === "organize" && !expanded
@@ -160,6 +166,7 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
     showErrorToast: false,
     onSuccess: result => {
       const id = result.createdSystemId ?? target?.id;
+      if (source && id) onMove?.(id, result.changedCount);
       onClose();
       // A late save must not take over a newly opened record or another route review.
       if (initialRoute && id) {
@@ -167,7 +174,7 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
         if (url.pathname === "/equipment/systems" && systemsScope(url.searchParams).routeId === initialRoute.id) {
           router.replace(`/equipment/systems?system=${encodeURIComponent(id)}`);
         }
-      } else if (operation === "organize" && id) router.push(`/equipment/systems?system=${encodeURIComponent(id)}`);
+      } else if (operation === "organize" && id && !source) showSavedSystem(router, id);
       else router.refresh();
     },
   });
@@ -188,7 +195,11 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
       routes: reviewed.map(({ id, modelRevisionId, updatedAtMs }) => ({ id, modelRevisionId, updatedAtMs })),
       idempotencyKey: call.idempotencyKey,
     };
-    if (creating && draft.operation === "organize") {
+    if (source) {
+      const move = { ...batch, sourceSystemId: source.id, expectedSourceUpdatedAtMs: source.updatedAtMs };
+      if (creating) call.run({ ...move, operation: "split", name: destination.name.trim(), kind: destination.kind });
+      else if (target) call.run({ ...move, operation: "move", systemId: target.id, expectedSystemUpdatedAtMs: target.updatedAtMs });
+    } else if (creating && draft.operation === "organize") {
       const selectedIds = new Set(equipment);
       call.run({ ...batch, operation: "create", name: destination.name.trim(), kind: destination.kind,
         ...(equipment.length ? { equipment: {
@@ -213,10 +224,12 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
     <>
     <SystemSaveGuard active={call.unconfirmed} />
     <Dialog open={active} size="lg" returnFocusRef={opener} onOpenChange={open => { if (!open) cancel(); }}
-      title={<span className="line-clamp-2 [overflow-wrap:anywhere]">{draft.operation === "organize"
+      title={<span className="line-clamp-2 [overflow-wrap:anywhere]">{source
+        ? `Move routes from ${source.name}` : draft.operation === "organize"
         ? review ? `Add ${quantity(reviewed.length)} to a system` : "Organize routes"
         : `${verb} routes ${link ? "to" : "from"} ${draft.system.name}`}</span>}
-      description={review ? "The paths and their installation status stay as drawn in House." :
+      description={source ? "Only the selected routes move. Both systems keep their equipment, coverage and work." :
+        review ? "The paths and their installation status stay as drawn in House." :
         link ? "Only unassigned routes are shown." :
         "Drawings, photos and route history stay in House."}
       footer={<>
@@ -224,11 +237,11 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
         {!review && planned > 0 && <span className="mr-auto text-xs text-ink-2">{planned} planned</span>}
         {review && !initialRoute && !call.unconfirmed
           ? <Button className="min-h-11 sm:min-h-9" variant="ghost" disabled={call.pending}
-            onClick={() => { call.reset(); setReview(false); }}>Back</Button>
+            onClick={() => { call.reset(); setReview(false); }}>{source ? "Change selection" : "Back"}</Button>
           : <Button className="min-h-11 sm:min-h-9" variant="ghost" disabled={call.pending} onClick={cancel}>Cancel</Button>}
         <Button className="min-h-11 sm:min-h-9" variant="primary" loading={call.pending} disabled={!ready}
           onClick={proceed}>
-          {call.unconfirmed ? "Confirm save" : creating ? "Create and link"
+          {call.unconfirmed ? "Confirm save" : creating ? source ? "Create and move" : "Create and link"
             : `${choosing ? "Review" : verb} ${selected.length ? quantity(selected.length) : "routes"}`}
         </Button>
       </>}
@@ -256,10 +269,14 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
             <Field label="System" required>
               {({ id }) => <Select id={id} required placeholder="Choose a system" value={destination.id}
                 onValueChange={id => update({ id })}
-                options={systemOptions(systems, row => SYSTEM_KIND_LABEL[row.kind])} />}
+                options={systemOptions(activeSystems, row => SYSTEM_KIND_LABEL[row.kind]).filter(row => row.value !== source?.id)} />}
             </Field>
           )}
-          {creating && <NameReview matches={matches} onUse={id => update({ mode: "existing", id })} />}
+          {creating && source && matches.some(row => row.id === source.id) && (
+            <p className="text-sm text-overdue">Choose a name different from the current system.</p>
+          )}
+          {creating && <NameReview matches={matches.filter(row => row.id !== source?.id)}
+            onUse={id => update({ mode: "existing", id })} />}
           {shortcuts.length > 0 && <fieldset className="min-w-0">
             <legend className="text-sm font-medium">Include equipment by symbol (optional)</legend>
             {shortcuts.map(row => {
@@ -461,8 +478,9 @@ export function UnassignedRoutes({ choices, systems, accountId, candidates }: Eq
   );
 }
 
-export function SystemRoutes({ system, linked, available, accountId }: {
+export function SystemRoutes({ system, linked, available, accountId, destinations }: {
   accountId: string;
+  destinations?: Target[];
   system: Target;
   linked: SystemRoute[];
   available: SystemRoute[];
@@ -471,7 +489,10 @@ export function SystemRoutes({ system, linked, available, accountId }: {
   const [expanded, setExpanded] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
   const canLink = system.status === "active" && available.length > 0;
-  if (!linked.length && !canLink && !draft) return null;
+  const [moved, setMoved] = useState<{ id: string; count: number } | null>(null);
+  const destination = moved && destinations &&
+    systemOptions(destinations, row => SYSTEM_KIND_LABEL[row.kind]).find(row => row.value === moved.id);
+  if (!linked.length && !canLink && !draft && !moved) return null;
   const installed = linked.filter(route => route.available && route.lifecycle === "installed").length;
   const planned = linked.filter(route => route.available && route.lifecycle === "planned").length;
   const historical = linked.length - installed - planned;
@@ -493,11 +514,25 @@ export function SystemRoutes({ system, linked, available, accountId }: {
           }}>Unlink routes</Button>}
         </div>
       </div>
+      {moved && <p role="status" className="flex flex-wrap items-center gap-x-2 py-1 text-sm">
+        Moved {quantity(moved.count)}.
+        {destination && <Link prefetch={false} href={`/equipment/systems?system=${encodeURIComponent(destination.value)}`}
+          className="inline-flex min-h-11 items-center font-medium text-accent-text underline sm:min-h-9">
+          Open {destination.label}
+        </Link>}
+        <Button size="sm" variant="ghost" className="min-h-11 sm:min-h-9" onClick={() => setMoved(null)}>Dismiss</Button>
+      </p>}
       {linked.length > 0 && <details onToggle={event => setExpanded(event.currentTarget.open)}>
         <summary className="cursor-pointer py-2 text-accent-text">{counts}</summary>
-        {expanded && <LinkedRoutes routes={linked} installed={installed} planned={planned} historical={historical} />}
+        {expanded && <LinkedRoutes routes={linked} installed={installed} planned={planned} historical={historical}
+          onMove={destinations && system.status === "active" ? (button, rows) => {
+            opener.current = button;
+            setDraft({ operation: "organize", source: system, group: "all", choices: rows, accountId, candidates: [],
+              systems: destinations.filter(row => row.status === "active"), reviewAll: true });
+          } : undefined} />}
       </details>}
-      {draft && <RouteDialog draft={draft} opener={opener} onClose={() => setDraft(null)} />}
+      {draft && <RouteDialog draft={draft} opener={opener} onMove={(id, count) => setMoved({ id, count })}
+        onClose={() => setDraft(null)} />}
     </section>
   );
 }
@@ -505,8 +540,9 @@ export function SystemRoutes({ system, linked, available, accountId }: {
 const pageSize = 12;
 
 /** Leave long route lists out of the DOM until opened. Browsing never starts an edit. */
-function LinkedRoutes({ routes, installed, planned, historical }: {
+function LinkedRoutes({ routes, installed, planned, historical, onMove }: {
   routes: SystemRoute[]; installed: number; planned: number; historical: number;
+  onMove?: (button: HTMLElement, rows: SystemRoute[]) => void;
 }) {
   const [query, setQuery] = useState("");
   const [stage, setStage] = useState("all");
@@ -520,6 +556,8 @@ function LinkedRoutes({ routes, installed, planned, historical }: {
   const matches = indexed.filter(item => (stage === "all" || item.stage === stage) &&
     matchesSearchTerms(terms, [item.route.name, item.detail, ROUTE_SYSTEM_LABEL[systemOfMedium(item.route.medium)]]));
   const filtered = stage !== "all" || Boolean(query);
+  // Capture the complete result set, independent of the number of expanded rows.
+  const movable = matches.flatMap(item => item.stage === "historical" ? [] : [item.route]);
   const options = [
     { value: "all", label: `All (${routes.length})` },
     { value: "installed", label: `Installed (${installed})`, count: installed },
@@ -543,6 +581,15 @@ function LinkedRoutes({ routes, installed, planned, historical }: {
     {(filtered || matches.length > pageSize) && <p role="status" className="text-xs leading-5 text-ink-2">
       {matches.length ? `${Math.min(limit, matches.length)} of ${quantity(matches.length)} shown` : "No matching routes."}
     </p>}
+    {onMove && movable.length > 0 && <div className="flex flex-wrap items-center gap-2 py-1">
+      {movable.length > routeLimit ? <p className="text-xs text-ink-2">Narrow to {routeLimit} routes to move them together.</p> :
+        <Button size="sm" className="min-h-11 sm:min-h-9" onClick={event => onMove(event.currentTarget, movable)}>
+          Move {movable.length} {filtered ? "matching " : ""}{movable.length === 1 ? "route" : "routes"}
+        </Button>}
+      {movable.length < matches.length && <span className="text-xs text-ink-2">
+        {matches.length - movable.length} removed or needing review will stay here.
+      </span>}
+    </div>}
     <ul className="grid gap-x-4 sm:grid-cols-2">
       {matches.slice(0, limit).map(({ route, detail }) => {
         const href = route.available && route.lifecycle !== "removed" && houseRouteHref(route.id);
@@ -552,7 +599,7 @@ function LinkedRoutes({ routes, installed, planned, historical }: {
             <span className="block text-xs leading-5 text-ink-2">{detail}</span>
           </div>
           {href && <Link href={href as Route} prefetch={false}
-            aria-label={`Locate ${route.name} in House`}
+            aria-label={`Locate ${route.name} in House${route.reference ? " · " + route.reference : ""}`}
             className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-accent-text hover:bg-surface-2">
             <MapPin aria-hidden="true" className="size-4" /> Locate
           </Link>}

@@ -1404,6 +1404,18 @@ describe("systems", () => {
     return world.handle.db.select().from(systemAsset).where(eq(systemAsset.systemId, id)).all();
   }
 
+  function deleteReview(systemId: string) {
+    const coverage = world.handle.db.select().from(systemLocation).where(eq(systemLocation.systemId, systemId)).all();
+    return {
+      systemId, expectedAccountId: world.user.id,
+      expected: {
+        updatedAtMs: readSystem(systemId).updatedAtMs,
+        memberAssetIds: readMembers(systemId).map(row => row.assetId),
+        locationIds: coverage.map(row => row.locationId),
+      },
+    };
+  }
+
   function replacement(oldAssetId: string, existingAssetId?: string) {
     const { db } = world.handle;
     const detail = readAssetDetail(db, oldAssetId, {
@@ -2029,6 +2041,44 @@ describe("systems", () => {
     ).toBe("duplicate_member");
   });
 
+  it("requires the original account, system version and exact child IDs before deleting a system", async () => {
+    const db = world.handle.db;
+    const a = seedAsset(world);
+    const b = seedAsset(world);
+    const { systemId } = unwrap(await upsertSystem({
+      name: "Heat", kind: "heating", members: [{ assetId: a }], locationIds: [world.locationId],
+    }));
+    const review = deleteReview(systemId);
+    expect(expectRefusal(await deleteSystem({ systemId }))).toBe("invalid_request");
+    expect(expectRefusal(await deleteSystem({ ...review, expectedAccountId: newId() }))).toBe("account_changed");
+    for (const patch of [{ memberAssetIds: [a, a] }, { locationIds: undefined }, { locationIds: [world.locationId, world.locationId] }]) {
+      expect(expectRefusal(await deleteSystem({ ...review, expected: { ...review.expected, ...patch } }))).toBe("invalid_request");
+    }
+
+    // Same count and date, different equipment.
+    writeTx(db, tx => tx.update(systemAsset).set({ assetId: b }).where(eq(systemAsset.systemId, systemId)).run());
+    expect(expectRefusal(await deleteSystem(review))).toBe("system_changed");
+    const latest = deleteReview(systemId);
+    writeTx(db, tx => tx.update(systemLocation).set({ locationId: world.propertyId })
+      .where(eq(systemLocation.systemId, systemId)).run());
+    expect(expectRefusal(await deleteSystem(latest))).toBe("system_changed");
+    expect(expectRefusal(await upsertSystem({
+      ...latest, name: "New name", kind: "heating", members: [{ assetId: b }], idempotencyKey: newId(),
+    }))).toBe("system_changed");
+    expect(readSystem(systemId).name).toBe("Heat");
+
+    const renamed = deleteReview(systemId);
+    unwrap(await upsertSystem({
+      ...renamed, name: "Heating", kind: "heating", members: [{ assetId: b }], locationIds: [world.propertyId],
+      idempotencyKey: newId(),
+    }));
+    expect(expectRefusal(await deleteSystem(renamed))).toBe("system_changed");
+    expect(readSystem(systemId).name).toBe("Heating");
+    expect(readMembers(systemId)).toEqual([{ systemId, assetId: b, role: null }]);
+    expect(deleteReview(systemId).expected.locationIds).toEqual([world.propertyId]);
+    expect(db.select().from(auditLog).where(and(eq(auditLog.entityId, systemId), eq(auditLog.action, "deleted"))).all()).toEqual([]);
+  });
+
   it("refuses to delete a system that scheduled work points at", async () => {
     const { systemId } = unwrap(await upsertSystem({ name: "Heating", kind: "heating" }));
     writeTx(world.handle.db, (tx) => {
@@ -2046,7 +2096,7 @@ describe("systems", () => {
         })
         .run();
     });
-    expect(expectRefusal(await deleteSystem({ systemId }))).toBe("system_has_plans");
+    expect(expectRefusal(await deleteSystem(deleteReview(systemId)))).toBe("system_has_plans");
   });
 
   it("keeps a system that has one-off work even after the task is closed", async () => {
@@ -2059,7 +2109,7 @@ describe("systems", () => {
         createdAtMs: at, updatedAtMs: at, closedAtMs: at,
       }).run();
     });
-    expect(expectRefusal(await deleteSystem({ systemId }))).toBe("system_has_work");
+    expect(expectRefusal(await deleteSystem(deleteReview(systemId)))).toBe("system_has_work");
     expect(readSystem(systemId).name).toBe("Heating");
   });
 
@@ -2076,10 +2126,10 @@ describe("systems", () => {
         lifecycle: "removed", removedOn: "2025-01-01", createdAtMs: 1, updatedAtMs: 1,
       }).run();
     });
-    expect(expectRefusal(await deleteSystem({ systemId }))).toBe("system_has_routes");
+    expect(expectRefusal(await deleteSystem(deleteReview(systemId)))).toBe("system_has_routes");
     expect(db.select().from(infraRoute).get()?.systemId).toBe(systemId);
     writeTx(db, tx => tx.update(infraRoute).set({ systemId: null }).where(eq(infraRoute.id, "run")).run());
-    unwrap(await deleteSystem({ systemId }));
+    unwrap(await deleteSystem(deleteReview(systemId)));
     expect(db.select().from(infraRoute).get()?.name).toBe("Old pipe");
   });
 
@@ -2092,18 +2142,25 @@ describe("systems", () => {
       }).run();
       tx.insert(projectLink).values({ id: newId(), projectId, entityKind: "system", entityId: systemId }).run();
     });
-    expect(expectRefusal(await deleteSystem({ systemId }))).toBe("system_has_projects");
+    expect(expectRefusal(await deleteSystem(deleteReview(systemId)))).toBe("system_has_projects");
     expect(readSystem(systemId).name).toBe("Water");
   });
 
   it("deletes a system with a fresh session without touching its members", async () => {
     const a = seedAsset(world);
+    const b = seedAsset(world);
     const { systemId } = unwrap(
-      await upsertSystem({ name: "Networking", kind: "networking", members: [{ assetId: a }] }),
+      await upsertSystem({ name: "Networking", kind: "networking", members: [{ assetId: a }, { assetId: b }],
+        locationIds: [world.locationId, world.propertyId] }),
     );
-    unwrap(await deleteSystem({ systemId }));
+    const review = deleteReview(systemId);
+    review.expected.memberAssetIds.reverse();
+    review.expected.locationIds.reverse();
+    unwrap(await deleteSystem(review));
     expect(mocks.freshSessionCalls.current).toBe(1);
+    expect(world.handle.db.select().from(system).where(eq(system.id, systemId)).all()).toEqual([]);
     expect(world.handle.db.select().from(asset).where(eq(asset.id, a)).all()).toHaveLength(1);
+    expect(world.handle.db.select().from(asset).where(eq(asset.id, b)).all()).toHaveLength(1);
   });
 });
 

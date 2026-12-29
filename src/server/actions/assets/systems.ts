@@ -27,6 +27,21 @@ function memberRoles(tx: Db, systemId: string): Map<string, string | null> {
   return new Map(rows.map((row) => [row.assetId, row.role]));
 }
 
+/** Child links can change without a new timestamp on the parent. Check both sets
+ * under the write lock, even if the updated counts happen to match. */
+function requireReviewedSystem(
+  tx: Db, id: string, updatedAtMs: number | undefined, roles: ReadonlyMap<string, string | null>,
+  expected: NonNullable<UpsertSystemInput["expected"]>,
+) {
+  if (expected.updatedAtMs !== updatedAtMs || expected.memberAssetIds.length !== roles.size ||
+    expected.memberAssetIds.some(assetId => !roles.has(assetId))) throw new ConflictError("system_changed");
+  if (!expected.locationIds) return;
+  const locations = tx.select({ id: systemLocation.locationId }).from(systemLocation)
+    .where(eq(systemLocation.systemId, id)).all();
+  const ids = new Set(expected.locationIds);
+  if (ids.size !== locations.length || locations.some(row => !ids.has(row.id))) throw new ConflictError("system_changed");
+}
+
 function requireCurrentEquipment(tx: Db, ids: string[]): void {
   if (ids.length === 0) return;
   const current = tx.select({ id: asset.id }).from(asset).where(and(
@@ -151,14 +166,7 @@ export const upsertSystem = action(
       if (input.systemId && !before) throw new ConflictError("system_changed");
       const roles = before ? memberRoles(tx, id) : new Map<string, string | null>();
 
-      // Creating equipment can add a system link without updating the system timestamp.
-      if (input.expected) {
-        const expected = new Set(input.expected.memberAssetIds);
-        if (input.expected.updatedAtMs !== before?.updatedAtMs || expected.size !== roles.size ||
-          [...roles.keys()].some((assetId) => !expected.has(assetId))) {
-          throw new ConflictError("system_changed");
-        }
-      }
+      if (input.expected) requireReviewedSystem(tx, id, before?.updatedAtMs, roles, input.expected);
 
       const ids = input.members.map((member) => member.assetId);
       if (input.expectedHouseGroup) {
@@ -289,12 +297,14 @@ export const addSystemMembers = action(
 );
 
 export const deleteSystem = freshAction(deleteSystemInput, async (input, session) => {
+  if (input.expectedAccountId !== session.user.id) throw new HttpError(403, "account_changed");
   const { db } = getDb();
   mapDomainErrors(() =>
     writeTx(db, (tx) => {
       const ctx = userContext(session, tx);
       const row = tx.select().from(system).where(eq(system.id, input.systemId)).get();
       if (!row) throw new NotFoundError("system", input.systemId);
+      requireReviewedSystem(tx, row.id, row.updatedAtMs, memberRoles(tx, row.id), input.expected);
       const plan = tx
         .select({ id: maintenancePlan.id, title: maintenancePlan.title })
         .from(maintenancePlan)

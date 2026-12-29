@@ -311,6 +311,14 @@ const expectedHouseGroup = z.strictObject({
   })).min(1).max(SYSTEM_MEMBER_LIMIT),
 }).optional();
 
+const reviewedSystemIds = z.array(z.string().min(1)).max(1000)
+  .refine(ids => new Set(ids).size === ids.length);
+const reviewedSystem = z.strictObject({
+  updatedAtMs: z.number().int().nonnegative(),
+  memberAssetIds: reviewedSystemIds,
+  locationIds: reviewedSystemIds,
+});
+
 export const upsertSystemInput = z.object({
   expectedAccountId: z.string().min(1).max(240).optional(),
   expectedImport: importSystemReviewInput.optional(),
@@ -325,10 +333,8 @@ export const upsertSystemInput = z.object({
   systemId: z.string().min(1).nullable().optional(),
   idempotencyKey: z.string().min(8).max(200).optional(),
   expectedSymbols,
-  expected: z.object({
-    updatedAtMs: z.number().int().nonnegative(),
-    memberAssetIds: z.array(z.string().min(1)).max(1000),
-  }).optional(),
+  // Older editing sessions did not send the original coverage.
+  expected: reviewedSystem.partial({ locationIds: true }).optional(),
   name: z.string().trim().min(1).max(200),
   kind: z.enum(SYSTEM_KINDS),
   status: z.enum(SYSTEM_STATUSES).default("active"),
@@ -359,7 +365,11 @@ export const addSystemMembersInput = z.object({
   idempotencyKey: z.string().min(8).max(200),
 });
 
-export const deleteSystemInput = z.object({ systemId: z.string().min(1) });
+export const deleteSystemInput = z.strictObject({
+  systemId: z.string().min(1),
+  expectedAccountId: upsertSystemInput.shape.expectedAccountId.unwrap(),
+  expected: reviewedSystem,
+});
 
 export type CreateAssetInput = z.infer<typeof createAssetInput>;
 export type UpdateAssetInput = z.infer<typeof updateAssetInput>;

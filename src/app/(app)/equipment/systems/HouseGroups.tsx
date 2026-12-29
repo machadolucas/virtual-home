@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronRight } from "lucide-react";
-import { houseSymbolGroups, matchesSymbol } from "@/features/assets/houseSymbols";
+import { houseSymbolGroups, matchesSymbol, routeEquipmentShortlist } from "@/features/assets/houseSymbols";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { equipmentRooms } from "@/features/assets/coverageRooms";
 import { SYMBOL_LABEL } from "@/house/model/placementSymbols";
@@ -10,6 +10,7 @@ import type { SystemRow } from "@/server/queries/assets/systems";
 import { cn, focusRingInset } from "@/ui";
 import { AddToSystemDialog, type SystemReview } from "../AddToSystemDialog";
 import { SystemPicker, type PickerOption } from "./SystemPicker";
+import { showSavedSystem } from "./SystemSaveGuard";
 
 type Group = { value: string; name: string; rows: HouseGroupCandidate[] };
 type Places = { assets?: PickerOption[]; locations?: PickerOption[] };
@@ -70,7 +71,7 @@ function GroupDialog({ draft, opener, close }: {
       onSaved={({ systemId }) => {
         close();
         if (draft.destinationId === systemId) router.refresh();
-        else router.push(`/equipment/systems?system=${encodeURIComponent(systemId)}`);
+        else showSavedSystem(router, systemId);
       }}
     />
   );
@@ -92,6 +93,10 @@ export function HouseGroups({ accountId, candidates, systems, destination, asset
       (destination.status !== "active" || destination.members.length >= SYSTEM_MEMBER_LIMIT)))) return null;
   const total = groups.reduce((count, group) => count + group.rows.length, 0);
   const capacity = SYSTEM_MEMBER_LIMIT - (destination?.members.length ?? 0);
+  const shortlist = destination ? routeEquipmentShortlist(destination.kind, candidates) : [];
+  const first = shortlist[0];
+  const suggested = first && shortlist.length <= capacity
+    ? groups.find(group => matchesSymbol(group.value, first.houseSymbol)) : undefined;
 
   function open(button: HTMLElement, group: Group, reviewAll: boolean) {
     opener.current = button;
@@ -135,20 +140,34 @@ export function HouseGroups({ accountId, candidates, systems, destination, asset
           </div>
         ))}
       </div>
-      {draft && <GroupDialog draft={draft} opener={opener} close={() => setDraft(null)} />}
     </>
   );
-  return destination ? (
-    <details className="mt-2 text-sm">
-      <summary className="min-h-11 cursor-pointer py-3 font-medium text-accent-text sm:min-h-9 sm:py-2">
-        Add equipment from House
-      </summary>
-      {choices}
-    </details>
-  ) : (
-    <section aria-label="Group equipment from House" className="rounded-lg border border-line bg-surface px-4 py-3">
-      <h2 className="text-sm font-semibold">Group equipment from House</h2>
-      {choices}
-    </section>
-  );
+  return <>
+    {destination ? (
+      <div className="mt-2 flex flex-wrap items-start gap-x-4 text-sm">
+        {suggested && (
+          <button type="button" aria-haspopup="dialog"
+            className={cn("min-h-11 rounded-md border border-line px-3 font-medium text-accent-text hover:bg-surface-2 sm:min-h-9",
+              focusRingInset)}
+            onClick={event => open(event.currentTarget, { ...suggested, rows: shortlist }, true)}>
+            Review {shortlist.length} {destination.kind === "water"
+              ? shortlist.length === 1 ? "water fixture" : "water fixtures"
+              : `${destination.kind} ${shortlist.length === 1 ? "unit" : "units"}`} from House
+          </button>
+        )}
+        <details className="min-w-0 open:w-full">
+          <summary className="min-h-11 cursor-pointer py-3 font-medium text-accent-text sm:min-h-9 sm:py-2">
+            Add equipment from House
+          </summary>
+          {choices}
+        </details>
+      </div>
+    ) : (
+      <section aria-label="Group equipment from House" className="rounded-lg border border-line bg-surface px-4 py-3">
+        <h2 className="text-sm font-semibold">Group equipment from House</h2>
+        {choices}
+      </section>
+    )}
+    {draft && <GroupDialog draft={draft} opener={opener} close={() => setDraft(null)} />}
+  </>;
 }

@@ -143,7 +143,9 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
             }
             footer={!overview && (
               <div className="flex justify-end">
-                <DeleteSystemButton systemId={system.id} systemName={system.name} memberCount={memberAssetIds.length} />
+                <DeleteSystemButton systemId={system.id} systemName={system.name} accountId={accountId}
+                  updatedAtMs={system.updatedAtMs} memberAssetIds={memberAssetIds}
+                  locationIds={system.declaredLocations.map(row => row.id)} />
               </div>
             )}
           >
@@ -173,7 +175,8 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
                 </dd>
               </div>
             </dl>
-            {!overview && <SystemRoutes accountId={accountId} system={system} linked={linked} available={routes.get(null) ?? []} />}
+            {!overview && <SystemRoutes accountId={accountId} system={system} linked={linked}
+              destinations={last.routeId === undefined ? systems : undefined} available={routes.get(null) ?? []} />}
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3">
               <h3 className="font-medium">Equipment ({memberAssetIds.length})</h3>
               {!overview && system.status === "active" && activeCount > 0 && (

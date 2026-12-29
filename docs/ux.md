@@ -809,6 +809,8 @@ and kind. When creating a system, optionally include verified equipment rooms in
 Returning to selection clears this choice. Categories and placements stay unchanged.
 On an open active system, **Add equipment from House** offers the same groups and
 keeps that system as the destination. Review the selected units together before saving.
+When one to three ungrouped symbols match the system type, the review shortcut opens
+with just those units selected. Heating and ventilation use separate suggestions.
 Tasks keep their original target if a schedule moves later. **View system** returns to the
 group from either a task or a plan.
 
@@ -825,7 +827,10 @@ the equipment selection until Save. Saved coverage then stays independent of equ
 Bulk changes affect only the visible matches. **Selected only** helps review the result before Save.
 That review starts with all checked items and has its own search. Leave the review to restore
 your original search. **Deselect hidden** drops only the items outside the current results.
-Cancel discards edits. A system can hold 200 units and 100 places. A saved role stays with its
+Closing a changed dialog pauses it on the current Systems page. **Resume** reopens the
+draft with its original checks. Cancel discards edits. A paused draft blocks deletion.
+Deleting a system rechecks the account, version, members and coverage you reviewed.
+A system can hold 200 units and 100 places. A saved role stays with its
 member. Equipment that has gone out of service stays listed until explicitly removed.
 
 On the **Systems** list, **Unassigned routes in House** groups the available drawings by type.
@@ -859,6 +864,12 @@ and planned runs separately. **Selected only** shows the entire selection across
 you correct a link, including on an old drawing, without changing its points, photos or dates.
 Removed and unresolved runs are counted separately from current ones. Length refers to the path
 drawn on the map. Linking routes to an existing system leaves members and coverage unchanged.
+
+On an active system page, expand **Routes** to move matches straight to another active system
+or split them into a new one. The review includes all matching current routes, even beyond
+the first page. **Change selection** lets you uncheck runs. Similar names have a reference
+to help tell them apart. Up to 200 routes move together. Archived and unresolved runs stay
+behind, as do the original system, its members, coverage and work.
 
 ### 10.2 Quantities
 

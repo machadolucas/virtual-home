@@ -29,6 +29,12 @@ const batch = {
     .min(1).max(200).refine(rows => new Set(rows.map(row => row.id)).size === rows.length),
   idempotencyKey: z.string().min(8).max(200),
 };
+const transfer = {
+  ...batch,
+  expectedAccountId: batch.expectedAccountId.unwrap(),
+  sourceSystemId: RowIdSchema,
+  expectedSourceUpdatedAtMs: version,
+};
 const input = z.discriminatedUnion("operation", [
   // Keep the field order used by existing link and unlink receipt digests.
   z.strictObject({
@@ -45,6 +51,18 @@ const input = z.discriminatedUnion("operation", [
     ...batch,
   }),
   z.strictObject({
+    operation: z.literal("move"),
+    ...transfer,
+    systemId: RowIdSchema,
+    expectedSystemUpdatedAtMs: version,
+  }),
+  z.strictObject({
+    operation: z.literal("split"),
+    ...transfer,
+    name: upsertSystemInput.shape.name,
+    kind: upsertSystemInput.shape.kind,
+  }),
+  z.strictObject({
     operation: z.literal("setup"),
     expectedAccountId: batch.expectedAccountId.unwrap(),
     routes: z.array(reviewedRoute.extend({
@@ -59,6 +77,14 @@ type Result = { changedCount: number; createdSystemId?: string; createdSystemIds
 type Selection = z.infer<typeof input>["selection"];
 type Target = { id: string; name: string; updatedAtMs: number; createKind: SystemKind | null; ids: string[] };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+function reviewedSource(tx: Db, selection: Selection) {
+  if (selection.operation !== "move" && selection.operation !== "split") return null;
+  const source = tx.select().from(system).where(eq(system.id, selection.sourceSystemId)).get();
+  if (!source || source.status !== "active" || source.updatedAtMs !== selection.expectedSourceUpdatedAtMs ||
+    (selection.operation === "move" && selection.systemId === source.id)) throw conflict("system_changed");
+  return source;
+}
 
 function reviewedTargets(tx: Db, selection: Selection, ids: string[]): Target[] {
   if (selection.operation === "setup") {
@@ -77,7 +103,7 @@ function reviewedTargets(tx: Db, selection: Selection, ids: string[]): Target[] 
     }
     return [...groups.values()];
   }
-  if (selection.operation === "create") {
+  if (selection.operation === "create" || selection.operation === "split") {
     // Compare inside BEGIN IMMEDIATE so a second create sees the first one, even across sessions.
     const key = systemNameKey(selection.name);
     const active = tx.select({ name: system.name }).from(system).where(eq(system.status, "active")).all();
@@ -86,7 +112,7 @@ function reviewedTargets(tx: Db, selection: Selection, ids: string[]): Target[] 
   }
   const target = tx.select().from(system).where(eq(system.id, selection.systemId)).get();
   if (!target || target.updatedAtMs !== selection.expectedSystemUpdatedAtMs ||
-    (selection.operation === "link" && target.status !== "active")) throw conflict("system_changed");
+    (selection.operation !== "unlink" && target.status !== "active")) throw conflict("system_changed");
   return [{ id: target.id, name: target.name, updatedAtMs: target.updatedAtMs, createKind: null, ids }];
 }
 
@@ -108,14 +134,16 @@ export const changeSystemRoutes = freshAction(input, ({ requestId, selection }, 
     }
 
     const linking = selection.operation !== "unlink";
+    const source = reviewedSource(tx, selection);
+    const previousSystemId = selection.operation === "unlink" ? selection.systemId : source?.id ?? null;
     const ids = routes.map(route => route.id);
     const current = new Map(systemRoutesInTransaction(tx, ids).map(route => [route.id, route]));
     for (const reviewed of routes) {
       const row = current.get(reviewed.id);
-      // Even an obsolete run can be explicitly detached from its own system. Never move a link.
+      // Only explicit transfers may reassign a link. Obsolete runs can only be detached.
       if (!row || row.modelRevisionId !== reviewed.modelRevisionId || row.updatedAtMs !== reviewed.updatedAtMs ||
         ("medium" in reviewed && (row.medium !== reviewed.medium || row.lifecycle !== reviewed.lifecycle)) ||
-        (selection.operation === "unlink" ? row.systemId !== selection.systemId : !row.available || row.systemId !== null)) {
+        row.systemId !== previousSystemId || (linking && !row.available)) {
         throw conflict("system_routes_changed");
       }
     }
@@ -125,7 +153,8 @@ export const changeSystemRoutes = freshAction(input, ({ requestId, selection }, 
     const now = ctx.clock.now();
     const stamp = {
       updatedBy: userId,
-      updatedAtMs: Math.max(now, ...targets.map(target => target.updatedAtMs + 1), ...routes.map(route => route.updatedAtMs + 1)),
+      updatedAtMs: Math.max(now, source ? source.updatedAtMs + 1 : 0,
+        ...targets.map(target => target.updatedAtMs + 1), ...routes.map(route => route.updatedAtMs + 1)),
     };
     const receipt: Result = { changedCount: ids.length };
     const members = equipment?.rows.map(row => row.assetId) ?? [];
@@ -136,6 +165,7 @@ export const changeSystemRoutes = freshAction(input, ({ requestId, selection }, 
       }
     }
     if (selection.operation === "setup") receipt.createdSystemIds = targets.map(target => target.id);
+    if (source) tx.update(system).set(stamp).where(eq(system.id, source.id)).run();
     for (const { id: systemId, createKind, name, ids: routeIds } of targets) {
       if (createKind !== null) {
         tx.insert(system).values({
@@ -152,7 +182,7 @@ export const changeSystemRoutes = freshAction(input, ({ requestId, selection }, 
             (members.length ? ` and ${members.length} ${members.length === 1 ? "unit" : "units"}` : ""),
           requestId,
         });
-        if (selection.operation === "create") receipt.createdSystemId = systemId;
+        if (selection.operation === "create" || selection.operation === "split") receipt.createdSystemId = systemId;
       } else {
         tx.update(system).set(stamp).where(eq(system.id, systemId)).run();
       }
@@ -162,8 +192,8 @@ export const changeSystemRoutes = freshAction(input, ({ requestId, selection }, 
       for (const id of routeIds) {
         writeAudit(tx, ctx, {
           entityTable: "infra_route", entityId: id, action: "updated",
-          summary: `${linking ? "Linked to" : "Unlinked from"} ${name}`,
-          changes: { systemId: linking ? [null, systemId] : [systemId, null] },
+          summary: source ? `Moved from ${source.name} to ${name}` : `${linking ? "Linked to" : "Unlinked from"} ${name}`,
+          changes: { systemId: [previousSystemId, linking ? systemId : null] },
           requestId,
         });
       }

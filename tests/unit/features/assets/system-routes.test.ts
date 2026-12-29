@@ -4,8 +4,8 @@ import { revalidatePath } from "next/cache";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { writeTx } from "@/db/client";
 import {
-  asset, assetPlacement, auditLog, householdSetting, idempotencyKey, infraEndpoint, infraRoute, infraRoutePoint,
-  location, modelNode, modelRevision, system, systemAsset, systemLocation, type InfraMedium,
+  asset, assetPlacement, attachment, attachmentLink, auditLog, householdSetting, idempotencyKey, infraEndpoint, infraRoute, infraRoutePoint,
+  location, modelNode, modelRevision, project, system, systemAsset, systemLocation, type InfraMedium,
 } from "@/db/schema";
 import { SYSTEM_ROUTES_RECEIPT_PREFIX } from "@/server/api/action";
 import { runHousekeeping } from "@/worker/jobs/housekeeping";
@@ -92,6 +92,163 @@ function setupRow(id: string, medium: InfraMedium, lifecycle: "installed" | "pla
 function setup(...routes: ReturnType<typeof setupRow>[]) {
   return { operation: "setup", expectedAccountId: world.user.id, routes, idempotencyKey: "setup-request" };
 }
+
+function transfer(operation: "move" | "split", ...routes: ReturnType<typeof seed>[]) {
+  const review = { expectedAccountId: world.user.id, routes, sourceSystemId: "a", expectedSourceUpdatedAtMs: 2,
+    idempotencyKey: "transfer-request" };
+  return operation === "move" ? { ...review, operation, systemId: "c", expectedSystemUpdatedAtMs: 2 }
+    : { ...review, operation, name: "  Lower heating  ", kind: "heating" };
+}
+
+function addDestination() {
+  writeTx(world.handle.db, tx => tx.insert(system).values({ id: "c", name: "Upper heating", kind: "heating", ...stamp }).run());
+}
+
+it.each(["move", "split"] as const)("can %s only the reviewed runs without rewriting drawings or repeating a lost save", async operation => {
+  const { db } = world.handle;
+  addDestination();
+  const assetId = seedAsset(world);
+  writeTx(db, tx => {
+    tx.insert(systemAsset).values({ systemId: "a", assetId, role: "valve" }).run();
+    tx.insert(systemLocation).values({ systemId: "a", locationId: "hall" }).run();
+    tx.insert(project).values({ id: "install", name: "Extension", kind: "installation", ...stamp }).run();
+  });
+  const first = seed("Pipe", { systemId: "a", notes: "Keep", installedOn: "2025-07-14", projectId: "install" });
+  const planned = seed("Return", { systemId: "a", lifecycle: "planned" });
+  seed("Unselected", { systemId: "a" });
+  writeTx(db, tx => {
+    tx.insert(attachment).values({ id: "photo", kind: "photo", mime: "image/png", byteSize: 10, sha256: "fixture",
+      storagePath: "fixture.png", originalFilename: "fixture.png", ...stamp }).run();
+    tx.insert(attachmentLink).values({ id: "image", attachmentId: "photo", entityKind: "infra_route", entityId: first.id, role: "photo" }).run();
+  });
+  const otherData = () => ({
+    points: db.select().from(infraRoutePoint).all(), endpoints: db.select().from(infraEndpoint).all(),
+    photos: db.select().from(attachmentLink).all(), members: db.select().from(systemAsset).all(),
+    coverage: db.select().from(systemLocation).all(),
+  });
+  const preserved = otherData();
+  const before = db.select().from(infraRoute).all();
+  const input = transfer(operation, first, planned);
+  vi.mocked(revalidatePath).mockImplementationOnce(() => { throw new Error("Synthetic refresh failure"); });
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("internal");
+  auth.userId = "";
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("unauthorized");
+  auth.userId = seedUser(world.handle, { username: "other", name: "Other" }).id;
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("account_changed");
+  auth.userId = world.user.id;
+  const saved = unwrap(await changeSystemRoutes(input));
+  expect(saved).toEqual(operation === "move" ? { changedCount: 2 } : { changedCount: 2, createdSystemId: expect.any(String) });
+  const destination = saved.createdSystemId ?? "c";
+  const systems = db.select().from(system).all();
+  expect(systems).toHaveLength(operation === "move" ? 3 : 4);
+  const updatedAtMs = systems.find(row => row.id === "a")!.updatedAtMs;
+  expect(updatedAtMs).toBeGreaterThan(2);
+  expect(systems.find(row => row.id === destination)).toMatchObject({
+    updatedAtMs, name: operation === "move" ? "Upper heating" : "Lower heating", kind: "heating", status: "active",
+  });
+  expect(db.select().from(infraRoute).all()).toEqual(before.map(row => row.id === "Unselected" ? row : {
+    ...row, systemId: destination, updatedBy: world.user.id, updatedAtMs,
+  }));
+  expect(otherData()).toEqual(preserved);
+  expect(expectRefusal(await changeSystemRoutes({ ...input, routes: [first] }))).toBe("system_routes_changed");
+  const audit = () => db.select().from(auditLog).where(eq(auditLog.requestId, input.idempotencyKey)).all();
+  expect(audit()).toHaveLength(operation === "move" ? 2 : 3);
+  for (const route of input.routes) expect(audit()).toContainEqual(expect.objectContaining({
+    entityTable: "infra_route", entityId: route.id, action: "updated", changesJson: JSON.stringify({ systemId: ["a", destination] }),
+  }));
+  // A delayed confirmation cannot undo a later decision, even if the original group is now empty.
+  const reverse = { ...transfer("move", { ...first, updatedAtMs }, { ...planned, updatedAtMs }), idempotencyKey: "reverse-request",
+    sourceSystemId: destination, expectedSourceUpdatedAtMs: updatedAtMs, systemId: "a", expectedSystemUpdatedAtMs: updatedAtMs };
+  expect(unwrap(await changeSystemRoutes(reverse))).toEqual({ changedCount: 2 });
+  expect(unwrap(await changeSystemRoutes(input))).toEqual(saved);
+  expect(db.select().from(infraRoute).all().every(row => row.systemId === "a")).toBe(true);
+  expect(db.select().from(idempotencyKey).all()).toHaveLength(2);
+  expect(audit()).toHaveLength(operation === "move" ? 2 : 3);
+});
+
+it("requires a distinct active destination and unchanged source for transfers", async () => {
+  const { db } = world.handle;
+  addDestination();
+  const pipe = seed("Pipe", { systemId: "a" });
+  const move = transfer("move", pipe);
+  const split = transfer("split", pipe);
+  for (const patch of [{ systemId: "a" }, { systemId: "b" }, { systemId: "missing" }, { expectedSystemUpdatedAtMs: 1 }]) {
+    expect(expectRefusal(await changeSystemRoutes({ ...move, ...patch }))).toBe("system_changed");
+  }
+  for (const input of [move, split]) {
+    for (const patch of [{ sourceSystemId: "missing" }, { sourceSystemId: "b" }, { expectedSourceUpdatedAtMs: 1 }]) {
+      expect(expectRefusal(await changeSystemRoutes({ ...input, ...patch }))).toBe("system_changed");
+    }
+    for (const patch of [{ expectedAccountId: undefined }, { expectedSourceUpdatedAtMs: undefined }, { sourceSystemId: "" },
+      { routes: [] }, { routes: [pipe, pipe] }, { routes: Array.from({ length: 201 }, (_, i) => ({ ...pipe, id: String(i) })) },
+      { equipment: {} }]) {
+      expect(expectRefusal(await changeSystemRoutes({ ...input, ...patch }))).toBe("invalid_request");
+    }
+  }
+  expect(expectRefusal(await changeSystemRoutes({ ...split, name: "  HEATING " }))).toBe("system_name_taken");
+  expect(expectRefusal(await changeSystemRoutes({ ...split, systemId: "c" }))).toBe("invalid_request");
+  expect(db.select().from(system).all()).toHaveLength(3);
+  expect(db.select().from(infraRoute).get()?.systemId).toBe("a");
+  expect(db.select().from(idempotencyKey).all()).toEqual([]);
+});
+
+it.each(["move", "split"] as const)("refuses to %s the whole selection after a changed or ineligible run", async operation => {
+  const { db } = world.handle;
+  addDestination();
+  const first = seed("Pipe", { systemId: "a" });
+  const second = seed("Return", { systemId: "a" });
+  const misplaced = seed("Misplaced", { systemId: "a" });
+  writeTx(db, tx => tx.update(infraRoutePoint).set({ roomId: "lost" }).where(eq(infraRoutePoint.routeId, misplaced.id)).run());
+  for (const reviewed of [
+    { ...second, updatedAtMs: 1 }, { ...second, modelRevisionId: "old" }, { ...second, id: "missing" },
+    seed("Unlinked"), seed("Reassigned", { systemId: "c" }), seed("Removed", { systemId: "a", lifecycle: "removed" }),
+    seed("Old", { systemId: "a", modelRevisionId: "old" }), seed("Unresolved", { systemId: "a", needsReconciliation: true }), misplaced,
+  ]) {
+    expect(expectRefusal(await changeSystemRoutes(transfer(operation, first, reviewed)))).toBe("system_routes_changed");
+  }
+  expect(db.select().from(system).all()).toHaveLength(3);
+  expect(db.select().from(system).all().every(row => row.updatedAtMs === 2)).toBe(true);
+  expect(db.select().from(infraRoute).where(eq(infraRoute.id, first.id)).get()).toMatchObject({ systemId: "a", updatedAtMs: 2 });
+  expect(db.select().from(idempotencyKey).all()).toEqual([]);
+  expect(db.select().from(auditLog).all()).toEqual([]);
+});
+
+it("moves all 200 reviewed routes at the limit and advances both system versions even after clock skew", async () => {
+  const { db } = world.handle;
+  addDestination();
+  const ahead = Date.now() + 86_400_000;
+  const routes = Array.from({ length: 200 }, (_, i) => ({ id: `run-${i}`, modelRevisionId: "rev", updatedAtMs: 2 }));
+  writeTx(db, tx => {
+    tx.update(system).set({ updatedAtMs: ahead }).where(eq(system.id, "a")).run();
+    tx.insert(infraRoute).values(routes.map(row => ({ ...stamp, ...row, name: row.id, medium: "hot_water" as const, systemId: "a" }))).run();
+    tx.insert(infraRoutePoint).values(routes.flatMap(row => [0, 1].map(seq => ({
+      id: `${row.id}-${seq}`, routeId: row.id, seq, posX: seq, posY: 0, posZ: 1,
+    })))).run();
+  });
+  const input = { ...transfer("move", ...routes), expectedSourceUpdatedAtMs: ahead };
+  expect(unwrap(await changeSystemRoutes(input))).toEqual({ changedCount: 200 });
+  for (const id of ["a", "c"]) expect(db.select().from(system).where(eq(system.id, id)).get()?.updatedAtMs).toBeGreaterThan(ahead);
+  const moved = db.select().from(infraRoute).where(eq(infraRoute.systemId, "c")).all();
+  expect(moved).toHaveLength(200);
+  expect(moved.every(row => row.updatedAtMs > ahead)).toBe(true);
+});
+
+it("rolls back both systems, routes and audit if a transfer receipt fails", async () => {
+  const { db, sqlite } = world.handle;
+  addDestination();
+  const first = seed("First", { systemId: "a" });
+  const second = seed("Second", { systemId: "a" });
+  const original = db.select().from(system).all();
+  const routes = db.select().from(infraRoute).all();
+  sqlite.exec("CREATE TEMP TRIGGER fail_transfer_receipt BEFORE INSERT ON idempotency_key BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
+  for (const operation of ["move", "split"] as const) {
+    expect(expectRefusal(await changeSystemRoutes(transfer(operation, first, second)))).toBe("internal");
+    expect(db.select().from(system).all()).toEqual(original);
+    expect(db.select().from(infraRoute).all()).toEqual(routes);
+    expect(db.select().from(idempotencyKey).all()).toEqual([]);
+    expect(db.select().from(auditLog).all()).toEqual([]);
+  }
+});
 
 it("groups only the reviewed runs by functional kind and confirms an interrupted setup once", async () => {
   const { db } = world.handle;
