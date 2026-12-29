@@ -18,6 +18,7 @@ import { DeleteSystemButton, SystemDialog } from "./SystemsEditor";
 import { EquipmentWork, SystemMaintenance } from "./SystemMaintenance";
 import { FocusedRoute, SystemRoutes, UnassignedRoutes } from "./SystemRoutes";
 import { HouseGroups } from "./HouseGroups";
+import { HouseSetup } from "./HouseSetup";
 import type { HouseGroupCandidate } from "@/server/queries/assets/houseGroups";
 import type { ModelGroup } from "@/server/queries/assets/modelGroups";
 import { MemberList, memberDetails } from "./MemberList";
@@ -57,7 +58,10 @@ function SystemSetup({ choices, ...props }: ComponentProps<typeof HouseGroups> &
   const equipment = <HouseGroups key="equipment" {...props} />;
   const routes = <UnassignedRoutes key="routes" choices={choices} systems={props.systems}
     accountId={props.accountId} candidates={props.candidates} />;
-  return equipmentFirst ? [equipment, routes] : [routes, equipment];
+  return <>
+    <HouseSetup choices={choices} candidates={props.candidates} systems={props.systems} accountId={props.accountId} />
+    {equipmentFirst ? [equipment, routes] : [routes, equipment]}
+  </>;
 }
 
 export function SystemsView({ systems, assets, historicalHints, locations, units, places, work, memberWork, routes, accountId, candidates, models }: {
@@ -146,7 +150,7 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
             key={system.id}
             title={
               <span className="flex flex-wrap items-center gap-2 whitespace-normal [overflow-wrap:anywhere]">
-                <span id={system.id}>{system.name}</span>
+                <span id={system.id} tabIndex={-1}>{system.name}</span>
                 <Badge tone="neutral" size="sm">{SYSTEM_KIND_LABEL[system.kind]}</Badge>
                 {system.status !== "active" && (
                   <Badge tone="neutral" size="sm">{SYSTEM_STATUS_LABEL[system.status]}</Badge>

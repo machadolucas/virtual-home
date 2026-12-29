@@ -888,6 +888,17 @@ room, floor, role, model or saved House symbol. The location filter distinguishe
 on different floors. Former members remain available with their status while the location
 summary counts only installed and planned units. A level-only marker does not establish a room.
 
+**Set up my systems** turns saved equipment symbols and route types into suggested
+groups. Review them together and choose **Include planned items** only if you want
+to group future equipment or routes. Expand a group to rename it, search its units
+or routes and leave out exceptions. Search keeps other checked items. **Undo**
+restores the previous selection without changing your names.
+
+**Create systems** saves the checked groups together, up to 200 units and 200 routes
+in one save. Drawings, existing systems and room coverage stay unchanged. Choose
+**Confirm save** after a lost reply. The result offers **Open system** and **Start
+a plan** for each new group without starting maintenance automatically.
+
 Before the first active system, eligible equipment groups appear above unassigned
 routes. Open a group to review its members. The page keeps the sections in place
 while you work, even after you create your first system.

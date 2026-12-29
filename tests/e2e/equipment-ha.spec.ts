@@ -170,6 +170,128 @@ test("set up multiple systems from reviewed route types in one recoverable save"
   }
 });
 
+test("organize the home from marked units and routes in one recoverable save", async ({ page }, info) => {
+  page.setDefaultTimeout(12_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment" });
+  const base = "/api/house-model/fixture-house";
+  const { fingerprint } = await (await page.request.get(base + "/status")).json();
+  const prefix = "Organize " + info.project.name + " " + Date.now();
+  const heater = prefix + " radiator";
+  const sensor = prefix + " detector";
+  for (const [name, symbol] of [[heater, "radiator"], [sensor, "sensor"]] as const) {
+    await page.goto("/equipment/new");
+    const form = page.getByRole("dialog", { name: "New equipment", exact: true });
+    await form.getByRole("textbox", { name: /^Name/ }).first().fill(name);
+    await form.getByRole("button", { name: "Add the equipment", exact: true }).click();
+    await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+    const equipmentId = new URL(page.url()).pathname.split("/").at(-1)!;
+    const placement = await page.request.put(base + "/placements", { data: {
+      fingerprint, viewMode: "normal", placement: { equipmentId, placementKind: "body", symbol,
+        floorId: "f-lower", roomId: "r-l-a", position: [1, 1, 1], mount: { kind: "free", height: 1 } },
+    } });
+    expect(placement.ok(), await placement.text()).toBe(true);
+  }
+  type Run = { id: string; name: string; systemId: string | null; pointIds: string[]; lifecycle: string };
+  const saved: Run[] = [];
+  for (const lifecycle of ["installed", "planned"]) {
+    const response = await page.request.put(base + "/routes", { data: {
+      fingerprint, viewMode: "normal", route: {
+        name: prefix + " " + lifecycle, medium: "heating_water", lifecycle, certainty: "inferred",
+        points: [1, 2].map(x => ({ position: [x, 1, 1], floorId: "f-lower", roomId: "r-l-a" })),
+      },
+    } });
+    expect(response.ok(), await response.text()).toBe(true);
+    saved.push((await response.json()).route);
+  }
+  await page.goto("/equipment/systems");
+  const overview = page.getByRole("region", { name: "Suggested systems" });
+  await expect(overview).toBeVisible();
+  expect(await overview.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await info.attach("guided-systems", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  await overview.getByRole("button", { name: "Set up my systems" }).click();
+  const dialog = page.getByRole("dialog", { name: "Set up my systems" });
+  const plans = dialog.getByRole("checkbox", { name: "Include planned items" });
+  const totals = dialog.getByRole("status", { name: "Setup totals" });
+  await expect(plans).not.toBeChecked();
+  const initial = await totals.innerText();
+  await dialog.getByRole("button", { name: "Clear all" }).click();
+  await expect(totals).toHaveText("0 systems · 0 units · 0 routes");
+  await dialog.getByRole("button", { name: "Undo" }).click();
+  await expect(totals).toHaveText(initial);
+  await plans.check();
+  await expect(totals).toContainText("planned");
+  await info.attach("guided-systems-review", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  await dialog.getByRole("button", { name: "Clear all" }).click();
+  const heat = dialog.getByRole("checkbox", { name: "Heating", exact: true });
+  await heat.check();
+  await dialog.getByRole("checkbox", { name: "Sensors", exact: true }).check();
+  await dialog.getByRole("button", { name: "Edit Heating" }).click();
+  const name = dialog.getByRole("textbox", { name: "Name for Heating" });
+  await name.fill("  SENSORS  ");
+  const create = dialog.getByRole("button", { name: "Create 2 systems", exact: true });
+  await expect(create).toBeDisabled();
+  const heating = prefix + " heat";
+  await name.fill(heating);
+  await expect(dialog.getByRole("checkbox", { name: new RegExp(heater) })).toBeChecked();
+  await dialog.getByRole("radio", { name: "Routes", exact: true }).click();
+  await dialog.getByRole("searchbox", { name: "Find Heating routes" }).fill(prefix);
+  await dialog.getByRole("checkbox", { name: new RegExp(prefix + " planned") }).uncheck();
+  await expect(dialog.getByRole("checkbox", { name: new RegExp(prefix + " installed") })).toBeChecked();
+  await dialog.getByRole("button", { name: "Edit Heating" }).click();
+  await dialog.getByRole("button", { name: "Edit Sensors" }).click();
+  const sensors = prefix + " safety";
+  await dialog.getByRole("textbox", { name: "Name for Sensors" }).fill(sensors);
+  await expect(dialog.getByRole("checkbox", { name: new RegExp(sensor) })).toBeChecked();
+  await dialog.getByRole("button", { name: "Edit Sensors" }).click();
+  await plans.uncheck();
+  await plans.check();
+  await expect(create).toBeEnabled();
+  const posts: string[] = [];
+  await page.route("**/*", async route => {
+    const req = route.request();
+    const body = req.postData();
+    if (!req.headers()["next-action"] || !body?.includes(heating)) return route.continue();
+    posts.push(body);
+    if (posts.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
+  await create.click();
+  await expect(heat).toBeDisabled();
+  await dialog.getByRole("button", { name: "Confirm save" }).click();
+  const receipt = page.getByRole("dialog", { name: "Systems created" });
+  await expect(receipt).toBeVisible();
+  expect(posts).toHaveLength(2);
+  expect(posts[0]).toBe(posts[1]);
+  const open = receipt.getByRole("link", { name: "Open system · " + heating });
+  const id = new URL((await open.getAttribute("href"))!, page.url()).searchParams.get("system");
+  expect(id).toBeTruthy();
+  await expect(receipt.getByRole("link", { name: "Start a plan · " + heating })).toHaveAttribute("href", "/plans/new?system=" + id);
+  await expect(receipt.getByRole("link", { name: "Open system · " + sensors })).toBeVisible();
+  await info.attach("guided-systems-receipt", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  const { routes } = await (await page.request.get(base + "/routes")).json() as { routes: Run[] };
+  for (const row of saved) {
+    expect(routes.find(r => r.id === row.id)).toMatchObject({
+      systemId: row.lifecycle === "planned" ? null : id, lifecycle: row.lifecycle, pointIds: row.pointIds,
+    });
+  }
+  await open.click();
+  await expect(page.getByRole("link", { name: new RegExp("^" + heater) })).toBeVisible();
+  await expect(page.getByRole("link", { name: new RegExp("^" + sensor) })).toHaveCount(0);
+
+  // The next viewport uses this same synthetic database. Free Heating for its setup.
+  await page.getByRole("button", { name: "Unlink routes", exact: true }).click();
+  const unlink = page.getByRole("dialog", { name: "Unlink routes from " + heating });
+  for (const box of await unlink.getByRole("checkbox").all()) await box.check();
+  await unlink.getByRole("button", { name: /^Unlink \d+ routes?$/ }).click();
+  await expect(unlink).toBeHidden();
+  await page.getByRole("button", { name: "Delete " + heating, exact: true }).click();
+  await page.getByRole("button", { name: "Delete it", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Delete " + heating + "?" })).toBeHidden();
+});
+
 test("the equipment card accepts a slow controls read and recovers after a failed refresh", async ({ page }) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });

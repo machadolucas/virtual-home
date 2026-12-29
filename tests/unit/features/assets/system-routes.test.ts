@@ -10,6 +10,7 @@ import {
 import { SYSTEM_ROUTES_RECEIPT_PREFIX } from "@/server/api/action";
 import { runHousekeeping } from "@/worker/jobs/housekeeping";
 import { changeSystemRoutes } from "@/server/actions/assets/systemRoutes";
+import { saveHouseSetup } from "@/server/actions/assets/houseSetup";
 import { addSystemMembers } from "@/server/actions/assets/systems";
 import { houseGroupCandidates } from "@/server/queries/assets/houseGroups";
 import { listSystemRoutes } from "@/server/queries/assets/systemRoutes";
@@ -296,6 +297,181 @@ function setupEquipment() {
     valve: { kind: "water", ...equipment.rows.find(row => row.assetId === second)! },
   };
 }
+
+function guidedReview() {
+  const { first, second, equipment } = reviewEquipment("fan");
+  const air = {
+    key: "ventilation", name: "  Main air  ", equipment: equipment.rows.filter(row => row.assetId === first),
+    routes: [setupRow("supply", "supply_air"), setupRow("exhaust", "extract_air", "planned")],
+  };
+  const water = {
+    key: "water", name: "Fresh water", equipment: equipment.rows.filter(row => row.assetId === second), routes: [],
+  };
+  const drains = { key: "wastewater", name: "Drains", equipment: [], routes: [setupRow("drain", "drain")] };
+  const input = {
+    expectedAccountId: world.user.id, idempotencyKey: "house-guided-request", groups: [air, water, drains],
+  };
+  return { input, air, water, drains, first, second };
+}
+
+it("saves a reviewed mix of House equipment, routes and both once, even after losing the reply", async () => {
+  const { db } = world.handle;
+  const { input, air, water, drains, first, second } = guidedReview();
+  const before = houseGroupCandidates(db);
+  expect(before.find(row => row.id === second)?.status).toBe("planned");
+  expect(before.find(row => row.id === first)?.status).toBe("installed");
+  seed("unreviewed", { medium: "extract_air" });
+  const untouched = () => ({
+    assets: db.select().from(asset).all(), placements: db.select().from(assetPlacement).all(),
+    points: db.select().from(infraRoutePoint).all(), ends: db.select().from(infraEndpoint).all(),
+    places: db.select().from(systemLocation).all(),
+  });
+  const snapshot = untouched();
+  const originalRoutes = db.select().from(infraRoute).all();
+  vi.mocked(revalidatePath).mockImplementationOnce(() => { throw new Error("Synthetic refresh failure"); });
+  expect(expectRefusal(await saveHouseSetup(input))).toBe("internal");
+  auth.userId = "";
+  expect(expectRefusal(await saveHouseSetup(input))).toBe("unauthorized");
+  auth.userId = seedUser(world.handle, { username: "other", name: "Other" }).id;
+  expect(expectRefusal(await saveHouseSetup(input))).toBe("account_changed");
+  auth.userId = world.user.id;
+  const receipt = unwrap(await saveHouseSetup(input));
+  expect(receipt.systems).toEqual([
+    { id: expect.any(String), name: "Main air", unitCount: 1, routeCount: 2 },
+    { id: expect.any(String), name: "Fresh water", unitCount: 1, routeCount: 0 },
+    { id: expect.any(String), name: "Drains", unitCount: 0, routeCount: 1 },
+  ]);
+  const [airId, waterId, wasteId] = receipt.systems.map(row => row.id);
+  expect(db.select().from(system).all()).toHaveLength(5);
+  expect(new Set(db.select().from(systemAsset).all())).toEqual(new Set([
+    { systemId: airId, assetId: first, role: null }, { systemId: waterId, assetId: second, role: null },
+  ]));
+  expect(db.select().from(infraRoute).all()).toEqual(originalRoutes.map(row => row.id === "unreviewed" ? row : {
+    ...row, systemId: row.id === "drain" ? wasteId : airId, updatedAtMs: expect.any(Number), updatedBy: world.user.id,
+  }));
+  expect(untouched()).toEqual(snapshot);
+  const audit = () => db.select().from(auditLog).where(eq(auditLog.requestId, input.idempotencyKey)).all();
+  expect(audit().filter(row => row.entityTable === "system").map(row => row.summary).sort()).toEqual([
+    "Created Drains with 1 route", "Created Fresh water with 1 unit", "Created Main air with 1 unit and 2 routes",
+  ]);
+  expect(audit()).toHaveLength(6);
+  expect(db.select().from(idempotencyKey).get()?.key.startsWith(SYSTEM_ROUTES_RECEIPT_PREFIX)).toBe(true);
+
+  writeTx(db, tx => tx.delete(systemAsset).where(eq(systemAsset.assetId, first)).run());
+  runHousekeeping({ handle: world.handle, clock: { now: () => Date.now() + 2 * 86_400_000 }, checkpoint: false });
+  expect(unwrap(await saveHouseSetup(input))).toEqual(receipt);
+  expect(db.select().from(systemAsset).all()).toHaveLength(1);
+  expect(expectRefusal(await saveHouseSetup({ ...input, groups: [{ ...air, name: "Other" }, water, drains] })))
+    .toBe("system_request_conflict");
+  expect(db.select().from(idempotencyKey).all()).toHaveLength(1);
+  expect(audit()).toHaveLength(6);
+});
+
+it("rejects malformed or duplicate choices, conflicting names and a new active type across the entire review", async () => {
+  const { db } = world.handle;
+  const { input, air, water, drains } = guidedReview();
+  const refuse = async (...groups: unknown[]) => expectRefusal(await saveHouseSetup({ ...input, groups }));
+  for (const patch of [{ expectedAccountId: undefined }, { groups: [] }, { idempotencyKey: "" }]) {
+    expect(expectRefusal(await saveHouseSetup({ ...input, ...patch }))).toBe("invalid_request");
+  }
+  for (const patch of [
+    { key: "heating" }, { kind: "other" }, { name: "   " }, { name: "a".repeat(201) }, { routes: [], equipment: [] },
+    { equipment: water.equipment }, { routes: drains.routes },
+    { routes: [{ ...air.routes[0], lifecycle: "removed" }] },
+    { routes: Array.from({ length: 200 }, (_, i) => ({ ...air.routes[0], id: String(i) })) },
+    { equipment: Array.from({ length: 200 }, (_, i) => ({ ...air.equipment[0], assetId: String(i) })) },
+  ]) expect(await refuse(water, drains, { ...air, ...patch })).toBe("invalid_request");
+  expect(await refuse(air, { ...air, routes: [], equipment: water.equipment })).toBe("invalid_request");
+  expect(await refuse(air, { ...water, name: " MAIN    AIR " })).toBe("system_name_taken");
+  expect(await refuse({ ...air, name: "  HEATING " })).toBe("system_name_taken");
+  expect(await refuse({ ...air, name: "Pää" }, { ...water, name: "Pa\u0308a\u0308" })).toBe("system_name_taken");
+  writeTx(db, tx => tx.update(system).set({ name: "Fresh air", kind: "ventilation" }).where(eq(system.id, "a")).run());
+  expect(await refuse(water, drains, air)).toBe("system_setup_conflict");
+  expect(db.select().from(system).all()).toHaveLength(2);
+  expect(db.select().from(systemAsset).all()).toEqual([]);
+  expect(db.select().from(idempotencyKey).all()).toEqual([]);
+  expect(db.select().from(auditLog).all()).toEqual([]);
+});
+
+it("rechecks every selected route and unit against the right group before writing anything", async () => {
+  const { db } = world.handle;
+  const { input, water, air, drains, first, second } = guidedReview();
+  const refuse = async (...groups: unknown[]) => expectRefusal(await saveHouseSetup({ ...input, groups }));
+  expect(await refuse(water, { ...air, routes: drains.routes })).toBe("system_routes_changed");
+  expect(await refuse(drains, { ...air, equipment: water.equipment })).toBe("house_group_changed");
+  expect(await refuse(drains, { ...air, equipment: [{ assetId: first, reviewHash: "0".repeat(64) }] })).toBe("house_group_changed");
+  for (const patch of [{ medium: "extract_air" }, { lifecycle: "planned" }, { modelRevisionId: "old" }, { updatedAtMs: 1 }]) {
+    expect(await refuse(water, { ...air, routes: [{ ...air.routes[0], ...patch }] })).toBe("system_routes_changed");
+  }
+  writeTx(db, tx => tx.update(infraRoutePoint).set({ needsReconciliation: true }).where(eq(infraRoutePoint.id, "drain0")).run());
+  expect(await refuse(air, water, drains)).toBe("system_routes_changed");
+  writeTx(db, tx => tx.update(infraRoute).set({ systemId: "a" }).where(eq(infraRoute.id, "exhaust")).run());
+  expect(await refuse(water, air)).toBe("system_routes_changed");
+  writeTx(db, tx => tx.update(asset).set({ status: "installed" }).where(eq(asset.id, second)).run());
+  expect(await refuse(water)).toBe("house_group_changed");
+  writeTx(db, tx => tx.insert(systemAsset).values({ assetId: first, systemId: "a" }).run());
+  expect(await refuse({ ...air, routes: [] })).toBe("house_group_changed");
+  expect(db.select().from(system).all()).toHaveLength(2);
+  expect(db.select().from(systemAsset).all()).toEqual([{ systemId: "a", assetId: first, role: null }]);
+  expect(db.select().from(infraRoute).where(eq(infraRoute.id, "supply")).get()?.systemId).toBeNull();
+  expect(db.select().from(idempotencyKey).all()).toEqual([]);
+  expect(db.select().from(auditLog).all()).toEqual([]);
+});
+
+it("allows 200 reviewed units plus 200 routes and keeps different groups of the same kind separate", async () => {
+  const { db } = world.handle;
+  const ids = Array.from({ length: 200 }, (_, i) => `unit-${i}`);
+  const routes = ids.map(id => ({
+    id: `run-${id}`, modelRevisionId: "rev", updatedAtMs: 2, medium: "hot_water" as const, lifecycle: "installed" as const,
+  }));
+  writeTx(db, tx => {
+    tx.insert(system).values([
+      { ...stamp, id: "panel", kind: "electrical", name: "Panel" },
+      { ...stamp, id: "tools", kind: "other", name: "Tools" },
+    ]).run();
+    tx.insert(asset).values(ids.map(id => ({
+      ...stamp, id, name: id, status: "installed" as const, category: "appliance" as const,
+    }))).run();
+    tx.insert(assetPlacement).values(ids.map((assetId, index) => ({
+      ...stamp, id: "marker-" + assetId, assetId, modelRevisionId: "rev", modelNodeId: "r", posX: 1, posY: 1, posZ: 1,
+      symbol: index < 100 ? "ceiling_lamp" : index < 175 ? "sensor" : "switch",
+    }))).run();
+    tx.insert(infraRoute).values(routes.map(row => ({ ...stamp, ...row, name: row.id }))).run();
+    tx.insert(infraRoutePoint).values(routes.flatMap(row => [0, 1].map(seq => ({
+      id: `${row.id}-${seq}`, routeId: row.id, seq, posX: seq, posY: 0, posZ: 1,
+    })))).run();
+  });
+  const candidates = houseGroupCandidates(db);
+  const equipment = (symbol: string) => candidates.filter(row => row.houseSymbol === symbol)
+    .map(({ id, reviewHash }) => ({ assetId: id, reviewHash }));
+  const groups = [
+    { key: "lights", name: "Lamps", equipment: equipment("ceiling_lamp"), routes: [] },
+    { key: "sensors", name: "Sensors", equipment: equipment("sensor"), routes: [] },
+    { key: "controls", name: "Controls", equipment: equipment("switch"), routes: [] },
+    { key: "water", name: "Water", equipment: [], routes },
+  ];
+  const request = { expectedAccountId: world.user.id, idempotencyKey: "large-house-review", groups };
+  const result = unwrap(await saveHouseSetup(request));
+  expect(result.systems.map(row => [row.unitCount, row.routeCount])).toEqual([[100, 0], [75, 0], [25, 0], [0, 200]]);
+  for (const [index, saved] of result.systems.entries()) {
+    const members = db.select().from(systemAsset).where(eq(systemAsset.systemId, saved.id)).all();
+    expect(new Set(members.map(row => row.assetId))).toEqual(new Set(groups[index]!.equipment.map(row => row.assetId)));
+    expect(db.select().from(infraRoute).where(eq(infraRoute.systemId, saved.id)).all()).toHaveLength(saved.routeCount);
+  }
+});
+
+it("rolls back every guided system, link and audit if receipt storage fails", async () => {
+  const { db, sqlite } = world.handle;
+  const { input } = guidedReview();
+  const before = db.select().from(infraRoute).all();
+  sqlite.exec("CREATE TEMP TRIGGER fail_house_receipt BEFORE INSERT ON idempotency_key BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
+  expect(expectRefusal(await saveHouseSetup(input))).toBe("internal");
+  expect(db.select().from(system).all()).toHaveLength(2);
+  expect(db.select().from(infraRoute).all()).toEqual(before);
+  expect(db.select().from(systemAsset).all()).toEqual([]);
+  expect(db.select().from(idempotencyKey).all()).toEqual([]);
+  expect(db.select().from(auditLog).all()).toEqual([]);
+});
 
 it("adds only checked equipment to its own route group and confirms the same interrupted setup once", async () => {
   const { db } = world.handle;

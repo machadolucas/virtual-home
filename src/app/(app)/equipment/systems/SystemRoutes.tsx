@@ -36,7 +36,7 @@ type Destination = { mode: "existing" | "new"; id: string; name: string; kind: s
 type Stage = "installed" | "planned" | "all";
 const routeLimit = 200;
 
-function routeDetails(route: SystemRoute) {
+export function routeDetails(route: SystemRoute) {
   const state = route.lifecycle === "removed" ? "Removed" : route.lifecycle === "planned" ? "Planned" : "Installed";
   return [
     MEDIUM_LABELS[route.medium], route.nominalSize, state, route.reference,

@@ -12,6 +12,7 @@ import { equipmentModels, equipmentProductLabel, type EquipmentModel } from "./h
 export interface HouseGroupCandidate {
   id: string;
   name: string;
+  status: "installed" | "planned";
   locationPath: string | null;
   houseSymbol: PlacementSymbol;
   reference: string;
@@ -79,8 +80,9 @@ export function houseGroupCandidates(
     .orderBy(asc(asset.name), asc(location.name), asc(asset.id)).all();
   if (!rows.length) return [];
   const models = sharedModels ?? equipmentModels(db, rows.map(row => row.id));
-  return rows.map(row => {
+  return rows.flatMap<HouseGroupCandidate>(row => {
     const { id, name, status, version, placeId, assignedLocationId } = row;
+    if (status !== "installed" && status !== "planned") return [];
     const houseSymbol = symbols.get(id)!;
     const locationPath = equipmentPlaceHint(row);
     const model = models.get(id);
@@ -91,6 +93,6 @@ export function houseGroupCandidates(
       id, name, status, version, placeId, assignedLocationId, locationPath, houseSymbol,
       model?.manufacturer, model?.modelName, model?.modelCode, model?.productCode,
     ])).digest("hex");
-    return { id, name, locationPath, houseSymbol, reference, reviewHash };
+    return [{ id, name, status, locationPath, houseSymbol, reference, reviewHash }];
   });
 }
