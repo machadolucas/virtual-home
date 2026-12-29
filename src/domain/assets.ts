@@ -37,10 +37,12 @@ export type AssetHaLinkRow = typeof assetHaLink.$inferSelect;
 export type CompletionRow = typeof completion.$inferSelect;
 export type ConditionEpisodeRow = typeof conditionEpisode.$inferSelect;
 
-/** Fields of the replacement unit. Anything omitted is copied from the unit being replaced. */
+/** A new unit can reuse the old name, category and location independently of its product. */
 export interface NewAssetInput {
   name?: string;
   category?: AssetCategory;
+  /** Omit for legacy requests that inherit missing product details from the old unit. */
+  productDetails?: "as_entered";
   manufacturer?: string | null;
   modelName?: string | null;
   serialNumber?: string | null;
@@ -291,16 +293,21 @@ export function replaceAsset(
       .get();
   } else {
     const spec = input.newAsset;
+    // Both replacement forms allow a partial product. A missing model or code must stay
+    // unknown even if the old unit would otherwise supply an apparently complete match.
+    const asEntered = spec.productDetails === "as_entered";
+    const productText = (value: string | null | undefined, legacyDefault: string | null) =>
+      asEntered ? value?.trim() || null : value ?? legacyDefault;
     created = tx
       .insert(asset)
       .values({
         id: newId(),
         name: spec.name ?? old.name,
         category: spec.category ?? old.category,
-        manufacturer: spec.manufacturer ?? old.manufacturer,
-        modelName: spec.modelName ?? old.modelName,
-        serialNumber: spec.serialNumber ?? null,
-        productCode: spec.productCode ?? old.productCode,
+        manufacturer: productText(spec.manufacturer, old.manufacturer),
+        modelName: productText(spec.modelName, old.modelName),
+        serialNumber: productText(spec.serialNumber, null),
+        productCode: productText(spec.productCode, old.productCode),
         locationId: spec.locationId ?? old.locationId,
         parentAssetId: spec.parentAssetId ?? old.parentAssetId,
         isVirtual: spec.isVirtual ?? old.isVirtual,
@@ -311,7 +318,7 @@ export function replaceAsset(
         purchasePriceCents: spec.purchasePriceCents ?? null,
         currency: spec.currency ?? old.currency,
         warrantyUntil: spec.warrantyUntil ?? null,
-        expectedLifeYears: spec.expectedLifeYears ?? old.expectedLifeYears,
+        expectedLifeYears: spec.expectedLifeYears ?? (asEntered ? null : old.expectedLifeYears),
         notes: spec.notes ?? null,
         createdAtMs: now,
         createdBy: ctx.actorUserId,

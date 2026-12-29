@@ -238,7 +238,10 @@ export const replaceAssetInput = z
     cloneConsumables: z.boolean().default(true),
     cloneHaLinks: z.boolean().default(false),
     existingAssetId: z.string().min(1).nullable().optional(),
-    newAsset: assetFields.partial().optional(),
+    newAsset: assetFields.partial().extend({
+      productDetails: z.literal("as_entered").optional()
+        .describe("Keep missing make, model, product code and expected life unknown. Omit to inherit them from the old unit."),
+    }).optional(),
     idempotencyKey: z.string().min(8).max(200).optional(),
   })
   .refine(

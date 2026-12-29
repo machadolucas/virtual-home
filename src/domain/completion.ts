@@ -23,6 +23,7 @@ import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import { writeTx, type Db, type DbHandle } from "@/db/client";
 import { newId } from "@/db/ids";
 import {
+  asset,
   auditLog,
   completion,
   completionMaterial,
@@ -100,6 +101,7 @@ export interface CompletionMaterialInput {
 
 export interface CompletionReplacementInput {
   newAsset: NewAssetInput | ExistingAssetRef;
+  review?: { assetId: string; updatedAtMs: number };
   reason: ReplacementReason;
   cloneConsumables?: boolean;
   cloneHaLinks?: boolean;
@@ -291,6 +293,17 @@ export function completeOccurrenceInTx(
       completionId: occurrence.completionId,
       closedAtMs: occurrence.closedAtMs,
     });
+  }
+
+  // A replay must succeed even though the original swap has changed the old unit.
+  // On a first save, check the exact unit reviewed before any work or stock writes.
+  const review = input.replacement?.review;
+  if (review) {
+    const source = tx.select({ updatedAtMs: asset.updatedAtMs }).from(asset)
+      .where(eq(asset.id, review.assetId)).get();
+    if (occurrence.assetId !== review.assetId || source?.updatedAtMs !== review.updatedAtMs) {
+      throw new ConflictError("completion_replacement_changed", "Check the original equipment before recording its replacement.");
+    }
   }
 
   // 3. Derive dates. Backdating is legitimate; a future completion is not.

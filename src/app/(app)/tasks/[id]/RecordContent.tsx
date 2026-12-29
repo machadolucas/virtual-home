@@ -145,6 +145,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
     materials: task.materials,
     estimatedMinutes: task.estimatedMinutes,
     assetName: task.target?.kind === "asset" ? task.target.name : null,
+    savedProduct: task.target?.savedProduct,
   };
 
   const when = task.liveCompletion && recordedWhen(
@@ -596,6 +597,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
           materials={task.materials}
           estimatedMinutes={task.estimatedMinutes}
           assetName={completeProps.assetName}
+          savedProduct={completeProps.savedProduct}
           isConditionTask={task.source === "condition"}
           hasPlan={task.planId !== null}
           blocked={task.blockedReason !== null}

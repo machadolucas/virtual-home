@@ -38,6 +38,72 @@ test("the equipment card accepts a slow controls read and recovers after a faile
   await expect(panel.getByRole("alert")).toHaveCount(0);
 });
 
+test("reuse saved model details explicitly when replacing a unit or recording the work", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/new" });
+  const name = `Vent controller ${info.project.name} ${Date.now()}`;
+  const create = page.getByRole("dialog", { name: "New equipment", exact: true });
+  const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await create.getByRole("textbox", { name: /^Name/ }).first().fill(name);
+  await create.locator("summary").filter({ hasText: "Additional details" }).press("Enter");
+  const details = { Manufacturer: "Example", Model: "S-100", "Product code": "PC-X", "Serial number": "Old-111" };
+  for (const [field, value] of Object.entries(details)) {
+    await create.getByRole("textbox", { name: field, exact: true }).fill(value);
+  }
+  await create.getByRole("button", { name: "Add the equipment", exact: true }).press("Enter");
+  await expect(unit.getByRole("heading", { name, exact: true })).toBeVisible();
+  const old = new URL(page.url()).pathname;
+  await unit.locator("summary").filter({ hasText: "Replace or take out of service" }).press("Enter");
+  await unit.getByRole("button", { name: "Replace equipment", exact: true }).click();
+  const replace = page.getByRole("dialog", { name: `Replace ${name}`, exact: true });
+  const save = replace.getByRole("button", { name: "Record the replacement", exact: true });
+  await replace.getByRole("textbox", { name: /^Name/ }).fill(" ");
+  await expect(save).toBeDisabled();
+  const next = `${name} East`;
+  await replace.getByRole("textbox", { name: /^Name/ }).fill(next);
+  const serial = replace.getByRole("textbox", { name: "Serial number" });
+  await expect(serial).toHaveValue("");
+  await serial.fill("New-222");
+  await replace.getByRole("button", { name: "Use same model" }).click();
+  await expect(serial).toHaveValue("New-222");
+  await expect(replace.getByRole("textbox", { name: "Product code" })).toHaveValue("PC-X");
+  await expect(replace.getByRole("checkbox", { name: "Copy the Home Assistant links" })).not.toBeChecked();
+  await replace.getByRole("button", { name: "Clear copied details" }).click();
+  await expect(replace.getByRole("textbox", { name: "Model", exact: true })).toHaveValue("");
+  await expect(serial).toHaveValue("New-222");
+  await replace.getByRole("button", { name: "Use same model" }).click();
+  await page.keyboard.press("Escape");
+  await expect(replace).toBeHidden();
+  await expect(unit.getByText("Draft", { exact: true })).toBeVisible();
+  await unit.getByRole("tab", { name: "Maintenance", exact: true }).click();
+  await unit.getByRole("button", { name: "Edit details", exact: true }).click();
+  await unit.getByRole("button", { name: "Discard changes", exact: true }).click();
+  await unit.getByRole("tab", { name: "Overview", exact: true }).click();
+  await unit.getByRole("button", { name: "Resume replacement", exact: true }).click();
+  await expect(serial).toHaveValue("New-222");
+  await expect(replace.getByRole("textbox", { name: "Product code" })).toHaveValue("PC-X");
+  await info.attach("replacement-product", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await save.click();
+  await expect(unit.getByRole("heading", { name: next, exact: true })).toBeVisible();
+  const path = new URL(page.url()).pathname;
+  expect(path).not.toBe(old);
+  await page.goto(`/tasks/new?equipment=${path.split("/").at(-1)}`);
+  const add = page.getByRole("dialog", { name: `Add work for ${next}`, exact: true });
+  await add.getByLabel(/^What needs doing/).fill(`Service ${next}`);
+  await add.getByRole("button", { name: "Create task", exact: true }).click();
+  await page.getByRole("dialog", { name: "Task", exact: true }).getByRole("button", { name: "Complete…", exact: true }).click();
+  const record = page.getByRole("dialog", { name: "Record work" });
+  await record.getByRole("button", { name: "Change details or add notes" }).click();
+  await record.getByRole("checkbox", { name: /This completion replaced/ }).check();
+  await expect(record.getByRole("checkbox", { name: "Copy the Home Assistant links" })).not.toBeChecked();
+  await record.getByRole("button", { name: "Use same model" }).click();
+  for (const [field, value] of Object.entries(details)) {
+    await expect(record.getByRole("textbox", { name: field, exact: true })).toHaveValue(field === "Serial number" ? "" : value);
+  }
+});
+
 test("choose a recorded spare explicitly before replacing equipment", async ({ page }, info) => {
   page.setDefaultTimeout(10_000);
   await disableServiceWorkerRegistration(page);

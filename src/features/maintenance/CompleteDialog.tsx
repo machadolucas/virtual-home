@@ -37,6 +37,7 @@ import { completeTask } from "@/server/actions/maintenance/complete";
 import { submittedReading, useTaskReadings, type ReadingDraft } from "./TaskReadings";
 import { CompletionSupplyPicker } from "./CompletionSupplyPicker";
 import { messageFor, useAction } from "./useAction";
+import { emptyReplacement, replacementDetails, ReplacementProduct, type SavedProduct } from "@/features/assets/ReplacementProduct";
 import { formatDate, formatMonth } from "./dueDate";
 import {
   addedSupplyDraft,
@@ -65,6 +66,8 @@ export interface CompleteDialogProvider {
   trade: string | null;
 }
 
+export type CompletionProduct = SavedProduct & { review: { assetId: string; updatedAtMs: number } };
+
 interface CompletionFields {
   occurrenceId: string;
   title: string;
@@ -79,6 +82,7 @@ interface CompletionFields {
   estimatedMinutes: number | null;
   /** The unit being serviced, when there is one — enables the replacement section. */
   assetName: string | null;
+  savedProduct?: CompletionProduct;
   /** A condition (battery) task: the completion is what records the replacement. */
   isConditionTask: boolean;
 }
@@ -223,7 +227,7 @@ function CompletionDraft({
   onFinish,
   occurrenceId,
   title,
-  targetLabel,
+  targetLabel: initialTargetLabel,
   dueDate,
   today,
   viewerId,
@@ -232,7 +236,8 @@ function CompletionDraft({
   bookedVisit,
   materials,
   estimatedMinutes,
-  assetName,
+  assetName: initialAssetName,
+  savedProduct: initialProduct,
   isConditionTask,
 }: CompletionFields & {
   open: boolean;
@@ -275,6 +280,10 @@ function CompletionDraft({
   const [precision, setPrecision] = useState<"exact" | "day" | "month">("day");
 
   const [recorderId] = useState(viewerId);
+  // A refreshed task must never authorize the replacement of a different or edited unit.
+  const [{ assetName, targetLabel, savedProduct }] = useState({
+    assetName: initialAssetName, targetLabel: initialTargetLabel, savedProduct: initialProduct,
+  });
   const [manualPerformer, setManualPerformer] = useState(`user:${viewerId}`);
   // Keep the original choice for Undo. A changed appointment must never change a parked draft.
   const [selectedVisit, setSelectedVisit] = useState<BookedVisit | null>(null);
@@ -297,11 +306,9 @@ function CompletionDraft({
   const [replacing, setReplacing] = useState(false);
   const [replacementReason, setReplacementReason] = useState<ReplacementReason>("end_of_life");
   const [newName, setNewName] = useState("");
-  const [newManufacturer, setNewManufacturer] = useState("");
-  const [newModel, setNewModel] = useState("");
-  const [newSerial, setNewSerial] = useState("");
+  const [product, setProduct] = useState(emptyReplacement);
   const [cloneConsumables, setCloneConsumables] = useState(true);
-  const [cloneHaLinks, setCloneHaLinks] = useState(true);
+  const [cloneHaLinks, setCloneHaLinks] = useState(false);
 
   // `requestKey` survives a refusal and is replaced after a success, which is exactly what
   // `requestId` needs: resubmitting after `insufficient_stock` must be the *same* request, and a
@@ -421,13 +428,12 @@ function CompletionDraft({
         ? {
             replacement: {
               reason: replacementReason,
+              review: savedProduct?.review,
               cloneConsumables,
               cloneHaLinks,
               newAsset: {
                 name: newName.trim() === "" ? undefined : newName.trim(),
-                manufacturer: newManufacturer.trim() === "" ? null : newManufacturer.trim(),
-                modelName: newModel.trim() === "" ? null : newModel.trim(),
-                serialNumber: newSerial.trim() === "" ? null : newSerial.trim(),
+                ...replacementDetails(product),
               },
             },
           }
@@ -885,10 +891,13 @@ function CompletionDraft({
               checked={replacing}
               onCheckedChange={(value) => {
                 onEdit();
+                if (failure?.error === "completion_replacement_changed") clearFailure();
                 setReplacing(value === true);
               }}
               label={`This completion replaced ${assetName}`}
-              hint="Creates a new unit and keeps the old one's whole history. Plans move to the new unit; past completions stay on the old one."
+              hint={isConditionTask
+                ? "Leave unchecked for a battery change. Check only if you replaced the entire unit. Its plans move to the new unit."
+                : "Creates a new unit. Plans move to it and service history stays on the old unit."}
             />
             {replacing ? (
               <div className="grid gap-3 sm:grid-cols-2">
@@ -908,30 +917,14 @@ function CompletionDraft({
                     <Input
                       id={id}
                       value={newName}
+                      maxLength={200}
                       aria-describedby={describedBy}
                       onChange={(event) => setNewName(event.target.value)}
                     />
                   )}
                 </Field>
-                <Field label="Manufacturer">
-                  {({ id }) => (
-                    <Input
-                      id={id}
-                      value={newManufacturer}
-                      onChange={(event) => setNewManufacturer(event.target.value)}
-                    />
-                  )}
-                </Field>
-                <Field label="Model">
-                  {({ id }) => (
-                    <Input id={id} value={newModel} onChange={(event) => setNewModel(event.target.value)} />
-                  )}
-                </Field>
-                <Field label="Serial number">
-                  {({ id }) => (
-                    <Input id={id} value={newSerial} onChange={(event) => setNewSerial(event.target.value)} />
-                  )}
-                </Field>
+                <ReplacementProduct previous={savedProduct} value={product} limit={200}
+                  onChange={next => { onEdit(); setProduct(next); }} />
                 <div className="flex flex-col gap-2 sm:col-span-2">
                   <Checkbox
                     checked={cloneConsumables}
@@ -959,7 +952,9 @@ function CompletionDraft({
 
         {failure !== null && !unconfirmed && !performerFailure && failure.error !== "insufficient_stock" && failure.error !== "checklist_reading_changed" ? (
           <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
-            {messageFor(failure)}
+            {failure.error === "completion_replacement_changed"
+              ? "The original equipment changed. Nothing was saved. Reload the task and check the unit before recording a replacement."
+              : messageFor(failure)}
           </p>
         ) : null}
 

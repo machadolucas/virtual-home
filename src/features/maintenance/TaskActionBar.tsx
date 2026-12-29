@@ -23,6 +23,7 @@ import {
   CompleteDialog,
   type CompleteDialogMember,
   type CompleteDialogProvider,
+  type CompletionProduct,
 } from "./CompleteDialog";
 import type { MaterialLine } from "./materials";
 
@@ -41,6 +42,7 @@ export interface TaskActionBarProps {
   materials: readonly MaterialLine[];
   estimatedMinutes: number | null;
   assetName: string | null;
+  savedProduct?: CompletionProduct;
   isConditionTask: boolean;
   hasPlan: boolean;
   blocked: boolean;
@@ -68,6 +70,7 @@ export function TaskActionBar({
   materials,
   estimatedMinutes,
   assetName,
+  savedProduct,
   isConditionTask,
   hasPlan,
   blocked,
@@ -114,6 +117,7 @@ export function TaskActionBar({
             materials={materials}
             estimatedMinutes={estimatedMinutes}
             assetName={assetName}
+            savedProduct={savedProduct}
             isConditionTask={isConditionTask}
           />
           {canSnooze ? (

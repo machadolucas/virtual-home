@@ -59,6 +59,7 @@ const materialLine = z.object({
 
 const replacement = z.object({
   reason: z.enum(REPLACEMENT_REASONS),
+  review: z.strictObject({ assetId: id, updatedAtMs: z.number().int() }).optional(),
   cloneConsumables: z.boolean().optional(),
   cloneHaLinks: z.boolean().optional(),
   notes: z.string().trim().max(1000).nullish(),
@@ -69,6 +70,8 @@ const replacement = z.object({
     .object({
       name: z.string().trim().min(1).max(200).optional(),
       category: z.enum(ASSET_CATEGORIES).optional(),
+      productDetails: z.literal("as_entered").optional()
+        .describe("Keep missing make, model, product code and expected life unknown. Omit to inherit them from the old unit."),
       manufacturer: z.string().trim().max(200).nullish(),
       modelName: z.string().trim().max(200).nullish(),
       serialNumber: z.string().trim().max(200).nullish(),
@@ -118,7 +121,7 @@ export const completeTask = action(
     replacement: replacement.optional(),
   }),
   (input, session) => {
-    if ((input.bookedVisit || input.expectedAccountId !== undefined) && input.expectedAccountId !== session.user.id) {
+    if ((input.bookedVisit || input.replacement?.review || input.expectedAccountId !== undefined) && input.expectedAccountId !== session.user.id) {
       throw new HttpError(403, "completion_account_changed");
     }
     const { handle, ctx, settings, nowMs } = maintenanceContext(session.user.id);
@@ -155,6 +158,7 @@ export const completeTask = action(
         : {
             replacement: {
               reason: input.replacement.reason,
+              review: input.replacement.review,
               cloneConsumables: input.replacement.cloneConsumables,
               cloneHaLinks: input.replacement.cloneHaLinks,
               notes: input.replacement.notes ?? null,

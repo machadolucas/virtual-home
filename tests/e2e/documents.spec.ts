@@ -3,6 +3,85 @@ import { login, nextClientIp } from "./fixtures";
 import { syntheticPdf } from "../helpers/pdf";
 import { disableServiceWorkerRegistration } from "./helpers/house";
 
+test("fill a saved model without copying a serial or losing the selected room", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/new" });
+  const suffix = Date.now();
+  const code = `C-${suffix}`, model = "DX 125-E", source = `Old extractor ${suffix}`, title = `New fan ${suffix}`;
+  const form = page.getByRole("dialog", { name: /^New equipment/ });
+  const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
+  const name = form.getByRole("textbox", { name: /^Name/ }).first();
+  const manufacturer = form.getByRole("textbox", { name: "Manufacturer", exact: true });
+  const modelInput = form.getByRole("textbox", { name: "Model", exact: true });
+  const serial = form.getByRole("textbox", { name: "Serial number", exact: true });
+  const product = form.getByRole("textbox", { name: "Product code", exact: true });
+  const details = form.locator("summary").filter({ hasText: "Additional details" });
+  const add = form.getByRole("button", { name: "Add the equipment", exact: true });
+  await name.fill(source);
+  await details.click();
+  await manufacturer.fill("Fixture maker");
+  await modelInput.fill(model);
+  await serial.fill(`SN-${suffix}`);
+  await product.fill(code);
+  await add.click();
+  await expect(unit.getByRole("heading", { name: source, exact: true })).toBeVisible();
+
+  const data = await (await page.request.get("/api/search", { params: { q: "Room A", kind: "rooms" } })).json() as
+    { groups: { hits: { id: string; label: string }[] }[] };
+  const room = data.groups.flatMap(group => group.hits).find(hit => hit.label === "Room A")!;
+  await page.goto(`/equipment/new?location=${encodeURIComponent(room.id)}`);
+  await name.fill(title);
+  const picker = form.getByRole("combobox", { name: "Use a saved model", exact: true });
+  const choose = async () => {
+    await picker.click();
+    await page.getByRole("searchbox", { name: "Search options", exact: true }).fill(`${code} maker`);
+    const match = page.getByRole("option", { name: new RegExp(code) });
+    await expect(match).toContainText(model);
+    await expect(match).not.toContainText("SN-");
+    await match.click();
+  };
+  await choose();
+  await form.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(picker).not.toContainText(code);
+  await choose();
+  await expect(form.getByRole("combobox", { name: "Location" })).toContainText("Room A");
+  await expect(name).toHaveValue(title);
+  expect(await picker.locator("span").first().evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  await info.attach("saved-model", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await form.getByRole("button", { name: "Edit model" }).click();
+  await expect(manufacturer).toBeFocused();
+  await expect(manufacturer).toHaveValue("Fixture maker");
+  await expect(product).toHaveValue(code);
+  await expect(modelInput).toHaveValue(model);
+  await expect(serial).toHaveValue("");
+  await serial.fill("NEW");
+  await modelInput.fill(model + " B");
+  await expect(picker).toHaveCount(0);
+  await details.click();
+  const posts: string[] = [];
+  await page.route("**/*", async route => {
+    const request = route.request();
+    const body = request.postData();
+    if (!request.headers()["next-action"] || !body?.includes(code)) return route.continue();
+    posts.push(body);
+    if (posts.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
+  await add.click();
+  await form.getByRole("button", { name: "Confirm equipment save" }).click();
+  await expect(unit.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  expect(posts).toHaveLength(2);
+  expect(posts[0]).toBe(posts[1]);
+  expect(posts[0]).toContain(model + " B");
+  expect(posts[0]).toContain(room.id);
+  expect(posts[0]).not.toContain(`SN-${suffix}`);
+  const result = await page.request.get("/api/search", { params: { q: title, kind: "equipment" } });
+  expect((await result.json()).groups[0].hits).toHaveLength(1);
+});
+
 test("keep fixed reminder choices while checking equipment, editing and confirming a lost reply", async ({ page }, info) => {
   page.setDefaultTimeout(10_000);
   await disableServiceWorkerRegistration(page);

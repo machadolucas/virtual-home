@@ -194,7 +194,12 @@ choose another location and return to the original directory. A planned unit can
 before installation and put into service from its details when ready. That change makes it
 eligible for maintenance. The installation date stays optional.
 
-On **New equipment**, open **Manual or nameplate (optional)** to include a manual or a photo of
+On **New equipment**, choose **Use a saved model** to fill the manufacturer, model and
+product code from an installed or planned unit. The serial number, location and other
+details stay as entered. Edit the values under **Additional details** or undo the fill.
+The shortcut is available when all three product fields are empty.
+
+Open **Manual or nameplate (optional)** to include a manual or a photo of
 the equipment label. The file stays in the draft until you choose **Add the equipment**. If the
 network drops during saving, confirm the original submission to recover the unit with its file.
 
@@ -919,6 +924,14 @@ A Home Assistant rename updates the active connection by registry ID. Names orig
 from the device follow it automatically until edited locally. History stays in Settings. The bell
 stays quiet. A missing connection needs review only while its identity is absent or uncertain.
 Returning stable IDs restore their links on current equipment. A different device requires confirmation.
+
+For a brand-new replacement, **Use same model** fills the saved manufacturer, model and
+product code. Review or edit them before saving. Blank fields stay unknown. Enter the new
+serial number separately and set its expected life later in **Edit details**. The same
+shortcut is available when recording work. Copying Home Assistant links is opt-in in both
+forms. For a battery change, leave whole-unit replacement unchecked.
+Closing an edited replacement keeps it with this open record across equipment tabs.
+Use **Resume replacement** on Overview to continue or **Cancel** to clear the draft.
 
 **Replace equipment** lets you choose a recorded spare. Planned units appear first and
 the selection starts blank. Check the room, model and status, especially when choosing

@@ -31,6 +31,7 @@ vi.mock("@/server/auth/session", () => ({
 import { eq } from "drizzle-orm";
 import { writeTx } from "@/db/client";
 import { newId } from "@/db/ids";
+import { asset, assetReplacement } from "@/db/schema/assets";
 import { attachment, attachmentLink } from "@/db/schema/attachments";
 import { procedureChecklistItem, procedureStep } from "@/db/schema/procedures";
 import { upsertProgress } from "@/server/operations/maintenance/progress";
@@ -48,7 +49,7 @@ import { availableMilli } from "@/domain/inventory";
 import { prefillMaterials } from "@/features/maintenance/materials";
 import { headsetTaskWrite } from "@/house/xr/headsetTasksTypes";
 import { listCompletionSupplies } from "@/server/actions/maintenance/supplies";
-import { loadMaterialLines } from "@/server/queries/maintenance/task";
+import { loadMaterialLines, loadTaskDetail } from "@/server/queries/maintenance/task";
 import { linkTaskPhoto, unlinkTaskPhoto } from "@/server/actions/maintenance/attachments";
 import { bookProfessional, createProvider, updateBooking } from "@/server/actions/maintenance/bookings";
 import {
@@ -254,6 +255,74 @@ async function visitFixture() {
 }
 
 describe("completeTask", () => {
+  const product = { manufacturer: "Example", modelName: "Fan-1", productCode: "FAN-1A" };
+  const unknown = { manufacturer: null, modelName: null, productCode: null, expectedLifeYears: null };
+  it("checks the reviewed unit before recording a swap and replays once after its revision changes", async () => {
+    const { db } = world.handle;
+    const assetId = makeAsset(world);
+    const otherId = makeAsset(world);
+    const partId = makePart(world);
+    addStock(world, partId, 3000);
+    writeTx(db, tx => tx.update(asset).set(product).where(eq(asset.id, assetId)).run());
+    const planId = makePlan(world, { assetId, rule: { v: 1, kind: "interval_from_completion", every: 6, unit: "month" },
+      anchorDate: "2026-03-08", materials: [{ partId, qtyMilli: 1000 }] });
+    const occurrenceId = makeOccurrence(world, { planId, assetId, dueDate: "2026-09-08", status: "due" });
+    const saved = () => loadTaskDetail(db, occurrenceId)?.target?.savedProduct;
+    const review = saved()!.review;
+    expect(saved()).toEqual({ ...product, review: { assetId, updatedAtMs: world.clock.now() } });
+    const input = {
+      occurrenceId, requestId: newId(), completedAt: { mode: "now" }, expectedAccountId: world.lucas.id,
+      materials: [{ partId, actualQtyMilli: 1000 }],
+      replacement: { reason: "failure", review, newAsset: { productDetails: "as_entered", ...product } },
+    };
+    expect(expectFail(await completeTask({ ...input, expectedAccountId: undefined })).error).toBe("completion_account_changed");
+    const other = { ...input.replacement, review: { ...review, assetId: otherId } };
+    expect(expectFail(await completeTask({ ...input, replacement: other })).error).toBe("completion_replacement_changed");
+    const corrected = { modelName: "Fan-2", updatedAtMs: review.updatedAtMs + 1 };
+    writeTx(db, tx => tx.update(asset).set(corrected).where(eq(asset.id, assetId)).run());
+    expect(expectFail(await completeTask(input)).error).toBe("completion_replacement_changed");
+    expect(db.select().from(completion).all()).toHaveLength(0);
+    expect(db.select().from(assetReplacement).all()).toHaveLength(0);
+    expect(db.select().from(maintenanceOccurrence).get()?.status).toBe("due");
+    expect(db.select().from(maintenancePlan).get()?.assetId).toBe(assetId);
+    expect(availableMilli(db, partId)).toBe(3000);
+
+    const retry = { ...input, replacement: { ...input.replacement, review: saved()!.review,
+      newAsset: { ...input.replacement.newAsset, modelName: corrected.modelName } } };
+    const first = expectOk(await completeTask(retry));
+    expect(expectOk(await completeTask(retry))).toMatchObject({ completionId: first.completionId, idempotentReplay: true });
+    expect(db.select().from(assetReplacement).all()).toHaveLength(1);
+    expect(db.select().from(maintenancePlan).get()?.assetId).toBe(first.replacement!.newAssetId);
+    expect(availableMilli(db, partId)).toBe(2000);
+  });
+
+  it.each([
+    { scenario: "blank", newAsset: { productDetails: "as_entered", manufacturer: null, modelName: "  ", serialNumber: "" },
+      expected: unknown },
+    { scenario: "partial", newAsset: { productDetails: "as_entered", manufacturer: "New maker", productCode: " " },
+      expected: { ...unknown, manufacturer: "New maker" } },
+    { scenario: "reused", newAsset: { productDetails: "as_entered", ...product }, expected: { ...unknown, ...product } },
+    { scenario: "legacy", newAsset: { modelName: null }, expected: { ...product, expectedLifeYears: 10 } },
+  ])("records $scenario product details when replacing a unit during work", async ({ newAsset, expected }) => {
+    const { db } = world.handle;
+    const assetId = makeAsset(world);
+    writeTx(db, tx => tx.update(asset).set({ ...product, serialNumber: "ORIGINAL", expectedLifeYears: 10 })
+      .where(eq(asset.id, assetId)).run());
+    const occurrenceId = makeOccurrence(world, { assetId, dueDate: "2026-09-08", status: "due" });
+    const input = {
+      occurrenceId, requestId: newId(), completedAt: { mode: "now" }, expectedAccountId: world.lucas.id,
+      replacement: { reason: "failure", newAsset },
+    };
+    const result = expectOk(await completeTask(input));
+    expect(result.replacement?.oldAssetId).toBe(assetId);
+    expect(db.select().from(asset).where(eq(asset.id, result.replacement!.newAssetId)).get()).toMatchObject({
+      ...expected, serialNumber: null, replacesAssetId: assetId,
+    });
+    expect(expectOk(await completeTask(input))).toMatchObject({ completionId: result.completionId, idempotentReplay: true });
+    expect(db.select().from(assetReplacement).all()).toHaveLength(1);
+    expect(db.select().from(completion).get()?.assetId).toBe(assetId);
+  });
+
   it("only credits a booked provider on confirmation and replays even after archival", async () => {
     const { input, providerId, partId } = await visitFixture();
     const db = world.handle.db;

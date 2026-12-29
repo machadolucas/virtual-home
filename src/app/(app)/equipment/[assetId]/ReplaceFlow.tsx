@@ -2,7 +2,9 @@
 
 import { useRouter } from "next/navigation";
 import { isRedirectError } from "next/dist/client/components/redirect-error";
-import { useState } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { clearEditorDirty, markEditorDirty } from "@/features/forms/unsaved";
+import { useRecordActivity } from "@/features/records/RecordActivity";
 import { ArrowRightLeft, PackageX } from "lucide-react";
 import {
   ASSET_CATEGORIES,
@@ -14,6 +16,7 @@ import {
 import { Button, Checkbox, Dialog, Field, Input, RadioGroup, Select, Textarea } from "@/ui";
 import { CATEGORY_LABEL, REPLACEMENT_REASON_LABEL, SYSTEM_KIND_LABEL } from "@/features/assets/labels";
 import { useAction, type ActionResult } from "@/features/settings/actionClient";
+import { emptyReplacement, replacementDetails, ReplacementProduct, type SavedProduct } from "@/features/assets/ReplacementProduct";
 import { replaceEquipmentAndOpen, retireEquipment } from "@/server/actions/assets/equipment";
 
 export interface SpareOption {
@@ -23,6 +26,27 @@ export interface SpareOption {
   installed: boolean;
   updatedAtMs: number;
   hasAssignedLocation: boolean;
+}
+
+const ReplacementContext = createContext<{ dialog: ReactNode; paused: boolean } | null>(null);
+
+/** Mount the button in Overview but keep its draft and save key with the whole record. */
+export function ReplacementOptions({ activeUnit, children }: { activeUnit: boolean; children: ReactNode }) {
+  const replacement = useContext(ReplacementContext);
+  const details = useRef<HTMLDetailsElement>(null);
+  useLayoutEffect(() => {
+    if (replacement?.paused && details.current) details.current.open = true;
+  }, [replacement?.paused]);
+  if (!activeUnit && !replacement?.dialog) return null;
+  return <details ref={details} className="rounded-md border border-line bg-surface">
+    <summary className="min-h-11 cursor-pointer rounded-md px-3 py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
+      {activeUnit ? "Replace or take out of service" : "Replacement options"}
+    </summary>
+    <div className="flex flex-wrap items-center gap-3 px-3 pb-3">
+      {replacement?.dialog}
+      {children}
+    </div>
+  </details>;
 }
 
 async function submitReplacement(input: unknown): Promise<ActionResult<void>> {
@@ -50,20 +74,24 @@ async function submitReplacement(input: unknown): Promise<ActionResult<void>> {
  *    exception, not the rule.
  */
 export function ReplaceFlow({
+  children,
   assetId,
   accountId,
   updatedAtMs,
   assetName,
+  savedProduct,
   category,
   today,
   spares,
   systems,
   alreadyReplaced,
 }: {
+  children: ReactNode;
   assetId: string;
   accountId: string;
   updatedAtMs: number;
   assetName: string;
+  savedProduct: SavedProduct;
   category: AssetCategory;
   today: string;
   spares: readonly SpareOption[];
@@ -72,7 +100,7 @@ export function ReplaceFlow({
 }) {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<"new" | "existing">("new");
-  const [review, setReview] = useState({ accountId, updatedAtMs, spares, assetName, systems });
+  const [review, setReview] = useState({ accountId, updatedAtMs, spares, assetName, savedProduct, systems });
   const [moveSystems, setMoveSystems] = useState(false);
   const [existingAssetId, setExistingAssetId] = useState("");
   const spare = mode === "existing" ? review.spares.find(row => row.value === existingAssetId) : undefined;
@@ -83,11 +111,14 @@ export function ReplaceFlow({
   const [cloneHaLinks, setCloneHaLinks] = useState(false);
   const [newName, setNewName] = useState(assetName);
   const [newCategory, setNewCategory] = useState<AssetCategory>(category);
-  const [newManufacturer, setNewManufacturer] = useState("");
-  const [newModel, setNewModel] = useState("");
-  const [newSerial, setNewSerial] = useState("");
+  const [product, setProduct] = useState(emptyReplacement);
+  const [paused, setPaused] = useState(false);
+  const edited = mode !== "new" || newName !== review.assetName || newCategory !== category ||
+    Object.values(product).some(Boolean) || replacedOn !== today || reason !== "end_of_life" ||
+    Boolean(notes) || !cloneConsumables || cloneHaLinks || moveSystems;
 
   const call = useAction(submitReplacement, {
+    keepUnconfirmedOn: ["account_changed", "unauthorized"],
     messages: {
       replacement_changed: "The equipment changed. Refresh and check both units again.",
       replacement_systems_changed: "System memberships changed. Refresh and review the systems again.",
@@ -97,24 +128,35 @@ export function ReplaceFlow({
       account_changed: "Return to the account that started the replacement.",
     },
     successTitle: "Replacement recorded",
-    onSuccess: () => setOpen(false),
+    onSuccess: () => { setOpen(false); setPaused(false); },
   });
 
-  if (alreadyReplaced) {
-    return (
-      <Button variant="secondary" size="sm" disabled icon={<ArrowRightLeft aria-hidden="true" />}>
-        Already replaced
-      </Button>
-    );
-  }
-
-  return (
+  const active = useRecordActivity();
+  const marker = useRef<HTMLSpanElement>(null);
+  const dirty = paused || call.pending || call.unconfirmed || (open && edited);
+  useLayoutEffect(() => {
+    const scope = marker.current;
+    if (!scope || !dirty) return;
+    markEditorDirty(scope);
+    return () => clearEditorDirty(scope);
+  }, [dirty]);
+  const dialog = alreadyReplaced && !dirty ? null : (
     <Dialog
-      open={open}
+      open={open && active}
       onOpenChange={next => {
         if (call.pending) return;
-        if (next && !call.unconfirmed) {
-          setReview({ accountId, updatedAtMs, spares, assetName, systems });
+        if (!next) setPaused(edited || call.unconfirmed);
+        if (next && !paused && !call.unconfirmed) {
+          setReview({ accountId, updatedAtMs, spares, assetName, savedProduct, systems });
+          setNewName(assetName);
+          setNewCategory(category);
+          setProduct(emptyReplacement);
+          setMode("new");
+          setCloneHaLinks(false);
+          setCloneConsumables(true);
+          setReplacedOn(today);
+          setReason("end_of_life");
+          setNotes("");
           setMoveSystems(false);
           setExistingAssetId("");
           call.reset();
@@ -124,19 +166,19 @@ export function ReplaceFlow({
       size="lg"
       trigger={
         <Button variant="secondary" size="sm" icon={<ArrowRightLeft aria-hidden="true" />}>
-          Replace equipment
+          {paused ? "Resume replacement" : "Replace equipment"}
         </Button>
       }
       title={`Replace ${review.assetName}`}
       description="The old unit keeps its service history. Active plans move to the replacement."
       footer={
         <>
-          <Button variant="ghost" onClick={() => setOpen(false)} disabled={call.pending}>
-            Cancel
+          <Button variant="ghost" onClick={() => { setPaused(call.unconfirmed); setOpen(false); }} disabled={call.pending}>
+            {call.unconfirmed ? "Close for now" : "Cancel"}
           </Button>
           <Button
             loading={call.pending}
-            disabled={!replacedOn || (mode === "existing" && !spare)}
+            disabled={!replacedOn || (mode === "existing" ? !spare : !newName.trim())}
             onClick={() =>
               call.run({
                 oldAssetId: assetId,
@@ -154,9 +196,7 @@ export function ReplaceFlow({
                     ? {
                         name: newName,
                         category: newCategory,
-                        manufacturer: newManufacturer === "" ? null : newManufacturer,
-                        modelName: newModel === "" ? null : newModel,
-                        serialNumber: newSerial === "" ? null : newSerial,
+                        ...replacementDetails(product),
                       }
                     : undefined,
                 idempotencyKey: call.idempotencyKey,
@@ -215,13 +255,14 @@ export function ReplaceFlow({
               label="Name"
               required
               className="sm:col-span-2"
-              help="Anything you leave blank is copied from the unit being replaced."
+              help={!newName.trim() ? "Give the replacement a name." : undefined}
             >
               {({ id, describedBy }) => (
                 <Input
                   id={id}
                   aria-describedby={describedBy}
                   value={newName}
+                  maxLength={200}
                   onChange={(event) => setNewName(event.target.value)}
                 />
               )}
@@ -239,34 +280,7 @@ export function ReplaceFlow({
                 />
               )}
             </Field>
-            <Field label="Manufacturer">
-              {({ id }) => (
-                <Input
-                  id={id}
-                  value={newManufacturer}
-                  onChange={(event) => setNewManufacturer(event.target.value)}
-                />
-              )}
-            </Field>
-            <Field label="Model">
-              {({ id }) => (
-                <Input
-                  id={id}
-                  value={newModel}
-                  onChange={(event) => setNewModel(event.target.value)}
-                />
-              )}
-            </Field>
-            <Field label="Serial number">
-              {({ id }) => (
-                <Input
-                  id={id}
-                  className="font-mono"
-                  value={newSerial}
-                  onChange={(event) => setNewSerial(event.target.value)}
-                />
-              )}
-            </Field>
+            <ReplacementProduct previous={review.savedProduct} value={product} limit={500} onChange={setProduct} />
           </div>
         )}
 
@@ -345,6 +359,10 @@ export function ReplaceFlow({
       {call.error && <p role="alert" className="mt-3 text-sm font-medium text-overdue">{call.error}</p>}
     </Dialog>
   );
+  return <ReplacementContext.Provider value={{ dialog, paused }}>
+    <span ref={marker} hidden data-unsaved data-preserve-on-refresh />
+    {children}
+  </ReplacementContext.Provider>;
 }
 
 /**

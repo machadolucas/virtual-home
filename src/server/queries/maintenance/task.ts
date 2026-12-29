@@ -243,7 +243,7 @@ export function loadTaskDetail(db: Db, occurrenceId: string, today?: LocalDate):
       ? null
       : (db.select().from(maintenancePlan).where(eq(maintenancePlan.id, occ.planId)).get() ?? null);
 
-  const targets = resolveTargets(db, [occ]);
+  const targets = resolveTargets(db, [occ], { replacement: true });
   const note = readGenerationNote(occ.generationNoteJson);
   const bookings = loadBookings(db, occ.serviceBookingId === null ? [] : [occ.serviceBookingId]);
   const conditions = loadConditionInfo(db, [occ]);

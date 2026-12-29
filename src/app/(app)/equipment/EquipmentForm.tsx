@@ -37,6 +37,8 @@ import { createdEquipmentHubHref, equipmentDirectoryHref, equipmentImportHref } 
 import { EquipmentDraftAttachment, submitNewEquipment, type EquipmentDraftFile, type EquipmentSubmission } from "@/features/assets/EquipmentDraftFile";
 import type { ReportedProduct } from "@/server/queries/assets/haProduct";
 import { updateEquipment } from "@/server/actions/assets/equipment";
+import { SavedProductPicker } from "./SavedProductPicker";
+import type { SavedProduct } from "@/server/queries/assets/savedProducts";
 
 const NONE = "__none";
 
@@ -157,6 +159,7 @@ export function EquipmentForm({
   directCreate = false,
   createLocationId,
   createAccountId,
+  products,
   reported,
 }: {
   initial: EquipmentFormInitial;
@@ -169,12 +172,14 @@ export function EquipmentForm({
   directCreate?: boolean;
   createLocationId?: string;
   createAccountId?: string;
+  products?: readonly SavedProduct[];
   onDiscard?: () => void;
   onSaved?: (updatedAtMs: number) => void;
 }) {
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
   const additionalDetails = useRef<HTMLDetailsElement>(null);
+  const manufacturerInput = useRef<HTMLInputElement>(null);
   const notesDetails = useRef<HTMLDetailsElement>(null);
   const editing = initial.assetId !== undefined;
   const [form, setForm] = useState<EditorValues>(() => ({
@@ -697,7 +702,8 @@ export function EquipmentForm({
             return <Field key={field} label={label} error={fieldError(field)}
               help={serial ? "On the nameplate. Worth a photo as well." : undefined}>
               {({ id, describedBy, invalid }) => <>
-                <Input id={id} aria-describedby={[describedBy, current !== undefined ? `${id}-saved` : undefined].filter(Boolean).join(" ") || undefined}
+                <Input id={id} ref={field === "manufacturer" ? manufacturerInput : undefined}
+                  aria-describedby={[describedBy, current !== undefined ? `${id}-saved` : undefined].filter(Boolean).join(" ") || undefined}
                   aria-invalid={invalid || current !== undefined || undefined} className={serial ? "font-mono" : undefined} value={form[field]}
                   onChange={event => set(field, event.target.value)} />
                 {current !== undefined && <div data-review-change tabIndex={-1} role="alert" className="space-y-2 rounded-md border border-line p-3">
@@ -1020,6 +1026,17 @@ export function EquipmentForm({
       {!editing && (
         <Panel>
           <div className="grid gap-4 sm:grid-cols-2">{basics}</div>
+          {products && !form.isVirtual && form.category !== "software" && (
+            <SavedProductPicker products={products} draft={form} disabled={call.pending || confirming}
+              onChange={values => {
+                if (formRef.current) markEditorDirty(formRef.current);
+                setForm(previous => ({ ...previous, ...values }));
+              }}
+              onEdit={() => {
+                if (additionalDetails.current) additionalDetails.current.open = true;
+                manufacturerInput.current?.focus();
+              }} />
+          )}
         </Panel>
       )}
       {!editing && <EquipmentDraftAttachment value={attachment} showError={Boolean(attachment && create.error && !confirming)} onChange={choice => {

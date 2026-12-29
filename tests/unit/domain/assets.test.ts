@@ -99,6 +99,22 @@ describe("replaceAsset", () => {
     expect(audits[0]?.actorUserId).toBe(f.lucas.id);
   });
 
+  it("keeps the name and place when the replacement product is unknown, even through a second swap", () => {
+    const old = f.addAsset({ name: "Corridor sensor" });
+    const product = { manufacturer: "Example", modelName: "S-21", productCode: "S-21B", expectedLifeYears: 8 };
+    f.tx(tx => tx.update(asset).set({ ...product, serialNumber: "ORIGINAL" }).where(eq(asset.id, old)).run());
+    const reused = swap(old, { newAsset: {
+      productDetails: "as_entered", ...product, expectedLifeYears: 0, serialNumber: " SERIAL-2 ",
+    } }).newAsset;
+    expect(reused).toMatchObject({ ...product, expectedLifeYears: 0, serialNumber: "SERIAL-2" });
+    const unknown = swap(reused.id, { newAsset: { productDetails: "as_entered" } }).newAsset;
+    expect(unknown).toMatchObject({
+      name: "Corridor sensor", locationId: f.locationId, category: "safety",
+      manufacturer: null, modelName: null, productCode: null, serialNumber: null, expectedLifeYears: null,
+    });
+    expect(assetRow(old)).toMatchObject({ ...product, serialNumber: "ORIGINAL" });
+  });
+
   it("clones what the unit eats and its Home Assistant links", () => {
     const oldAssetId = f.addAsset({ name: "Smoke alarm" });
     const partId = f.addPart({ name: "AAA alkaline" });

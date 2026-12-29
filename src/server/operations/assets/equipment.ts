@@ -715,6 +715,7 @@ export const replaceEquipment = action(replaceAssetInput, (input, session) => {
             : {
                 name: input.newAsset?.name,
                 category: input.newAsset?.category,
+                productDetails: input.newAsset?.productDetails,
                 manufacturer: input.newAsset?.manufacturer,
                 modelName: input.newAsset?.modelName,
                 serialNumber: input.newAsset?.serialNumber,

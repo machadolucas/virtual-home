@@ -22,6 +22,11 @@ export interface TaskTarget {
   context: string | null;
   /** Short place label for a group of similar units. */
   placeName?: string;
+  /** Saved product for an explicit same-model replacement on the task detail page. */
+  savedProduct?: {
+    manufacturer: string | null; modelName: string | null; productCode: string | null;
+    review: { assetId: string; updatedAtMs: number };
+  };
   /** The button is offered only for a verified destination; a room can stand in for an unplaced unit. */
   locateHref: string;
   locateLabel?: string;
@@ -71,7 +76,7 @@ function equipmentPlace(byId: Map<string, LocationRow>, row: {
  * Resolve many targets in a handful of queries rather than one per row — Today renders dozens of
  * rows and an N+1 here is the difference between instant and visibly slow.
  */
-export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, TaskTarget> {
+export function resolveTargets(db: Db, refs: readonly TargetRef[], options?: { replacement?: boolean }): Map<string, TaskTarget> {
   const assetIds = unique(refs.map((r) => r.assetId));
   const systemIds = unique(refs.map((r) => r.systemId));
   const locationIds = unique(refs.map((r) => r.locationId));
@@ -87,6 +92,8 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
             assignedLocationId: asset.locationId,
             manufacturer: asset.manufacturer,
             modelName: asset.modelName,
+            productCode: asset.productCode,
+            updatedAtMs: asset.updatedAtMs,
             status: asset.status,
           })
           .from(asset)
@@ -127,6 +134,10 @@ export function resolveTargets(db: Db, refs: readonly TargetRef[]): Map<string, 
     const model = [row.manufacturer, row.modelName].filter((part) => part !== null).join(" ");
     out.set(`asset:${row.id}`, {
       active: row.status === "installed",
+      ...(options?.replacement && { savedProduct: {
+        manufacturer: row.manufacturer, modelName: row.modelName, productCode: row.productCode,
+        review: { assetId: row.id, updatedAtMs: row.updatedAtMs },
+      } }),
       kind: "asset",
       id: row.id,
       name: row.name,

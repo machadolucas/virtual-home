@@ -55,7 +55,7 @@ import { LinksPanel } from "./LinksPanel";
 import { equipmentRoomDifferences } from "@/server/queries/assets/roomDifferences";
 import { AddLinkDialog } from "./AddLinkDialog";
 import { AddUnitToSystem } from "./AddUnitToSystem";
-import { ReplaceFlow, RetireButton } from "./ReplaceFlow";
+import { ReplaceFlow, ReplacementOptions, RetireButton } from "./ReplaceFlow";
 
 export async function generateMetadata({
   params,
@@ -207,6 +207,29 @@ export default async function EquipmentDetailPage({
 
   return (
     <EquipmentCareProvider key={JSON.stringify([assetId, session.user.id])} accountId={session.user.id} unitId={assetId}>
+    <ReplaceFlow alreadyReplaced={!canReplace}
+      assetId={asset.id}
+      accountId={session.user.id}
+      updatedAtMs={asset.updatedAtMs}
+      assetName={asset.name}
+      savedProduct={{ manufacturer: asset.manufacturer, modelName: asset.modelName, productCode: asset.productCode }}
+      systems={isActiveUnit ? detail.systems.filter(row => row.status === "active")
+        .map(({ id, name, kind, role, updatedAtMs }) => ({ id, name, kind, role, updatedAtMs })) : []}
+      category={asset.category}
+      today={today}
+      spares={!canReplace ? [] : eligibleSpares(equipmentChoices, asset.id)
+        .sort((a, b) => Number(b.status === "planned") - Number(a.status === "planned") ||
+          Number(b.category === asset.category) - Number(a.category === asset.category))
+        .map(spare => ({
+          value: spare.id,
+          label: spare.name,
+          updatedAtMs: spare.updatedAtMs,
+          installed: spare.status === "installed",
+          hasAssignedLocation: spare.hasAssignedLocation,
+          hint: [spare.status === "planned" ? "Planned" : "In service", CATEGORY_LABEL[spare.category],
+            spare.manufacturer, spare.modelName, spare.locationName].filter(Boolean).join(" · "),
+        }))}
+    >
     <EquipmentEditMode initialEditing={editing} updatedAtMs={asset.updatedAtMs}>
     <PageScroll>
       <EquipmentEditContent form={editForm}>
@@ -418,42 +441,9 @@ export default async function EquipmentDetailPage({
             </Panel>
           )}
 
-          {(canReplace || isActiveUnit) && (
-            <details className="rounded-md border border-line bg-surface">
-              <summary className="min-h-11 cursor-pointer rounded-md px-3 py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
-                {isActiveUnit ? "Replace or take out of service" : "Replacement options"}
-              </summary>
-              <div className="flex flex-wrap items-center gap-3 px-3 pb-3">
-                {canReplace && (
-                  <ReplaceFlow
-                    key={JSON.stringify([asset.id, session.user.id])}
-                    assetId={asset.id}
-                    accountId={session.user.id}
-                    updatedAtMs={asset.updatedAtMs}
-                    assetName={asset.name}
-                    systems={isActiveUnit ? detail.systems.filter(row => row.status === "active")
-                      .map(({ id, name, kind, role, updatedAtMs }) => ({ id, name, kind, role, updatedAtMs })) : []}
-                    category={asset.category}
-                    today={today}
-                    spares={eligibleSpares(equipmentChoices, asset.id)
-                      .sort((a, b) => Number(b.status === "planned") - Number(a.status === "planned") ||
-                        Number(b.category === asset.category) - Number(a.category === asset.category))
-                      .map(spare => ({
-                        value: spare.id,
-                        label: spare.name,
-                        updatedAtMs: spare.updatedAtMs,
-                        installed: spare.status === "installed",
-                        hasAssignedLocation: spare.hasAssignedLocation,
-                        hint: [spare.status === "planned" ? "Planned" : "In service", CATEGORY_LABEL[spare.category],
-                          spare.manufacturer, spare.modelName, spare.locationName].filter(Boolean).join(" · "),
-                      }))}
-                    alreadyReplaced={false}
-                  />
-                )}
-                {isActiveUnit && <RetireButton assetId={asset.id} assetName={asset.name} today={today} />}
-              </div>
-            </details>
-          )}
+          <ReplacementOptions activeUnit={isActiveUnit}>
+            {isActiveUnit && <RetireButton assetId={asset.id} assetName={asset.name} today={today} />}
+          </ReplacementOptions>
           </TabsPanel>
           <TabsPanel value="maintenance" className="flex flex-col gap-4 pt-4">
           <Panel
@@ -838,6 +828,7 @@ export default async function EquipmentDetailPage({
       </EquipmentEditContent>
     </PageScroll>
     </EquipmentEditMode>
+    </ReplaceFlow>
     </EquipmentCareProvider>
   );
 }

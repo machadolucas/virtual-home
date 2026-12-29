@@ -638,6 +638,31 @@ describe("updateEquipment", () => {
 });
 
 describe("replaceEquipment", () => {
+  const product = { manufacturer: "Example", modelName: "Air-2", productCode: "AIR-2B" };
+  const unknown = { manufacturer: null, modelName: null, productCode: null, expectedLifeYears: null };
+  it.each([
+    { scenario: "blank", newAsset: { productDetails: "as_entered", manufacturer: "", modelName: null }, expected: unknown },
+    { scenario: "partial", newAsset: { productDetails: "as_entered", modelName: " Air-3 " },
+      expected: { ...unknown, modelName: "Air-3" } },
+    { scenario: "reused", newAsset: { productDetails: "as_entered", ...product }, expected: { ...unknown, ...product } },
+    { scenario: "legacy", newAsset: { manufacturer: null, modelName: null }, expected: { ...product, expectedLifeYears: 12 } },
+  ])("saves $scenario product details on a new unit exactly once", async ({ newAsset, expected }) => {
+    const { db } = world.handle;
+    const oldAssetId = seedAsset(world);
+    const old = writeTx(db, tx => tx.update(asset).set({ ...product, serialNumber: "FIRST", expectedLifeYears: 12 })
+      .where(eq(asset.id, oldAssetId)).returning().get());
+    const input = {
+      oldAssetId, replacedOn: "2026-09-01", reason: "failure", newAsset, idempotencyKey: newId(),
+      review: { accountId: world.user.id, oldUpdatedAtMs: old.updatedAtMs, spare: null },
+    };
+    const result = unwrap(await replaceEquipment(input));
+    expect(unwrap(await replaceEquipment(input))).toEqual(result);
+    expect(db.select().from(asset).where(eq(asset.id, result.newAssetId)).get()).toMatchObject({
+      ...expected, serialNumber: null, replacesAssetId: oldAssetId,
+    });
+    expect(db.select().from(assetReplacement).all()).toHaveLength(1);
+  });
+
   it("binds a spare selection to the account and both reviewed equipment versions", async () => {
     const { db } = world.handle;
     const oldAssetId = seedAsset(world);

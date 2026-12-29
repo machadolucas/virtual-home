@@ -16,6 +16,7 @@ import {
   CompleteDialog,
   type CompleteDialogMember,
   type CompleteDialogProvider,
+  type CompletionProduct,
 } from "./CompleteDialog";
 import type { MaterialLine } from "./materials";
 
@@ -41,6 +42,7 @@ export interface ConditionChoicesProps {
     materials: readonly MaterialLine[];
     estimatedMinutes: number | null;
     assetName: string | null;
+    savedProduct?: CompletionProduct;
   };
 }
 

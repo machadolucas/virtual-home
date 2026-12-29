@@ -6,6 +6,7 @@ import { buttonClasses, EmptyState } from "@/ui";
 import { RecordSurface } from "@/features/records/RecordSurface";
 import { pageContext } from "@/server/queries/settings/household";
 import { listLocationOptions } from "@/server/queries/assets/list";
+import { savedProducts } from "@/server/queries/assets/savedProducts";
 import { listSystemChoices } from "@/server/queries/assets/systemChoices";
 import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { listAssetOptions } from "@/server/queries/inventory/detail";
@@ -48,6 +49,7 @@ export default async function NewEquipmentRecord({ searchParams, intercepted = f
   ) : (
     <EquipmentForm
       initial={EMPTY_EQUIPMENT}
+      products={savedProducts(db)}
       createAccountId={session.user.id}
       directCreate={!intercepted}
       createLocationId={selected?.id}
