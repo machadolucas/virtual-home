@@ -1130,6 +1130,100 @@ describe("work for a whole system", () => {
 });
 
 describe("createPlan", () => {
+  it("recovers Add work after a failed refresh, even after the equipment changed and housekeeping ran", async () => {
+    const { db } = world.handle;
+    const unit = makeAsset(world);
+    const other = makeAsset(world);
+    const partId = makePart(world);
+    const amount = { partId, qtyMilli: 1000, isRequired: true };
+    const plan = planFields(unit, {
+      scheduleFormKind: "one_off", rule: { v: 1, kind: "one_off" }, materials: [amount],
+    });
+    const request = {
+      workRequestId: "add-work-lost-reply", expectedAccountId: world.lucas.id, expectedEquipmentStatus: "installed",
+      plan, seed: { kind: "user_chosen", date: "2026-09-30" }, expectedMaterialUnits: [{ partId, unit: "pcs" }],
+    };
+    vi.mocked(revalidatePath).mockImplementationOnce(() => { throw new Error("Synthetic interruption after commit"); });
+    expect(expectFail(await createPlan(request)).error).toBe("internal");
+    const task = db.select().from(maintenanceOccurrence).get()!;
+    const receipt = db.select().from(idempotencyKey).get()!;
+    expect(receipt.userId).toBe(world.lucas.id);
+    expect(expectFail(await createPlan({ plan, seed: request.seed, idempotencyKey: receipt.key })).error).toBe("invalid_request");
+    signIn(world.marja.id);
+    expect(expectFail(await createPlan(request)).error).toBe("plan_linked_account_changed");
+    signIn(world.lucas.id);
+    writeTx(db, tx => tx.update(asset).set({ status: "retired" }).where(eq(asset.id, unit)).run());
+    clock.set(Date.parse("2026-09-12T09:00:00+03:00"));
+    expect(runHousekeeping({ handle: world.handle, clock, checkpoint: false }).idempotencyDeleted).toBe(0);
+    for (const change of [
+      { plan: { ...plan, target: `asset:${other}` } },
+      { plan: { ...plan, title: "Another job" } },
+      { plan: { ...plan, materials: [{ ...amount, qtyMilli: 2000 }] } },
+      { seed: { ...request.seed, date: "2026-10-01" } },
+      { expectedEquipmentStatus: undefined },
+      { expectedMaterialUnits: [{ partId, unit: "l" }] },
+    ]) {
+      expect(expectFail(await createPlan({ ...request, ...change }))).toMatchObject({
+        error: "plan_work_request_conflict", details: { planId: task.planId, taskId: task.id },
+      });
+    }
+    const refresh = vi.mocked(revalidatePath).mockClear();
+    expect(expectOk(await createPlan(request))).toEqual({
+      planId: task.planId, firstOccurrenceId: task.id, firstDueDate: "2026-09-30",
+    });
+    expect(refresh).toHaveBeenCalledWith(`/supplies/${partId}`);
+    expect(refresh).toHaveBeenCalledWith("/supplies/shopping");
+    expect(refresh).toHaveBeenCalledWith(`/equipment/${unit}`);
+    expect(db.select().from(maintenancePlan).all()).toMatchObject([{ id: task.planId, assetId: unit }]);
+    expect(db.select().from(maintenanceOccurrence).all()).toEqual([task]);
+    expect(db.select().from(planMaterial).all()).toMatchObject([amount]);
+    expect(db.select().from(planFileCitation).all()).toHaveLength(0);
+    expect(db.select().from(completion).all()).toHaveLength(0);
+    expect(db.select().from(stockTransaction).all()).toHaveLength(0);
+  });
+
+  it("confirms two submissions of one repeating draft and directs a different retry to its original plan", async () => {
+    const unit = makeAsset(world);
+    const request = {
+      plan: planFields(unit), seed: { kind: "start_now" },
+      expectedAccountId: world.lucas.id, workRequestId: "repeat-add-work",
+    };
+    const [first, retry] = await Promise.all([createPlan(request), createPlan(request)]);
+    const saved = expectOk(first);
+    expect(saved.firstOccurrenceId).toBeTruthy();
+    expect(expectOk(retry)).toEqual(saved);
+    expect(expectFail(await createPlan({
+      ...request, plan: planFields(unit, { scheduleFormKind: "one_off", rule: { v: 1, kind: "one_off" } }),
+      seed: { kind: "user_chosen", date: "2026-10-01" },
+    }))).toMatchObject({ error: "plan_work_request_conflict", details: { planId: saved.planId, taskId: null } });
+    expect(world.handle.db.select().from(maintenancePlan).all()).toHaveLength(1);
+    expect(world.handle.db.select().from(maintenanceOccurrence).all()).toHaveLength(1);
+  });
+
+  it("requires a single account-bound work request and allows correction after a refused save", async () => {
+    const { db } = world.handle;
+    const request = {
+      plan: planFields(makeAsset(world)), seed: { kind: "start_now" },
+      expectedAccountId: world.lucas.id, workRequestId: "corrected-add-work",
+    };
+    for (const change of [
+      { expectedAccountId: undefined }, { idempotencyKey: "legacy-key" },
+      { sourceFile: { id: "guide", page: null, requestId: "file-key", expectedAccountId: world.lucas.id } },
+    ]) {
+      expect(expectFail(await createPlan({ ...request, ...change })).error).toBe("invalid_request");
+    }
+    signIn(world.marja.id);
+    expect(expectFail(await createPlan(request)).error).toBe("plan_linked_account_changed");
+    signIn(world.lucas.id);
+    expect(expectFail(await createPlan({ ...request, plan: { ...request.plan, assignmentMode: "user" } })).error).toBe("assignee_required");
+    expect(db.select().from(idempotencyKey).all()).toHaveLength(0);
+    expect(db.select().from(maintenancePlan).all()).toHaveLength(0);
+    const saved = expectOk(await createPlan(request));
+    signIn(world.marja.id);
+    const independent = expectOk(await createPlan({ ...request, expectedAccountId: world.marja.id }));
+    expect(independent.planId).not.toBe(saved.planId);
+  });
+
   it("creates a one-off task on its explicit due date", async () => {
     const assetId = makeAsset(world);
     const data = expectOk(await createPlan({

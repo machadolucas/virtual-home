@@ -27,7 +27,7 @@ export function ProcedureLink({ destination, children, className, current }: {
   }
   const query = new URLSearchParams({ instructions: instructionKey(destination.version, origins) });
   return <Link href={destination.entry === "task" ? `/tasks/new?${query}` : `/plans/new?${query}`}
-    scroll={false} className={className}>{children}</Link>;
+    prefetch={false} scroll={false} className={className}>{children}</Link>;
 }
 
 interface ProcedureViewProps {

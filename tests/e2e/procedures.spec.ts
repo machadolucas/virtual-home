@@ -1,8 +1,78 @@
-import { expect, test, type Locator, type Request } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Request } from "@playwright/test";
 import { login, nextClientIp, openContext } from "./fixtures";
 import { openGaugeTask, openProcedureTask, publishGaugeProcedure } from "./helpers/procedureTask";
 import { disableServiceWorkerRegistration } from "./helpers/house";
 import { syntheticPdf } from "../helpers/pdf";
+
+async function dropFirstWorkReply(page: Page) {
+  const requests: string[] = [];
+  await page.route(url => url.pathname === "/tasks/new", async route => {
+    const request = route.request();
+    const body = request.postData();
+    if (!request.headers()["next-action"] || !body?.includes('"workRequestId"')) return route.continue();
+    requests.push(body);
+    if (requests.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
+  return requests;
+}
+
+for (const repeat of [false, true]) {
+  test(`confirm an interrupted ${repeat ? "schedule" : "task"} without changing or duplicating it`, async ({ page, browser }, info) => {
+    await disableServiceWorkerRegistration(page);
+    await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+    await login(page, "lucas", { next: "/tasks/new" });
+    const form = page.getByRole("dialog", { name: "Add work", exact: true });
+    const name = `Inspect perimeter ${info.project.name} ${Date.now()}`;
+    const title = form.getByLabel(/^What needs doing/);
+    await title.fill(name + (repeat ? " every three months" : ""));
+    await form.getByRole("combobox", { name: /^What it is attached to/ }).click();
+    await page.getByRole("option", { name: /^Whole property\b/ }).click();
+    if (repeat) await form.getByRole("button", { name: "Repeat every 3 months" }).click();
+    const requests = await dropFirstWorkReply(page);
+    await form.getByRole("button", { name: repeat ? "Create repeating task" : "Create task", exact: true }).click();
+    const confirm = form.getByRole("button", { name: repeat ? "Confirm original schedule" : "Confirm original task", exact: true });
+    await expect(confirm).toBeEnabled();
+    await expect(title).toBeDisabled();
+    await expect(title).toHaveValue(name);
+    await expect(form.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+    await expect(form.getByRole("alert")).toContainText("The save was not confirmed");
+    await expect(form.getByRole("alert")).toBeFocused();
+    await expect(form.getByRole("alert")).toBeInViewport({ ratio: 0.99 });
+    const alertBounds = await form.getByRole("alert").boundingBox();
+    expect(alertBounds!.y + alertBounds!.height).toBeLessThanOrEqual((await confirm.boundingBox())!.y);
+    await info.attach(repeat ? "recover-schedule" : "recover-task", {
+      body: await page.screenshot({ animations: "disabled" }), contentType: "image/png",
+    });
+    if (!repeat) {
+      // Exercise the server check during the gap before the session monitor reloads the tab.
+      await page.route("**/api/session/identity", route => route.abort());
+      const original = await page.context().cookies();
+      const other = await openContext(browser);
+      try {
+        await login(await other.newPage(), "marja");
+        await page.context().addCookies(await other.cookies());
+        await confirm.click();
+        await expect(form.getByRole("alert")).toContainText("under the original account");
+        await expect(title).toBeDisabled();
+        await expect(confirm).toBeEnabled();
+      } finally {
+        await page.context().addCookies(original);
+        await page.unroute("**/api/session/identity");
+        await other.close();
+      }
+    }
+    await confirm.click();
+    const result = page.getByRole("dialog", { name: repeat ? "Maintenance plan" : "Task", exact: true });
+    await expect(result.getByRole("heading", { name, exact: true })).toBeVisible();
+    expect(requests).toHaveLength(repeat ? 2 : 3);
+    expect(requests[0]).toContain('"expectedAccountId"');
+    expect(new Set(requests).size).toBe(1);
+    await page.goto("/today");
+    await expect(page.getByRole("link", { name, exact: true })).toHaveCount(1);
+  });
+}
 
 test("start work on the original unit from instructions shared through a manual", async ({ page, context }, info) => {
   await disableServiceWorkerRegistration(page);
@@ -53,14 +123,32 @@ test("start work on the original unit from instructions shared through a manual"
   await expect(target).toHaveAccessibleDescription(/Selected from equipment/);
   await page.goto(unitUrl);
   await instructions.click();
-  const taskLink = procedure.getByRole("link", { name: "Start a task with these instructions" });
+  const taskLink = procedure.getByRole("link", { name: /^Start (a task with these instructions|another task)$/ });
   await expect(taskLink).toHaveAttribute("href", new RegExp("%3A" + unitId + "$"));
   await procedure.locator("summary").filter({ hasText: "Version history" }).press("Enter");
   await procedure.getByRole("link", { name: "v1", exact: true }).click();
   await procedure.getByRole("link", { name: "View current procedure" }).click();
+  const originTime = await page.evaluate(() => performance.timeOrigin);
   await taskLink.click();
   const task = page.getByRole("dialog", { name: `Add work from ${title}`, exact: true });
   const taskTarget = task.getByRole("combobox", { name: /^What it is attached to/ });
+  await expect(taskTarget).toHaveText(name);
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(originTime);
+  // Submit exactly as supplied by the procedure, without firing any field edit events.
+  const requests = await dropFirstWorkReply(page);
+  await task.getByRole("button", { name: "Create task", exact: true }).click();
+  const confirm = task.getByRole("button", { name: "Confirm original task", exact: true });
+  await expect(confirm).toBeEnabled();
+  await page.goBack();
+  await taskLink.click();
+  await expect(confirm).toBeEnabled();
+  await confirm.click();
+  await expect(page.getByRole("dialog", { name: "Task", exact: true }).getByRole("heading", { name: title, exact: true })).toBeVisible();
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toBe(requests[0]);
+  await page.goto(unitUrl);
+  await instructions.click();
+  await taskLink.click();
   await expect(taskTarget).toHaveText(name);
   await task.getByLabel(/^What needs doing/).fill("Keep this title");
   await expect(taskTarget).toBeInViewport({ ratio: 0.99 });

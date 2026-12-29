@@ -130,9 +130,13 @@ function writeMaterials(
   if (next.length) tx.insert(planMaterial).values(next.map(line => ({
     id: ids.get(line.partId) ?? newId(), planId, ...line,
   }))).run();
+  revalidatePlanSupplies([...ids.keys(), ...next.map(line => line.partId)]);
+}
+
+function revalidatePlanSupplies(partIds: string[]) {
   revalidatePath("/supplies");
   revalidatePath("/supplies/shopping");
-  for (const id of new Set([...ids.keys(), ...next.map(line => line.partId)])) revalidatePath(`/supplies/${id}`);
+  for (const id of new Set(partIds)) revalidatePath(`/supplies/${id}`);
 }
 
 const seedInput = z.object({
@@ -158,6 +162,7 @@ const planSourceFile = z.strictObject({
 });
 
 type CreatedPlan = { planId: string; firstOccurrenceId: string | null; firstDueDate: string | null };
+type PlanReceipt = { payloadHash: string; result: CreatedPlan; oneOff?: boolean };
 
 function digest(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -349,7 +354,10 @@ export const createPlan = action(
     expectedLinkedEquipmentId: id.optional(),
     instructionOriginId: id.optional(),
     sourceFile: planSourceFile.optional(),
+    workRequestId: idempotencyKey.optional(),
     idempotencyKey: idempotencyKey.optional(),
+  }).refine(input => !input.workRequestId || (input.expectedAccountId && !input.sourceFile && !input.idempotencyKey), {
+    message: "An Add work request needs its original account and a single confirmation key.",
   }).refine(input => !(input.sourceFile && input.idempotencyKey), {
     message: "A schedule from a file uses its own confirmation key.",
   }).refine(input => !input.sourceFile?.fromEquipmentId || input.sourceFile.fromEquipmentId === input.expectedLinkedEquipmentId, {
@@ -363,9 +371,9 @@ export const createPlan = action(
     message: "An automatic equipment target needs a source and the matching equipment.",
   }),
   (input, session) => {
-    const { plan, seed, sourceFile } = input;
+    const { plan, seed, sourceFile, workRequestId } = input;
     const userId = session.user.id;
-    if (input.expectedLinkedEquipmentId && !sourceFile && input.expectedAccountId !== userId) {
+    if ((workRequestId || input.expectedLinkedEquipmentId) && !sourceFile && input.expectedAccountId !== userId) {
       throw new HttpError(403, "plan_linked_account_changed");
     }
     if (input.expectedAccountId && input.expectedAccountId !== userId) throw new HttpError(403, "plan_material_account_changed");
@@ -379,6 +387,10 @@ export const createPlan = action(
         ...(input.expectedLinkedEquipmentId ? [input.expectedLinkedEquipmentId] : []),
         ...(sourceFile.fromEquipmentId ? [{ fromEquipmentId: sourceFile.fromEquipmentId }] : []),
         ...(sourceFile.reviewedDuplicate ? [{ reviewedDuplicate: sourceFile.reviewedDuplicate }] : [])]),
+    } : workRequestId ? {
+      // Share the durable plan receipt namespace, keeping file, batch and Add work requests distinct.
+      key: PLAN_FROM_FILE_RECEIPT_PREFIX + "work:" + digest([userId, workRequestId]),
+      payloadHash: digest(input),
     } : null;
 
     const result = domainCall("create_plan", () =>
@@ -387,10 +399,17 @@ export const createPlan = action(
           const saved = tx.select({ response: receiptTable.responseJson }).from(receiptTable)
             .where(and(eq(receiptTable.key, receipt.key), eq(receiptTable.userId, userId))).get();
           if (saved) {
-            const previous = JSON.parse(saved.response) as { payloadHash: string; result: CreatedPlan };
+            const previous = JSON.parse(saved.response) as PlanReceipt;
             if (previous.payloadHash !== receipt.payloadHash) {
+              if (workRequestId) {
+                throw new ConflictError("plan_work_request_conflict", "This work was already saved with different details.", {
+                  planId: previous.result.planId, taskId: previous.oneOff ? previous.result.firstOccurrenceId : null,
+                });
+              }
               throw new ConflictError("plan_file_request_conflict", "This schedule was already saved with different details.", { planId: previous.result.planId });
             }
+            // A failed post-commit refresh may have left these views stale on the first attempt.
+            if (plan.materials.length) revalidatePlanSupplies(plan.materials.map(line => line.partId));
             return previous.result;
           }
         }
@@ -453,11 +472,15 @@ export const createPlan = action(
         const procedureId = assertProcedure(tx, plan.procedureId);
         if (sourceFile) checkFileSchedule(tx, sourceFile, ref, plan);
         const created = insertScheduledPlan(tx, ctx, plan, ref, procedureId, seed, input.expectedMaterialUnits);
-        if (sourceFile && receipt) {
+        if (sourceFile) {
           tx.insert(planFileCitation).values({ planId: created.planId, attachmentId: sourceFile.id, page: sourceFile.page }).run();
+        }
+        if (receipt) {
           tx.insert(receiptTable).values({
             key: receipt.key, userId, createdAtMs: ctx.clock.now(),
-            responseJson: JSON.stringify({ payloadHash: receipt.payloadHash, result: created }),
+            responseJson: JSON.stringify({
+              payloadHash: receipt.payloadHash, result: created, oneOff: plan.scheduleFormKind === "one_off",
+            } satisfies PlanReceipt),
           }).run();
         }
         return created;

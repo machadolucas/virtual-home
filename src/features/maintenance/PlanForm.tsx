@@ -320,12 +320,13 @@ export function PlanForm({
   const [existingSchedule, setExistingSchedule] = useState<{
     fields: string; planId: string; paused: boolean; review: string;
   } | null>(null);
-  const [unconfirmedFileSave, setUnconfirmedFileSave] = useState<{ input: unknown } | null>(null);
+  type Submission = { input: unknown; openTask: boolean };
+  const [unconfirmed, setUnconfirmed] = useState<Submission | null>(null);
   const submitting = useRef(false);
-  const savedFilePlan = useRef<string | null>(null);
-  const create = useAction(async (input: unknown) => {
+  const savedWork = useRef<`/tasks/${string}` | `/plans/${string}` | null>(null);
+  const create = useAction(async (submission: Submission) => {
     try {
-      const result = await createPlanAndOpen(input, quickOnce);
+      const result = await createPlanAndOpen(submission.input, submission.openTask);
       if (fileStart) {
         const match = result.details;
         if (result.error === "task_instructions_changed" && pageChoice) {
@@ -336,10 +337,12 @@ export function PlanForm({
             "review" in match && typeof match.review === "string") {
           setExistingSchedule({ fields: matchFields, planId: match.planId, paused: match.paused, review: match.review });
         }
-        if (result.error === "internal") setUnconfirmedFileSave({ input });
-        else if (result.error !== "unauthorized" && result.error !== "plan_file_account_changed") {
-          setUnconfirmedFileSave(null);
-        }
+      }
+      // An expired session or a different account cannot tell us whether the first write committed.
+      if (result.error === "internal") setUnconfirmed(submission);
+      else if (!["unauthorized", "plan_file_account_changed", "plan_linked_account_changed"].includes(result.error)) {
+        setUnconfirmed(null);
+        if (taskEntry && result.error !== "plan_work_request_conflict") setOptionsOpen(true);
       }
       if (result.error === "equipment_unavailable" || result.error === "plan_target_unavailable") {
         setUnavailableTargets(previous => previous.includes(target) ? previous : [...previous, target]);
@@ -354,19 +357,19 @@ export function PlanForm({
       return result;
     } catch (error) {
       if (isRedirectError(error) && "handled" in error) {
-        if (fileStart) {
-          const path = new URL(getURLFromRedirectError(error), window.location.origin).pathname;
-          savedFilePlan.current = /^\/plans\/([^/]+)$/.exec(path)?.[1] ?? null;
-          setUnconfirmedFileSave(null);
-        }
+        const path = new URL(getURLFromRedirectError(error), window.location.origin).pathname;
+        const match = /^\/(plans|tasks)\/([^/]+)$/.exec(path);
+        if (!match) throw error;
+        savedWork.current = match[1] === "tasks" ? `/tasks/${match[2]}` : `/plans/${match[2]}`;
+        setUnconfirmed(null);
         return { ok: true as const, data: true };
       }
-      if (fileStart) setUnconfirmedFileSave({ input });
+      setUnconfirmed(submission);
       throw error;
     }
   }, {
     refresh: false,
-    inlineErrors: Boolean(procedureStart || fileStart),
+    inlineErrors: true,
     reviewFailure: failure => failure.error === "plan_target_unavailable",
   });
   const update = useAction(updatePlan, { success: "Plan saved.", inlineErrors: true });
@@ -523,16 +526,20 @@ export function PlanForm({
   const duplicate = create.failure?.error === "plan_file_duplicate" && existingSchedule?.fields === matchFields
     ? existingSchedule : null;
   async function save(reviewedDuplicate?: string): Promise<void> {
-    if (duplicate && !reviewedDuplicate) return;
-    if (!canSave && !unconfirmedFileSave) return;
+    if (alreadySaved || (duplicate && !reviewedDuplicate)) return;
+    if (!canSave && !unconfirmed) return;
     if (creating) {
       if (submitting.current) return;
-      if (savedFilePlan.current) { router.push(`/plans/${savedFilePlan.current}`); return; }
+      if (savedWork.current) { router.push(savedWork.current); return; }
       submitting.current = true;
       try {
-        const input = unconfirmedFileSave?.input ?? {
+        // A prefilled task can be submitted without any edit events. Keep its confirmation
+        // key when parked until the original request is acknowledged.
+        if (formScope.current) markEditorDirty(formScope.current);
+        if (unconfirmed) { await create.run(unconfirmed); return; }
+        const input = {
           plan: planPayload(),
-          expectedAccountId: (expectedMaterialUnits.length || choice.inferredId) && !fileStart ? editorAccount : undefined,
+          expectedAccountId: fileStart ? undefined : editorAccount,
           expectedLinkedEquipmentId: choice.inferredId,
           instructionOriginId: choice.inferredId ? procedureStart?.fromEquipmentId : undefined,
           expectedMaterialUnits: expectedMaterialUnits.length ? expectedMaterialUnits : undefined,
@@ -541,12 +548,9 @@ export function PlanForm({
           expectedProcedureVersionId: procedureStart && procedureId !== NO_PROCEDURE ? instructionVersion?.id : pageChoice?.id,
           ...(fileStart ? { sourceFile: { id: fileStart.fileId, page: fileStart.page,
             expectedAccountId: fileStart.expectedAccountId, requestId: create.requestKey, reviewedDuplicate,
-            fromEquipmentId: choice.inferredId ? fileStart.fromEquipmentId : undefined } } : { idempotencyKey: create.requestKey }),
+            fromEquipmentId: choice.inferredId ? fileStart.fromEquipmentId : undefined } } : { workRequestId: create.requestKey }),
         };
-        const result = await create.run(input);
-        if (result === null && taskEntry) {
-          setOptionsOpen(true);
-        }
+        await create.run({ input, openTask: quickOnce });
       } finally { submitting.current = false; }
       return;
     }
@@ -565,7 +569,7 @@ export function PlanForm({
   const materialFailure = failure?.error === "plan_material_unit_changed" && failure.details && typeof failure.details === "object" &&
     "partId" in failure.details && typeof failure.details.partId === "string" ? failure.details : null;
   const pending = create.pending || update.pending;
-  const excerptLocked = pending || Boolean(unconfirmedFileSave) || create.failure?.error === "plan_file_request_conflict" ||
+  const excerptLocked = pending || Boolean(unconfirmed) || create.failure?.error === "plan_file_request_conflict" ||
     create.failure?.error === "plan_file_account_changed" || create.failure?.error === "unauthorized";
   function applyExcerptTitle(words: string) {
     setTitle(words);
@@ -614,7 +618,7 @@ export function PlanForm({
     editSchedule({ ...schedule, ...interval });
   }
   const receiveExcerpt = useEffectEvent(({ text: words, interval, reminder }: SelectedScheduleText) => {
-    if (submitting.current || savedFilePlan.current || excerptLocked) return;
+    if (submitting.current || savedWork.current || excerptLocked) return;
     setProposedReminder(null);
     if (reminder && interval && schedule.kind === "interval_from_completion") {
       setSuggestedTitle(null);
@@ -646,9 +650,13 @@ export function PlanForm({
     });
     return () => cancelAnimationFrame(frame);
   }, [active, excerpt, excerptAccount, excerptFile, excerptPage]);
-  const conflictDetails = fileStart && create.failure?.error === "plan_file_request_conflict" ? create.failure.details : null;
+  const conflictDetails = create.failure?.error === "plan_file_request_conflict" || create.failure?.error === "plan_work_request_conflict"
+    ? create.failure.details : null;
   const alreadySaved = conflictDetails && typeof conflictDetails === "object" && "planId" in conflictDetails &&
     typeof conflictDetails.planId === "string" ? conflictDetails.planId : null;
+  const savedTask = conflictDetails && typeof conflictDetails === "object" && "taskId" in conflictDetails &&
+    typeof conflictDetails.taskId === "string" ? conflictDetails.taskId : null;
+  const creatingLocked = creating && (pending || Boolean(unconfirmed));
 
   function chooseTarget(value: string) {
     if (create.failure?.error === "equipment_unavailable" || create.failure?.error === "plan_target_unavailable" ||
@@ -880,8 +888,8 @@ export function PlanForm({
         {openedSetup.name}{openedSetup.hint && ` · ${openedSetup.hint}`} · {describeRule(openedSetup.rule)}
       </p>}
       {fileStart && <ScheduleFileLink {...fileStart} />}
-      <fieldset className="contents" disabled={Boolean(fileStart && (pending || unconfirmedFileSave))}
-        inert={fileStart && (pending || unconfirmedFileSave) ? true : undefined}>
+      <fieldset className="contents" disabled={creatingLocked || Boolean(alreadySaved)}
+        inert={creatingLocked || Boolean(alreadySaved)}>
       {!setupOnly && <Panel title={taskEntry ? undefined : "What and where"}
         className={taskEntry ? "max-sm:overflow-visible max-sm:border-0 max-sm:bg-transparent max-sm:shadow-none" : undefined}
         bodyClassName={taskEntry ? "max-sm:p-0" : undefined}>
@@ -1257,16 +1265,20 @@ export function PlanForm({
           </div>
         </div>
       ) : failure !== null && failure.error !== "plan_file_duplicate" && failure.error !== "task_instructions_changed" && failure.error !== "plan_linked_equipment_changed" ? (
-        <p role="alert" className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
-          {alreadySaved ? <>This draft already created a schedule with different details. <Link className="text-accent-text underline" scroll={false} href={`/plans/${encodeURIComponent(alreadySaved)}`}>Open the saved schedule</Link></>
+        <div ref={revealTargetConflict} role="alert" tabIndex={-1} className="rounded-md border border-overdue/45 bg-overdue-soft px-3 py-2 text-sm text-overdue">
+          {savedTask ? <>This draft already created a task with different details. <Link className="text-accent-text underline" scroll={false} href={`/tasks/${encodeURIComponent(savedTask)}`}>Open the saved task</Link></>
+            : alreadySaved ? <>This draft already created a schedule with different details. <Link className="text-accent-text underline" scroll={false} href={`/plans/${encodeURIComponent(alreadySaved)}`}>Open the saved schedule</Link></>
+            : unconfirmed && ["unauthorized", "plan_linked_account_changed", "plan_file_account_changed"].includes(failure.error)
+              ? "Sign-in changed. Check Maintenance plans under the original account before creating this work again."
+            : failure.error === "unauthorized" ? messageFor(failure)
             : failure.error === "plan_linked_account_changed" ? "Sign back into the account that opened this work."
             : failure.error === "plan_target_unavailable" ? "Choose another target. Your other entries are kept."
             : fileStart && failure.error === "plan_file_unavailable" ? "The source file is no longer available. Your draft is kept."
             : fileStart && failure.error === "plan_file_page_unavailable" ? "This page is unavailable. Open the source file to review its pages."
             : fileStart && failure.error === "plan_file_account_changed" ? "Sign back into the account that opened this schedule before saving it."
-            : unconfirmedFileSave ? "The save was not confirmed. Confirm the original schedule to check whether it was created."
+            : unconfirmed ? "The save was not confirmed. Check it below without creating a duplicate."
             : messageFor(failure)}
-        </p>
+        </div>
       ) : null}
 
       {!setupOnly && <div className="sticky bottom-0 -mx-4 flex flex-wrap items-center gap-2 border-t border-line bg-paper/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6">
@@ -1274,16 +1286,16 @@ export function PlanForm({
           variant="primary"
           size="lg"
           loading={pending}
-          disabled={Boolean(alreadySaved || duplicate) || (!unconfirmedFileSave && !canSave)}
+          disabled={Boolean(alreadySaved || duplicate) || (!unconfirmed && !canSave)}
           aria-describedby={disabledHint ? `${optionsId}-hint` : undefined}
           icon={<Save aria-hidden="true" />}
           type="submit"
         >
-          {unconfirmedFileSave ? "Confirm original schedule" : quickOnce ? "Create task" : quickRepeat ? "Create repeating task" : fileStart ? "Create schedule" : mode === "create" ? "Create the plan" : "Save changes"}
+          {unconfirmed ? (unconfirmed.openTask ? "Confirm original task" : "Confirm original schedule") : quickOnce ? "Create task" : quickRepeat ? "Create repeating task" : fileStart ? "Create schedule" : mode === "create" ? "Create the plan" : "Save changes"}
         </Button>
         {creating ? (
           <SheetClose asChild>
-            <Button data-discard-editor variant="ghost" size="lg" disabled={Boolean(fileStart && (pending || unconfirmedFileSave))}>Cancel</Button>
+            <Button data-discard-editor variant="ghost" size="lg" disabled={creatingLocked}>Cancel</Button>
           </SheetClose>
         ) : (
           <Button variant="ghost" size="lg" disabled={pending} onClick={onDiscard}>Discard changes</Button>

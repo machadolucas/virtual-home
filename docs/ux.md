@@ -475,6 +475,11 @@ duplicate names and other choices. **Whole property** is a shortcut for general 
 Applying a suggested repeat carries the deadline forward as the first due date. Undo keeps
 edits to that date. These shortcuts never set a date for previous work.
 
+If a new task or schedule loses its save reply, the form holds the submitted details and
+offers **Confirm original task** or **Confirm original schedule**. Keep the same tab and
+session to recover the result. A confirmed retry opens the original work without creating a
+second copy. After a reload or sign-in change, check Maintenance plans before starting over.
+
 On Today, choose a task title to see the work or choose its equipment name to open
 **Maintenance**. For a condition alert, the name opens **Connections** so you can check
 the reading. A system name opens the system. Equipment links on tasks and schedules
