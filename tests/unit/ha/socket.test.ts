@@ -386,9 +386,11 @@ describe("pending commands", () => {
     socket.stop();
     expect(socket.state).toBe("disconnected");
     clock.advance(600_000);
-    await flush();
+    // The local close is synchronous. Receipt of the TCP close by the fake
+    // server is not tied to a particular number of setImmediate calls.
+    await expect.poll(() => server.clientCount, { timeout: 2_000, interval: 10 }).toBe(0);
     expect(server.connectionCount).toBe(1);
-    expect(server.clientCount).toBe(0);
+    expect(socket.state).toBe("disconnected");
   });
 });
 

@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { readTx } from "@/db/client";
+import { missingConnections } from "@/server/queries/ha/missingConnections";
+import { ConnectionRepairs } from "../settings/home-assistant/ConnectionRepairs";
 import { loadEnv } from "@/env";
 import { requireSessionPage } from "@/server/auth/session";
 import { readIntegrationStatus, workerAlive } from "@/server/ha/status";
@@ -16,35 +19,6 @@ import { RegistryBrowser, type BrowserEntity } from "../settings/home-assistant/
 import { browserEntity } from "./browserEntity";
 
 export const metadata: Metadata = { title: "Home Assistant devices" };
-
-type MissingUnit = { value: string; label: string; hint: string; missingCount: number };
-
-function MissingConnections({ units }: { units: MissingUnit[] }) {
-  const total = units.reduce((sum, unit) => sum + unit.missingCount, 0);
-  const only = units.length === 1 ? units[0] : undefined;
-  const review = (unit: MissingUnit) => (
-    <Link href={`/equipment/${unit.value}?tab=connections`} prefetch={false} scroll={false}
-      className="flex min-h-11 flex-wrap items-center gap-x-2 rounded-sm p-2 [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
-      <span className="font-medium text-accent-text underline underline-offset-4">{unit.label}</span>
-      {unit.hint && <span className="text-xs text-ink-2">{unit.hint}</span>}
-      <span className="text-ink-2">{unit.missingCount} missing {unit.missingCount === 1 ? "connection" : "connections"}</span>
-    </Link>
-  );
-  return (
-    <section aria-label="Missing Home Assistant connections" className="rounded-md bg-surface-2 px-1 text-sm">
-      {only ? review(only) : (
-        <details>
-          <summary className="min-h-11 cursor-pointer px-2 py-3 font-medium text-accent-text">
-            Review {total} missing connections on {units.length} units
-          </summary>
-          <ul className="max-h-64 divide-y divide-line overflow-y-auto border-t border-line">
-            {units.map(unit => <li key={unit.value}>{review(unit)}</li>)}
-          </ul>
-        </details>
-      )}
-    </section>
-  );
-}
 
 export default async function HomeAssistantDevicesPage({
   searchParams,
@@ -91,12 +65,13 @@ export default async function HomeAssistantDevicesPage({
       browserEntity(entity, ignoredKeys.has(`entity:${entity.registryId}`)));
   }
 
-  const assets = importTargets(db);
+  const { assets, repairs } = readTx(db, tx => {
+    const assets = importTargets(tx);
+    return { assets, repairs: destination ? [] : missingConnections(tx, assets) };
+  });
   const rooms = destination ? [] : adoptionRooms(db);
   const areaMatches = !destination && !query && !showIgnored && !includeHidden && !showDead
     ? areaMatchOptions(db, rooms) : { areas: [], rooms: [] };
-  const repairs = destination ? [] : assets.flatMap(({ value, label, hint, missingCount }) =>
-    missingCount ? [{ value, label, hint, missingCount }] : []);
   const browser = (
     <RegistryBrowser
       key={JSON.stringify([session.user.id, destination?.value])}
@@ -172,7 +147,7 @@ export default async function HomeAssistantDevicesPage({
           </Link>
         </div>}
       />
-      {repairs.length > 0 && <MissingConnections units={repairs} />}
+      {!destination && <ConnectionRepairs key={session.user.id} units={repairs} accountId={session.user.id} />}
       <Panel
         className="overflow-clip!"
         title={<span id="device-import" className="scroll-mt-24" tabIndex={-1}>Import &amp; link</span>}

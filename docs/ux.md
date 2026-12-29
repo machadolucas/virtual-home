@@ -1524,10 +1524,11 @@ Open **Home Assistant** from the sidebar, **More** on phones or **Equipment → 
 Connection details, all room matches, reminder rules and name changes are under **Home Assistant settings**.
 Old import bookmarks and room links still open the device list.
 
-On the main **Home Assistant** page, open the unit with a missing connection to review
-replacements in **Connections**. If several units need attention, expand the count to
-choose one. This list stays visible across device searches and filters, even when a device
-has disappeared from Home Assistant. Room-specific imports omit this shortcut.
+On the main **Home Assistant** page, expand the missing connection count.
+Choose **Review** by a reading or device to see replacements without leaving
+your search. The unit name opens its full **Connections** tab. To compare several
+power readings, use **Review power readings** and check only the ones you recognise.
+The list stays available across device filters. Room-specific imports omit this shortcut.
 
 On an unfiltered visit, **Suggested imports** offers devices with useful readings
 from the last Home Assistant snapshot. Open a room group to review up to 50 at

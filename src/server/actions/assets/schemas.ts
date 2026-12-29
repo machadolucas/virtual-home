@@ -295,8 +295,9 @@ export const relinkHaInput = z.object({
   registryId: z.string().min(1),
   expectedAccountId: z.string().min(1),
   reviewKey: z.string().regex(/^[0-9a-f]{64}$/),
+  suggested: z.literal(true).optional(),
   idempotencyKey: z.string().min(8).max(200).optional(),
-});
+}).transform(({ idempotencyKey: requestId, ...selection }) => ({ requestId, ...selection }));
 
 export const setLinkStateInput = z.object({
   expected: reviewedLink.optional(),

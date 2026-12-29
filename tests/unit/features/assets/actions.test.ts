@@ -1565,7 +1565,7 @@ describe("Home Assistant links", () => {
     }
     writeTx(db, tx => tx.update(haEntity).set({ uniqueId: "changed-identity" }).where(eq(haEntity.registryId, matching.registryId)).run());
     expect(expectRefusal(await relinkHa({ assetId, linkId, registryId: matching.registryId,
-      expectedAccountId: world.user.id, reviewKey: options[0]!.reviewKey }))).toBe("ha_repair_changed");
+      expectedAccountId: world.user.id, reviewKey: options[0]!.reviewKey, suggested: options[0]!.suggested }))).toBe("ha_repair_changed");
     writeTx(db, tx => tx.update(haEntityState).set({ registryId: first.registryId })
       .where(eq(haEntityState.entityId, matching.entityId)).run());
     expect(readRepairChoices(db, source).options.some(r => r.evidence === "reading")).toBe(false);
@@ -3099,6 +3099,102 @@ describe("review power readings from notifications", () => {
     return { assetId, alertId, linkId, registryId, proposed, previous, deviceId, previousId };
   }
 
+  it("binds a single suggested repair and its retry to the reviewed choice and account", async () => {
+    const db = world.handle.db;
+    const { assetId, linkId, registryId, proposed } = meter("panel");
+    const source = missingRepairSource(db, assetId, linkId)!;
+    const option = readRepairChoices(db, source).options[0]!;
+    expect(option).toMatchObject({ suggested: true, id: registryId });
+    const manual = readRepairChoices(db, source, { query: proposed }).options[0]!;
+    expect(manual.suggested).toBeUndefined();
+    expect(manual.reviewKey).not.toBe(option.reviewKey);
+    const input = { assetId, linkId, registryId, reviewKey: option.reviewKey, suggested: option.suggested,
+      expectedAccountId: world.user.id, idempotencyKey: newId() };
+    expect(expectRefusal(await relinkHa({ ...input, suggested: undefined }))).toBe("ha_repair_changed");
+    expect(expectRefusal(await relinkHa({ ...input, reviewKey: manual.reviewKey }))).toBe("ha_repair_changed");
+    // A routine meter value change does not change the proposed identity.
+    writeTx(db, tx => tx.update(haEntityState).set({ state: "63" }).where(eq(haEntityState.registryId, registryId)).run());
+    for (let retry = 0; retry < 2; retry++) expect(unwrap(await relinkHa(input))).toEqual({ linkId });
+    expect(expectRefusal(await relinkHa({ ...input, registryId: "another" }))).toBe("ha_repair_changed");
+    expect(expectRefusal(await relinkHa({ ...input, expectedAccountId: "another" }))).toBe("ha_link_account_changed");
+    expect(db.select().from(auditLog).where(eq(auditLog.action, "ha_link_repaired")).all()).toHaveLength(1);
+    expect(db.select().from(assetHaLink).where(eq(assetHaLink.id, linkId)).get())
+      .toMatchObject({ linkState: "active", haEntityRegistryId: registryId, role: "power", notes: "Keep me" });
+    mocks.userId.current = null;
+    expect(expectRefusal(await relinkHa(input))).toBe("unauthorized");
+  });
+
+  it.each(["alternative", "competing link", "device owner", "sibling owner", "target rule", "open episode", "ignored"] as const)(
+    "requires a new explicit choice after a change to the suggested repair (%s)", async change => {
+      const db = world.handle.db;
+      const { assetId, linkId, deviceId, registryId } = meter("panel");
+      const source = missingRepairSource(db, assetId, linkId)!;
+      const option = readRepairChoices(db, source).options[0]!;
+      expect(option.suggested).toBe(true);
+      const input = { assetId, linkId, registryId, reviewKey: option.reviewKey, suggested: option.suggested,
+        expectedAccountId: world.user.id, idempotencyKey: newId() };
+      const at = nowMs();
+      const owner = seedAsset(world, { name: "Other panel" });
+      writeTx(db, tx => {
+        const peer = newId();
+        if (change === "alternative" || change === "competing link" || change === "sibling owner") {
+          tx.insert(haEntity).values({ registryId: peer, deviceId, entityId: "sensor.other_panel", domain: "sensor",
+            deviceClass: change === "sibling owner" ? "voltage" : "power", unitOfMeasurement: change === "sibling owner" ? "V" : "W",
+            removedAtMs: change === "competing link" ? at : null, firstSeenMs: at, lastSeenMs: at }).run();
+        }
+        if (change === "competing link") tx.insert(assetHaLink).values({ id: newId(), assetId, linkKind: "entity", role: "power",
+          haEntityRegistryId: peer, linkState: "missing", createdAtMs: at, updatedAtMs: at }).run();
+        if (change === "device owner" || change === "sibling owner") tx.insert(assetHaLink).values({
+          id: newId(), assetId: owner, role: "status", createdAtMs: at, updatedAtMs: at,
+          ...(change === "device owner" ? { linkKind: "device" as const, haDeviceId: deviceId }
+            : { linkKind: "entity" as const, haEntityRegistryId: peer }),
+        }).run();
+        if (change === "target rule" || change === "open episode") {
+          const ruleId = newId();
+          tx.insert(conditionRule).values({ id: ruleId, kind: "low_battery", name: "Fixture", titleTemplate: "Check meter",
+            createdAtMs: at, updatedAtMs: at,
+            ...(change === "target rule" ? { scope: "entity" as const, haEntityRegistryId: registryId }
+              : { scope: "all_batteries" as const, enabled: false }),
+          }).run();
+          if (change === "open episode") tx.insert(conditionEpisode).values({ id: newId(), ruleId, haEntityRegistryId: registryId,
+            openedAtMs: at, openLocalDate: "2026-03-01", createdAtMs: at }).run();
+        }
+        if (change === "ignored") tx.insert(haReview).values({ kind: "entity", registryId, ignored: true, updatedAtMs: at, updatedBy: world.user.id }).run();
+      });
+      expect(expectRefusal(await relinkHa(input))).toBe("ha_repair_changed");
+      const choices = readRepairChoices(db, source).options;
+      expect(choices.some(row => row.suggested)).toBe(false);
+      const current = choices.find(row => row.id === registryId)!;
+      if (change === "device owner" || change === "sibling owner") expect(current.otherEquipment).toEqual(["Other panel"]);
+      if (change === "alternative") {
+        expect(choices).toHaveLength(2);
+        unwrap(await relinkHa({ ...input, suggested: undefined, reviewKey: current.reviewKey }));
+      }
+    },
+  );
+
+  it("rejects live energy metadata that contradicts a cached power reading for manual and batch repair", async () => {
+    const db = world.handle.db;
+    const { assetId, linkId, registryId, alertId, proposed } = meter("panel");
+    const alertIds = [alertId];
+    writeTx(db, tx => tx.update(haEntity).set({ deviceClass: "power", unitOfMeasurement: "W" })
+      .where(eq(haEntity.registryId, registryId)).run());
+    const source = missingRepairSource(db, assetId, linkId)!;
+    const manual = readRepairChoices(db, source, { query: proposed }).options[0]!;
+    const { choices, expectedAccountId, requestId, reviewKey } = unwrap(await reviewPowerReadings({ alertIds }));
+    expect(choices).toHaveLength(1);
+    for (const metadata of [{ device_class: "energy" }, { unit_of_measurement: "kWh" }]) {
+      writeTx(db, tx => tx.update(haEntityState).set({ attributesJson: JSON.stringify(metadata) })
+        .where(eq(haEntityState.registryId, registryId)).run());
+      expect(readRepairChoices(db, source).options).toHaveLength(0);
+      expect(readRepairChoices(db, source, { query: proposed }).options).toHaveLength(0);
+      expect(readRepairChoices(db, source, { selectedId: registryId }).options).toHaveLength(0);
+      expect(expectRefusal(await relinkHa({ assetId, linkId, registryId, expectedAccountId, reviewKey: manual.reviewKey }))).toBe("ha_repair_changed");
+      expect(expectRefusal(await reconnectPowerReadings({ alertIds, selected: alertIds, expectedAccountId, requestId, reviewKey }))).toBe("ha_repair_changed");
+    }
+    expect(db.select().from(assetHaLink).where(eq(assetHaLink.id, linkId)).get()?.linkState).toBe("missing");
+  });
+
   it("uses only the chosen readings, resolves just their warnings and confirms a lost reply once", async () => {
     const db = world.handle.db;
     const one = meter("one"), two = meter("two"), three = meter("three");
@@ -3147,6 +3243,10 @@ describe("review power readings from notifications", () => {
       unitOfMeasurement: "kWh", hiddenBy: "user", firstSeenMs: at, lastSeenMs: at,
     }).run());
     expect(unwrap(await reviewPowerReadings({ alertIds: [unit.alertId] })).choices).toHaveLength(0);
+    const source = missingRepairSource(world.handle.db, unit.assetId, unit.linkId)!;
+    const options = readRepairChoices(world.handle.db, source).options;
+    expect(options).toHaveLength(1);
+    expect(options[0]!.suggested).toBeUndefined();
   });
 
   it("leaves shared devices, dependencies, reused addresses and cumulative energy to individual review", async () => {

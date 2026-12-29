@@ -204,8 +204,12 @@ see the affected equipment connection. **Review replacements** lists eligible en
 a previous address, a device and reading type, or a device identifier. Search is available for other replacements.
 Import and repairs fall back to the current state for missing measurement types and units, matching both
 registry ID and address. Power repairs exclude cumulative energy and battery level needs a percentage.
-A sole matching reading on the same device is selected for review when no other equipment or entity rule
-is involved. Saving still requires confirmation. A changed target identity invalidates that review.
+The missing connections list on **Home Assistant** opens individual repairs and the same power
+review as the notification bell. No replacement search runs until requested. A sole compatible
+power or battery reading on the original device can be selected for review. Conflicting state
+metadata, competing connections, reused addresses and dependent rules prevent a suggestion.
+Search always requires an explicit choice. Saving verifies the reviewed identity and evidence
+again. Retrying an interrupted save with the same account and selection can recover the receipt.
 Repairing or retiring the connection resolves its own warning. Entity-specific rules stay on their original registry ID.
 
 An equipment title taken directly from a whole-device import follows that device’s registry ID.

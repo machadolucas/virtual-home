@@ -28,6 +28,8 @@ import { linkHaDeviceInput, linkHaEntityInput, relinkHaInput, setLinkStateInput,
  * member to review the current candidate before moving the link.
  */
 
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
 function checkReviewedLink(link: typeof assetHaLink.$inferSelect, accountId: string, expected?: {
   accountId: string; targetId: string | null; state: string; changedAtMs: number | null;
 }): void {
@@ -117,16 +119,29 @@ export const linkHaDevice = action(linkHaDeviceInput, async (input, session) => 
  * change on something that currently works, and that is a different, more dangerous operation than
  * "the thing I linked came back with a new id".
  */
-export const relinkHa = action(relinkHaInput, async (input, session) => {
-  if (input.expectedAccountId !== session.user.id) throw new HttpError(403, "ha_link_account_changed");
-  const { db } = getDb();
-  mapDomainErrors(() => writeTx(db, tx => repairReviewedLink(tx, userContext(session, tx), input)));
+export const relinkHa = freshAction(relinkHaInput, ({ requestId, ...input }, session) => {
+  const userId = session.user.id;
+  if (input.expectedAccountId !== userId) throw new HttpError(403, "ha_link_account_changed");
+  const key = requestId && DEVICE_LINK_RECEIPT_PREFIX + "repair:" + digest([userId, requestId]);
+  const payload = digest(input);
+  mapDomainErrors(() => writeTx(getDb().db, tx => {
+    if (key) {
+      const prior = tx.select().from(idempotencyKey).where(and(eq(idempotencyKey.key, key), eq(idempotencyKey.userId, userId))).get();
+      if (prior) {
+        const receipt = JSON.parse(prior.responseJson) as { payload: string };
+        if (receipt.payload !== payload) throw new HttpError(409, "ha_repair_changed");
+        return;
+      }
+    }
+    repairReviewedLink(tx, userContext(session, tx), input);
+    if (key) tx.insert(idempotencyKey).values({ key, userId, createdAtMs: nowMs(), responseJson: JSON.stringify({ payload }) }).run();
+  }));
   revalidateLinks(input.assetId);
   return { linkId: input.linkId };
 });
 
 function repairReviewedLink(tx: Db, ctx: DomainContext,
-  input: Pick<z.infer<typeof relinkHaInput>, "assetId" | "linkId" | "registryId" | "reviewKey">, fromBell = false) {
+  input: Pick<z.infer<typeof relinkHaInput>, "assetId" | "linkId" | "registryId" | "reviewKey" | "suggested">, fromBell = false) {
   const link = tx.select().from(assetHaLink).where(eq(assetHaLink.id, input.linkId)).get();
   if (!link) throw new NotFoundError("asset_ha_link", input.linkId);
   if (link.assetId !== input.assetId) {
@@ -141,8 +156,10 @@ function repairReviewedLink(tx: Db, ctx: DomainContext,
   }
   const source = missingRepairSource(tx, input.assetId, input.linkId);
   if (!source) throw new ValidationError("ha_repair_changed", "Review the current equipment link.");
-  const reviewed = readRepairChoices(tx, source, { selectedId: input.registryId }).options[0];
-  if (!reviewed || reviewed.reviewKey !== input.reviewKey) {
+  // A preselected reading must still be the sole safe candidate. A manually selected
+  // replacement can legitimately have alternatives and may have come from search.
+  const reviewed = readRepairChoices(tx, source, input.suggested ? {} : { selectedId: input.registryId }).options[0];
+  if (!reviewed || reviewed.id !== input.registryId || reviewed.suggested !== input.suggested || reviewed.reviewKey !== input.reviewKey) {
     throw new ValidationError("ha_repair_changed", "The replacement or its equipment links changed. Review the current options.");
   }
   const entity = link.linkKind === "entity" ? tx.select().from(haEntity)
@@ -193,8 +210,6 @@ const repairs = alertList.extend({
   selected: ids(8), reviewKey: z.string().regex(/^[a-f0-9]{64}$/),
   expectedAccountId: z.string().min(1).max(240), requestId: z.uuid(),
 });
-
-const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 /** Confirm only the rows the member chose. The entire proposed list must still match,
  * including alternatives and dependencies that could have changed since inspection. */

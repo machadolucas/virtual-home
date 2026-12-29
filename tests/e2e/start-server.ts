@@ -346,6 +346,21 @@ async function seedMissingEquipmentLinks(handle: DbHandle): Promise<void> {
       tx.insert(assetHaLink).values({ id: product, assetId: product, linkKind: "device", haDeviceId: product,
         role: "status", linkState: "active", createdAtMs: at, updatedAtMs: at }).run();
 
+      // Separate status link without a notification. Repairing it cannot consume a bell fixture.
+      const link = `fixture-fan-${viewport}`;
+      tx.insert(asset).values({ id: link, name: `Exhaust ${viewport}`, status: "installed", category: "other",
+        createdAtMs: at, updatedAtMs: at }).run();
+      tx.insert(haDevice).values({ deviceId: link, name: `Exhaust controller ${viewport}`, firstSeenMs: at, lastSeenMs: at }).run();
+      for (const phase of ["former", "upper", "lower"]) {
+        const registryId = `${link}-${phase}`;
+        const entityId = `sensor.exhaust_${viewport}_${phase}`;
+        tx.insert(haEntity).values({ registryId, deviceId: link, entityId, domain: "sensor", name: `${phase} speed`,
+          removedAtMs: phase === "former" ? at : null, firstSeenMs: at, lastSeenMs: at }).run();
+        if (phase === "former") tx.insert(assetHaLink).values({ id: registryId, assetId: link, linkKind: "entity",
+          haEntityRegistryId: registryId, role: "status", entityIdSnapshot: entityId, linkState: "missing",
+          linkStateChangedAtMs: at, createdAtMs: at, updatedAtMs: at }).run();
+      }
+
       // Two independent meters on one panel. Each missing reading has one replacement.
       const panel = `fixture-panel-${viewport}`;
       tx.insert(asset).values({ id: panel, name: `Panel ${viewport}`, status: "installed", category: "other",

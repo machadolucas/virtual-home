@@ -11,8 +11,10 @@ import { Button, Dialog, Field, Input } from "@/ui";
 
 const accountChanged = "Sign back into the account that opened this equipment to review the link.";
 
-export function RepairLinkDialog({ assetId, accountId, linkId, subject, device }: {
+export function RepairLinkDialog({ assetId, accountId, linkId, subject, device, triggerLabel, triggerName, onReview }: {
   assetId: string; accountId: string; linkId: string; subject: string; device: boolean;
+  triggerLabel?: string; triggerName?: string;
+  onReview?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const router = useRouter();
@@ -21,19 +23,13 @@ export function RepairLinkDialog({ assetId, accountId, linkId, subject, device }
   const [reply, setReply] = useState<{ search: typeof search; data?: RepairChoices; error?: string }>();
   const [picked, setSelected] = useState<RepairOption | null>(null);
   const current = reply?.search === search ? reply : undefined;
-  const [submitted, setSubmitted] = useState<{ choice: RepairOption; data: RepairChoices } | null>(null);
-  const [confirming, setConfirming] = useState(false);
-  const call = useAction(async (input: Parameters<typeof relinkHa>[0]) => {
-    const result = await relinkHa(input);
-    if (!result.ok && !["internal", "unauthorized", "ha_link_account_changed"].includes(result.error)) {
-      setSubmitted(null);
-      setConfirming(false);
-    }
-    return result;
-  }, { successTitle: "Home Assistant link repaired", showErrorToast: false,
+  const [submitted, setSubmitted] = useState<{ choice: RepairOption; data: RepairChoices;
+    assetId: string; linkId: string; expectedAccountId: string; idempotencyKey: string } | null>(null);
+  const call = useAction(relinkHa, { successTitle: "Home Assistant link repaired", showErrorToast: false,
+    keepUnconfirmedOn: ["unauthorized", "ha_link_account_changed"],
     messages: { ha_repair_changed: "This link or the proposed replacement changed. Review the current options.", ha_link_account_changed: accountChanged },
-    onSuccess: () => { setOpen(false); setSelected(null); setSubmitted(null); setConfirming(false); window.dispatchEvent(new Event("vh:notifications")); router.refresh(); } });
-  const uncertain = confirming || call.unconfirmed;
+    onSuccess: () => { setOpen(false); onReview?.(false); setSelected(null); setSubmitted(null); window.dispatchEvent(new Event("vh:notifications")); router.refresh(); } });
+  const uncertain = call.unconfirmed;
   const locked = call.pending || uncertain;
   const name = device ? "devices" : "entities";
   useEffect(() => {
@@ -58,18 +54,18 @@ export function RepairLinkDialog({ assetId, accountId, linkId, subject, device }
 
   function updateSearch(next: typeof search) { setSelected(null); call.reset(); setSearch(next); }
   const data = uncertain && submitted ? submitted.data : current?.data;
-  const only = !search.query && search.page === 1 && data && !data.hasMore && !data.entityRules && data.options.length === 1
-    ? data.options[0] : undefined;
-  const suggested = only?.evidence === "reading" && !only.otherEquipment.length ? only : undefined;
+  const suggested = data?.options.find(option => option.suggested);
   const selected = uncertain ? submitted?.choice : picked
     ? data?.options.find(option => option.reviewKey === picked.reviewKey) : suggested;
   return <Dialog open={open && active} onOpenChange={next => {
     if (call.pending) return;
+    if (!next && uncertain && !window.confirm("The replacement may have saved. Leave without confirming?")) return;
     if (next && !uncertain) updateSearch({ query: "", page: 1 });
+    onReview?.(next);
     setOpen(next);
     if (!next) router.refresh();
   }} title={`Repair the link to ${subject}`} size="lg" description="Review the replacement before changing this equipment link."
-    trigger={<Button size="sm">Review replacements</Button>}>
+    trigger={<Button size="sm" className="min-h-11 md:min-h-9" aria-label={triggerName}>{triggerLabel ?? "Review replacements"}</Button>}>
     <div className="space-y-3">
     <Field label={`Search Home Assistant ${name}`} help="Search by name, room or registry ID.">
       {({ id, describedBy }) => <Input id={id} type="search" maxLength={160} value={search.query} disabled={locked}
@@ -97,7 +93,7 @@ export function RepairLinkDialog({ assetId, accountId, linkId, subject, device }
       {selected && <div className="space-y-1 rounded border border-line p-3 text-sm [overflow-wrap:anywhere]">
         <p><strong>{data.equipment}</strong> will use <strong>{selected.label}</strong> for {HA_LINK_ROLE_LABEL[data.role].toLowerCase()}.</p>
         <p>{device ? "Future readings and available controls for this connection will come from the selected device." : "Future readings or controls for this link will use the selected entity."} The link keeps its role and notes.</p>
-        {selected.otherEquipment.length > 0 && <p>Also linked to {selected.otherEquipment.join(", ")}. Those links stay in place.</p>}
+        {selected.otherEquipment.length > 0 && <p>This hardware is also linked to {selected.otherEquipment.join(", ")}. Those links stay in place.</p>}
         {data.role === "battery_level" && <p>Future low-battery checks for this link will use the replacement reading.</p>}
         {data.entityRules > 0 && <p>{data.entityRules} {data.entityRules === 1 ? "rule remains" : "rules remain"} assigned to the previous entity. Review entity-specific rules in Home Assistant settings.</p>}
         <details className="text-xs text-ink-2">
@@ -108,11 +104,13 @@ export function RepairLinkDialog({ assetId, accountId, linkId, subject, device }
       </div>}
       {call.error && <div><p role="alert">{call.error}</p>{!locked && <Button size="sm" onClick={() => updateSearch({ ...search })}>Refresh options</Button>}</div>}
       <Button variant="primary" disabled={!selected} loading={call.pending} onClick={() => {
-        const choice = uncertain ? submitted?.choice : selected;
-        if (!choice || call.pending) return;
-        setConfirming(uncertain);
-        setSubmitted({ choice, data });
-        call.run({ assetId, linkId, expectedAccountId: accountId, registryId: choice.id, reviewKey: choice.reviewKey, idempotencyKey: call.idempotencyKey });
+        const request = uncertain ? submitted : selected && { choice: selected, data, assetId, linkId,
+          expectedAccountId: accountId, idempotencyKey: call.idempotencyKey };
+        if (!request || call.pending) return;
+        setSubmitted(request);
+        const { choice } = request;
+        call.run({ assetId: request.assetId, linkId: request.linkId, expectedAccountId: request.expectedAccountId,
+          registryId: choice.id, reviewKey: choice.reviewKey, suggested: choice.suggested, idempotencyKey: request.idempotencyKey });
       }}>{uncertain ? "Confirm repair" : "Use this replacement"}</Button>
     </>}
   </div></Dialog>;

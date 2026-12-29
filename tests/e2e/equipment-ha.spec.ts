@@ -554,6 +554,66 @@ test("choose a recorded spare explicitly before replacing equipment", async ({ p
   await expect(membership).toBeVisible();
 });
 
+test("repair missing connections from devices and confirm an interrupted save while keeping the search", async ({ page }, info) => {
+  const key = haFixtureKey(info.project.name);
+  const old = "sensor.exhaust_" + key + "_former";
+  const address = "sensor.exhaust_" + key + "_upper";
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await page.route("**/api/events?view=activity", route => route.abort());
+  const reads: string[] = [];
+  page.on("request", req => { if (req.url().includes("/ha-repairs?")) reads.push(req.url()); });
+  await login(page, "lucas", { next: "/home-assistant?q=weather" });
+  const panel = page.getByRole("region", { name: "Missing Home Assistant connections" });
+  await panel.locator("summary").click();
+  const link = panel.getByRole("button", { name: "Review replacements for " + old + " on Exhaust " + key });
+  await expect(link).toBeVisible();
+  expect(reads).toHaveLength(0);
+  await panel.getByRole("button", { name: "Review power readings" }).click();
+  const power = panel.getByRole("region", { name: "Suggested power readings" });
+  await expect(power.getByRole("checkbox", { checked: true })).toHaveCount(0);
+  await expect(power.getByRole("button", { name: "Reconnect selected" })).toBeDisabled();
+  await expect(power).not.toContainText("Fixture " + key + " energy meter");
+  const proposed = power.getByRole("checkbox").first();
+  await proposed.check();
+  await expect(power.getByRole("button", { name: "Reconnect 1 reading" })).toBeEnabled();
+  await power.getByRole("button", { name: "Cancel", exact: true }).click();
+  await link.scrollIntoViewIfNeeded();
+  await info.attach("missing-links", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  await link.click();
+  const review = page.getByRole("dialog", { name: "Repair the link to " + old, exact: true });
+  await expect(review.getByRole("radio")).toHaveCount(2);
+  expect(reads).toHaveLength(1);
+  const save = review.getByRole("button", { name: "Use this replacement" });
+  await expect(save).toBeDisabled();
+  await review.getByRole("searchbox").fill(address);
+  await expect(review.getByRole("radio")).toHaveCount(1);
+  await expect(save).toBeDisabled();
+  await review.getByRole("radio").check();
+  await expect(review).toContainText("will use upper speed");
+  const submitted: string[] = [];
+  await page.route("**/home-assistant*", async route => {
+    const req = route.request();
+    const body = req.postData();
+    if (!req.headers()["next-action"] || !body?.includes("fixture-fan-" + key + "-upper")) return route.continue();
+    submitted.push(body);
+    if (submitted.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
+  await save.click();
+  await expect(review.getByRole("searchbox")).toBeDisabled();
+  await expect(review.getByRole("radio")).toBeDisabled();
+  await review.getByRole("button", { name: "Confirm repair" }).click();
+  await expect(review).toBeHidden();
+  expect(submitted).toHaveLength(2);
+  expect(submitted[0]).toBe(submitted[1]);
+  await expect(link).toHaveCount(0);
+  await expect(page.getByRole("searchbox", { name: "Search devices" })).toHaveValue("weather");
+  await expect(panel.getByText("sensor.fixture_" + key + "_old_power", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 test("review missing connections directly and select plain search results without losing the filter", async ({ page }, info) => {
   const key = haFixtureKey(info.project.name);
   const name = `Fixture ${key} energy meter`;
