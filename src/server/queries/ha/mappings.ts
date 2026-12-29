@@ -95,6 +95,28 @@ export function currentMappingReview(tx: Db, identity: Identity, decision: Mappi
   };
 }
 
+/** Read the same review keys once for the whole area picker. A removed area still
+ * occupies its confirmed room until someone explicitly changes that decision. */
+export function areaMatchReview(tx: Db) {
+  const decisions = tx.select().from(locationMapping).where(eq(locationMapping.haKind, "area")).all();
+  const byArea = new Map(decisions.map(row => [row.haId, row]));
+  const occupied = new Set(decisions.filter(row => row.source === "confirmed").map(row => row.locationId));
+  const targets = decisions.filter(row => row.source !== "rejected").map(row => row.locationId);
+  const places = new Map((targets.length ? listMappingLocations(tx, targets) : []).map(row => [row.value, row]));
+  const clears = lastClears(tx);
+  const areas = sources(tx).flatMap(source => {
+    if (source.haKind !== "area" || (source.haFloorId !== null && source.haFloorName === null)) return [];
+    const existing = byArea.get(source.haId);
+    if (existing?.source === "rejected") return [];
+    const { sourceKey, decisionKey } = reviewKeys(source, existing, existing && places.get(existing.locationId), clears);
+    return [{
+      haId: source.haId, label: source.haName, hint: source.haFloorName ?? "No floor", existing,
+      sourceKey, decisionKey: decisionKey ?? key(["undecided", sourceKey]),
+    }];
+  });
+  return { areas, occupied };
+}
+
 /** Drive the list from the registry so undecided areas and floors are visible too. */
 export function listLocationMappings(tx: Db, locations = listMappingLocations(tx)): ReviewedMappingRow[] {
   const deviceCounts = deviceCountsByArea(tx);

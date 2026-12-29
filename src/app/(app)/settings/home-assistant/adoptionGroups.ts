@@ -31,13 +31,17 @@ function deviceType(entities: readonly BrowserEntity[]) {
 }
 
 /** Use the confirmed location identity, never just its label. Each suggestion fits one save. */
-export function adoptionGroups(groups: readonly BrowserFloor[], entities: Record<string, BrowserEntity[]>) {
+export function adoptionGroups(groups: readonly BrowserFloor[], entities: Record<string, BrowserEntity[]>,
+  matched?: ReadonlyMap<string, string>) {
   const batches: AdoptionBatch[] = [];
   const check: BrowserDevice[] = [];
   const place: BrowserDevice[] = [];
   for (const floor of groups) for (const area of floor.areas) {
+    const savedRoom = area.areaId !== null ? matched?.get(area.areaId) : undefined;
+    if (matched && !savedRoom) continue;
     const current = new Map<string, AdoptionBatch>();
     for (const device of area.devices) {
+      if (matched && savedRoom !== confirmedRoom(device)) continue;
       const status = device.adoption;
       if (!status || device.ignored || device.linkedAssetId || device.owners.length || device.entryType === "service") continue;
       if (status === "check") { check.push(device); continue; }
@@ -70,6 +74,37 @@ export function adoptionGroups(groups: readonly BrowserFloor[], entities: Record
   const recent = (a: BrowserDevice, b: BrowserDevice) => (b.firstSeenMs ?? 0) - (a.firstSeenMs ?? 0) ||
     deviceTitle(a).localeCompare(deviceTitle(b));
   return { batches, check: check.sort(recent), place: place.sort(recent) };
+}
+
+export type ReadyRoom = Pick<AdoptionBatch, "name" | "area" | "devices"> & { id: string };
+export type AcrossRoomGroup = { type: string; rooms: ReadyRoom[]; count: number };
+
+/** Reunite split batches by confirmed room ID. Keep the existing suggestions and
+ * their duplicate checks authoritative, even beyond the first visible device page. */
+export function acrossRoomGroups(batches: readonly AdoptionBatch[]): AcrossRoomGroup[] {
+  const grouped = new Map<string, Map<string, ReadyRoom>>();
+  const seen = new Set<string>();
+  for (const batch of batches) {
+    // The catch-all can contain unrelated units such as a vacuum and a blind.
+    if (batch.status !== "ready" || batch.type === "Equipment") continue;
+    for (const device of batch.devices) {
+      const id = confirmedRoom(device);
+      if (!id || seen.has(device.deviceId)) continue;
+      seen.add(device.deviceId);
+      const rooms = grouped.get(batch.type) ?? new Map<string, ReadyRoom>();
+      const room: ReadyRoom = rooms.get(id) ?? { id, name: batch.name, area: batch.area, devices: [] };
+      room.devices.push(device);
+      rooms.set(id, room);
+      grouped.set(batch.type, rooms);
+    }
+  }
+  const choices: AcrossRoomGroup[] = [];
+  for (const [type, group] of grouped) {
+    if (group.size < 2) continue;
+    const rooms = [...group.values()].sort((a, b) => a.area.localeCompare(b.area) || a.name.localeCompare(b.name));
+    choices.push({ type, rooms, count: rooms.reduce((sum, room) => sum + room.devices.length, 0) });
+  }
+  return choices.sort((a, b) => b.count - a.count || a.type.localeCompare(b.type));
 }
 
 export function adoptionPicks(batch: Pick<AdoptionBatch, "devices"> & { status: AdoptionBatch["status"] | "place" },

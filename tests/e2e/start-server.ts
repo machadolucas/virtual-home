@@ -402,7 +402,7 @@ async function seedHaImportDevices(handle: DbHandle): Promise<void> {
   const { writeTx } = await import("@/db/client");
   const at = Date.now();
   writeTx(handle.db, (tx) => {
-    const room = tx.select({ id: location.id }).from(location).where(eq(location.name, "Room B")).get();
+    const room = tx.select({ id: location.id, parent: location.parentId }).from(location).where(eq(location.name, "Room B")).get();
     if (room) {
       const areaId = "fixture-display-area";
       tx.insert(haArea).values({ areaId, name: "Display area", lastSeenMs: at }).run();
@@ -418,6 +418,20 @@ async function seedHaImportDevices(handle: DbHandle): Promise<void> {
         originalName: "Paging sample " + suffix, domain: "sensor", firstSeenMs: at, lastSeenMs: at }).run();
     }
     for (const viewport of E2E_HA_FIXTURE_KEYS) {
+      if (room?.parent) for (const side of ["west", "east"]) {
+        const areaId = `sconces-${viewport}-${side}`;
+        tx.insert(location).values({ id: areaId + "-room", slug: areaId, parentId: room.parent, kind: "room",
+          name: `Nook ${viewport} ${side}`, createdAtMs: at, updatedAtMs: at }).run();
+        tx.insert(haArea).values({ areaId, name: `Annex ${viewport} ${side}`, lastSeenMs: at }).run();
+        for (const pos of side === "west" ? ["outer", "inner"] : ["outer"]) {
+          const id = areaId + "-" + pos;
+          tx.insert(haDevice).values({ deviceId: id, name: `Sconce ${viewport} ${side} ${pos}`, areaId,
+            firstSeenMs: at - 1000, lastSeenMs: at }).run();
+          tx.insert(haEntity).values({ deviceId: id, registryId: id + "-entity",
+            entityId: `light.sconce_${viewport}_${side}_${pos}`, domain: "light", platform: "demo",
+            liveState: "off", liveRestored: false, liveAtMs: at, firstSeenMs: at, lastSeenMs: at }).run();
+        }
+      }
       for (const kind of ["probe", "logger", "reader", "adapter", "counter"]) {
         const unit = `inspector-${viewport}-${kind}`;
         tx.insert(haDevice).values({ deviceId: unit, name: `Inspector ${viewport} ${kind}`, areaId: room ? "fixture-display-area" : null,

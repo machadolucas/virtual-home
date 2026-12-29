@@ -2,14 +2,15 @@
 
 import { revalidatePath } from "next/cache";
 import { and, eq, ne, sql } from "drizzle-orm";
-import { getDb, writeTx } from "@/db/client";
+import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
 import { location, locationMapping } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { writeAudit } from "@/domain/inventory";
 import { action } from "@/server/api/action";
 import { HttpError } from "@/server/api/handler";
-import { currentMappingReview, mappingIdentity } from "@/server/queries/ha/mappings";
+import { adoptionRooms } from "@/server/queries/ha/adoptionRooms";
+import { areaMatchReview, currentMappingReview, mappingIdentity } from "@/server/queries/ha/mappings";
 import { suggestLocationMappings } from "@/server/ha/registryCache";
 import { userContext } from "@/server/queries/settings/household";
 import { mapDomainErrors } from "@/server/actions/inventory/errors";
@@ -117,30 +118,78 @@ export const decideLocationMapping = action(decideMappingInput, async (input, se
           "an HA area is a room-sized thing — map it to a room or a zone, and map the HA floor to the floor",
         );
       }
-      upsert(tx, existing?.id ?? null, {
-        haKind: input.haKind,
-        haId: input.haId,
-        locationId: input.locationId,
-        source: "confirmed",
-        at,
-        actorUserId: ctx.actorUserId,
-      });
-      writeAudit(tx, ctx, {
-        entityTable: "location_mapping",
-        entityId: existing?.id ?? input.haId,
-        action: "updated",
-        summary: `${input.haKind} ${input.haId} confirmed as ${target.name}`,
-      });
+      confirmMapping(tx, ctx, input, existing?.id ?? null, target, at);
     }),
   );
-  revalidatePath("/home-assistant");
-  revalidatePath("/settings/home-assistant");
-  revalidatePath("/equipment");
+  revalidateMappings();
   return { ok: true as const };
 });
 
+const reviewKey = z.string().regex(/^[a-f0-9]{64}$/);
+const areaRoomsInput = z.strictObject({
+  accountId: z.string().min(1).max(240),
+  matches: z.array(z.strictObject({
+    haId: z.string().min(1), sourceKey: reviewKey, decisionKey: reviewKey,
+    locationId: z.string().min(1), locationKey: reviewKey,
+  })).min(1).max(50).refine(rows =>
+    new Set(rows.map(row => row.haId)).size === rows.length &&
+    new Set(rows.map(row => row.locationId)).size === rows.length),
+});
+
+/** Match only undecided areas, independently of any device import. Check the whole
+ * selection against current options before writing even the first confirmation. */
+export const confirmAreaRooms = action(areaRoomsInput, async (input, session) => {
+  if (input.accountId !== session.user.id) throw new HttpError(403, "account_changed");
+  mapDomainErrors(() => writeTx(getDb().db, tx => {
+    const ctx = userContext(session, tx);
+    const { areas, occupied } = areaMatchReview(tx);
+    const byId = new Map(areas.map(area => [area.haId, area]));
+    const rooms = new Map(adoptionRooms(tx).map(room => [room.value, room]));
+    const changes = input.matches.flatMap(match => {
+      const area = byId.get(match.haId);
+      if (!area || area.sourceKey !== match.sourceKey) throw new ConflictError("mapping_changed");
+      const room = rooms.get(match.locationId);
+      if (!room || room.reviewKey !== match.locationKey) throw new ConflictError("mapping_location_changed");
+      // The response may have been lost. Keep the original confirmation, author and audit.
+      if (area.existing?.source === "confirmed") {
+        if (area.existing.locationId === room.value) return [];
+        throw new ConflictError("mapping_changed");
+      }
+      if (area.decisionKey !== match.decisionKey) throw new ConflictError("mapping_changed");
+      if (occupied.has(room.value)) throw new ConflictError("mapping_location_taken");
+      return [{ area, room }];
+    });
+    for (const { area, room } of changes) {
+      confirmMapping(tx, ctx, { haKind: "area", haId: area.haId }, area.existing?.id ?? null,
+        { id: room.value, name: room.label }, Math.max(nowMs(), (area.existing?.updatedAtMs ?? 0) + 1));
+    }
+  }));
+  revalidateMappings();
+  return { ok: true as const, count: input.matches.length };
+});
+
+function confirmMapping(tx: Db, ctx: ReturnType<typeof userContext>, input: { haKind: "area" | "floor"; haId: string },
+  existingId: string | null, target: { id: string; name: string }, at: number) {
+  upsert(tx, existingId, {
+    haKind: input.haKind, haId: input.haId, locationId: target.id, source: "confirmed", at,
+    actorUserId: ctx.actorUserId,
+  });
+  writeAudit(tx, ctx, {
+    entityTable: "location_mapping",
+    entityId: existingId ?? input.haId,
+    action: "updated",
+    summary: `${input.haKind} ${input.haId} confirmed as ${target.name}`,
+  });
+}
+
+function revalidateMappings() {
+  revalidatePath("/home-assistant");
+  revalidatePath("/settings/home-assistant");
+  revalidatePath("/equipment");
+}
+
 function upsert(
-  tx: Parameters<Parameters<typeof writeTx>[1]>[0],
+  tx: Db,
   id: string | null,
   values: {
     haKind: "area" | "floor";

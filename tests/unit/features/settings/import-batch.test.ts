@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { adoptionGroups, adoptionPicks } from "@/app/(app)/settings/home-assistant/adoptionGroups";
+import { acrossRoomGroups, adoptionGroups, adoptionPicks } from "@/app/(app)/settings/home-assistant/adoptionGroups";
 import { browserEntity } from "@/app/(app)/home-assistant/browserEntity";
 import { isBatteryPercentage } from "@/features/assets/equipmentEntityRole";
 import type { RegistryEntityRow } from "@/server/queries/ha/registry";
@@ -58,6 +58,68 @@ describe("suggested imports", () => {
     const suggested = [...adoptionPicks(batches[0]!, {}).values()][0]!;
     expect(suggested.guided).toBe("match");
     expect(suggested.matchChoice).toBeUndefined();
+  });
+  it("offers only ready types across distinct rooms in the saved area scope, even with repeated room names", () => {
+    const upper = (i: number): BrowserDevice => ({ ...ready(i), suggestedLocationId: "upper-room" });
+    const below: BrowserDevice[] = [ready(1), ready(2), ready(3), ready(4), ready(5)];
+    const above: BrowserDevice[] = [upper(6), upper(7), upper(8),
+      { ...upper(9), adoption: "match", possible: { id: "unit", name: "Existing", room: "Room" } },
+      { ...upper(10), adoption: "check" }, { ...upper(11), adoption: "place", suggestedLocationId: null },
+      { ...upper(12), ignored: true }, { ...upper(13), entryType: "service" },
+      { ...upper(14), owners: [{ id: "unit", name: "Existing", wholeDevice: false }] }];
+    const outside = { ...ready(15), suggestedLocationId: "elsewhere" };
+    const groups = [...floor(below), { floorId: "upper", floorName: "Upstairs", areas: [
+      { areaId: "landing", areaName: "Hall", devices: above },
+      { areaId: "other", areaName: "Other", devices: [outside] },
+    ] }];
+    const entities = Object.fromEntries([...below, ...above, outside].map((row, i) => {
+      const domain = [0, 5].includes(i) ? "sensor" : [1, 6].includes(i) ? "cover" : "light";
+      return [row.deviceId, [{ ...reading(domain, row.deviceId), liveness: "live" as const }]];
+    }));
+    const scope = new Map([["hall", "room"], ["landing", "upper-room"]]);
+    const { batches, check, place } = adoptionGroups(groups, entities, scope);
+    const options = acrossRoomGroups([...batches, ...batches]);
+    expect(options.map(row => [row.type, row.count])).toEqual([["Lighting", 4], ["Sensors", 2]]);
+    expect(options[0]!.rooms.map(room => [room.id, room.area, room.devices.map(d => d.deviceId)])).toEqual([
+      ["room", "Downstairs · Hall", ["device3", "device4", "device5"]],
+      ["upper-room", "Upstairs · Hall", ["device8"]],
+    ]);
+    expect(check.map(d => d.deviceId)).toEqual(["device10"]);
+    expect(place).toEqual([]);
+    expect(batches.find(batch => batch.status === "match")?.devices.map(d => d.deviceId)).toEqual(["device9"]);
+    // A remap cannot silently move an earlier choice to a different room.
+    scope.set("landing", "another-room");
+    expect(acrossRoomGroups(adoptionGroups(groups, entities, scope).batches)).toEqual([]);
+    expect(acrossRoomGroups(adoptionGroups(groups, entities).batches)[0]?.count).toBe(5);
+  });
+  it("rejoins split room batches for one guided review and keeps exact receipts across an interrupted save", async () => {
+    const downstairs = Array.from({ length: 51 }, (_, i) => ready(i));
+    const devices = [...downstairs, { ...ready(51), suggestedLocationId: "other" }];
+    const entities = Object.fromEntries(devices.map(row => [row.deviceId,
+      [{ ...reading("light", row.deviceId), liveness: "live" as const }]]));
+    expect(acrossRoomGroups(adoptionGroups(floor(downstairs), entities).batches)).toEqual([]);
+    const [group] = acrossRoomGroups(adoptionGroups(floor(devices), entities).batches);
+    expect(group?.count).toBe(52);
+    const selected = adoptionPicks({ status: "ready", devices: group!.rooms.flatMap(room => room.devices) }, entities);
+    const chunks = importChunks("owner", [...selected.values()], "across");
+    expect(chunks.map(chunk => chunk.rows.length)).toEqual([50, 2]);
+    const rows = chunks.flatMap(chunk => chunk.input.devices);
+    expect(rows.every(row => row.guided === "ready" && row.category === "electrical" && !row.entities.length)).toBe(true);
+    expect(rows.filter(row => row.mappedLocationId === "room")).toHaveLength(51);
+    const first = await saveChunks(chunks, async input => {
+      if (input === chunks[1]!.input) throw new Error("Lost reply");
+      return { ok: true, data: { createdCount: 50, skipped: [] } };
+    }, () => {});
+    expect(first.uncertain).toEqual([chunks[1]]);
+    const stale = chunks[1]!.rows[1]!.device;
+    const result = await saveChunks(first.uncertain!, async () => ({ ok: true, data: {
+      createdCount: 1, skipped: [{ deviceId: stale.deviceId, reason: "ha_import_changed" }],
+    } }), () => {}, first);
+    expect(result.remaining).toMatchObject([{ device: { deviceId: stale.deviceId }, changed: true }]);
+    expect(result.confirmed?.map(row => row.requestId)).toEqual(["bulk-across-0", "bulk-across-1"]);
+    const saved = new Set(result.confirmed?.flatMap(receipt => receipt.devices.map(d => d.deviceId)));
+    expect(saved.size).toBe(51);
+    expect(saved.has(stale.deviceId)).toBe(false);
   });
   it("keeps a failed room check separate from changes to the device and retries only unresolved devices", async () => {
     const devices = [1, 2].map(n => ({ ...ready(n), adoption: "place" as const, suggestedLocationSource: null, suggestedLocationId: null }));

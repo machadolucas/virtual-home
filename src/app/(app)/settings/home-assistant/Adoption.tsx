@@ -1,10 +1,13 @@
 "use client";
 
 import { Camera, ChevronDown, ChevronRight, Fan, HousePlus, Lightbulb, LockKeyhole, Network, Radio, ToggleRight } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 import { Button, Checkbox, Input } from "@/ui";
 import { adoptionGroups, adoptionPicks, type AdoptionBatch } from "./adoptionGroups";
+import { AreaMatching, type AreaMatches } from "./AreaMatching";
+import { AcrossRooms } from "./AcrossRooms";
+import type { ImportTarget } from "./importTargets";
 import { deviceReference, deviceTitle, type PickedDevice } from "./importBatch";
 import type { BrowserDevice, BrowserEntity, BrowserFloor, OpenDevice } from "./RegistryBrowser";
 
@@ -12,6 +15,7 @@ const icons = { Lighting: Lightbulb, Climate: Fan, Switches: ToggleRight, Camera
   Sensors: Radio, Locks: LockKeyhole, Equipment: HousePlus, "Possible matches": Network };
 const tabs = [["rooms", "By room"], ["check", "Check links"], ["place", "Choose room"]] as const;
 type Tab = typeof tabs[number][0];
+export type SuggestionScope = { expanded: boolean; recent?: ReadonlyMap<string, string> };
 
 type Actions = {
   entities: Record<string, BrowserEntity[]>;
@@ -118,23 +122,37 @@ function Manual({ devices, kind, entities, canLink, openDevice, review, canPlace
 
 /** All suggestions are a projection of this account's registry snapshot. A review
  * only starts a local selection. The server verifies each device again on save. */
-export function Adoption({ groups, entities, review, openDevice, canLink, canPlace }: Actions & { groups: readonly BrowserFloor[] }) {
-  const { batches, check, place } = useMemo(() => adoptionGroups(groups, entities), [groups, entities]);
-  const [expanded, setExpanded] = useState(false);
+export function Adoption({ groups, entities, review, openDevice, canLink, canPlace, areaMatches, assets, accountId,
+  scope: { expanded, recent }, setScope }: Actions & {
+  groups: readonly BrowserFloor[]; areaMatches: AreaMatches; assets: readonly ImportTarget[]; accountId: string;
+  scope: SuggestionScope; setScope: (scope: SuggestionScope) => void;
+}) {
+  const { batches, check, place } = useMemo(() => adoptionGroups(groups, entities, recent), [groups, entities, recent]);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const status = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!recent) return;
+    // The matching dialog and the dismissed receipt each remove their own opener.
+    // A replacement picker or the search field can already own focus.
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === document.body) status.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [recent]);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [choice, setChoice] = useState<Tab>("rooms");
   const totals = { rooms: batches.reduce((n, batch) => n + batch.devices.length, 0), check: check.length, place: place.length };
   const available = tabs.filter(([key]) => totals[key] > 0);
-  if (!available.length) return null;
-  const tab = totals[choice] > 0 ? choice : available[0]![0];
+  if (!available.length && !recent) return null;
+  const tab = totals[choice] > 0 ? choice : available[0]?.[0] ?? "rooms";
   const featured = batches[0];
   const total = totals.rooms + totals.check + totals.place;
   const more = total - (featured?.devices.length ?? 0);
   return <section aria-label="Suggested imports" className="rounded-lg border border-line bg-surface-2 px-3 py-2 sm:px-4">
     <div className="flex flex-wrap items-center justify-between gap-x-3">
-      <h3 className="text-sm font-semibold text-ink">Suggested imports</h3>
-      {more > 0 && <button type="button" aria-expanded={expanded} aria-controls="adoption-choices"
-        onClick={() => setExpanded(!expanded)}
+      <h3 ref={heading} tabIndex={-1} className="scroll-mt-24 text-sm font-semibold text-ink">Suggested imports</h3>
+      {!recent && more > 0 && <button type="button" aria-expanded={expanded} aria-controls="adoption-choices"
+        onClick={() => setScope({ expanded: !expanded })}
         className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-accent-text hover:underline sm:min-h-9">
         {expanded ? "Show fewer" : `See all ${total}`}
         <ChevronDown aria-hidden="true" className={expanded ? "size-4 rotate-180" : "size-4"} />
@@ -146,6 +164,18 @@ export function Adoption({ groups, entities, review, openDevice, canLink, canPla
         place.length && `${place.length} without a confirmed room`].filter(Boolean).join(" · ")}</p>)}
     <div id="adoption-choices" hidden={!expanded}>
       {expanded && <>
+        {recent ? <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+          <span ref={status} role="status" tabIndex={-1} className="scroll-mt-24 rounded-sm focus-visible:outline-2 focus-visible:outline-ring">
+            {recent.size} {recent.size === 1 ? "area matched" : "areas matched"} · {total
+            ? `${total} ${total === 1 ? "device" : "devices"} to review` : "No suggestions for these areas"}</span>
+          <Button size="sm" className="min-h-11 sm:min-h-9" variant="ghost"
+            onClick={() => {
+              setChoice("rooms");
+              setScope({ expanded: true });
+              requestAnimationFrame(() => (heading.current ?? document.getElementById("device-import"))?.focus());
+            }}>All suggestions</Button>
+        </div> : !picked.size && <AreaMatching options={areaMatches} accountId={accountId} groups={groups} assets={assets}
+          onSaved={(_, bound) => { setChoice("rooms"); setScope({ expanded: true, recent: bound }); }} />}
         {available.length > 1 && <div role="group" aria-label="Suggestion type"
           className="flex flex-wrap gap-x-3 border-y border-line">
           {available.map(([key, title]) => <button key={key} type="button" aria-pressed={tab === key}
@@ -154,9 +184,12 @@ export function Adoption({ groups, entities, review, openDevice, canLink, canPla
             {title} <span className="vh-tnum text-xs">{totals[key]}</span>
           </button>)}
         </div>}
-        {tab === "rooms" ? <div className="max-h-[min(50dvh,26rem)] divide-y divide-line overflow-y-auto">
-          {batches.map(batch => <Batch key={batch.devices[0]!.deviceId} batch={batch} entities={entities} review={review} />)}
-        </div> : <Manual key={tab} devices={tab === "check" ? check : place} picked={picked} setPicked={setPicked}
+        {tab === "rooms" ? <>
+          <AcrossRooms key={recent ? "matched" : "all"} batches={batches} entities={entities} review={review} />
+          <div className="max-h-[min(50dvh,26rem)] divide-y divide-line overflow-y-auto">
+            {batches.map(batch => <Batch key={batch.devices[0]!.deviceId} batch={batch} entities={entities} review={review} />)}
+          </div>
+        </> : <Manual key={tab} devices={tab === "check" ? check : place} picked={picked} setPicked={setPicked}
           kind={tab} openDevice={openDevice} entities={entities} canLink={canLink} canPlace={canPlace} review={review} />}
       </>}
     </div>

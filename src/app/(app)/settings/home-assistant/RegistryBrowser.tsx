@@ -28,7 +28,8 @@ import { isBatteryPercentage } from "@/features/assets/equipmentEntityRole";
 import { useAction } from "@/features/settings/actionClient";
 import { rankImportTargets, type ImportTarget } from "./importTargets";
 import { ImportSelection } from "./ImportSelection";
-import { Adoption } from "./Adoption";
+import { Adoption, type SuggestionScope } from "./Adoption";
+import type { AreaMatches } from "./AreaMatching";
 import { PairEquipment } from "./PairEquipment";
 import { canPlaceTogether } from "./adoptionGroups";
 import type { AdoptionRoomOption } from "./AdoptionRoom";
@@ -139,6 +140,7 @@ export function RegistryBrowser({
   query,
   locations,
   rooms,
+  areaMatches,
   assets,
   entitiesByDevice,
 }: {
@@ -157,6 +159,7 @@ export function RegistryBrowser({
   query: string;
   locations: readonly Choice[];
   rooms: readonly AdoptionRoomOption[];
+  areaMatches: AreaMatches;
   assets: readonly ImportTarget[];
   /** Entities per device, pre-loaded for the devices on this page. */
   entitiesByDevice: Record<string, BrowserEntity[]>;
@@ -187,6 +190,13 @@ export function RegistryBrowser({
   const locked = bulkBusy || unconfirmed || !!visit?.resume;
   const startReview = useRef<(() => void) | null>(null);
   const [receipt, setReceipt] = useState(false);
+  // The guide unmounts while reviewing and showing receipts. Keep the saved area
+  // and room identities through that round trip, scoped to this account and list.
+  const [suggestions, setSuggestions] = useState<SuggestionScope>({ expanded: false });
+  const globalView = !destination && !query && !area && view === "all" && !extraFilters;
+  if (suggestions.expanded && !globalView && !selected.size && !locked && !receipt) {
+    setSuggestions({ expanded: false });
+  }
   /**
    * The filter values as of *now*, read at the moment the debounced push fires.
    *
@@ -382,9 +392,10 @@ export function RegistryBrowser({
 
   return (
     <div className="flex flex-col gap-4">
-      {!destination && !query && !filtering && !area && view === "all" && !extraFilters &&
-        !selected.size && !locked && !receipt && (
+      {globalView && !filtering && !selected.size && !locked && !receipt && (
         <Adoption groups={groups} entities={entitiesByDevice} openDevice={openDevice}
+          scope={suggestions} setScope={setSuggestions}
+          areaMatches={areaMatches} assets={assets} accountId={accountId}
           canPlace={rooms.length > 0}
           canLink={targetIds.size > 0}
           review={picks => {

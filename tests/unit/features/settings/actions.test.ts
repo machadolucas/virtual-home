@@ -79,12 +79,13 @@ import {
   updateHouseholdSettings,
 } from "@/server/actions/settings/household";
 import {
+  confirmAreaRooms,
   decideLocationMapping,
   refreshMappingSuggestions,
 } from "@/server/actions/ha/mappings";
 import { importHaDevice, importHaDevices, reviewImportedEquipment } from "@/server/actions/ha/import";
 import { previewAdoptionRoom } from "@/server/actions/ha/adoptionRooms";
-import { adoptionRooms } from "@/server/queries/ha/adoptionRooms";
+import { adoptionRooms, areaMatchOptions } from "@/server/queries/ha/adoptionRooms";
 import { addSystemMembers, upsertSystem } from "@/server/actions/assets/systems";
 import { changeHaReview, ignoredHaItems } from "@/server/services/haReview";
 import {
@@ -453,6 +454,13 @@ describe("acknowledgeAlert", () => {
   });
 });
 
+function areaRoomChoice(haId: string, locationId = world.locationId) {
+  const { areas, rooms } = areaMatchOptions(world.handle.db);
+  const { sourceKey, decisionKey } = areas.find(row => row.haId === haId)!;
+  const { reviewKey } = rooms.find(row => row.value === locationId)!;
+  return { haId, sourceKey, decisionKey, locationId, locationKey: reviewKey };
+}
+
 describe("location mappings", () => {
   function seedArea(name: string): string {
     const areaId = newId();
@@ -488,6 +496,118 @@ describe("location mappings", () => {
     });
     return { floorId, targetId };
   }
+
+  async function areaBatch() {
+    const { db } = world.handle;
+    const first = seedArea("Autotalli"), second = seedArea("Bench"), floorId = newId(), roomId = newId();
+    writeTx(db, tx => {
+      tx.insert(haFloor).values({ floorId, name: "Upper", level: 1, lastSeenMs: 1 }).run();
+      tx.update(haArea).set({ floorId }).where(eq(haArea.areaId, second)).run();
+      tx.update(location).set({ kind: "room" }).where(eq(location.id, world.locationId)).run();
+      tx.insert(location).values({ id: roomId, name: "Workshop", slug: "workshop", kind: "room",
+        parentId: world.propertyId, createdAtMs: 1, updatedAtMs: 1 }).run();
+    });
+    expect(unwrap(await refreshMappingSuggestions({})).added).toBe(1);
+    const matches = [areaRoomChoice(first), areaRoomChoice(second, roomId)];
+    return { db, first, second, roomId, input: { accountId: world.user.id, matches } };
+  }
+
+  it("confirms suggested and undecided areas together and replays without rewriting or moving equipment", async () => {
+    const { db, first, second, roomId, input } = await areaBatch();
+    expect(areaMatchOptions(db).areas).toEqual([
+      expect.objectContaining({ haId: first, label: "Autotalli", hint: "No floor" }),
+      expect.objectContaining({ haId: second, label: "Bench", hint: "Upper" }),
+    ]);
+    seedAsset(world);
+    writeTx(db, tx => tx.update(haArea).set({ lastSeenMs: nowMs() + 1 }).run());
+    const registry = db.select().from(haArea).all(), equipment = db.select().from(asset).all();
+    const before = db.select().from(auditLog).all();
+    expect(unwrap(await confirmAreaRooms(input))).toEqual({ ok: true, count: 2 });
+    const saved = db.select().from(locationMapping).all(), audits = db.select().from(auditLog).all();
+    expect(saved).toHaveLength(2);
+    for (const [haId, locationId] of [[first, world.locationId], [second, roomId]]) {
+      expect(saved).toContainEqual(expect.objectContaining({ haId, locationId, source: "confirmed",
+        decidedBy: world.user.id, matchReason: "manual", confidence: null }));
+    }
+    expect(audits).toHaveLength(before.length + 2);
+    expect(areaMatchOptions(db)).toEqual({ areas: [], rooms: [] });
+    expect(adoptionRooms(db)).toHaveLength(2);
+    expect(unwrap(await confirmAreaRooms(input)).count).toBe(2);
+    expect(db.select().from(locationMapping).all()).toEqual(saved);
+    expect(db.select().from(auditLog).all()).toEqual(audits);
+    expect(db.select().from(haArea).all()).toEqual(registry);
+    expect(db.select().from(asset).all()).toEqual(equipment);
+    expect(db.select().from(assetHaLink).all()).toEqual([]);
+    unwrap(await decideLocationMapping(reviewed(second, "clear")));
+    expect(expectRefusal(await confirmAreaRooms(input))).toBe("mapping_changed");
+    expect(db.select().from(locationMapping).all()).toHaveLength(1);
+  });
+
+  it("requires the reviewing account and distinct reviewed areas and rooms", async () => {
+    const { db, input } = await areaBatch();
+    const a = input.matches[0]!, b = input.matches[1]!;
+    for (const matches of [[], [a, { ...b, haId: a.haId }], [a, { ...b, locationId: a.locationId }],
+      [{ ...a, decisionKey: null }], [{ ...a, sourceKey: "" }], [{ ...a, decision: "clear" }]]) {
+      expect(expectRefusal(await confirmAreaRooms({ ...input, matches }))).toBe("invalid_request");
+    }
+    expect(expectRefusal(await confirmAreaRooms({ ...input, accountId: newId() }))).toBe("account_changed");
+    mocks.userId.current = null;
+    expect(expectRefusal(await confirmAreaRooms(input))).toBe("unauthorized");
+    expect(db.select().from(locationMapping).all().map(row => row.source)).toEqual(["suggested"]);
+  });
+
+  it("rejects every row if the second room, HA floor or decision changed", async () => {
+    const { db, second, roomId, input } = await areaBatch();
+    writeTx(db, tx => tx.update(location).set({ name: "Study" }).where(eq(location.id, roomId)).run());
+    expect(expectRefusal(await confirmAreaRooms(input))).toBe("mapping_location_changed");
+    const fresh = { ...input, matches: [input.matches[0]!, areaRoomChoice(second, roomId)] };
+    unwrap(await decideLocationMapping(reviewed(second, "reject", roomId)));
+    expect(areaMatchOptions(db).areas.some(row => row.haId === second)).toBe(false);
+    expect(expectRefusal(await confirmAreaRooms(fresh))).toBe("mapping_changed");
+    unwrap(await decideLocationMapping(reviewed(second, "clear")));
+    expect(expectRefusal(await confirmAreaRooms(fresh))).toBe("mapping_changed");
+    const cleared = { ...input, matches: [input.matches[0]!, areaRoomChoice(second, roomId)] };
+    writeTx(db, tx => tx.update(haFloor).set({ level: 2 }).run());
+    expect(expectRefusal(await confirmAreaRooms(cleared))).toBe("mapping_changed");
+    writeTx(db, tx => tx.update(haFloor).set({ removedAtMs: nowMs() }).run());
+    expect(areaMatchOptions(db).areas.some(row => row.haId === second)).toBe(false);
+    expect(expectRefusal(await confirmAreaRooms(cleared))).toBe("mapping_changed");
+    expect(db.select().from(locationMapping).all().map(row => row.source)).toEqual(["suggested"]);
+  });
+
+  it("protects rooms claimed by another area even if that area is no longer visible", async () => {
+    const { db, input, roomId } = await areaBatch();
+    const other = seedArea("Other");
+    unwrap(await decideLocationMapping(reviewed(other, "confirm", roomId)));
+    writeTx(db, tx => tx.update(haArea).set({ removedAtMs: 10 }).where(eq(haArea.areaId, other)).run());
+    const options = areaMatchOptions(db);
+    expect(options.areas.some(area => area.haId === other)).toBe(false);
+    expect(options.rooms.map(room => room.value)).toEqual([world.locationId]);
+    const before = db.select().from(locationMapping).all();
+    expect(expectRefusal(await confirmAreaRooms(input))).toBe("mapping_location_taken");
+    expect(db.select().from(locationMapping).all()).toEqual(before);
+  });
+
+  it("distinguishes duplicate areas and refuses stale parent rooms and zones even with current picker keys", async () => {
+    const { db, first, input } = await areaBatch();
+    const twin = seedArea(" AUTOTALLI ");
+    const options = areaMatchOptions(db);
+    const twins = options.areas.filter(area => area.haId === first || area.haId === twin);
+    expect(new Set(twins.map(area => area.hint)).size).toBe(2);
+    const match = input.matches[0]!;
+    const save = (choice: typeof match) => confirmAreaRooms({ accountId: world.user.id, matches: [choice] });
+    expect(expectRefusal(await save({ ...match, haId: twin }))).toBe("mapping_changed");
+    writeTx(db, tx => tx.update(location).set({ needsReconciliation: true }).where(eq(location.id, world.propertyId)).run());
+    expect(areaMatchOptions(db).rooms).toEqual([]);
+    expect(expectRefusal(await save(match))).toBe("mapping_location_changed");
+    writeTx(db, tx => {
+      tx.update(location).set({ needsReconciliation: false }).where(eq(location.id, world.propertyId)).run();
+      tx.update(location).set({ kind: "zone" }).where(eq(location.id, world.locationId)).run();
+    });
+    const locationKey = listMappingLocations(db, [world.locationId])[0]!.reviewKey;
+    expect(expectRefusal(await save({ ...match, locationKey }))).toBe("mapping_location_changed");
+    expect(db.select().from(locationMapping).all().map(row => row.source)).toEqual(["suggested"]);
+  });
 
   it("allows identical reviewed retries without rewriting decisions or adding audit entries", async () => {
     const { db } = world.handle;
@@ -1282,6 +1402,23 @@ describe("importHaDevice", () => {
     const input = { ...batch(), devices };
     return { db, first, second, placement, input, preview };
   }
+
+  it("rechecks possible equipment and invalidates earlier imports and pair choices after matching an area", async () => {
+    const { db, assetId, deviceId, areaId, current, changed } = guidedUnit();
+    writeTx(db, tx => tx.update(locationMapping).set({ source: "suggested" }).run());
+    expect(current().adoption).toBe("place");
+    const importDraft = batch(deviceId);
+    const pairDraft = { ...batch(), devices: [pair(deviceId, assetId)] };
+    const registry = db.select().from(haDevice).all();
+    unwrap(await confirmAreaRooms({ accountId: world.user.id, matches: [areaRoomChoice(areaId)] }));
+    expect(current()).toMatchObject({ adoption: "match", possible: { id: assetId },
+      suggestedLocationSource: "confirmed", suggestedLocationId: world.locationId });
+    expect(unwrap(await importHaDevices(importDraft))).toEqual(changed);
+    expect(expectRefusal(await importHaDevices(pairDraft))).toBe("ha_import_changed");
+    expect(db.select().from(haDevice).all()).toEqual(registry);
+    expect(db.select().from(asset).all()).toHaveLength(1);
+    expect(db.select().from(assetHaLink).all()).toEqual([]);
+  });
 
   it("files selected devices with no area or only a suggestion in one local room and replays the original receipt", async () => {
     const { db, first, second, preview, placement, input } = unplacedFans();

@@ -3,11 +3,12 @@ import { and, eq, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import type { Db } from "@/db/client";
 import { haDevice, location } from "@/db/schema";
+import { duplicateReferences } from "@/features/projects/routeReferences";
 import { normaliseSearchText } from "@/features/search/terms";
 import { mappedHouseLocations } from "../houseLocations";
 import { adoptionIndex } from "./adoption";
 import { ignoredImportDevices, importCatalog, importOwners, importReadings, importReviewKey, possibleEquipment } from "./importReview";
-import { listMappingLocations } from "./mappings";
+import { areaMatchReview, listMappingLocations } from "./mappings";
 import { readAreaMappings } from "./registry";
 
 type Placement = { value: string; reviewKey: string };
@@ -33,6 +34,21 @@ export function adoptionRooms(tx: Db) {
   for (const room of options) counts.set(key(room), (counts.get(key(room)) ?? 0) + 1);
   return options.flatMap(({ value, reviewKey, label, hint }) =>
     label.trim() && counts.get(key({ label, hint })) === 1 ? [{ value, reviewKey, label, hint }] : []);
+}
+
+/** Keep the wider one-time room picker intact. Permanent matches can only use free rooms. */
+export function areaMatchOptions(tx: Db, rooms = adoptionRooms(tx)) {
+  const { areas, occupied } = areaMatchReview(tx);
+  const available = areas.filter(area => area.existing?.source !== "confirmed");
+  const normalise = (value: string) => normaliseSearchText(value).replace(/\s+/gu, " ");
+  const references = duplicateReferences(available.map(({ haId, label, hint }) => ({ id: haId, label, hint })),
+    area => JSON.stringify([normalise(area.label), normalise(area.hint)]));
+  return {
+    areas: available.map(({ haId, label, hint, sourceKey, decisionKey }) => ({
+      haId, label, hint: [hint, references.get(haId)].filter(Boolean).join(" · "), sourceKey, decisionKey,
+    })),
+    rooms: rooms.filter(room => !occupied.has(room.value)),
+  };
 }
 
 /** One snapshot per chunk, shared by ordinary imports, one-time placement and the preview. */

@@ -3890,6 +3890,80 @@ test("select available Home Assistant search matches across areas without losing
   await expect(page.getByRole("checkbox", { name: /for bulk import$/, checked: true })).toHaveCount(0);
 });
 
+test("match several areas and review lighting across the matched rooms without losing exceptions", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await page.route("**/api/events?view=activity", route => route.abort());
+  await login(page, "lucas", { next: "/home-assistant" });
+  const key = haFixtureKey(info.project.name);
+  const area = "Annex " + key + " ";
+  const room = "Nook " + key + " ";
+  const sconce = "Sconce " + key + " ";
+  const guide = page.getByRole("region", { name: "Suggested imports" });
+  await guide.getByRole("button", { name: /^See all / }).click();
+  await guide.getByRole("button", { name: /^Match rooms for future imports/ }).click();
+  const mapping = page.getByRole("dialog", { name: "Match rooms for future imports" });
+  const filter = mapping.getByRole("searchbox", { name: "Find an area or device" });
+  const west = mapping.getByRole("combobox", { name: new RegExp("^Room for " + area + "west") });
+  const east = mapping.getByRole("combobox", { name: new RegExp("^Room for " + area + "east") });
+  if (await filter.count()) await filter.fill(sconce + "west");
+  await expect(west).toContainText("Skip for now");
+  await west.click();
+  await expect(page.getByRole("option", { name: /^Room B/ })).toHaveCount(0);
+  await page.getByRole("option", { name: new RegExp("^" + room + "west") }).click();
+  if (await filter.count()) {
+    await filter.fill(sconce + "east");
+    await expect(mapping).toContainText("1 selected outside this search");
+  }
+  await east.click();
+  await expect(page.getByRole("option", { name: new RegExp("^" + room + "west") })).toHaveAttribute("aria-disabled", "true");
+  await page.getByRole("option", { name: new RegExp("^" + room + "east") }).click();
+  await mapping.getByRole("button", { name: "Review 2 matches" }).click();
+  const matches = page.getByRole("dialog", { name: "Review room matches" });
+  await expect(matches.getByRole("listitem")).toHaveCount(2);
+  await expect(matches).toContainText("3 devices to check");
+  await expect(matches.getByRole("listitem").filter({ hasText: area + "east" })).toContainText(room + "east");
+  await info.attach("area-matches", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  const requests: string[] = [];
+  await page.route("**/home-assistant*", async route => {
+    const req = route.request();
+    const body = req.postData();
+    if (!req.headers()["next-action"] || !body?.includes("decisionKey")) return route.continue();
+    requests.push(body);
+    if (requests.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
+  await matches.getByRole("button", { name: "Save 2 matches" }).click();
+  await matches.getByRole("button", { name: "Confirm matches" }).click();
+  await expect(matches).toBeHidden();
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toBe(requests[1]);
+  await expect(guide).toContainText("2 areas matched · 3 devices to review");
+  await expect(guide.getByRole("button", { name: new RegExp("^Review 2 devices in " + room + "west") })).toBeVisible();
+  const across = guide.getByRole("button", { name: /^Review Lighting across 2 rooms/ });
+  await expect(across).toBeVisible();
+  await across.scrollIntoViewIfNeeded();
+  await info.attach("across-rooms", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  await across.click();
+  const batch = page.getByRole("dialog", { name: "Review equipment" });
+  await expect(batch.getByRole("button", { name: /^Remove .* from selection$/ })).toHaveCount(3);
+  await batch.getByRole("button", { name: "Remove " + sconce + "west inner from selection" }).click();
+  await expect(batch.getByText(room + "east", { exact: true })).toBeVisible();
+  await expect(batch.getByText(room + "west", { exact: true })).toBeVisible();
+  await batch.getByRole("button", { name: "Import 2", exact: true }).click();
+  await expect(batch).toBeHidden();
+  await expect(page.getByRole("button", { name: "Add 2 to system" })).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss import summary" }).click();
+  await expect(guide).toContainText("2 areas matched · 1 device to review");
+  await expect(guide).toContainText(sconce + "west inner");
+  await expect(across).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await guide.getByRole("button", { name: "All suggestions" }).click();
+  await expect(guide.getByText(/areas matched/)).toHaveCount(0);
+});
+
 test("adopt devices by room after checking duplicates and unplaced units, then group the receipt", async ({ page }, info) => {
   page.setDefaultTimeout(10_000);
   await disableServiceWorkerRegistration(page);

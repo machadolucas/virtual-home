@@ -1521,7 +1521,7 @@ an open-fronted shack with visible stacked logs; its Width, Depth and Height fie
 1 × 2.5 × 2.2 m and persist with the placement.
 
 Open **Home Assistant** from the sidebar, **More** on phones or **Equipment → Import from Home Assistant**.
-Connection details, room matches, reminder rules and name changes stay under **Home Assistant settings**.
+Connection details, all room matches, reminder rules and name changes are under **Home Assistant settings**.
 Old import bookmarks and room links still open the device list.
 
 On the main **Home Assistant** page, open the unit with a missing connection to review
@@ -1542,6 +1542,20 @@ or leave exceptions for individual review. **Keep choosing** lets you add
 eligible devices to that room and pick readings. The room applies only to
 this import. It does not update saved area matches or Home Assistant.
 Search and the full list still include devices outside these suggestions.
+
+To keep rooms for later, open **See all → Match rooms for future imports**.
+Choose a free room for each area, or leave it out. The guide shows examples
+and any consistent room from linked equipment. Only reviewed matches are saved.
+Mappings determine future import defaults and where room scenes appear in Virtual
+Home. Saved equipment stays put and Home Assistant itself is unchanged. Review
+the updated suggestions for those areas, then choose **All suggestions** to return.
+Review or change existing matches under **Home Assistant settings → Room matches**.
+
+When a type such as Lighting spans multiple confirmed rooms, **Across rooms**
+offers one review for the type. Narrow the rooms or remove individual devices.
+Possible matches and unplaced devices remain separate. The receipt includes
+only successful imports and can start one system for those units. Larger selections
+save in groups of up to 50. An interruption can leave earlier groups saved.
 
 **Connect existing equipment** starts from physical units without any Home Assistant
 links. Choose a unit and find its device by name, area, model or reading. Matches
