@@ -464,6 +464,17 @@ async function seedHaImportDevices(handle: DbHandle): Promise<void> {
       }
       tx.update(haDevice).set({ canonicalBatteryEntityId: `${monitor}-battery` }).where(eq(haDevice.deviceId, monitor)).run();
 
+      const gauge = `cell-gauge-${viewport}`;
+      const reading = `sensor.cell_gauge_${viewport}`;
+      tx.insert(haDevice).values({ deviceId: gauge, name: `Cell gauge ${viewport}`, firstSeenMs: at, lastSeenMs: at }).run();
+      tx.insert(haEntity).values({ registryId: gauge, deviceId: gauge, entityId: reading, domain: "sensor",
+        deviceClass: "battery", unitOfMeasurement: "%", liveState: "82", liveAtMs: at, liveRestored: false,
+        firstSeenMs: at, lastSeenMs: at }).run();
+      tx.update(haDevice).set({ canonicalBatteryEntityId: gauge }).where(eq(haDevice.deviceId, gauge)).run();
+      tx.insert(haEntityState).values({ registryId: gauge, entityId: reading, state: "82",
+        attributesJson: JSON.stringify({ device_class: "battery", unit_of_measurement: "%" }),
+        lastChangedMs: at, lastUpdatedMs: at, observedAtMs: at }).run();
+
       const deviceId = `e2e-${viewport}-motion`;
       tx.insert(haDevice).values({ deviceId, name: `E2E ${viewport} motion`, manufacturer: "Synthetic", model: "Test sensor", firstSeenMs: at, lastSeenMs: at }).run();
       for (const kind of ["occupancy", "temperature", "humidity", "illuminance", "battery", "signal"]) {

@@ -1,7 +1,7 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useLayoutEffect, useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { CONDITION_RULE_KINDS, PRIORITIES, type ConditionRuleKind } from "@/db/schema";
 import { Badge, Button, Dialog, Field, IconButton, Input, Select, Switch } from "@/ui";
@@ -160,6 +160,19 @@ export function RulesPanel({
     clearSustainMinutes: number;
   };
 }) {
+  const pathname = usePathname();
+  useLayoutEffect(() => {
+    // Keep the app header and navigation fixed. Browser hash scrolling can
+    // move hidden-overflow ancestors as well as the actual Settings page.
+    if (pathname !== "/settings/home-assistant") return;
+    const id = location.hash.slice(1);
+    if (id !== "ha-rules" && !id.startsWith("rule-")) return;
+    const target = document.getElementById(id) ?? document.getElementById("ha-rules");
+    const page = target?.closest<HTMLElement>("[data-page-scroll]");
+    if (!target || !page) return;
+    target.focus({ preventScroll: true });
+    page.scrollTop += target.getBoundingClientRect().top - page.getBoundingClientRect().top - 32;
+  }, [pathname]);
   return (
     <div className="flex flex-col gap-4">
       <p className="max-w-prose text-sm leading-6 text-ink-2">
@@ -177,7 +190,7 @@ export function RulesPanel({
         <ul className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
           {rules.map((rule) => (
             <li key={rule.id} id={`rule-${rule.id}`} tabIndex={-1}
-              className="flex scroll-mt-24 flex-col gap-1.5 px-3 py-3 target:bg-surface-2 [overflow-wrap:anywhere]">
+              className="flex scroll-mt-24 flex-col gap-1.5 px-3 py-3 focus:bg-surface-2 target:bg-surface-2 [overflow-wrap:anywhere]">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-semibold text-ink">{rule.name}</span>
                 <Badge tone="neutral" size="sm">

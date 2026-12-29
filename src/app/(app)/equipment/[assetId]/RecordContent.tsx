@@ -44,6 +44,9 @@ import { EquipmentTabs, EquipmentTabShortcut } from "../EquipmentTabs";
 import { ConsumablesEditor } from "./ConsumablesEditor";
 import { ShareSupply } from "./ShareSupply";
 import { supplyMatchCounts } from "@/server/queries/assets/supplyMatches";
+import { BatteryReminder } from "./BatteryReminder";
+import { batteryDisplay } from "@/features/assets/battery";
+import { readBatteryReminders } from "@/server/queries/assets/batteryReminders";
 import { LinksPanel } from "./LinksPanel";
 import { equipmentRoomDifferences } from "@/server/queries/assets/roomDifferences";
 import { AddLinkDialog } from "./AddLinkDialog";
@@ -132,6 +135,9 @@ export default async function EquipmentDetailPage({
     ? detail.haLinks.filter(link => link.linkState === "missing").length : 0;
   const hasHomeAssistant = missingConnections > 0 ||
     detail.haLinks.some(link => link.linkState === "active" || link.linkState === "renamed");
+  const reminders = readBatteryReminders(db, asset.id, detail.haLinks);
+  const separateRules = detail.conditionRules.filter(rule =>
+    !reminders.some(item => item.rule?.id === rule.id || (!item.rule && item.disabledRule?.id === rule.id)));
   const systemReview = isActiveUnit && canReplace ? {
     systems: listSystemChoices(db).map(({ memberAssetIds, ...system }) => ({
       ...system,
@@ -611,28 +617,72 @@ export default async function EquipmentDetailPage({
             />
           </Panel>
 
-          {detail.conditionRules.length === 0 ? null : (
-            <Panel
-              title="Rules watching it"
-              subtitle="What turns a reading into a task. Configured under Settings → Home Assistant."
-            >
-              <ul className="flex list-none flex-col divide-y divide-line">
-                {detail.conditionRules.map((rule) => (
-                  <li key={rule.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
-                    <span className="text-sm font-medium text-ink">{rule.name}</span>
-                    <Badge tone={rule.enabled ? "accent" : "neutral"} size="sm">
-                      {rule.enabled ? "On" : "Off"}
-                    </Badge>
-                    <span className="vh-tnum text-xs text-ink-2">
-                      below {rule.thresholdPct ?? household.batteryThresholdPct} %
-                      {rule.clearThresholdPct === null
-                        ? ""
-                        : `, clears above ${rule.clearThresholdPct} %`}
-                      {rule.sustainMinutes === null ? "" : `, sustained ${rule.sustainMinutes} min`}
-                    </span>
-                    {rule.defaultPartName === null ? null : (
-                      <span className="text-xs text-ink-3">uses {rule.defaultPartName}</span>
-                    )}
+          {reminders.length > 0 && (
+            <Panel title="Battery reminders" actions={
+              <Link href="/settings/home-assistant#ha-rules" prefetch={false} scroll={false}
+                className="inline-flex min-h-11 items-center text-sm text-accent-text hover:underline">All rules</Link>
+            }>
+              <ul aria-label="Battery reminders" className="divide-y divide-line">
+                {reminders.map(item => {
+                  const { rule } = item;
+                  const selectedRule = rule ?? item.disabledRule;
+                  const scope = rule?.scope === "entity" ? "This reading" :
+                    rule?.scope === "asset" ? "Equipment" : "Whole house";
+                  const level = batteryDisplay({
+                    rawState: item.state, lastUpdatedMs: item.stateLastUpdatedMs, nowMs, isStale: item.isStale,
+                    thresholdPct: rule?.thresholdPct ?? household.batteryThresholdPct, staleHours: household.batteryStaleHours,
+                  });
+                  return (
+                    <li key={item.registryId} className="space-y-1 py-2 text-sm [overflow-wrap:anywhere]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium">{item.name}</span>
+                        <Badge tone={level.status} size="sm">{level.label}</Badge>
+                      </div>
+                      {item.name !== item.entityId && <p className="text-xs text-ink-3">{item.entityId}</p>}
+                      {item.ownership === "shared" ? <p>Shared reading. Check which equipment is linked before setting a reminder.</p>
+                        : item.ownership === "other" ? <p>Tasks for this reading go to {item.ownerName}.</p>
+                        : !item.eligible ? <p>Check this reading’s availability in Home Assistant.</p> : null}
+                      {rule && <p className="text-xs leading-5 text-ink-2">
+                        {scope} · At or below {rule.thresholdPct ?? household.batteryThresholdPct}% for{" "}
+                        {rule.sustainMinutes ?? household.batterySustainMinutes} min. Clear at or above{" "}
+                        {rule.clearThresholdPct ?? household.batteryClearPct}% for{" "}
+                        {rule.clearSustainMinutes ?? household.batteryClearSustainMinutes} min.
+                      </p>}
+                      {selectedRule?.defaultPartName && (
+                        <p className="text-xs text-ink-2">Fallback supply · {selectedRule.defaultPartName}</p>
+                      )}
+                      {selectedRule ? (
+                        <Link href={{ pathname: "/settings/home-assistant", hash: "rule-" + selectedRule.id }}
+                          prefetch={false} scroll={false} className="inline-flex min-h-11 items-center text-sm text-accent-text hover:underline">
+                          {rule ? "Manage" : "Off · Review"} {selectedRule.name}
+                        </Link>
+                      ) : item.ownership === "this" && item.eligible && asset.status === "installed" && canReplace && (
+                        <BatteryReminder address={item.entityId} review={{
+                          expectedAccountId: session.user.id, assetId: asset.id, assetName: asset.name,
+                          deviceId: item.deviceId, registryId: item.registryId,
+                          low: household.batteryThresholdPct, clear: household.batteryClearPct,
+                          sustain: household.batterySustainMinutes, recovery: household.batteryClearSustainMinutes,
+                        }} />
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </Panel>
+          )}
+
+          {separateRules.length > 0 && (
+            <Panel title="Equipment rules">
+              <ul className="divide-y divide-line">
+                {separateRules.map(rule => (
+                  <li key={rule.id} className="py-2 text-sm [overflow-wrap:anywhere]">
+                    <Link href={{ pathname: "/settings/home-assistant", hash: "rule-" + rule.id }} prefetch={false} scroll={false}
+                      className="inline-flex min-h-11 items-center text-accent-text hover:underline">{rule.name}</Link>
+                    <p className="text-xs text-ink-2">
+                      {rule.kind === "low_battery" ? rule.enabled ? "On · Equipment rule" : "Off"
+                        : "Saved only · This type cannot open tasks yet"}
+                      {rule.defaultPartName && ` · Fallback supply ${rule.defaultPartName}`}
+                    </p>
                   </li>
                 ))}
               </ul>

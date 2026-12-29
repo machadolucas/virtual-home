@@ -814,6 +814,12 @@ reading without a linked unit raises a warning. A task needs equipment for its h
 An enabled rule for a single reading takes priority over equipment and whole-house rules.
 The low and clear limits are inclusive. Both forms check each effective pair before saving.
 
+On an equipment record, **Connections → Battery reminders** shows which rule applies
+to each monitored battery. The **Set battery reminder** shortcut previews the household
+defaults for an unambiguous reading. Confirm once to watch that reading. The rule follows
+the registry entry through renames and remains on that entry when a connection is repaired.
+An existing rule opens in Settings for review.
+
 A Home Assistant rename updates the active connection by registry ID. Names originally imported
 from the device follow it automatically until edited locally. History stays in Settings. The bell
 stays quiet. A missing connection needs review only while its identity is absent or uncertain.
