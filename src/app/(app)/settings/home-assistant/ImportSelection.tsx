@@ -55,13 +55,14 @@ function Summary({ result }: { result: ImportProgress }) {
 }
 
 export function ImportSelection({
-  accountId, selected, current, entities, busy, onBusy, onChange, onUnconfirmed,
+  accountId, selected, current, entities, busy, filtering, onBusy, onChange, onUnconfirmed,
 }: {
   accountId: string;
   selected: Map<string, PickedDevice>;
   current: Map<string, BrowserDevice>;
   entities: Record<string, BrowserEntity[]>;
   busy: boolean;
+  filtering: boolean;
   onBusy: (busy: boolean) => void;
   onUnconfirmed: (held: boolean) => void;
   onChange: (next: Map<string, PickedDevice>) => void;
@@ -129,7 +130,7 @@ export function ImportSelection({
           {outside > 0 && <p className="text-xs text-ink-2">{outside} outside this view</p>}
         </div>
         {!uncertain && <Button variant="ghost" size="sm" disabled={busy} onClick={() => edit(new Map())}>Clear</Button>}
-        <Button variant="primary" ref={returnTo} disabled={busy} onClick={() => setOpen(true)} iconTrailing={<ChevronRight aria-hidden="true" />}>
+        <Button variant="primary" ref={returnTo} disabled={busy || filtering} onClick={() => setOpen(true)} iconTrailing={<ChevronRight aria-hidden="true" />}>
           Review {picks.length}
         </Button>
       </>}

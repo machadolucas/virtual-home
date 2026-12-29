@@ -652,6 +652,39 @@ describe("importHaDevice", () => {
     expect(db.select().from(assetHaLink).where(eq(assetHaLink.assetId, first)).all()).toHaveLength(2);
   });
 
+  it("finds shared hardware by each linked unit and combines its name with a visible reading", async () => {
+    const { db } = world.handle;
+    const { deviceId, registryId } = seedDevice();
+    const first = seedAsset(world, { name: "Atelier intake" });
+    const second = seedAsset(world, { name: "Lämmönvaihdin" });
+    const input = { deviceId, name: "Monitor", category: "other" };
+    unwrap(await importHaDevice({ ...input, existingAssetId: first, review: reviewFor(deviceId, first),
+      linkDevice: false, entities: [{ registryId, role: "status" }] }));
+    unwrap(await importHaDevice({ ...input, existingAssetId: second, review: reviewFor(deviceId, second) }));
+    writeTx(db, tx => {
+      tx.update(assetHaLink).set({ linkState: "renamed" }).where(eq(assetHaLink.assetId, first)).run();
+      tx.update(haEntity).set({ name: "Puhallin", entityId: "sensor.fan" }).where(eq(haEntity.registryId, registryId)).run();
+    });
+    const find = (query: string, includeHidden = false) => browseRegistry(db, { query, includeHidden }).groups
+      .flatMap(floor => floor.areas.flatMap(area => area.devices));
+    const reviewKey = reviewFor(deviceId, first).deviceKey;
+    const owners = [
+      { id: first, name: "Atelier intake", wholeDevice: false },
+      { id: second, name: "Lämmönvaihdin", wholeDevice: true },
+    ];
+    for (const query of ["intake ATELIER", "mac   lammonvaihdin"]) {
+      expect(find(query)).toMatchObject([{ deviceId, owners, reviewKey, matchedReading: null }]);
+    }
+    expect(find("puhallin atelier")).toMatchObject([{ deviceId, reviewKey, matchedReading: "Puhallin · sensor.fan" }]);
+    expect(find("lammonvaihdin sensor.fan")).toMatchObject([{ deviceId, reviewKey, matchedReading: "sensor.fan" }]);
+    writeTx(db, tx => tx.update(assetHaLink).set({ linkState: "retired" }).where(eq(assetHaLink.assetId, first)).run());
+    expect(find("atelier")).toEqual([]);
+    expect(find("lammonvaihdin")).toMatchObject([{ owners: [owners[1]] }]);
+    writeTx(db, tx => tx.update(haEntity).set({ hiddenBy: "user" }).where(eq(haEntity.registryId, registryId)).run());
+    expect(find("lammonvaihdin")).toEqual([]);
+    expect(find("lammonvaihdin", true)).toMatchObject([{ deviceId }]);
+  });
+
   it("creates equipment from a device, prefilled from the registry", async () => {
     const { deviceId, registryId } = seedDevice();
     const result = unwrap(

@@ -1393,6 +1393,29 @@ describe("device and entity role compatibility", () => {
 
 
 describe("equipment entity picker", () => {
+  it("keeps an address-like equipment name from matching the wrong device in the registry", async () => {
+    const { db } = world.handle;
+    const wanted = seedHaDevice(), other = seedHaDevice();
+    const assetId = seedAsset(world, { name: "Meter sensor.former sensor.room_2" });
+    unwrap(await linkHaEntity({ assetId, registryId: other.registryId, role: "status" }));
+    writeTx(db, tx => {
+      tx.update(haEntity).set({ entityId: "sensor.room" }).where(eq(haEntity.registryId, wanted.registryId)).run();
+      tx.insert(haEntityRename).values({ id: newId(), registryId: wanted.registryId, oldEntityId: "sensor.former",
+        newEntityId: "sensor.room", source: "event", detectedAtMs: 1 }).run();
+    });
+    const find = (query: string) => browseRegistry(db, { query, includeHidden: false }).groups
+      .flatMap(floor => floor.areas.flatMap(area => area.devices));
+    expect(find("Meter")).toMatchObject([{ deviceId: other.deviceId }]);
+    expect(find("sensor.roo")).toEqual([]);
+    expect(find("sensor.room")).toMatchObject([{ deviceId: wanted.deviceId, matchedReading: "sensor.room" }]);
+    expect(find("sensor.former")).toMatchObject([
+      { deviceId: wanted.deviceId, matchedReading: "sensor.room · Previously sensor.former" },
+    ]);
+    writeTx(db, tx => tx.update(haEntity).set({ hiddenBy: "user" }).where(eq(haEntity.registryId, wanted.registryId)).run());
+    expect(find("sensor.room")).toEqual([]);
+    expect(find("sensor.former")).toEqual([]);
+  });
+
   it("finds the exact reading and its current device before any similar name, including after a rename", async () => {
     const { db } = world.handle;
     const assetId = seedAsset(world);

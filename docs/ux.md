@@ -1111,6 +1111,9 @@ an open-fronted shack with visible stacked logs; its Width, Depth and Height fie
 1 × 2.5 × 2.2 m and persist with the placement.
 
 Home Assistant import rows keep their selection, device details and import action in aligned columns.
+Search by the name you gave a unit in Equipment, including a unit linked by just one reading.
+Each **Already** link opens that record's Connections tab. Closing it returns to the search and
+selection. While the search updates, actions on earlier results pause until the new list arrives.
 **Hide already imported** filters linked devices from the registry list. Selected-device entity choices
 show explicit Disabled, Hidden and availability badges, so diagnostic readings remain distinguishable
 from entities HA cannot currently provide. Dropdowns with explanatory hints open wider than a compact

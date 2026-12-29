@@ -93,7 +93,7 @@ export interface RegistryAreaGroup {
 export interface RegistryBrowseOptions {
   /** Include entities and devices disabled or hidden in Home Assistant. */
   includeHidden: boolean;
-  /** Case-insensitive substring across device and entity names/ids. */
+  /** Search the device, its linked equipment and visible readings. */
   query: string;
   /**
    * Drop devices whose every shown entity is dead — restored, unavailable, unknown or stateless.
@@ -261,10 +261,14 @@ export function browseRegistry(
       continue;
     }
 
+    const owners = linkedByDevice.get(device.deviceId) ?? [];
     let matchedReading: string | null = null;
     if (terms.length) {
-      const fields = [device.nameByUser, device.name, device.manufacturer, device.model, area?.name ?? null];
       if (exact && !exact.registryId) continue;
+      const fields = [device.nameByUser, device.name, device.manufacturer, device.model, area?.name ?? null];
+      // An unknown address must not match a prefix in an equipment name. A known address
+      // still has to match a visible reading, even if a linked unit has that exact name.
+      if (!address || exact) fields.push(...owners.map(owner => owner.name));
       if (exact || !matchesSearchTerms(terms, fields)) {
         const match = readings.get(device.deviceId)?.find(row =>
           (!address || address === row.entityId) && matchesSearchTerms(terms, [...fields, row.text]));
@@ -274,7 +278,6 @@ export function browseRegistry(
     }
 
     const mapping = device.areaId === null ? undefined : mappings.get(device.areaId);
-    const owners = linkedByDevice.get(device.deviceId) ?? [];
     const possible = owners.length || ignoredDevices.has(device.deviceId) ? undefined : possibleByDevice.get(device.deviceId);
 
     rows.push({

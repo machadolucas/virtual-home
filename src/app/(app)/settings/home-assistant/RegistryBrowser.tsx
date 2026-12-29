@@ -2,6 +2,7 @@
 
 import { IgnoreButton } from "@/features/ha/ReviewControls";
 import { createdEquipmentHubHref } from "../../equipment/new/links";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { ChevronRight, Cpu, Search, X } from "lucide-react";
@@ -154,9 +155,11 @@ export function RegistryBrowser({
   const [selected, setSelected] = useState<Map<string, PickedDevice>>(() => new Map());
   const [bulkBusy, setBulkBusy] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
-  const locked = bulkBusy || unconfirmed;
   const [hideImported, setHideImported] = useState(!!destination);
   const [draftQuery, setDraftQuery] = useState(query);
+  const [navigating, navigate] = useTransition();
+  const filtering = navigating || query !== draftQuery;
+  const locked = bulkBusy || unconfirmed || filtering;
   /**
    * The filter values as of *now*, read at the moment the debounced push fires.
    *
@@ -176,6 +179,8 @@ export function RegistryBrowser({
   // remounting on our own debounced push stole the caret 250 ms after every pause in typing.
   useEffect(() => {
     if (query !== pushedQuery.current) {
+      if (timer.current !== null) clearTimeout(timer.current);
+      timer.current = null;
       pushedQuery.current = query;
       setDraftQuery(query);
     }
@@ -186,7 +191,7 @@ export function RegistryBrowser({
     if (timer.current !== null) clearTimeout(timer.current);
   }, []);
 
-  function select(devices: BrowserDevice[], checked: boolean) {
+  const select = useCallback((devices: BrowserDevice[], checked: boolean) => {
     setSelected(previous => {
       const next = new Map(previous);
       for (const device of devices) {
@@ -197,7 +202,7 @@ export function RegistryBrowser({
       }
       return next;
     });
-  }
+  }, [entitiesByDevice]);
 
   const importedDeviceCount = useMemo(
     () =>
@@ -233,12 +238,14 @@ export function RegistryBrowser({
   const visibleDeviceCount = visible.size;
   const needsReference = useMemo(() => duplicateNames(visible.values()), [visible]);
   // During a debounced search the rows can still belong to the previous query.
-  const matchingAreas = !destination && query.trim() && draftQuery === query
+  const matchingAreas = !destination && query.trim() && !filtering
     ? visibleGroups.flatMap(floor => floor.areas.filter(area => area.available.length > 0))
     : [];
 
   const push = useCallback(
     (next: { q?: string; hidden?: boolean; dead?: boolean }) => {
+      if (timer.current !== null) clearTimeout(timer.current);
+      timer.current = null;
       const current = latest.current;
       const params = new URLSearchParams(window.location.search);
       for (const key of ["q", "hidden", "dead"]) params.delete(key);
@@ -249,21 +256,163 @@ export function RegistryBrowser({
       if (hidden) params.set("hidden", "1");
       if (dead) params.set("dead", "1");
       pushedQuery.current = q;
+      latest.current = { query: q, includeHidden: hidden, showDead: dead };
       const search = params.toString();
-      router.replace(
+      navigate(() => router.replace(
         search === "" ? "/settings/home-assistant" : `/settings/home-assistant?${search}`,
         { scroll: false },
-      );
+      ));
     },
-    [router],
+    [router, navigate],
   );
 
   const onType = useCallback(
     (value: string) => {
       if (timer.current !== null) clearTimeout(timer.current);
-      timer.current = setTimeout(() => push({ q: value }), 250);
+      timer.current = null;
+      if (value === latest.current.query && value === pushedQuery.current) return;
+      timer.current = setTimeout(() => {
+        timer.current = null;
+        if (window.location.pathname === "/settings/home-assistant") push({ q: value });
+        else setDraftQuery(latest.current.query);
+      }, 250);
     },
     [push],
+  );
+
+  // Keep the previous rows inert while typing without reconstructing every device,
+  // import dialog and reading selector on each subsequent keystroke.
+  const deviceRows = useMemo(() =>
+    visibleGroups.map((floor) => (
+      <div key={floor.floorId ?? "__none"} className="flex flex-col gap-2">
+        <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-ink-3">
+          {floor.floorName}
+        </h3>
+        {floor.areas.map((area) => (
+          <div key={area.areaId ?? "__none"} className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <h4 className="text-sm font-medium text-ink-2">{area.areaName}</h4>
+              {!destination && <SelectAvailable name={area.areaName} devices={area.available} disabled={locked}
+                selected={selected} select={select} />}
+            </div>
+            <ul className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
+              {area.devices.map((device) => (
+                <li
+                  key={device.deviceId}
+                  className="grid scroll-mb-24 grid-cols-[1.5rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2 px-3 py-2.5 sm:grid-cols-[2.75rem_minmax(0,1fr)_auto]"
+                >
+                  <span className="relative flex min-h-11 w-6 shrink-0 items-center gap-3 sm:w-11">
+                    {!destination && availableForImport(device) ? (
+                      <>
+                      {/* The name is the label, but repeating it inline would double every
+                          row; an external sr-only label keeps the accessible name. */}
+                      <label
+                        htmlFor={`select-${device.deviceId}`}
+                        className="sr-only"
+                      >
+                        Select {device.nameByUser ?? device.name ?? device.deviceId} for bulk
+                        import
+                      </label>
+                      <Checkbox
+                        id={`select-${device.deviceId}`}
+                        className="after:absolute after:inset-y-0 after:-left-3 after:w-11 after:content-['']"
+                        describedBy={needsReference(device) && !device.matchedReading ? `reference-${device.deviceId}` : undefined}
+                        checked={selected.has(device.deviceId)}
+                        disabled={locked}
+                        onCheckedChange={(checked) =>
+                          select([device], checked === true)
+                        }
+                      />
+                      </>
+                    ) : (
+                      null
+                    )}
+                    <Cpu aria-hidden="true" className="hidden size-4 shrink-0 text-ink-3 sm:block" />
+                  </span>
+                  <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 [overflow-wrap:anywhere]">
+                    <span className="min-w-0 text-sm font-medium text-ink">
+                      {device.nameByUser ?? device.name ?? device.deviceId}
+                    </span>
+                    {device.entryType === "service" ? (
+                      <Badge tone="neutral" size="sm">
+                        Software
+                      </Badge>
+                    ) : null}
+                    <span className="min-w-0 text-xs text-ink-3">
+                      {[device.manufacturer, device.model].filter(Boolean).join(" ") ||
+                        "no manufacturer recorded"}
+                    </span>
+                    <span className="vh-tnum text-xs text-ink-3">
+                      {device.visibleEntityCount} of {device.entityCount} entities
+                    </span>
+                    {device.livenessUnmeasured ? null : device.liveEntityCount === 0 &&
+                      device.deadEntityCount > 0 ? (
+                      <Badge tone="overdue" size="sm">
+                        Nothing live
+                      </Badge>
+                    ) : device.deadEntityCount > 0 ? (
+                      <Badge tone="stale" size="sm">
+                        {device.deadEntityCount} not live
+                      </Badge>
+                    ) : null}
+                    {device.owners.map(owner => locked ? (
+                      <span key={owner.id} className="inline-flex min-h-11 items-center text-xs text-ink-3 sm:min-h-8">
+                        Already {owner.name}
+                      </span>
+                    ) : (
+                      <Link key={owner.id} href={`/equipment/${owner.id}?tab=connections`}
+                        scroll={false} prefetch={false}
+                        className="inline-flex min-h-11 min-w-0 items-center rounded-sm text-xs font-medium text-accent-text underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring sm:min-h-8">
+                        Already {owner.name}
+                      </Link>
+                    ))}
+                    {needsReference(device) && !device.matchedReading && <span id={`reference-${device.deviceId}`}
+                      className="basis-full font-mono text-xs text-ink-2">
+                      {deviceReference(device, entitiesByDevice[device.deviceId] ?? [])}
+                    </span>}
+                    {device.possible && <span className="basis-full text-xs font-medium text-accent-text [overflow-wrap:anywhere]">
+                      Already recorded? {device.possible.name} · {device.possible.room}
+                    </span>}
+                    {device.matchedReading && <span className="basis-full text-xs text-ink-2 [overflow-wrap:anywhere]">
+                      Matched reading · {device.matchedReading}
+                    </span>}
+                  </span>
+                  <span className="col-span-2 flex shrink-0 flex-wrap items-center justify-end gap-1 sm:col-span-1">
+                    {!destination && <IgnoreButton disabled={locked || selected.has(device.deviceId)} accountId={accountId} ignored={device.ignored} targets={[{ kind: "device", registryId: device.deviceId }]}/>}
+                    <ImportDialog
+                      key={accountId}
+                      accountId={accountId}
+                      destination={destination}
+                      device={device}
+                      entities={entitiesByDevice[device.deviceId] ?? []}
+                      locations={locations}
+                      assets={assets}
+                      disabled={locked || selected.has(device.deviceId)}
+                    />
+                  </span>
+                  {selected.has(device.deviceId) && (
+                    <div className="col-span-2 min-w-0 sm:col-start-2">
+                      <BulkEntityChoices
+                        deviceName={device.nameByUser ?? device.name ?? device.deviceId}
+                        entities={entitiesByDevice[device.deviceId] ?? []}
+                        selected={selected.get(device.deviceId)!}
+                        disabled={locked || needsReview(selected.get(device.deviceId)!, device)}
+                        onRoleChange={(entity, role) => {
+                          const next = new Map(selected);
+                          next.set(device.deviceId, chooseReading(selected.get(device.deviceId)!, entity, role));
+                          setSelected(next);
+                        }}
+                      />
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    )),
+    [visibleGroups, accountId, destination, selected, locked, select, needsReference, entitiesByDevice, locations, assets],
   );
 
   if (cacheEmpty && !selected.size) {
@@ -290,7 +439,7 @@ export function RegistryBrowser({
               setDraftQuery(event.target.value);
               onType(event.target.value);
             }}
-            placeholder="Device, room, model or reading…"
+            placeholder="Device, equipment, room or reading…"
             icon={<Search aria-hidden="true" />}
             trailing={
               draftQuery === "" ? undefined : (
@@ -301,7 +450,6 @@ export function RegistryBrowser({
                   disabled={bulkBusy}
                   icon={<X aria-hidden="true" />}
                   onClick={() => {
-                    if (timer.current !== null) clearTimeout(timer.current);
                     setDraftQuery("");
                     push({ q: "" });
                   }}
@@ -313,7 +461,9 @@ export function RegistryBrowser({
         <details className="max-w-prose">
           <summary className="cursor-pointer py-2 text-sm font-medium">
             Device filters
-            <span className="ml-2 text-xs font-normal text-ink-2">{visibleDeviceCount} shown{hideImported ? " · New devices" : ""}</span>
+            <span role="status" className="ml-2 text-xs font-normal text-ink-2">
+              {filtering ? "Updating…" : `${visibleDeviceCount} shown${hideImported ? " · New devices" : ""}`}
+            </span>
           </summary>
           <div className="flex flex-col gap-3">
           <Switch
@@ -329,8 +479,8 @@ export function RegistryBrowser({
           />
           <Switch
             checked={includeHidden}
-            disabled={bulkBusy}
-            onCheckedChange={(checked) => push({ hidden: checked })}
+            disabled={bulkBusy || navigating}
+            onCheckedChange={(checked) => push({ q: draftQuery, hidden: checked })}
             label="Show disabled and hidden things"
             hint={
               hiddenDeviceCount === 0
@@ -340,8 +490,8 @@ export function RegistryBrowser({
           />
           <Switch
             checked={showDead}
-            disabled={bulkBusy}
-            onCheckedChange={(checked) => push({ dead: checked })}
+            disabled={bulkBusy || navigating}
+            onCheckedChange={(checked) => push({ q: draftQuery, dead: checked })}
             label="Show things Home Assistant is not providing"
             hint={
               deadDeviceCount > 0
@@ -368,131 +518,10 @@ export function RegistryBrowser({
             : "No device matches. Clear the search, or turn on disabled and hidden things."}
         </p>
       ) : (
-        visibleGroups.map((floor) => (
-          <div key={floor.floorId ?? "__none"} className="flex flex-col gap-2">
-            <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-ink-3">
-              {floor.floorName}
-            </h3>
-            {floor.areas.map((area) => (
-              <div key={area.areaId ?? "__none"} className="flex flex-col gap-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-1">
-                  <h4 className="text-sm font-medium text-ink-2">{area.areaName}</h4>
-                  {!destination && <SelectAvailable name={area.areaName} devices={area.available} disabled={locked}
-                    selected={selected} select={select} />}
-                </div>
-                <ul className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
-                  {area.devices.map((device) => (
-                    <li
-                      key={device.deviceId}
-                      className="grid scroll-mb-24 grid-cols-[1.5rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2 px-3 py-2.5 sm:grid-cols-[2.75rem_minmax(0,1fr)_auto]"
-                    >
-                      <span className="flex w-6 shrink-0 items-center gap-3 sm:w-11">
-                        {!destination && availableForImport(device) ? (
-                          <>
-                          {/* The name is the label, but repeating it inline would double every
-                              row; an external sr-only label keeps the accessible name. */}
-                          <label
-                            htmlFor={`select-${device.deviceId}`}
-                            className="sr-only"
-                          >
-                            Select {device.nameByUser ?? device.name ?? device.deviceId} for bulk
-                            import
-                          </label>
-                          <Checkbox
-                            id={`select-${device.deviceId}`}
-                            describedBy={needsReference(device) && !device.matchedReading ? `reference-${device.deviceId}` : undefined}
-                            checked={selected.has(device.deviceId)}
-                            disabled={locked}
-                            onCheckedChange={(checked) =>
-                              select([device], checked === true)
-                            }
-                          />
-                          </>
-                        ) : (
-                          null
-                        )}
-                        <Cpu aria-hidden="true" className="hidden size-4 shrink-0 text-ink-3 sm:block" />
-                      </span>
-                      <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 [overflow-wrap:anywhere]">
-                        <span className="min-w-0 text-sm font-medium text-ink">
-                          {device.nameByUser ?? device.name ?? device.deviceId}
-                        </span>
-                        {device.entryType === "service" ? (
-                          <Badge tone="neutral" size="sm">
-                            Software
-                          </Badge>
-                        ) : null}
-                        <span className="min-w-0 text-xs text-ink-3">
-                          {[device.manufacturer, device.model].filter(Boolean).join(" ") ||
-                            "no manufacturer recorded"}
-                        </span>
-                        <span className="vh-tnum text-xs text-ink-3">
-                          {device.visibleEntityCount} of {device.entityCount} entities
-                        </span>
-                        {device.livenessUnmeasured ? null : device.liveEntityCount === 0 &&
-                          device.deadEntityCount > 0 ? (
-                          <Badge tone="overdue" size="sm">
-                            Nothing live
-                          </Badge>
-                        ) : device.deadEntityCount > 0 ? (
-                          <Badge tone="stale" size="sm">
-                            {device.deadEntityCount} not live
-                          </Badge>
-                        ) : null}
-                        {device.linkedAssetId === null ? null : (
-                          <Badge tone="ok" size="sm">
-                            Already {device.linkedAssetName}
-                          </Badge>
-                        )}
-                        {needsReference(device) && !device.matchedReading && <span id={`reference-${device.deviceId}`}
-                          className="basis-full font-mono text-xs text-ink-2">
-                          {deviceReference(device, entitiesByDevice[device.deviceId] ?? [])}
-                        </span>}
-                        {device.possible && <span className="basis-full text-xs font-medium text-accent-text [overflow-wrap:anywhere]">
-                          Already recorded? {device.possible.name} · {device.possible.room}
-                        </span>}
-                        {device.matchedReading && <span className="basis-full text-xs text-ink-2 [overflow-wrap:anywhere]">
-                          Matched reading · {device.matchedReading}
-                        </span>}
-                      </span>
-                      <span className="col-span-2 flex shrink-0 flex-wrap items-center justify-end gap-1 sm:col-span-1">
-                        {!destination && <IgnoreButton disabled={locked || selected.has(device.deviceId)} accountId={accountId} ignored={device.ignored} targets={[{ kind: "device", registryId: device.deviceId }]}/>}
-                        <ImportDialog
-                          key={accountId}
-                          accountId={accountId}
-                          destination={destination}
-                          device={device}
-                          entities={entitiesByDevice[device.deviceId] ?? []}
-                          locations={locations}
-                          assets={assets}
-                          disabled={locked || selected.has(device.deviceId)}
-                        />
-                      </span>
-                      {selected.has(device.deviceId) && (
-                        <div className="col-span-2 min-w-0 sm:col-start-2">
-                          <BulkEntityChoices
-                            deviceName={device.nameByUser ?? device.name ?? device.deviceId}
-                            entities={entitiesByDevice[device.deviceId] ?? []}
-                            selected={selected.get(device.deviceId)!}
-                            disabled={locked || needsReview(selected.get(device.deviceId)!, device)}
-                            onRoleChange={(entity, role) => {
-                              const next = new Map(selected);
-                              next.set(device.deviceId, chooseReading(selected.get(device.deviceId)!, entity, role));
-                              setSelected(next);
-                            }}
-                          />
-                        </div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
-        ))
+        deviceRows
       )}
       {!destination && <ImportSelection accountId={accountId} selected={selected} current={visible}
-        entities={entitiesByDevice} onChange={setSelected} busy={bulkBusy} onUnconfirmed={setUnconfirmed}
+        entities={entitiesByDevice} onChange={setSelected} busy={bulkBusy} filtering={filtering} onUnconfirmed={setUnconfirmed}
         onBusy={busy => {
           setBulkBusy(busy);
           if (busy && timer.current !== null) clearTimeout(timer.current);
@@ -599,7 +628,7 @@ function ImportDialog(props: ImportDialogProps) {
   const [review, setReview] = useState<ImportDialogProps | null>(null);
   const [rechecking, setRechecking] = useState(false);
   const [rechecked, setRechecked] = useState(false);
-  const { accountId, destination, device, entities, locations, assets, disabled } = review ?? props;
+  const { accountId, destination, device, entities, locations, assets } = review ?? props;
   const [open, setDialogOpen] = useState(false);
   const [visited, setVisited] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -701,7 +730,7 @@ function ImportDialog(props: ImportDialogProps) {
   // reading menus only once someone asks for them. Retain the trigger for focus.
   return <>
     <Button ref={trigger} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}
-      variant="secondary" size="sm" disabled={disabled || refreshing}
+      variant="secondary" size="sm" disabled={props.disabled || refreshing}
       iconTrailing={<ChevronRight aria-hidden="true" />}
       aria-label={`${device.linkedAssetId === null ? "Import" : "Link more to"} ${device.nameByUser ?? device.name ?? device.deviceId}`}>
       {device.linkedAssetId === null ? "Import" : "Link more"}

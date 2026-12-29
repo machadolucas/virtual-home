@@ -260,6 +260,7 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
 });
 
 test("link a late registry reading by friendly name, with optional details and a recoverable full search", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/equipment/new" });
   const name = `Registry search ${info.project.name} ${Date.now()}`;
@@ -300,8 +301,47 @@ test("link a late registry reading by friendly name, with optional details and a
   await connections.getByRole("button", { name: "Link an entity", exact: true }).press("Enter");
   await expect(dialog.getByRole("list").getByRole("button").filter({ hasText: entityId })).toBeDisabled();
 
+  const ownerPath = new URL(page.url()).pathname;
   await page.goto("/settings/home-assistant#device-import");
-  await page.getByRole("searchbox", { name: "Search devices" }).fill(`lampomi motion ${viewport}`);
+  const devices = page.getByRole("searchbox", { name: "Search devices" });
+  const lamp = `Review ${viewport}-kit light`;
+  const pick = page.getByRole("checkbox", { name: `Select ${lamp} for bulk import`, exact: true });
+  const area = page.getByRole("button", { name: /^Select \d+ available devices in Display area$/ });
+  await pick.check();
+  await expect(area).toBeEnabled();
+
+  // Hold the new search while the previous area's choices are still on screen.
+  const gate = Promise.withResolvers<void>();
+  let waiting = false;
+  await page.route(url => url.pathname === "/settings/home-assistant" && url.searchParams.get("q") === name, async route => {
+    waiting = true;
+    await gate.promise;
+    await route.continue();
+  });
+  try {
+    await devices.fill(name);
+    await expect.poll(() => waiting).toBe(true);
+    await expect(pick).toBeDisabled();
+    await expect(area).toBeDisabled();
+  } finally { gate.resolve(); }
+
+  // Only the equipment name matches. The device is linked through one reading.
+  await expect(page).toHaveURL(url => url.searchParams.get("q") === name);
+  await expect(pick).toHaveCount(0);
+  const owner = page.getByRole("link").filter({ hasText: `Already ${name}` });
+  await expect(owner).toHaveAttribute("href", `${ownerPath}?tab=connections`);
+  await owner.click();
+  await expect(connections.getByText(entityId, { exact: true })).toBeVisible();
+  await unit.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(unit).toBeHidden();
+  await expect(devices).toHaveValue(name);
+  await expect(owner).toBeFocused();
+  await expect(page.getByText("1 outside this view", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Review 1", exact: true }).click();
+  const selection = page.getByRole("dialog", { name: "Review equipment" });
+  await expect(selection.getByText(lamp, { exact: true })).toBeVisible();
+  await selection.getByRole("button", { name: "Keep choosing" }).click();
+  await devices.fill(`lampomi motion ${viewport}`);
   await expect(page.getByText(`Matched reading · Lämpömittari · ${entityId}`, { exact: true })).toBeVisible();
   const device = `E2E ${viewport} motion`;
   await page.getByRole("button", { name: `Link more to ${device}`, exact: true }).click();
