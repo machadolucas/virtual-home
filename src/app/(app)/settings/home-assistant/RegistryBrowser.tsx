@@ -90,7 +90,6 @@ export interface BrowserEntity {
   entityCategory: string | null;
   state: string | null;
   liveness: "live" | "restored" | "unavailable" | "unknown" | "no_state" | null;
-  liveState: string | null;
   disabledBy: string | null;
   hiddenBy: string | null;
   linkedAssetName: string | null;
@@ -111,9 +110,7 @@ function availableForImport(device: BrowserDevice) {
 /**
  * Browse the cached Home Assistant registry and turn a device into equipment.
  *
- * Everything shown here comes from the **cache**, not from Home Assistant: the web process has no
- * socket (§7.1). So this page works while HA is down, and what it shows is exactly as fresh as the
- * last sync — which the connection block above states rather than hides.
+ * The web process uses the worker's cached registry, so browsing still works between syncs.
  *
  * Diagnostic entities are included because useful readings such as battery level commonly use that
  * category. Disabled or hidden entities remain out by default; the toggle says how many devices
@@ -261,7 +258,7 @@ export function RegistryBrowser({
       latest.current = { query: q, includeHidden: hidden, showDead: dead };
       const search = params.toString();
       navigate(() => router.replace(
-        search === "" ? "/settings/home-assistant" : `/settings/home-assistant?${search}`,
+        search === "" ? "/home-assistant" : `/home-assistant?${search}`,
         { scroll: false },
       ));
     },
@@ -275,7 +272,7 @@ export function RegistryBrowser({
       if (value === latest.current.query && value === pushedQuery.current) return;
       timer.current = setTimeout(() => {
         timer.current = null;
-        if (window.location.pathname === "/settings/home-assistant") push({ q: value });
+        if (window.location.pathname === "/home-assistant") push({ q: value });
         else setDraftQuery(latest.current.query);
       }, 250);
     },
@@ -728,7 +725,7 @@ function ImportEditor({ current: props, trigger, open, onClose, transition }: {
       ha_link_account_changed: "Sign back into the account that started this import.",
       entity_device_mismatch: "A reading moved to another device. Review your selection before linking.",
       ha_target_inactive: "This equipment is no longer in use. Choose another unit.",
-      item_ignored: "Restore ignored items in Home Assistant settings before importing them.",
+      item_ignored: "Restore ignored items in Home Assistant devices before importing them.",
     },
     successTitle: "Linked",
     successDescription: (data) =>

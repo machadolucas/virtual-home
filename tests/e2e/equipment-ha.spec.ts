@@ -338,7 +338,7 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
   const battery = `sensor.e2e_${viewport}_battery`;
   const disabledSignal = `sensor.e2e_${viewport}_signal`;
   const occupancy = `binary_sensor.e2e_${viewport}_occupancy`;
-  await login(page, "lucas", { next: "/settings/home-assistant" });
+  await login(page, "lucas", { next: "/home-assistant" });
   await page.getByRole("checkbox", { name: `Select ${name} for bulk import`, exact: true }).check();
   await page.locator("summary").filter({ hasText: "Device filters" }).click();
   await page.getByText("Choose readings or controls", { exact: true }).click();
@@ -442,13 +442,13 @@ test("bulk import readings, link primary, and remove equipment for reimport", as
     }
     await sections.getByRole("button", { name: "More sections", exact: true }).click();
     const all = page.getByRole("dialog", { name: "All sections", exact: true });
-    for (const label of ["Projects", "Maintenance plans", "Procedures"]) {
+    for (const label of ["Home Assistant", "Projects", "Maintenance plans", "Procedures"]) {
       await expect(all.getByRole("link", { name: label, exact: true })).toBeVisible();
     }
     await page.keyboard.press("Escape");
     await expect(all).toBeHidden();
   } else {
-    for (const label of ["Equipment", "Projects", "Maintenance plans", "Procedures", "Shopping list"]) {
+    for (const label of ["Equipment", "Home Assistant", "Projects", "Maintenance plans", "Procedures", "Shopping list"]) {
       await expect(sections.getByRole("link", { name: label, exact: true })).toBeAttached();
     }
   }
@@ -555,7 +555,7 @@ test("link a late registry reading by friendly name, with optional details and a
   await expect(dialog.getByRole("list").getByRole("button").filter({ hasText: entityId })).toBeDisabled();
 
   const ownerPath = new URL(page.url()).pathname;
-  await page.goto("/settings/home-assistant#device-import");
+  await page.goto("/home-assistant");
   const devices = page.getByRole("searchbox", { name: "Search devices" });
   const lamp = `Review ${viewport}-kit light`;
   const pick = page.getByRole("checkbox", { name: `Select ${lamp} for bulk import`, exact: true });
@@ -566,7 +566,7 @@ test("link a late registry reading by friendly name, with optional details and a
   // Hold the new search while the previous area's choices are still on screen.
   const gate = Promise.withResolvers<void>();
   let waiting = false;
-  await page.route(url => url.pathname === "/settings/home-assistant" && url.searchParams.get("q") === name, async route => {
+  await page.route(url => url.pathname === "/home-assistant" && url.searchParams.get("q") === name, async route => {
     waiting = true;
     await gate.promise;
     await route.continue();
@@ -613,7 +613,7 @@ test("link a late registry reading by friendly name, with optional details and a
   await more.getByRole("textbox", { name: /^Name/ }).fill(customName);
   const other = await page.context().newPage();
   try {
-    await other.goto("/settings/home-assistant#device-import");
+    await other.goto("/home-assistant");
     await other.getByRole("button", { name: `Link more to ${device}`, exact: true }).click();
     const sharing = other.getByRole("dialog", { name: device, exact: true });
     await sharing.getByRole("checkbox", { name: "Link the whole device" }).click();
@@ -684,6 +684,8 @@ test("review a room across filters and confirm a saved batch after a lost respon
   await nav.getByRole("link", { name: "Room matches" }).press("Enter");
   await expect(page.locator("#ha-rooms")).toBeInViewport();
   await nav.getByRole("link", { name: "Devices", exact: true }).press("Enter");
+  await expect(page).toHaveURL(/\/home-assistant$/);
+  await expect(page.getByRole("heading", { name: "Devices", exact: true })).toBeVisible();
   await expect(page.locator("#device-import")).toBeInViewport();
   const search = page.getByRole("searchbox", { name: "Search devices" });
   await search.fill(name);
@@ -767,7 +769,7 @@ test("same-name devices show a distinct reading before and during review", async
   const viewport = haFixtureKey(info.project.name);
   const name = `Twin ${viewport}-kit`;
   const address = `light.twins_${viewport}`;
-  await login(page, "lucas", { next: "/settings/home-assistant" });
+  await login(page, "lucas", { next: "/home-assistant" });
   const search = page.getByRole("searchbox", { name: "Search devices" });
   await search.fill(name);
   const select = page.getByRole("button", { name: "Select 2 available devices in Display area", exact: true });
@@ -2093,7 +2095,7 @@ test("open the equipment list of a mapped room directly from search", async ({ p
   expect(id).toBeTruthy();
   const place = encodeURIComponent(id!);
   await expect(page.getByRole("link", { name: "Add equipment in Room B" })).toHaveAttribute("href", `/equipment/new?location=${place}`);
-  await expect(page.getByRole("link", { name: "Import from Home Assistant" })).toHaveAttribute("href", `/settings/home-assistant?importLocation=${place}`);
+  await expect(page.getByRole("link", { name: "Import from Home Assistant" })).toHaveAttribute("href", `/home-assistant?importLocation=${place}`);
   await page.getByRole("link", { name: "All equipment", exact: true }).click();
   await expect(page).toHaveURL(/\/equipment$/);
   await page.goto("/search?q=Room+B&kind=rooms");
@@ -2972,10 +2974,45 @@ test("select a room within a search and group one unit from its open record", as
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("reach Home Assistant devices from navigation and old import bookmarks", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/today" });
+  const sections = page.getByRole("navigation", { name: "Sections", exact: true }).filter({ visible: true });
+  const phone = info.project.use.isMobile;
+  if (phone) await sections.getByRole("button", { name: "More sections", exact: true }).click();
+  const nav = phone ? page.getByRole("dialog", { name: "All sections", exact: true }) : sections;
+  await nav.getByRole("link", { name: "Home Assistant", exact: true }).click();
+  const search = page.getByRole("searchbox", { name: "Search devices" });
+  await expect(page).toHaveURL(url => url.pathname === "/home-assistant");
+  await expect(search).toBeVisible();
+  await expect(page.locator("#ha-rooms, #ha-rules")).toHaveCount(0);
+  await info.attach("device-list", { body: await page.screenshot({ scale: "css" }), contentType: "image/png" });
+  await page.getByRole("main").getByRole("link", { name: "Home Assistant settings", exact: true }).click();
+  await expect(page).toHaveURL(url => url.pathname === "/settings/home-assistant");
+  await expect(page.locator("#ha-rooms")).toBeAttached();
+  await expect(search).toHaveCount(0);
+  await page.goto("/settings/home-assistant#ha-rules");
+  await expect(page.locator("#ha-rules")).toBeInViewport();
+  await page.goto("/settings/home-assistant#device-import");
+  await expect(page).toHaveURL(url => url.pathname === "/home-assistant");
+  await expect(search).toBeVisible();
+  await page.goto("/settings/home-assistant#device-import");
+  await expect(page).toHaveURL(url => url.pathname === "/home-assistant");
+  await expect(search).toBeVisible();
+  await page.goto("/settings/home-assistant?q=weather&hidden=1&dead=1&ignored=1&unrelated=skip");
+  await expect(page).toHaveURL(url => url.pathname === "/home-assistant" && url.search === "?q=weather&hidden=1&dead=1&ignored=1");
+  await expect(search).toHaveValue("weather");
+  await page.goto("/settings/home-assistant?importLocation=one&importLocation=two");
+  await expect(page).toHaveURL(url => url.pathname === "/home-assistant" && url.searchParams.getAll("importLocation").length === 2);
+  await expect(page.getByText("Location unavailable", { exact: true })).toBeVisible();
+  await expect(search).toHaveCount(0);
+});
+
 test("measure import form initialization before opening a device", async ({ page }, info) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
-  await login(page, "lucas", { next: "/settings/home-assistant" });
+  await login(page, "lucas", { next: "/home-assistant" });
   await page.addInitScript(() => {
     let count = 0;
     crypto.randomUUID = new Proxy(crypto.randomUUID, {
@@ -3010,7 +3047,7 @@ test("measure import form initialization before opening a device", async ({ page
 
 test("select available Home Assistant search matches across areas without losing earlier edits", async ({ page }, info) => {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
-  await login(page, "lucas", { next: "/settings/home-assistant" });
+  await login(page, "lucas", { next: "/home-assistant" });
   page.setDefaultTimeout(10_000);
   const viewport = haFixtureKey(info.project.name);
   const logger = `Inspector ${viewport} logger`;

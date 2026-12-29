@@ -12,6 +12,12 @@ export const SECTION_DESTINATIONS = {
     href: "/equipment", label: "Equipment", blurb: "Equipment, Home Assistant links and service history.",
     aliases: ["devices"],
   },
+  homeAssistant: {
+    href: "/home-assistant", label: "Home Assistant",
+    blurb: "Import devices or link readings and controls to equipment.",
+    aliases: ["ha", "home assistant devices", "import", "import devices", "import from home assistant",
+      "import & link", "import and link", "link devices", "link home assistant"],
+  },
   systems: {
     href: "/equipment/systems", label: "Systems", blurb: "Group equipment and schedule maintenance together.",
     aliases: ["system", "equipment systems"],

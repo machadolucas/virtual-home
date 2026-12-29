@@ -76,6 +76,7 @@ export const saveHouseRooms = action(input, ({ requestId, selection }, session) 
   revalidatePath("/(app)/equipment/[assetId]", "page");
   revalidatePath("/house");
   revalidatePath("/search");
+  revalidatePath("/home-assistant");
   revalidatePath("/settings/home-assistant");
   return { updatedCount };
 });

@@ -175,7 +175,7 @@ device is connected. You can search by model code without saving anything. In **
 **Fill empty fields** copies missing manufacturer, model or serial information into your draft.
 Check it against the label and save if you want to keep those details after unlinking.
 
-Adding several devices? In **Settings → Home Assistant → Import & link**, select the devices
+Adding several devices? In **Home Assistant → Import & link**, select the devices
 you want in each room. Choose **Review** to see the full list and adjust any suggested categories.
 If you changed the search, you can remove the hidden selections together. Choose **Import** once.
 If the connection drops, choose **Confirm import** to check what saved and finish the rest.

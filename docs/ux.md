@@ -15,13 +15,14 @@ The fixed record header keeps the saved name in view as you scroll and shows **D
 while you have unsaved edits. Close returns to the starting view. Open **Unsaved drafts**
 to return to a named record in this tab. The saved name stays stable while editing it.
 
-Desktop sections are grouped as Work (Today, Projects, Maintenance plans), House (House, Equipment, Systems, Supplies, Shopping) and Records (Procedures, Providers, Documents, History). Phones have five fixed destinations: Today, House, Equipment, Shopping and More. More exposes every remaining destination and marks the current section.
+Desktop sections are grouped as Work (Today, Projects, Maintenance plans), House (House, Equipment, Home Assistant, Systems, Supplies, Shopping) and Records (Procedures, Providers, Documents, History). Phones have five fixed destinations: Today, House, Equipment, Shopping and More. More exposes every remaining destination and marks the current section.
 
 | Section | Route | What it answers |
 |---|---|---|
 | Today | `/today` | What needs doing now, and what was just finished. |
 | House | `/house` | The 3D house: rooms, surfaces, equipment, their history. |
 | Equipment | `/equipment` | Equipment records, systems, links and bulk actions. |
+| Home Assistant | `/home-assistant` | Find devices, add equipment and link readings or controls. |
 | Projects | `/projects` | Household projects. |
 | Maintenance plans | `/plans` | Maintenance schedules and due dates. |
 | Procedures | `/procedures` | Instructions. |
@@ -1444,6 +1445,10 @@ Additional equipment silhouettes cover an upright hot-water tank, ventilation ma
 tower speakers, wood/electric stoves with ovens and an outdoor barbecue. Outdoor wood storage uses
 an open-fronted shack with visible stacked logs; its Width, Depth and Height fields default to
 1 × 2.5 × 2.2 m and persist with the placement.
+
+Open **Home Assistant** from the sidebar, **More** on phones or **Equipment → Import from Home Assistant**.
+Connection details, room matches, reminder rules and name changes stay under **Home Assistant settings**.
+Old import bookmarks and room links still open the device list.
 
 Home Assistant import rows keep their selection, device details and import action in aligned columns.
 Search by the name you gave a unit in Equipment, including a unit linked by just one reading.

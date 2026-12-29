@@ -225,6 +225,7 @@ export const createEquipment = action(createAssetInput, (input, session) => {
   const { db } = getDb();
   const assetId = mapDomainErrors(() => writeTx(db, tx => insertEquipment(tx, session, input)));
   revalidateEquipment(assetId);
+  revalidatePath("/home-assistant");
   revalidatePath("/settings/home-assistant");
   return { assetId };
 });
@@ -268,6 +269,7 @@ export function saveEquipmentDraft(tx: Db, session: OperationActor, draft: Equip
 export const createEquipmentDraft = action(equipmentDraftInput, (input, session) => {
   const result = writeTx(getDb().db, tx => saveEquipmentDraft(tx, session, input));
   revalidateEquipment(result.assetId);
+  revalidatePath("/home-assistant");
   revalidatePath("/settings/home-assistant");
   return result;
 });

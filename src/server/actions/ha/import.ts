@@ -200,6 +200,7 @@ export const importHaDevice = action(importDeviceInput, async (input, session) =
 
   revalidatePath("/equipment");
   revalidatePath(`/equipment/${result.assetId}`);
+  revalidatePath("/home-assistant");
   revalidatePath("/settings/home-assistant");
   return result;
 });
@@ -344,6 +345,7 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
 
   revalidatePath("/equipment");
   if (result.linkedCount) revalidatePath("/equipment/[assetId]", "page");
+  revalidatePath("/home-assistant");
   revalidatePath("/settings/home-assistant");
   return result;
 });

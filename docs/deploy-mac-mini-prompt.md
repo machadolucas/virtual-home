@@ -66,7 +66,7 @@ it uncommitted for me to review).
 
 1. Sign in at your origin as `lucas`, set the theme you want in the account menu.
 2. Settings → Users: add each person's notify service, otherwise nobody is notified.
-3. Settings → Home Assistant → import: create equipment from the devices that matter (the Parmair
+3. Home Assistant → Import & link — create equipment from the devices that matter (the Parmair
    ventilation unit, the two heat pumps, the water heater, the sauna heater, the battery sensors) and
    link their entities.
 4. Create the real maintenance plans with your own intervals. The app deliberately never invents a

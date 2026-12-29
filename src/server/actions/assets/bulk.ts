@@ -125,6 +125,7 @@ export const bulkRemoveEquipment = freshAction(bulkRemoveAssetsInput, async (inp
 
   revalidatePath("/equipment");
   revalidatePath("/equipment/systems");
+  revalidatePath("/home-assistant");
   revalidatePath("/settings/home-assistant");
   revalidatePath("/house");
   for (const assetId of input.assetIds) revalidatePath(`/equipment/${assetId}`);

@@ -7,7 +7,7 @@ const STATIC_ROUTES = [
   "/supplies", "/supplies/new", "/supplies/shopping", "/history",
   "/providers", "/providers/new", "/documents", "/notifications", "/search",
   "/settings", "/settings/security", "/settings/household", "/settings/users",
-  "/settings/home-assistant", "/settings/model", "/settings/system",
+  "/home-assistant", "/settings/home-assistant", "/settings/model", "/settings/system",
   "/settings/system/integrity", "/settings/ai-connections",
 ];
 const DYNAMIC_ROUTE = /^\/(equipment|supplies|projects|plans|procedures|providers|documents|tasks)\/[0-9a-f-]{36}(?:[?#].*)?$/;
@@ -314,6 +314,7 @@ test("private equipment, supply and project metadata stays private without a val
     await page.getByRole("link", { name: /^Yard lamp/ }).click();
     await expect(page.getByRole("heading", { name: "Yard lamp", exact: true })).toBeVisible();
     targets.push({ route: new URL(page.url()).pathname, name: "Yard lamp" });
+    targets.push({ route: "/home-assistant", name: "E2E desktop weather" });
     for (const target of targets) {
       const response = await context.request.get(target.route);
       expect(response.status()).toBe(200);

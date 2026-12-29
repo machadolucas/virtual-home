@@ -131,6 +131,7 @@ test("Today relationships and reversible HA ignore remain usable on a narrow pho
     await expect(page).toHaveURL(/queue=attention/);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.goto("/settings/home-assistant?q=E2E%20desktop%20weather");
+    await expect(page).toHaveURL(url => url.pathname === "/home-assistant" && url.searchParams.get("q") === "E2E desktop weather");
     const row = page.locator("li").filter({ hasText: "E2E desktop weather" }).filter({ has: page.getByRole("button", { name: /^(Ignore|Restore)$/ }) });
     await expect(row).toHaveCount(1);
     await row.getByRole("button", { name: "Ignore", exact: true }).click();

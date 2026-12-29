@@ -59,6 +59,9 @@ describe("global search", () => {
     for (const [q, label, href] of [
       ["  MAINTENANCE  PLANS  ", "Maintenance plans", "/plans"],
       ["  SYSTEMS  ", "Systems", "/equipment/systems"],
+      ["Home Assistant", "Home Assistant", "/home-assistant"],
+      ["Import devices", "Home Assistant", "/home-assistant"],
+      ["Link devices", "Home Assistant", "/home-assistant"],
       ["instructions", "Procedures", "/procedures"],
       ["shopping list", "Shopping list", "/supplies/shopping"],
       ["manuals", "Manuals", "/documents?category=manuals"],

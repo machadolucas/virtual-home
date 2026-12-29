@@ -16,7 +16,7 @@ export default async function NameChanges({ searchParams }: { searchParams: Prom
   const history = readNameChanges(db, page);
   const tz = householdTimezone(db);
   return <section aria-label="Home Assistant name changes" className="space-y-3">
-    <Link href="/settings/home-assistant#device-import" className="text-sm text-accent-text underline">Back to Home Assistant</Link>
+    <Link href="/settings/home-assistant" className="text-sm text-accent-text underline">Back to Home Assistant settings</Link>
     <PageHeader title="Home Assistant name changes" description="Virtual Home follows these changes automatically." />
     {history.total === 0 ? <p className="text-sm text-ink-2">No name changes recorded yet.</p> : <>
       <p className="text-sm text-ink-2">{history.total} recorded {history.total === 1 ? "change" : "changes"}</p>

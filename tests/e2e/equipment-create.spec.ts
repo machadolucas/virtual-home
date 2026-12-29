@@ -27,7 +27,7 @@ test("an appliance can be added from its name with the basic defaults", async ({
   await expect(record.getByRole("heading", { name: "New equipment", exact: true })).toHaveCount(1);
   await expect(record.getByRole("heading", { name: "Add equipment", exact: true })).toHaveCount(0);
   await expect(record.getByRole("link", { name: "Import from Home Assistant", exact: true }))
-    .toHaveAttribute("href", "/settings/home-assistant#device-import");
+    .toHaveAttribute("href", "/home-assistant");
   await expect(save).toHaveCount(1);
   await expect(record.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(1);
   await expect(category).toHaveText("Appliance");

@@ -48,7 +48,7 @@ test("offer the existing unit in single and batch import, requiring an explicit 
   const name = `Desk logger ${key} ${Date.now()}`;
   const device = `Inspector ${key} logger`;
   await record(page, name, `Series ${key} logger`);
-  await page.goto("/settings/home-assistant");
+  await page.goto("/home-assistant");
   await page.getByRole("button", { name: `Import ${device}`, exact: true }).click();
   const single = page.getByRole("dialog", { name: device, exact: true });
   await expect(single).toContainText("Same make and model in Room B");

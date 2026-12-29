@@ -40,6 +40,7 @@ function checkReviewedLink(link: typeof assetHaLink.$inferSelect, accountId: str
 function revalidateLinks(assetId: string): void {
   revalidatePath(`/equipment/${assetId}`);
   revalidatePath("/equipment");
+  revalidatePath("/home-assistant");
   revalidatePath("/settings/home-assistant");
 }
 

@@ -116,5 +116,5 @@ test("routine HA name changes have a browseable history and stay out of the atte
   await history.getByRole("link", { name: "Newer changes" }).press("Enter");
   await expect(history.getByText("Page 1 of 2")).toBeVisible();
   await history.getByRole("link", { name: "Back to Home Assistant" }).press("Enter");
-  await expect(page).toHaveURL(/\/settings\/home-assistant#device-import$/);
+  await expect(page).toHaveURL(/\/settings\/home-assistant$/);
 });

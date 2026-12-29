@@ -60,6 +60,7 @@ export const connectEquipmentDevice = action(input, ({ requestId, selection }, s
   }));
   revalidatePath(`/equipment/${assetId}`);
   revalidatePath("/equipment");
+  revalidatePath("/home-assistant");
   revalidatePath("/settings/home-assistant");
   return result;
 });

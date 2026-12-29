@@ -1,32 +1,27 @@
-import Link from "next/link";
-import { ignoredHaItems } from "@/server/services/haReview";
-import { IgnoredItems } from "@/features/ha/ReviewControls";
+import { isNull } from "drizzle-orm";
 import type { Metadata } from "next";
-import { requireSessionPage } from "@/server/auth/session";
-import { Badge, ConnectionPill, EmptyState, Panel, buttonClasses, connectionStateOf } from "@/ui";
-import { equipmentDirectoryHref } from "../../equipment/new/links";
-import { PageHeader } from "@/ui/shell";
-import type { IntegrationState } from "@/db/schema";
-import { pageContext } from "@/server/queries/settings/household";
-import { listEquipmentChoices } from "@/server/queries/assets/equipmentChoices";
-import { importTargets } from "@/server/queries/ha/importReview";
-import { listPartOptions } from "@/server/queries/inventory/list";
-import {
-  browseRegistry,
-  readEntitiesByDevice,
-} from "@/server/queries/ha/registry";
-import { listConditionRules, listLocationMappings, listMappingLocations } from "@/server/queries/ha/mappings";
-import { readIntegrationStatus, workerAlive } from "@/server/ha/status";
-import { formatAge, isoOf } from "@/features/settings/format";
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { haDevice, type IntegrationState } from "@/db/schema";
 import { loadEnv } from "@/env";
+import { formatAge, isoOf } from "@/features/settings/format";
+import { requireSessionPage } from "@/server/auth/session";
+import { readIntegrationStatus, workerAlive } from "@/server/ha/status";
+import { listEquipmentChoices } from "@/server/queries/assets/equipmentChoices";
+import { listConditionRules, listLocationMappings, listMappingLocations } from "@/server/queries/ha/mappings";
+import { listPartOptions } from "@/server/queries/inventory/list";
+import { pageContext } from "@/server/queries/settings/household";
+import { Badge, ConnectionPill, Panel, buttonClasses, connectionStateOf } from "@/ui";
+import { PageHeader } from "@/ui/shell";
+import { equipmentImportFilters } from "../../equipment/new/links";
+import { DevicesLink } from "./DevicesLink";
 import { MappingsTable } from "./MappingsTable";
-import { RegistryBrowser, type BrowserEntity } from "./RegistryBrowser";
 import { RulesPanel } from "./RulesPanel";
 
-export const metadata: Metadata = { title: "Home Assistant" };
+export const metadata: Metadata = { title: "Home Assistant settings" };
 
 /**
- * `/settings/home-assistant` — the connection, the cached registry, the mappings and the rules.
+ * `/settings/home-assistant` — the connection, room matches and reminder rules.
  *
  * The distinction this page exists to make: a stale heartbeat means **the worker** is down, which
  * is a different message from "Home Assistant is unreachable". Blaming HA for a dead worker is the
@@ -43,131 +38,28 @@ export default async function HomeAssistantSettingsPage({
 }) {
   const session = await requireSessionPage("/settings/home-assistant");
   const params = await searchParams;
-  const query = firstValue(params["q"]) ?? "";
-  const showIgnored = firstValue(params["ignored"]) === "1";
-  const includeHidden = firstValue(params["hidden"]) === "1";
-  // Dead rows are out by default; `?dead=1` brings them back for the rare "where did my washing
-  // machine go" moment.
-  const showDead = firstValue(params["dead"]) === "1";
 
-  const context = pageContext();
   if (params.section === "rules" && params.importLocation === undefined) {
-    return <RuleSettings context={context} accountId={session.user.id} focused
+    return <RuleSettings context={pageContext()} accountId={session.user.id} focused
       origin={typeof params.fromEquipment === "string" ? params.fromEquipment : undefined} />;
   }
+  const filters = equipmentImportFilters(params);
+  if (filters.size) redirect(`/home-assistant?${filters}`);
+
+  const context = pageContext();
   const { db, nowMs } = context;
   const mappingLocations = listMappingLocations(db);
-  const locations = mappingLocations.map(({ value, label, hint }) => ({ value, label, hint }));
-  const requested = params.importLocation;
-  const destination = locations.find(entry => entry.value === requested);
-  if (requested !== undefined && !destination) {
-    return <EmptyState title="Location unavailable" description="Choose a current location to import equipment."
-      actions={<Link href="/equipment" className={buttonClasses({ variant: "primary" })}>All equipment</Link>} />;
-  }
   const env = loadEnv();
   const status = readIntegrationStatus(db);
   const alive = workerAlive(status, nowMs, env.VH_WORKER_HEARTBEAT_MS);
-
-  const ignoredItems = ignoredHaItems(db);
-  const ignoredKeys = new Set(ignoredItems.map(item => `${item.kind}:${item.registryId}`));
-  const registry = browseRegistry(db, { includeHidden, query, hideDead: !showDead, includeIgnored: showIgnored });
-
-  const allDevices = registry.groups.flatMap(floor => floor.areas.flatMap(area => area.devices));
-  const entitiesByDevice: Record<string, BrowserEntity[]> = {};
-  const readings = readEntitiesByDevice(db, allDevices.map(device => device.deviceId), {
-    includeHidden, includeIgnored: showIgnored,
-  });
-  for (const [deviceId, entities] of readings) {
-    entitiesByDevice[deviceId] = entities.map(entity => ({
-      registryId: entity.registryId,
-      ignored: ignoredKeys.has(`entity:${entity.registryId}`),
-      entityId: entity.entityId,
-      domain: entity.domain,
-      name: entity.name,
-      originalName: entity.originalName,
-      deviceClass: entity.deviceClass,
-      unitOfMeasurement: entity.unitOfMeasurement,
-      ...(entity.batteryConflict ? { batteryConflict: true } : {}),
-      entityCategory: entity.entityCategory,
-      state: entity.state,
-      liveness: entity.liveness,
-      liveState: entity.liveState,
-      disabledBy: entity.disabledBy,
-      hiddenBy: entity.hiddenBy,
-      linkedAssetName: entity.linkedAssetName,
-      linkedAssetIds: entity.linkedAssetIds,
-    }));
-  }
-
-  const browser = (
-    <RegistryBrowser
-      key={JSON.stringify([session.user.id, destination?.value])}
-      accountId={session.user.id}
-      destination={destination}
-      groups={registry.groups.map((floor) => ({
-        floorId: floor.floorId,
-        floorName: floor.floorName,
-        areas: floor.areas.map((area) => ({
-          areaId: area.areaId,
-          areaName: area.areaName,
-          devices: area.devices.map((device) => ({
-            deviceId: device.deviceId,
-            ignored: ignoredKeys.has(`device:${device.deviceId}`),
-            name: device.name,
-            nameByUser: device.nameByUser,
-            manufacturer: device.manufacturer,
-            model: device.model,
-            areaName: device.areaName,
-            entryType: device.entryType,
-            entityCount: device.entityCount,
-            visibleEntityCount: device.visibleEntityCount,
-            liveEntityCount: device.liveEntityCount,
-            deadEntityCount: device.deadEntityCount,
-            livenessUnmeasured: device.livenessUnmeasured,
-            linkedAssetId: device.linkedAssetId,
-            linkedAssetName: device.linkedAssetName,
-            owners: device.owners,
-            reviewKey: device.reviewKey,
-            possible: device.possible,
-            matchedReading: device.matchedReading,
-            suggestedLocationId: device.suggestedLocationId,
-            suggestedLocationName: device.suggestedLocationName,
-            suggestedLocationSource: device.suggestedLocationSource,
-          })),
-        })),
-      }))}
-      deviceCount={registry.deviceCount}
-      hiddenDeviceCount={registry.hiddenDeviceCount}
-      deadDeviceCount={registry.deadDeviceCount}
-      livenessUnmeasured={registry.livenessUnmeasured}
-      cacheEmpty={registry.cacheEmpty}
-      includeHidden={includeHidden}
-      showDead={showDead}
-      query={query}
-      locations={locations}
-      assets={importTargets(db)}
-      entitiesByDevice={entitiesByDevice}
-    />
-  );
-
-  if (destination) {
-    return <>
-      <PageHeader eyebrow="Equipment" title={`Add from Home Assistant in ${destination.label}`}
-        description="Choose a device to add. Check the room and name before saving."
-        actions={<Link href={equipmentDirectoryHref(destination.value)} className={buttonClasses({ variant: "secondary" })}>
-          Back to {destination.label}
-        </Link>} />
-      <Panel title="Home Assistant devices">{browser}</Panel>
-      <Link href="/settings/home-assistant#device-import" className="text-sm text-accent-text underline">
-        Import several devices or manage ignored items
-      </Link>
-    </>;
-  }
+  // Only the setup disclosure needs to know whether a registry snapshot exists.
+  const cacheEmpty = !db.select({ id: haDevice.deviceId }).from(haDevice)
+    .where(isNull(haDevice.removedAtMs)).limit(1).get();
 
   const connected = alive && status?.state === "subscribed";
   const setupNeeded = !env.HA_URL || status?.state === "auth_failed";
   const shortcuts = [
-    ["#device-import", "Devices"], ["#ha-rooms", "Room matches"], ["#ha-rules", "Reminder rules"],
+    ["#ha-rooms", "Room matches"], ["#ha-rules", "Reminder rules"],
   ] as const;
 
   return (
@@ -175,11 +67,12 @@ export default async function HomeAssistantSettingsPage({
       <PageHeader
         eyebrow="Settings"
         title="Home Assistant"
-        description="Add devices and choose which readings should trigger reminders. Renames update automatically. Your custom names stay as you set them."
+        description="Check the connection, match rooms and set reminders for readings."
         actions={<ConnectionPill state={connectionStateOf(status?.state ?? null, alive)} />}
       />
 
       <nav aria-label="Home Assistant sections" className="flex flex-wrap gap-2">
+        <DevicesLink />
         {shortcuts.map(([href, label]) => (
           <a key={href} href={href} className={buttonClasses({ variant: "secondary", size: "sm" })}>{label}</a>
         ))}
@@ -188,7 +81,7 @@ export default async function HomeAssistantSettingsPage({
         </Link>
       </nav>
 
-      <details open={!connected && (!setupNeeded || registry.cacheEmpty || status?.state === "auth_failed")}
+      <details open={!connected && (!setupNeeded || cacheEmpty || status?.state === "auth_failed")}
         className="rounded-lg border border-line bg-surface px-4 text-sm">
         <summary className="cursor-pointer py-3 font-medium">
           Connection details
@@ -260,15 +153,6 @@ export default async function HomeAssistantSettingsPage({
       </details>
 
       <Panel
-        className="overflow-clip!"
-        title={<span id="device-import" className="scroll-mt-24" tabIndex={-1}>Import &amp; link</span>}
-        subtitle="Import one device or select several to review their rooms, categories and readings together."
-      >
-        <IgnoredItems items={ignoredItems} showIgnored={showIgnored}/>
-        {browser}
-      </Panel>
-
-      <Panel
         title={<span id="ha-rooms" className="scroll-mt-24" tabIndex={-1}>Room matches</span>}
         subtitle="Confirm a match once to place new equipment in that room and group it in the 3D view."
       >
@@ -291,10 +175,6 @@ export default async function HomeAssistantSettingsPage({
       </p>
     </>
   );
-}
-
-function firstValue(value: string | string[] | undefined): string | undefined {
-  return Array.isArray(value) ? value[0] : value;
 }
 
 const STATE_LABEL: Record<IntegrationState, string> = {
@@ -338,7 +218,7 @@ function Detail({
   );
 }
 
-/** Equipment shortcuts skip the device importer and its full registry payload. */
+/** Equipment shortcuts open just the rules and a link back to the unit. */
 function RuleSettings({ context, accountId, focused, origin }: {
   context: ReturnType<typeof pageContext>; accountId: string; focused?: boolean; origin?: string;
 }) {

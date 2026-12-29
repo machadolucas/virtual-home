@@ -143,7 +143,7 @@ test("adding from a room keeps the list, filter and draft when the storage locat
   await expect(nameField(page)).toHaveValue(second);
   await expect(placeField(page)).toHaveText("Room B");
   await expect(sheet(page).getByRole("link", { name: "Import from Home Assistant", exact: true }))
-    .toHaveAttribute("href", `/settings/home-assistant?importLocation=${encodeURIComponent(otherRoom.id)}`);
+    .toHaveAttribute("href", `/home-assistant?importLocation=${encodeURIComponent(otherRoom.id)}`);
   await sheet(page).getByRole("button", { name: "Add the equipment" }).press("Enter");
   await expect(detail.getByRole("heading", { name: second, exact: true })).toBeVisible();
   await detail.getByRole("button", { name: "Close", exact: true }).press("Enter");
@@ -221,7 +221,7 @@ test("room import keeps the destination through search and returns to the room a
   const room = await fixtureLocation(page, "Room A");
   const source = `E2E ${haFixtureKey(info.project.name)} weather`;
   const name = `Weather display ${Date.now()}`;
-  const importPath = `/settings/home-assistant?importLocation=${encodeURIComponent(room.id)}`;
+  const importPath = `/home-assistant?importLocation=${encodeURIComponent(room.id)}`;
   await page.goto(room.directory);
   await expect(page.getByRole("link", { name: "Import from Home Assistant", exact: true })).toHaveAttribute("href", importPath);
   await add(page, "Room A").click();

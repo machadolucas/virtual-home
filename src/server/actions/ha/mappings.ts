@@ -133,6 +133,7 @@ export const decideLocationMapping = action(decideMappingInput, async (input, se
       });
     }),
   );
+  revalidatePath("/home-assistant");
   revalidatePath("/settings/home-assistant");
   revalidatePath("/equipment");
   return { ok: true as const };
@@ -201,6 +202,7 @@ export const refreshMappingSuggestions = action(z.object({}).optional(), async (
       });
     });
   }
+  revalidatePath("/home-assistant");
   revalidatePath("/settings/home-assistant");
   return { added: suggestions.length, locationCount };
 });
