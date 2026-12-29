@@ -1567,6 +1567,72 @@ test("keep the original unit during a purchase when another tab edits counting",
   await expect(page.getByText("1.5 kg", { exact: true }).first()).toBeVisible();
 });
 
+test("add one supply with a product link after an interrupted save and find it on a duplicate", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/supplies/new" });
+  const code = `Test-${info.project.name}-${Date.now()}`;
+  const name = "Replacement pack " + code;
+  const title = page.getByLabel(/^Name/);
+  const more = page.locator("summary").filter({ hasText: "Additional details" });
+  const add = page.getByRole("button", { name: "Add the item", exact: true });
+  const manufacturer = page.getByRole("textbox", { name: /^Manufacturer/ });
+  const product = page.getByRole("textbox", { name: /^Product code/ });
+  const shop = page.getByRole("textbox", { name: /^Supplier\b/ });
+  const link = page.getByRole("textbox", { name: "Link", exact: true });
+  const itemUrl = "https://www.parts.example/items/pack";
+  await title.fill(name);
+  await more.press("Enter");
+  await manufacturer.fill("Example");
+  await product.fill(code);
+  await page.getByRole("textbox", { name: "Their article number" }).fill("Article 1234");
+  await expect(add).toBeDisabled();
+  await expect(shop).toHaveAccessibleDescription(/Name the supplier/);
+  await link.fill(itemUrl);
+  await page.getByRole("button", { name: "Use parts.example", exact: true }).click();
+  await expect(shop).toHaveValue("parts.example");
+  await expect(add).toBeEnabled();
+  const requests: string[] = [];
+  await page.route(url => url.pathname === "/supplies/new", async route => {
+    const request = route.request();
+    const body = request.postData();
+    if (!request.headers()["next-action"] || !body?.includes(code)) return route.continue();
+    requests.push(body);
+    if (requests.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
+  await add.click();
+  const confirm = page.getByRole("button", { name: "Confirm original item", exact: true });
+  await expect(confirm).toBeEnabled();
+  await expect(page.getByRole("alert").filter({ hasText: "Save not confirmed" })).toBeInViewport();
+  await info.attach("supply-confirm", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await expect(title).toBeDisabled();
+  await expect(link).toHaveValue(itemUrl);
+  await confirm.click({ timeout: 8000 });
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toBe(requests[0]);
+  const saved = new URL(page.url()).pathname;
+  await expect(page.getByRole("button", { name: "Edit parts.example", exact: true })).toBeVisible();
+  await expect(page.getByText("Article 1234", { exact: true })).toBeVisible();
+  await expect(page.locator(`a[href="${itemUrl}"]`)).toHaveCount(1);
+
+  await page.goto("/supplies/new");
+  await title.fill("A second item");
+  await more.press("Enter");
+  await manufacturer.fill("Example");
+  await product.fill(code);
+  await add.click();
+  const match = page.getByRole("link", { name: "Open " + name, exact: true });
+  await expect(match).toHaveAttribute("href", saved);
+  await expect(title).toHaveValue("A second item");
+  await expect(product).toBeEnabled();
+  await product.fill(code + "-B");
+  await expect(match).toHaveCount(0);
+  await expect(add).toBeEnabled();
+});
+
 test("enter whole restock amounts and supplier packs for a counted item", async ({ page }, info) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });

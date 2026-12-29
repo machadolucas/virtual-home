@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
@@ -27,8 +28,24 @@ import {
 } from "@/features/inventory/units";
 import { confirmDiscardEdits } from "@/features/forms/unsaved";
 import { useAction } from "@/features/settings/actionClient";
-import { createPart, updatePart } from "@/server/actions/inventory/parts";
+import { createSupplyFromForm, updatePart } from "@/server/actions/inventory/parts";
 import type { QuantityUses } from "@/server/queries/inventory/quantityUses";
+
+function shopName(link: string) {
+  let url: URL;
+  try { url = new URL(link); } catch { return null; }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return null;
+  const name = url.hostname.replace(/^www\./i, "");
+  return name.length <= 200 ? name : null;
+}
+
+interface ProductMatch { partId: string; name: string; archived: boolean }
+function productMatch(details: unknown): ProductMatch | null {
+  if (typeof details !== "object" || !details) return null;
+  const item = details as Partial<ProductMatch>;
+  return typeof item.partId === "string" && typeof item.name === "string" && typeof item.archived === "boolean"
+    ? { partId: item.partId, name: item.name, archived: item.archived } : null;
+}
 
 export interface PartFormOption {
   value: string;
@@ -109,6 +126,7 @@ export const EMPTY_PART: PartFormInitial = {
  */
 export function PartForm({
   initial,
+  accountId,
   uses,
   storagePlaces,
   componentOptions,
@@ -116,6 +134,7 @@ export function PartForm({
   onDiscard,
 }: {
   initial: PartFormInitial;
+  accountId?: string;
   uses?: QuantityUses;
   storagePlaces: readonly PartFormOption[];
   componentOptions: readonly PartFormOption[];
@@ -132,16 +151,32 @@ export function PartForm({
   >([]);
   const [supplier, setSupplier] = useState({ supplierName: "", supplierSku: "", url: "" });
 
-  const create = useAction(createPart, {
+  const [editorAccount] = useState(accountId);
+  const [match, setMatch] = useState<ProductMatch | null>(null);
+  const [submitted, setSubmitted] = useState<Record<string, unknown> | null>(null);
+  const duplicate = "This manufacturer and product code are already in Supplies.";
+  function showMatch(_message: string, failure?: { error: string; details?: unknown }) {
+    setMatch(failure?.error === "supply_product_exists" ? productMatch(failure.details) : null);
+  }
+  const create = useAction(createSupplyFromForm, {
     successTitle: "Item added",
+    showErrorToast: false,
+    keepUnconfirmedOn: ["unauthorized", "supply_account_changed"],
+    onError: showMatch,
     messages: {
+      supply_product_exists: duplicate,
+      supply_account_changed: "Return to the account that started this supply.",
+      supply_request_conflict: "The original supply was already saved with other details. Check Supplies before adding another.",
       duplicate_compatible_equipment: "Under “What it fits”, choose another unit or remove the duplicate row.",
     },
     onSuccess: (data) => router.push(`/supplies/${data.partId}`),
   });
   const update = useAction(updatePart, {
     successTitle: "Item saved",
+    showErrorToast: false,
+    onError: showMatch,
     messages: {
+      supply_product_exists: duplicate,
       unit_in_use: "Amounts already use this unit. Review the Unit field before saving.",
       tracking_mode_fractional_use: "Some saved amounts use fractions. Review Counting before saving.",
       reorder_requires_whole_units: "Use whole numbers for the reorder threshold and target.",
@@ -150,8 +185,13 @@ export function PartForm({
   });
   const call = editing ? update : create;
 
-  const set = <K extends keyof PartFormInitial>(key: K, value: PartFormInitial[K]): void =>
+  const set = <K extends keyof PartFormInitial>(key: K, value: PartFormInitial[K]): void => {
+    if (match && (key === "manufacturer" || key === "productCode")) {
+      setMatch(null);
+      call.reset();
+    }
     setForm((current) => ({ ...current, [key]: value }));
+  };
 
   // The kit's contents are saved with the item, as one list. A row that cannot be read has to
   // block the save rather than be filtered out of it: dropping it created the kit without that
@@ -182,15 +222,23 @@ export function PartForm({
     ? "Must be at least the reorder threshold." : null);
   const invalidPolicy = threshold.error !== null || targetError !== null || leadTime.error !== null;
 
-  const invalidForm = componentsIncomplete || invalidPolicy || duplicateEquipment;
-  const additionalError = invalidPolicy || duplicateEquipment ||
+  const missingSupplier = !supplier.supplierName.trim() && Boolean(supplier.url.trim() || supplier.supplierSku.trim());
+  const suggestion = missingSupplier && shopName(supplier.url);
+  const invalidForm = componentsIncomplete || invalidPolicy || duplicateEquipment || missingSupplier;
+  const additionalError = invalidPolicy || duplicateEquipment || missingSupplier || !!match ||
     Object.keys(call.fieldErrors).some((field) => ADDITIONAL_FIELDS.has(field));
   useEffect(() => {
     if (additionalError && additionalDetails.current) additionalDetails.current.open = true;
   }, [additionalError, call.fieldErrors]);
 
   const submit = (): void => {
+    if (call.pending) return;
+    if (!editing && create.unconfirmed) {
+      if (submitted) create.run(submitted);
+      return;
+    }
     if (invalidForm) return;
+    setMatch(null);
     const base = {
       name: form.name,
       spec: form.spec,
@@ -216,9 +264,10 @@ export function PartForm({
       return;
     }
 
-    create.run({
+    const request = {
       ...base,
-      idempotencyKey: create.idempotencyKey,
+      expectedAccountId: editorAccount,
+      requestId: create.idempotencyKey,
       components: (form.isKit ? form.components : []).flatMap((row) => {
         const { qtyMilli } = readRowQuantity(row.qty);
         if (row.componentPartId === "" || qtyMilli === null) return [];
@@ -238,7 +287,9 @@ export function PartForm({
       compatibility: compatibility
         .filter((row) => row.assetId !== "")
         .map((row) => ({ assetId: row.assetId, confidence: row.confidence })),
-    });
+    };
+    setSubmitted(request);
+    create.run(request);
   };
 
   const fieldError = (name: string): string | undefined => call.fieldErrors[name]?.[0];
@@ -631,16 +682,26 @@ export function PartForm({
       subtitle="Optional. It groups the shopping list and gives you a link to click."
     >
       <div className="grid gap-4 sm:grid-cols-3">
-        <Field label="Supplier">
-          {({ id }) => (
-            <Input
-              id={id}
-              value={supplier.supplierName}
-              onChange={(event) =>
-                setSupplier((current) => ({ ...current, supplierName: event.target.value }))
-              }
-              placeholder="Motonet"
-            />
+        <Field label="Supplier" error={missingSupplier ? "Name the supplier to save its link or article number." : undefined}>
+          {({ id, describedBy, invalid }) => (
+            <>
+              <Input
+                id={id}
+                aria-describedby={describedBy}
+                aria-invalid={invalid || undefined}
+                value={supplier.supplierName}
+                onChange={(event) =>
+                  setSupplier((current) => ({ ...current, supplierName: event.target.value }))
+                }
+                placeholder="Motonet"
+              />
+              {suggestion && (
+                <Button type="button" size="sm" variant="secondary" className="h-auto min-h-11 max-w-full whitespace-normal [overflow-wrap:anywhere]"
+                  onClick={() => setSupplier(current => ({ ...current, supplierName: suggestion }))}>
+                  Use {suggestion}
+                </Button>
+              )}
+            </>
           )}
         </Field>
         <Field label="Their article number">
@@ -799,6 +860,8 @@ export function PartForm({
         submit();
       }}
     >
+      <fieldset disabled={call.pending || create.unconfirmed} inert={call.pending || create.unconfirmed}
+        className="flex min-w-0 flex-col gap-5">
       {editing ? (
         <>
           <Panel title="What it is">
@@ -863,15 +926,22 @@ export function PartForm({
         </>
       )}
 
-      {call.error === null ? null : (
-        <p role="alert" className="text-sm font-medium text-overdue">
-          {call.error}
-        </p>
-      )}
+      </fieldset>
 
       <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-line bg-surface/95 py-3 backdrop-blur">
-        <Button type="submit" variant="primary" loading={call.pending} disabled={invalidForm}>
-          {editing ? "Save changes" : "Add the item"}
+        {call.error !== null && (
+          <p role="alert" className="max-h-[30dvh] w-full overflow-y-auto text-sm font-medium text-overdue [overflow-wrap:anywhere]">
+            {create.unconfirmed ? "Save not confirmed. Check the original details without adding the item twice." : call.error}
+            {match && (
+              <Link href={`/supplies/${encodeURIComponent(match.partId)}`} scroll={false} prefetch={false}
+                className="block min-h-11 py-3 text-accent-text underline">
+                Open {match.name}{match.archived ? " (archived)" : ""}
+              </Link>
+            )}
+          </p>
+        )}
+        <Button type="submit" variant="primary" loading={call.pending} disabled={invalidForm && !create.unconfirmed}>
+          {editing ? "Save changes" : create.unconfirmed ? "Confirm original item" : "Add the item"}
         </Button>
         <Button
           data-discard-editor={onDiscard ? undefined : true}
@@ -881,17 +951,17 @@ export function PartForm({
             if (!onDiscard) router.back();
             else if (confirmDiscardEdits(formRef.current)) onDiscard();
           }}
-          disabled={call.pending}
+          disabled={call.pending || create.unconfirmed}
         >
           {onDiscard ? "Discard changes" : "Cancel"}
         </Button>
-        <span className="text-xs text-ink-3">
+        {call.error === null && <span className="text-xs text-ink-3">
           {editing
             ? "Adding an item does not add stock. Record a purchase or a stock take for that."
             : form.isKit && !form.stocked
               ? "This kit is a parts list only and has no stock."
               : "Stock starts at zero. Use Add purchase after saving to record what arrived."}
-        </span>
+        </span>}
       </div>
 
     </form>

@@ -50,7 +50,7 @@ export interface UseActionOptions<O> {
    * effect keyed on `error` is a setState-in-effect cascade. Here it happens in the same transition
    * as the failure.
    */
-  onError?: (message: string) => void;
+  onError?: (message: string, failure?: { error: string; details?: unknown }) => void;
   /** Extra codes this call can produce, mapped to sentences. */
   messages?: Record<string, string>;
 }
@@ -206,7 +206,7 @@ export function useAction<I, O>(
           options.messages?.[result.error] ?? BASE_MESSAGES[result.error] ?? result.error;
         setError(message);
         setFieldErrors(extractFieldErrors(result.details));
-        options.onError?.(message);
+        options.onError?.(message, result);
         if (options.showErrorToast !== false) {
           errors.remember(toast({ title: "Not saved", description: message, tone: "error", duration: 0 }));
         }

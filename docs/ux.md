@@ -178,6 +178,11 @@ fit alone has no effect on a task or on stock.
 
 For supplies counted in whole units, enter whole numbers for the reorder threshold,
 target and supplier pack size. An unrelated edit keeps older fractional values.
+When adding an item, paste a product link and choose **Use** to take the supplier name
+from the website. You can edit that name. A link or article number needs a supplier.
+Matching manufacturer and product codes lead to the existing supply, even if archived.
+If the reply is lost, **Confirm original item** checks the same details in the open form.
+Confirming an earlier supplier save also preserves later price and preference changes.
 Shopping rounds up the final quantity to buy and ignores fractional packs for these
 items. Stock, demand and the projected balance keep their recorded precision.
 
@@ -510,7 +515,8 @@ one, because every convenient shortcut is a way to write a lie. So, concretely:
   first, with their saved amount when it is unambiguous. Edit or remove an added supply
   without changing the plan. Required supplies start with the planned quantity. Optional
   supplies start at zero and have a shortcut for the suggested amount. Browse additional
-  matches with Next and Previous. The list excludes supplies already on the form. A work
+  matches with Next and Previous. The list excludes supplies already on the form. If you remove
+  the last supply you just added, reopening the list restores its search with fresh results. A work
   record and its corrections can include up to 120 supplies across the plan, instructions
   and equipment.
 - For a tracked supply, the app looks for a single lot with enough stock on the work date.

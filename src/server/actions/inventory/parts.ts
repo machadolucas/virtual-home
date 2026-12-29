@@ -4,6 +4,7 @@ import { bindOperation } from "@/server/operations/web";
 import * as operations from "@/server/operations/inventory/parts";
 
 export const createPart = bindOperation(operations.createPart, false);
+export const createSupplyFromForm = bindOperation(operations.createSupplyFromForm);
 export const createSupplyForWork = bindOperation(operations.createSupplyForWork);
 export const createSupplyForShopping = bindOperation(operations.createSupplyForShopping);
 export const updatePart = bindOperation(operations.updatePart, false);

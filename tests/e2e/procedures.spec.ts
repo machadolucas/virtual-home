@@ -839,8 +839,14 @@ test("record a spare used during a procedure without editing the plan", async ({
   await record.getByRole("button", { name: `Remove ${spare}` }).click();
   await expect(amount).toHaveCount(0);
   await add.click();
+  const retrySearch = record.getByRole("searchbox", { name: "Search supplies" });
+  await expect(retrySearch).toBeFocused();
+  await expect(retrySearch).toHaveValue("ring seal");
   await result.click();
   await amount.fill("2");
+  await add.click();
+  await expect(retrySearch).toHaveValue("");
+  await record.getByRole("button", { name: "Close supply list" }).click();
   await expect(record.getByText("3 pcs in stock")).toBeVisible();
   await info.attach("procedure-extra-supply", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
   await record.getByRole("button", { name: "Record completion", exact: true }).click();

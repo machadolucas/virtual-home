@@ -10,13 +10,14 @@ export const metadata: Metadata = { title: "New supply" };
 
 /** `/supplies/new` — define a consumable. Defining it adds no stock; a movement does that. */
 export default async function NewPartPage() {
-  await requireSessionPage("/supplies/new");
+  const session = await requireSessionPage("/supplies/new");
   const { db } = pageContext();
 
   return (
     <PageScroll>
       <p className="text-sm text-ink-2">Start with a name and how you count it.</p>
       <PartForm
+        accountId={session.user.id}
         initial={EMPTY_PART}
         storagePlaces={listStoragePlaces(db).map((place) => ({
           value: place.id,

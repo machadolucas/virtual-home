@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { revalidatePath } from "@/server/operations/core";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { getDb, writeTx } from "@/db/client";
+import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
 import { HttpError } from "@/server/api/handler";
 import {
@@ -107,15 +107,53 @@ function rejectFractionalPack(field: "suppliers" | "packQtyMilli"): never {
   throw new ValidationError("pack_requires_whole_units", message, { fieldErrors: { [field]: [message] } });
 }
 
+// Match ux_part_product_code exactly, including archived supplies. A missing
+// manufacturer or code does not identify a unique supply.
+function savedProduct(db: Db, manufacturer: string, productCode: string) {
+  return db.select({ id: part.id, name: part.name, archivedAtMs: part.archivedAtMs })
+    .from(part).where(and(eq(part.manufacturer, manufacturer), eq(part.productCode, productCode))).get();
+}
+
+function assertProductAvailable(tx: Db, input: z.output<typeof createPartInput> | z.output<typeof updatePartInput>) {
+  if (input.manufacturer == null || input.productCode == null) return;
+  const found = savedProduct(tx, input.manufacturer, input.productCode);
+  if (!found || ("partId" in input && found.id === input.partId)) return;
+  throw new ConflictError("supply_product_exists", "This manufacturer and product code are already on file.", {
+    partId: found.id, name: found.name, archived: found.archivedAtMs !== null,
+  });
+}
+
 export const createPart = action(createPartInput, (input, session) => {
   const { partId } = savePart(input, session);
   return { partId };
 });
 
-const supplyForWorkInput = createPartInput.pick({ name: true, unit: true }).extend({
+const supplyRequest = {
   expectedAccountId: z.string().min(1).max(200),
   requestId: z.string().min(8).max(128),
-}).strict();
+};
+
+// Use a single receipt namespace across entry points. A retry of one operation
+// must never create a second supply through a different one.
+function supplyReceipt(userId: string, requestId: string, payload: unknown) {
+  return {
+    key: PART_CREATE_RECEIPT_PREFIX + createHash("sha256").update(JSON.stringify([userId, requestId])).digest("hex"),
+    payloadHash: createHash("sha256").update(JSON.stringify(payload)).digest("hex"),
+  };
+}
+
+const supplyFromFormInput = createPartInput.omit({ idempotencyKey: true }).extend(supplyRequest).strict();
+
+export const createSupplyFromForm = action(supplyFromFormInput, (draft, session) => {
+  const { expectedAccountId, requestId, ...input } = draft;
+  if (expectedAccountId !== session.user.id) throw new HttpError(403, "supply_account_changed");
+  const { partId } = savePart(input, session, {
+    ...supplyReceipt(session.user.id, requestId, ["form", input]), kind: "form",
+  });
+  return { partId };
+});
+
+const supplyForWorkInput = createPartInput.pick({ name: true, unit: true }).extend(supplyRequest).strict();
 
 export const createSupplyForWork = action(supplyForWorkInput, (draft, session) => {
   if (draft.expectedAccountId !== session.user.id) throw new HttpError(403, "plan_supply_account_changed");
@@ -133,17 +171,15 @@ function saveSimpleSupply(draft: z.output<typeof supplyForWorkInput>, session: O
   });
   // Keep the original work receipts valid and reject a retry under a different operation.
   const payload = remainingMilli === undefined ? [draft.name, draft.unit] : ["shopping", draft.name, draft.unit, remainingMilli];
-  const receipt = {
-    key: PART_CREATE_RECEIPT_PREFIX + createHash("sha256").update(JSON.stringify([session.user.id, draft.requestId])).digest("hex"),
-    payloadHash: createHash("sha256").update(JSON.stringify(payload)).digest("hex"),
-    remainingMilli,
-  };
-  return savePart(input, session, receipt);
+  const receipt = supplyReceipt(session.user.id, draft.requestId, payload);
+  return savePart(input, session, remainingMilli === undefined
+    ? { ...receipt, kind: "work" } : { ...receipt, kind: "shopping", remainingMilli });
 }
 
-function savePart(input: z.output<typeof createPartInput>, session: OperationActor, receipt?: {
-  key: string; payloadHash: string; remainingMilli?: number;
-}) {
+type SupplyReceipt = ReturnType<typeof supplyReceipt> &
+  ({ kind: "form" | "work" } | { kind: "shopping"; remainingMilli: number });
+
+function savePart(input: z.output<typeof createPartInput>, session: OperationActor, receipt?: SupplyReceipt) {
   const { db } = getDb();
   // Inside `mapDomainErrors` even though it runs before the transaction: a `ValidationError` that
   // escapes it reaches `action()` as a generic failure, and the screen would say "something went
@@ -184,18 +220,20 @@ function savePart(input: z.output<typeof createPartInput>, session: OperationAct
         if (previous) {
           const saved = JSON.parse(previous.response) as { partId: string; payloadHash: string };
           if (saved.payloadHash !== receipt.payloadHash) {
-            const code = receipt.remainingMilli === undefined ? "plan_supply_request_conflict" : "shopping_request_conflict";
+            const code = receipt.kind === "form" ? "supply_request_conflict"
+              : receipt.kind === "work" ? "plan_supply_request_conflict" : "shopping_request_conflict";
             throw new ConflictError(code, "This request already saved different supply details.");
           }
-          // A later arrival can reduce or clear the request. Confirm only the original save.
-          if (receipt.remainingMilli !== undefined) return { partId: saved.partId, name: input.name, unit: input.unit };
+          // Only work needs to use a current unit in the next step. A confirmation
+          // elsewhere must not restore later edits or re-open a received order.
+          if (receipt.kind !== "work") return { partId: saved.partId, name: input.name, unit: input.unit };
           const current = getPart(tx, saved.partId);
           if (current.archivedAtMs !== null || current.unit !== input.unit) {
             throw new ConflictError("plan_supply_changed", "The saved supply’s unit or availability changed. Choose it again in Supplies.");
           }
           return { partId: current.id, name: current.name, unit: current.unit };
         }
-        if (receipt.remainingMilli !== undefined) {
+        if (receipt.kind === "shopping") {
           const key = searchTerms(input.name).join(" ");
           const active = tx.select({ name: part.name }).from(part)
             .where(and(isNull(part.archivedAtMs), eq(part.stockMode, "stocked"))).all();
@@ -204,6 +242,7 @@ function savePart(input: z.output<typeof createPartInput>, session: OperationAct
           }
         }
       }
+      assertProductAvailable(tx, input);
       assertWholeReorder(input);
       if (input.trackingMode === "discrete" && input.suppliers.some(row => !isWholeUnit(row.packQtyMilli ?? 0))) {
         rejectFractionalPack("suppliers");
@@ -288,7 +327,7 @@ function savePart(input: z.output<typeof createPartInput>, session: OperationAct
         action: "created",
         summary: `part ${input.name} created`,
       });
-      if (receipt?.remainingMilli !== undefined) {
+      if (receipt?.kind === "shopping") {
         changeShoppingRequest(tx, ctx, getPart(tx, id), null, { remainingMilli: receipt.remainingMilli });
         publish(tx, [{ topic: EVENT_TOPICS.inventoryChanged, entityKey: id, payload: { partId: id }, atMs: at }]);
       }
@@ -349,6 +388,7 @@ export const updatePart = action(updatePartInput, (input, session) => {
             { uses: uses.discrete, fieldErrors: { trackingMode: [message] } });
         }
       }
+      assertProductAvailable(tx, input);
       assertWholeReorder(input, before);
       const next = {
         name: input.name,
@@ -588,15 +628,9 @@ export const setPartArchived = action(archivePartInput, (input, session) => {
  */
 export const findPartByProductCode = action(
   z.object({ manufacturer: z.string().trim().min(1), productCode: z.string().trim().min(1) }),
-  async (input) => {
+  (input) => {
     const { db } = getDb();
-    const row = db
-      .select({ id: part.id, name: part.name })
-      .from(part)
-      .where(
-        and(eq(part.manufacturer, input.manufacturer), eq(part.productCode, input.productCode)),
-      )
-      .get();
-    return { existing: row ?? null };
+    const row = savedProduct(db, input.manufacturer, input.productCode);
+    return { existing: row ? { id: row.id, name: row.name } : null };
   },
 );

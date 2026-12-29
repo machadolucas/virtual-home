@@ -18,6 +18,13 @@ interface PickerProps {
 /** Mount only when requested. A search never counts as editing or saving the work. */
 export function CompletionSupplyPicker(props: PickerProps) {
   const [open, setOpen] = useState(false);
+  const [lastPick, setLastPick] = useState<{
+    occurrenceId: string; accountId: string; partId: string; query: string;
+  } | null>(null);
+  // Keep the search only when undoing the last choice. Reload results so a
+  // reopened list never reuses a saved quantity or an earlier stock balance.
+  const resume = lastPick && lastPick.occurrenceId === props.occurrenceId &&
+    lastPick.accountId === props.expectedAccountId && !props.added.has(lastPick.partId);
   const button = useRef<HTMLButtonElement>(null);
   if (props.added.size >= COMPLETION_MATERIAL_LIMIT) {
     return <p role="status" className="text-sm text-ink-2">Limit of {COMPLETION_MATERIAL_LIMIT} supplies reached.</p>;
@@ -25,10 +32,14 @@ export function CompletionSupplyPicker(props: PickerProps) {
   return (
     <div className="space-y-2">
       <Button ref={button} aria-expanded={open} className="min-h-11 md:min-h-9"
-        icon={<Plus aria-hidden="true" />} onClick={() => setOpen(!open)}>
+        icon={<Plus aria-hidden="true" />} onClick={() => {
+          if (open) setLastPick(null);
+          setOpen(!open);
+        }}>
         {open ? "Close supply list" : "Add supply"}
       </Button>
-      {open && <SupplySearch {...props} onAdd={supply => {
+      {open && <SupplySearch {...props} initialQuery={resume ? lastPick.query : ""} onPick={(supply, query) => {
+        setLastPick({ occurrenceId: props.occurrenceId, accountId: props.expectedAccountId, partId: supply.partId, query });
         setOpen(false);
         button.current?.focus({ preventScroll: true });
         props.onAdd(supply);
@@ -37,14 +48,20 @@ export function CompletionSupplyPicker(props: PickerProps) {
   );
 }
 
-function SupplySearch({ occurrenceId, expectedAccountId, added, dated, onAdd }: PickerProps) {
-  const [query, setQuery] = useState("");
+function SupplySearch({ occurrenceId, expectedAccountId, added, dated, initialQuery, onPick }: Omit<PickerProps, "onAdd"> & {
+  initialQuery: string; onPick: (supply: CompletionSupply, query: string) => void;
+}) {
+  const [query, setQuery] = useState(initialQuery);
   const [page, setPage] = useState(0);
   const addedIds = JSON.stringify([...added].sort());
   const search = useRef<HTMLInputElement>(null);
   const [attempt, setAttempt] = useState(0);
   const [results, setResults] = useState<Results | null>(null);
   const prefix = useId();
+  useEffect(() => {
+    search.current?.focus();
+    search.current?.select();
+  }, []);
   useEffect(() => {
     let active = true;
     async function read() {
@@ -90,7 +107,7 @@ function SupplySearch({ occurrenceId, expectedAccountId, added, dated, onAdd }: 
               </p>
             </div>
             <Button className="min-h-11 shrink-0 md:min-h-9" aria-label={`Add ${item.partName}`}
-              aria-describedby={descriptionId} onClick={() => onAdd(item)}>Add</Button>
+              aria-describedby={descriptionId} onClick={() => onPick(item, query)}>Add</Button>
           </li>;
         })}
       </ul>
