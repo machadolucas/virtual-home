@@ -22,7 +22,7 @@ export function readLinkedEquipmentByVersion(db: Db, versions: "current" | reado
       versions === "current"
         ? and(eq(procedureVersion.status, "published"), eq(procedure.currentVersionId, procedureVersion.id))
         : and(inArray(procedureVersion.status, ["published", "superseded"]), inArray(procedureVersion.id, versions)),
-      eq(attachmentLink.entityKind, "asset"), eq(asset.status, "installed"),
+      eq(attachmentLink.entityKind, "asset"), eq(asset.status, "installed"), isNull(asset.replacedByAssetId),
       or(isNull(attachmentLink.role), inArray(attachmentLink.role, ASSET_DOCUMENT_ROLES)),
     ))
     .orderBy(asc(procedureVersion.id), asc(asset.id)).all();

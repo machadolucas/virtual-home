@@ -90,6 +90,14 @@ it("reflects a just-filed unit, a removed association and a retired unit without
   expect(readProcedureStart(handle.db, "current")?.sourceEquipment).toBeNull();
 });
 
+it("keeps replaced units readable without suggesting them or transferring their filings", () => {
+  writeTx(handle.db, db => db.update(asset).set({ replacedByAssetId: "north" }).where(eq(asset.id, "south")).run());
+  expect(instructionsFromEquipmentFiles(handle.db, "south")).toHaveLength(1);
+  expect(instructionsFromEquipmentFiles(handle.db, "north")).toEqual([]);
+  expect(readProcedureStart(handle.db, "current")?.opened.linkedEquipmentIds).toBeUndefined();
+  expect(loadProcedureOptions(handle.db, { includeLinkedEquipment: true })[0]?.published?.linkedEquipmentIds).toBeUndefined();
+});
+
 it("keeps explicitly authored equipment even when a different installed unit owns a cited file", () => {
   writeTx(handle.db, db => db.update(procedure).set({ sourceAssetId: "retired" }).where(eq(procedure.id, "care")).run());
   const source = readProcedureStart(handle.db, "current");

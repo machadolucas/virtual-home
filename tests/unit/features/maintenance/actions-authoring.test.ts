@@ -705,6 +705,86 @@ describe("recurring schedules from a file", () => {
     expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([{ assetId: unit, procedureVersionId: instructions.versionId }]);
   });
 
+  it("keeps the unit that opened shared instructions and never falls back to another filing", async () => {
+    const { db } = world.handle;
+    const manual = file();
+    const a = makeAsset(world, { name: "Pump" });
+    const b = makeAsset(world, { name: "Pump" });
+    const instructions = expectOk(await createProcedure({
+      title: "Rinse filter", sourceFile: { id: manual.id, page: 1 }, writtenSteps: [{ title: "Rinse", bodyMd: null }],
+    }));
+    writeTx(db, tx => tx.insert(attachmentLink).values([
+      { id: "first", attachmentId: manual.id, entityKind: "asset", entityId: a, role: "manual" },
+      { id: "second", attachmentId: manual.id, entityKind: "asset", entityId: b, role: "manual" },
+    ]).run());
+    const request = {
+      expectedAccountId: world.lucas.id, expectedProcedureVersionId: instructions.versionId, expectedLinkedEquipmentId: b,
+      instructionOriginId: b, expectedEquipmentStatus: "installed", seed: { kind: "user_chosen", date: "2026-09-10" },
+      plan: planFields(b, { procedureId: instructions.procedureId, scheduleFormKind: "one_off", rule: { v: 1, kind: "one_off" } }),
+    };
+    // An ordinary start in the procedure library still requires an unambiguous filing.
+    expect(expectFail(await createPlan({ ...request, instructionOriginId: undefined }))).toMatchObject({
+      error: "plan_linked_equipment_changed", details: { linkedEquipmentIds: [a, b].sort() },
+    });
+    for (const change of [
+      { instructionOriginId: a }, { expectedLinkedEquipmentId: undefined }, { expectedProcedureVersionId: undefined },
+      { plan: { ...request.plan, target: `asset:${a}` } }, { sourceFile: input(b, manual.id, 1).sourceFile },
+    ]) {
+      expect(expectFail(await createPlan({ ...request, ...change })).error).toBe("invalid_request");
+    }
+    signIn(world.marja.id);
+    expect(expectFail(await createPlan(request)).error).toBe("plan_linked_account_changed");
+    signIn(world.lucas.id);
+    const draft = { ...request, idempotencyKey: "shared-instructions-task" };
+    const saved = expectOk(await createPlan(draft));
+    writeTx(db, tx => tx.delete(attachmentLink).where(eq(attachmentLink.id, "second")).run());
+    expect(expectOk(await createPlan(draft))).toEqual(saved);
+    expect(expectFail(await createPlan(request))).toMatchObject({
+      error: "plan_linked_equipment_changed", details: { linkedEquipmentIds: [a] },
+    });
+    expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([{ assetId: b, procedureVersionId: instructions.versionId }]);
+    expect(db.select().from(planFileCitation).all()).toEqual([]);
+    expect(db.select().from(completion).all()).toEqual([]);
+  });
+
+  it("checks current instructions, authorship and replacement before scheduling from a shared file", async () => {
+    const { db } = world.handle;
+    const manual = file();
+    const original = makeAsset(world);
+    const other = makeAsset(world);
+    const sourceFile = { id: manual.id, page: 1 };
+    const writtenSteps = [{ title: "Clean filter", bodyMd: null }];
+    const shared = expectOk(await createProcedure({ title: "Shared care", sourceFile, writtenSteps }));
+    const authored = expectOk(await createProcedure({ title: "Individual care", sourceFile, writtenSteps, sourceAssetId: other }));
+    writeTx(db, tx => tx.insert(attachmentLink).values([
+      { id: "first", attachmentId: manual.id, entityKind: "asset", entityId: original, role: "manual" },
+      { id: "second", attachmentId: manual.id, entityKind: "asset", entityId: other, role: "document" },
+    ]).run());
+    const request = {
+      expectedAccountId: world.lucas.id, expectedProcedureVersionId: shared.versionId, expectedLinkedEquipmentId: original,
+      instructionOriginId: original, expectedEquipmentStatus: "installed", seed: { kind: "start_now" },
+      plan: planFields(original, { procedureId: shared.procedureId }),
+    };
+    expect(expectFail(await createPlan({ ...request, expectedProcedureVersionId: authored.versionId })).error)
+      .toBe("task_instructions_changed");
+    expect(expectFail(await createPlan({ ...request, expectedProcedureVersionId: authored.versionId,
+      plan: planFields(original, { procedureId: authored.procedureId }) }))).toMatchObject({
+      error: "plan_linked_equipment_changed", details: { linkedEquipmentIds: [] },
+    });
+    // A replacement may be recorded even when the old status still says installed.
+    writeTx(db, tx => tx.update(asset).set({ replacedByAssetId: other }).where(eq(asset.id, original)).run());
+    expect(expectFail(await createPlan(request))).toMatchObject({
+      error: "plan_linked_equipment_changed", details: { linkedEquipmentIds: [other] },
+    });
+    expect(db.select().from(maintenancePlan).all()).toEqual([]);
+    writeTx(db, tx => tx.update(asset).set({ replacedByAssetId: null }).where(eq(asset.id, original)).run());
+    expectOk(await createPlan(request));
+    writeTx(db, tx => tx.update(procedure).set({ archivedAtMs: clock.now() }).where(eq(procedure.id, shared.procedureId)).run());
+    expect(expectFail(await createPlan(request)).error).toBe("task_instructions_changed");
+    expect(db.select().from(maintenanceOccurrence).all()).toMatchObject([{ assetId: original, procedureVersionId: shared.versionId }]);
+    expect(db.select().from(planFileCitation).all()).toEqual([]);
+  });
+
   it("binds reused steps to the exact page, equipment and account, and replays the reviewed version", async () => {
     const { db } = world.handle;
     const manual = file();

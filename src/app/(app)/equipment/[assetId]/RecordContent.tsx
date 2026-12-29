@@ -338,7 +338,7 @@ export default async function EquipmentDetailPage({
                   <ul aria-labelledby={`equipment-file-instructions-${asset.id}`}>
                     {detail.fileInstructions.map(item => (
                       <li key={item.id} className="flex flex-wrap items-baseline gap-x-2">
-                        <Link href={`/procedures/${item.id}`} scroll={false} prefetch={false}
+                        <Link href={{ pathname: `/procedures/${item.id}`, query: { fromEquipment: asset.id } }} scroll={false} prefetch={false}
                           className="inline-flex min-h-11 max-w-full items-center text-sm font-medium text-accent-text underline underline-offset-2 [overflow-wrap:anywhere] md:min-h-8">
                           {item.title}
                         </Link>

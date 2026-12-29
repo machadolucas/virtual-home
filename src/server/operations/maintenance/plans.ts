@@ -347,12 +347,16 @@ export const createPlan = action(
     expectedMaterialUnits,
     expectedProcedureVersionId: id.optional(),
     expectedLinkedEquipmentId: id.optional(),
+    instructionOriginId: id.optional(),
     sourceFile: planSourceFile.optional(),
     idempotencyKey: idempotencyKey.optional(),
   }).refine(input => !(input.sourceFile && input.idempotencyKey), {
     message: "A schedule from a file uses its own confirmation key.",
   }).refine(input => !input.sourceFile?.fromEquipmentId || input.sourceFile.fromEquipmentId === input.expectedLinkedEquipmentId, {
     message: "The equipment that opened this file must be the linked target.",
+  }).refine(input => !input.instructionOriginId || (!input.sourceFile && input.expectedProcedureVersionId &&
+    input.instructionOriginId === input.expectedLinkedEquipmentId), {
+    message: "The equipment that opened these instructions must be the linked target.",
   }).refine(input => !input.expectedLinkedEquipmentId ||
     ((input.sourceFile || input.expectedProcedureVersionId) &&
       input.plan.target === `asset:${input.expectedLinkedEquipmentId}`), {
@@ -435,11 +439,12 @@ export const createPlan = action(
           linkedEquipmentIds = source.current.linkedEquipmentIds;
         }
         // A filing can change independently of the instructions and the equipment's status.
-        // Opening a shared file from a specific unit identifies the intended link.
+        // Opening a shared file or its instructions from a specific unit identifies the intended link.
         // Without this context a single matching link must still be the only one.
         if (input.expectedLinkedEquipmentId) {
           const ids = sourceFile ? linkedFileEquipmentIds(tx, sourceFile.id) : linkedEquipmentIds ?? [];
-          if (!ids.includes(input.expectedLinkedEquipmentId) || (!sourceFile?.fromEquipmentId && ids.length !== 1)) {
+          const origin = sourceFile?.fromEquipmentId ?? input.instructionOriginId;
+          if (!ids.includes(input.expectedLinkedEquipmentId) || (!origin && ids.length !== 1)) {
             throw new ConflictError("plan_linked_equipment_changed", "Check which equipment this work applies to.", {
               linkedEquipmentIds: ids,
             });

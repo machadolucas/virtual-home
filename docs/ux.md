@@ -622,8 +622,11 @@ recurring plan. If the instructions were written on an installed unit, that equi
 selected and can be changed. For instructions made from a saved manual or other cited document,
 both a one-time task and a recurring schedule select the one installed unit linked to the files
 cited by that version. The field explains the choice. You can pick another unit, system or room.
-When several units share the files, their room and model help identify
-the right one. General instructions leave the choice open. If the original unit is
+When several units share the files, opening the instructions from Equipment keeps that unit
+selected, including after viewing another version. Each unit has its own draft. If the unit
+loses the link, the form keeps your other entries and asks you to choose the target again.
+From the Procedures library, the linked units appear first with their rooms and models.
+General instructions leave the choice open. If the original unit is
 out of service, the form identifies it and asks where the work should happen. Creating instructions
 on their own leaves schedules and work history untouched.
 Existing recurring schedules appear with their targets and status. A schedule waiting for a

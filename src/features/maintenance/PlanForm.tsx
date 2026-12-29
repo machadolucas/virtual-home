@@ -99,7 +99,7 @@ export interface PlanFormProps {
   accountId: string;
   mode: "create" | "edit";
   taskEntry?: boolean;
-  procedureStart?: ProcedureStart;
+  procedureStart?: ProcedureStart & { fromEquipmentId?: string };
   fileStart?: ScheduleFileStart & { fromEquipmentId?: string; expectedAccountId: string };
   unavailableTarget?: "equipment" | "system";
   planId?: string;
@@ -134,7 +134,14 @@ type TargetChoice = {
   reviewIds?: string[];
 };
 
-function linkedChoice(ids: string[] | undefined, targets: readonly PickerOption[]): TargetChoice {
+function linkedChoice(ids: string[] | undefined, targets: readonly PickerOption[], origin?: string): TargetChoice {
+  // Only the unit that opened the document or instructions can carry over.
+  // Even a single remaining link might be a different unit after an edit.
+  if (origin) {
+    return ids?.includes(origin) && targets.some(option => option.value === `asset:${origin}`)
+      ? { value: `asset:${origin}`, inferredId: origin }
+      : { value: "", reviewIds: ids ?? [] };
+  }
   const id = ids?.length === 1 ? ids[0] : undefined;
   const value = `asset:${id}`;
   return id && targets.some(option => option.value === value) ? { value, inferredId: id } : { value: "" };
@@ -204,17 +211,10 @@ export function PlanForm({
   const showOptions = !taskEntry || optionsOpen;
   const [choice, setChoice] = useState<TargetChoice>(() => {
     if (!creating || initial?.target || unavailableTarget) return { value: initial?.target ?? "" };
-    if (fileStart?.fromEquipmentId) {
-      // Only the unit whose document was opened can carry over. Even one
-      // remaining link could be a different unit after an edit.
-      const id = fileStart.fromEquipmentId;
-      return fileStart.linkedEquipmentIds.includes(id) && targets.some(option => option.value === `asset:${id}`)
-        ? { value: `asset:${id}`, inferredId: id }
-        : { value: "", reviewIds: fileStart.linkedEquipmentIds };
-    }
+    if (fileStart) return linkedChoice(fileStart.linkedEquipmentIds, targets, fileStart.fromEquipmentId);
     const instructions = procedureStart && procedureStart.opened.id === procedureStart.current?.id
       ? procedureStart.opened : null;
-    return linkedChoice(fileStart?.linkedEquipmentIds ?? instructions?.linkedEquipmentIds, targets);
+    return instructions ? linkedChoice(instructions.linkedEquipmentIds, targets, procedureStart?.fromEquipmentId) : { value: "" };
   });
   const chosenTarget = choice.value;
   const [unavailableTargets, setUnavailableTargets] = useState<string[]>([]);
@@ -425,7 +425,8 @@ export function PlanForm({
   ] : targetOptions;
   let targetHelp = selectedTarget?.hint || (creating ? undefined : "Choose the equipment, system or place this plan is for.");
   if (choice.inferredId && target) {
-    const reason = fileStart?.fromEquipmentId ? "Selected from equipment" : fileStart ? "Selected from this file"
+    const reason = fileStart?.fromEquipmentId || procedureStart?.fromEquipmentId
+      ? "Selected from equipment" : fileStart ? "Selected from this file"
       : "Selected from the files cited in these instructions";
     targetHelp = [reason, selectedTarget?.hint].filter(Boolean).join(" · ");
   } else if (!target && (unavailableTarget || chosenTarget)) {
@@ -450,7 +451,7 @@ export function PlanForm({
     if (choice.reviewIds) {
       setChoice({ value: "", reviewIds: version?.linkedEquipmentIds ?? [] });
     } else if (choice.inferredId || (!choice.value && !unavailableTarget)) {
-      const next = linkedChoice(version?.linkedEquipmentIds, eligibleTargets);
+      const next = linkedChoice(version?.linkedEquipmentIds, eligibleTargets, version ? procedureStart?.fromEquipmentId : undefined);
       setChoice(choice.inferredId && next.value !== choice.value
         ? { value: "", reviewIds: version?.linkedEquipmentIds ?? [] } : next);
     }
@@ -533,6 +534,7 @@ export function PlanForm({
           plan: planPayload(),
           expectedAccountId: (expectedMaterialUnits.length || choice.inferredId) && !fileStart ? editorAccount : undefined,
           expectedLinkedEquipmentId: choice.inferredId,
+          instructionOriginId: choice.inferredId ? procedureStart?.fromEquipmentId : undefined,
           expectedMaterialUnits: expectedMaterialUnits.length ? expectedMaterialUnits : undefined,
           seed: seedPayload(),
           expectedEquipmentStatus: target.startsWith("asset:") ? "installed" : undefined,
@@ -1016,6 +1018,7 @@ export function PlanForm({
           )}
           {procedureStart && (instructionVersion ? (
             <ProcedureStartDetails procedureId={procedureId}
+              fromEquipmentId={procedureStart.fromEquipmentId}
               taskEntry={taskEntry}
               sourceEquipment={procedureId === procedureStart.procedureId ? procedureStart.sourceEquipment?.name : undefined}
               title={procedures.find(option => option.value === procedureId)?.label ?? procedureStart.title}

@@ -10,6 +10,7 @@ import { loadProcedureOptions, loadProviders, listMaterialOptions } from "@/serv
 import { readScheduleFileStart } from "@/server/queries/maintenance/planFile";
 import { citedFileHref, parseFilePage } from "@/features/maintenance/fileScheduleSource";
 import { readProcedureStart } from "@/server/queries/maintenance/procedureStart";
+import { parseInstructionSource, procedureHref } from "@/features/maintenance/instructionSource";
 import { listPlanTargets } from "@/server/queries/maintenance/targets";
 
 export const metadata: Metadata = { title: "New plan" };
@@ -32,7 +33,8 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
   const name = entrySources.find(key => search?.[key] !== undefined) ?? "equipment";
   const value = search?.[name] ?? null;
   const exclude = entrySources.filter(key => key !== name);
-  if (Array.isArray(value) || (value !== null && value.length > (name === "filePage" ? 135 : 64)) ||
+  const maxLength = name === "filePage" ? 135 : name === "instructions" ? 129 : 64;
+  if (Array.isArray(value) || (value !== null && value.length > maxLength) ||
       exclude.some(key => search?.[key] !== undefined)) {
     redirect(`${href}?${name}=`);
   }
@@ -42,7 +44,9 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
   const equipment = name === "equipment" ? value : null;
   const citation = filePage && !taskEntry ? parseFilePage(filePage) : null;
   const file = citation ? readScheduleFileStart(db, citation.fileId, citation.page) : null;
-  const source = instructions ? readProcedureStart(db, instructions) : null;
+  const entry = instructions ? parseInstructionSource(instructions) : null;
+  const source = entry ? readProcedureStart(db, entry.versionId) : null;
+  const origin = source?.sourceEquipment ? undefined : entry?.fromEquipmentId;
   const unavailableInstructions = instructions !== null && !source;
   const unavailableFile = filePage !== null && !file;
   const targets = unavailableInstructions || unavailableFile ? [] : listPlanTargets(db);
@@ -67,7 +71,7 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
         mode="create"
         taskEntry={taskEntry}
         targets={targets}
-        procedureStart={source ?? undefined}
+        procedureStart={source ? { ...source, fromEquipmentId: origin } : undefined}
         fileStart={file ? { ...file, fromEquipmentId: citation?.fromEquipmentId, expectedAccountId: session.user.id } : undefined}
         initial={{ title: source?.title, procedureId: source?.procedureId, target: selected?.value }}
         unavailableTarget={selected ? undefined : system !== null ? "system" : sourceUnitId !== null ? "equipment" : undefined}
@@ -89,7 +93,7 @@ export default async function NewPlanPage({ taskSearchParams, planSearchParams, 
     ? source ? `Add work from ${source.title}` : selected ? `Add work for ${selected.label}` : "Add work"
     : file ? `Schedule from ${file.name}${file.page === null ? "" : ` · page ${file.page}`}` : source ? `Schedule maintenance from ${source.title}` : selected ? `Schedule maintenance for ${selected.label}` : "New maintenance plan";
   const hub = file ? citedFileHref(file.fileId, file.page, citation?.fromEquipmentId)
-    : source ? `/procedures/${source.procedureId}`
+    : source ? procedureHref(source.procedureId, undefined, origin ? [origin] : [])
     : system && selected ? `/equipment/systems?system=${encodeURIComponent(system)}`
     : taskEntry ? "/today" : "/plans";
   return (

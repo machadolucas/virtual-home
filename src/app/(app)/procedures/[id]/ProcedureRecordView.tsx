@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { instructionKey, procedureHref } from "@/features/maintenance/instructionSource";
 import { ArrowLeft, Pencil } from "lucide-react";
 import { confirmDiscardEdits, recordHasUnsavedEdits } from "@/features/forms/unsaved";
 import { RecordSurface, usePreviousRecordView } from "@/features/records/RecordSurface";
@@ -10,6 +11,24 @@ import { useRecordActivity } from "@/features/records/RecordActivity";
 import { ProcedureEditor, type ProcedureEditorProps } from "@/features/maintenance/ProcedureEditor";
 import { Button } from "@/ui";
 import { PageHeader, PageScroll } from "@/ui/shell/Page";
+
+/** A parked editor can be reopened from another unit without replacing its
+ * draft. Read the current origin when rendering its links. */
+export function ProcedureLink({ destination, children, className, current }: {
+  destination: { id: string; version?: string } | { entry: "task" | "plan"; version: string };
+  children: ReactNode;
+  className: string;
+  current?: boolean;
+}) {
+  const origins = useSearchParams().getAll("fromEquipment");
+  if ("id" in destination) {
+    return <Link href={procedureHref(destination.id, destination.version, origins)} prefetch={false}
+      scroll={false} aria-current={current || undefined} className={className}>{children}</Link>;
+  }
+  const query = new URLSearchParams({ instructions: instructionKey(destination.version, origins) });
+  return <Link href={destination.entry === "task" ? `/tasks/new?${query}` : `/plans/new?${query}`}
+    scroll={false} className={className}>{children}</Link>;
+}
 
 interface ProcedureViewProps {
   title: string;

@@ -12,7 +12,7 @@ import { loadMembers, maintenanceContext } from "@/server/queries/maintenance/co
 import { listMaterialOptions } from "@/server/queries/maintenance/plans";
 import { loadProcedureDetail, type ProcedureDetail } from "@/server/queries/maintenance/procedures";
 import { SourceScheduleLinks } from "@/features/maintenance/SourceScheduleLinks";
-import { ProcedureSurface } from "./ProcedureRecordView";
+import { ProcedureLink, ProcedureSurface } from "./ProcedureRecordView";
 
 export const metadata: Metadata = { title: "Procedure" };
 
@@ -38,15 +38,15 @@ export default async function ProcedurePage(props: {
   const [firstTask, ...otherTasks] = detail.openTasks;
   const startVersion = search.version === undefined && detail.archivedAtMs === null &&
     shown?.status === "published" && shown.versionId === detail.currentVersionId
-    ? encodeURIComponent(shown.versionId) : null;
+    ? shown.versionId : null;
   const history = detail.versions.filter((version) => version.status !== "draft");
   const schedules = detail.schedules;
   const scheduleAction = startVersion && (
-    <Link href={`/plans/new?instructions=${startVersion}`}
+    <ProcedureLink destination={{ entry: "plan", version: startVersion }}
       className={schedules.length ? "inline-flex min-h-11 items-center text-accent-text underline md:min-h-8" :
         `${buttonClasses({ variant: "secondary", size: "sm" })} min-h-11 md:min-h-8`}>
       {schedules.length ? "Create another schedule" : "Schedule maintenance"}
-    </Link>
+    </ProcedureLink>
   );
 
   const editVersion = detail.editor?.version;
@@ -110,9 +110,9 @@ export default async function ProcedurePage(props: {
             </Badge>
           ) : null}
           {requestedVersion !== undefined && detail.currentVersionId !== null ? (
-            <Link href={`/procedures/${detail.id}`} prefetch={false} className={buttonClasses({ variant: "secondary", size: "sm" })}>
+            <ProcedureLink destination={{ id: detail.id }} className={buttonClasses({ variant: "secondary", size: "sm" })}>
               View current procedure
-            </Link>
+            </ProcedureLink>
           ) : null}
         </>
       ),
@@ -129,14 +129,13 @@ export default async function ProcedurePage(props: {
                 className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line px-4 py-2.5 last:border-b-0"
               >
                 <span className="flex flex-wrap items-baseline gap-2 text-sm">
-                  <Link
-                    href={`/procedures/${detail.id}?version=${version.id}`}
-                    prefetch={false}
-                    aria-current={version.id === shown?.versionId ? "true" : undefined}
+                  <ProcedureLink
+                    destination={{ id: detail.id, version: version.id }}
+                    current={version.id === shown?.versionId}
                     className="vh-tnum text-ink hover:text-accent-text hover:underline"
                   >
                     v{version.version}
-                  </Link>
+                  </ProcedureLink>
                   <Badge tone={version.id === detail.currentVersionId ? "ok" : "unknown"} size="sm">
                     {version.id === detail.currentVersionId ? "Current" : "Earlier"}
                   </Badge>
@@ -183,10 +182,10 @@ export default async function ProcedurePage(props: {
             )}
             {startVersion && (
               <div className="flex flex-wrap items-center gap-2">
-                <Link href={`/tasks/new?instructions=${startVersion}`} className={firstTask ? "inline-flex min-h-11 items-center px-2 text-accent-text underline md:min-h-8" :
+                <ProcedureLink destination={{ entry: "task", version: startVersion }} className={firstTask ? "inline-flex min-h-11 items-center px-2 text-accent-text underline md:min-h-8" :
                   `${buttonClasses({ variant: "secondary", size: "sm" })} min-h-11 md:min-h-8`}>
                   {firstTask ? "Start another task" : "Start a task with these instructions"}
-                </Link>
+                </ProcedureLink>
                 {schedules.length === 0 ? scheduleAction : (
                   <section aria-label="Schedules using these instructions" className="mt-1 basis-full">
                     <h3 className="font-semibold text-ink">Schedules using these instructions</h3>

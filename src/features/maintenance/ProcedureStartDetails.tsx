@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { Button } from "@/ui";
+import { procedureHref } from "./instructionSource";
 import type { PublishedVersion } from "@/server/queries/maintenance/procedureStart";
 import type { ActionFailure } from "./useAction";
 
@@ -18,9 +19,10 @@ export function changedTaskInstructions(failure: ActionFailure | null, expected:
   return null;
 }
 
-export function ProcedureStartDetails({ procedureId, title, sourceEquipment, taskEntry, expected, latest, onChooseLatest, remove }: {
+export function ProcedureStartDetails({ procedureId, title, sourceEquipment, fromEquipmentId, taskEntry, expected, latest, onChooseLatest, remove }: {
   procedureId: string; title: string; expected: PublishedVersion; latest: PublishedVersion | null;
   sourceEquipment?: string; taskEntry: boolean;
+  fromEquipmentId?: string;
   onChooseLatest: (version: PublishedVersion) => void; remove: () => void;
 }) {
   const changed = latest?.id !== expected.id;
@@ -35,7 +37,7 @@ export function ProcedureStartDetails({ procedureId, title, sourceEquipment, tas
             : `These instructions are no longer available for new work. Choose another procedure under ${taskEntry ? "Repeat or add details" : "More plan details"}, or remove the instructions.`}</p>
           <div className="mt-2 flex flex-wrap items-center gap-3">
             {latest ? <>
-              <Link href={`/procedures/${procedureId}?version=${encodeURIComponent(latest.id)}`} scroll={false} className="text-accent-text underline">
+              <Link href={procedureHref(procedureId, latest.id, fromEquipmentId ? [fromEquipmentId] : [])} scroll={false} className="text-accent-text underline">
                 Review version {latest.version}
               </Link>
               <Button size="sm" onClick={() => onChooseLatest(latest)}>Use version {latest.version}</Button>

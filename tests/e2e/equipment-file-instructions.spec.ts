@@ -45,7 +45,8 @@ test("open one manual's published steps from either unit sharing that file", asy
     await expect(equipment.getByRole("heading", { name, exact: true })).toBeVisible();
     await expect(shared.getByText(`${filename} · page 2`, { exact: true })).toBeVisible();
     const steps = shared.getByRole("link", { name: title, exact: true });
-    await expect(steps).toHaveAttribute("href", published);
+    const equipmentId = new URL(page.url()).pathname.split("/").at(-1)!;
+    await expect(steps).toHaveAttribute("href", `${published}?fromEquipment=${encodeURIComponent(equipmentId)}`);
     await steps.press("Enter");
     await expect(instructions.getByText(/1\s*Rinse the removable strainer\.$/)).toBeVisible();
   }
