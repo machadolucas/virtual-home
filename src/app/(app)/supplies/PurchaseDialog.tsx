@@ -11,7 +11,7 @@ import { formatDate } from "@/features/maintenance/dueDate";
 import { Button, Dialog, Field, Input, Select, Textarea } from "@/ui";
 import { formatMilli, formatQuantity, isWholeUnit, parseQuantityToMilli, readOptionalQuantity, readPrice } from "@/features/inventory/units";
 import { useAction } from "@/features/settings/actionClient";
-import { currentShoppingRequest, shoppingAccountChanged, type OutstandingRequest } from "@/features/inventory/shoppingRequest";
+import { countingChanged, currentShoppingRequest, shoppingAccountChanged, type OutstandingRequest } from "@/features/inventory/shoppingRequest";
 import type { AddPurchaseInput } from "@/server/actions/inventory/schemas";
 import { addPurchase } from "@/server/actions/inventory/stock";
 
@@ -53,7 +53,11 @@ const NEW_LOT = "__new_lot";
 const NO_STORAGE = "__no_storage";
 const OPTIONAL_FIELDS = ["lotId", "storagePlaceId", "unitPriceCents", "occurredOn", "notes"];
 
-export function PurchaseDialog(props: PurchaseDialogProps) {
+export function PurchaseDialog(current: PurchaseDialogProps) {
+  // Shopping pins the receipt above its rows. Direct purchases also keep
+  // their original item, units and account while the editor is parked.
+  const [reviewed, setReviewed] = useState(current);
+  const props = current.shopping ? current : reviewed;
   const router = useRouter();
   const shopping = props.shopping;
   const active = useRecordActivity();
@@ -66,7 +70,6 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
     if (element) element.open = detailsExpanded.current;
   }, []);
   const [open, setOpen] = useState(false);
-  const [account, setAccount] = useState(props.accountId);
   const [request, setRequest] = useState(props.request);
   const [applyRequest, setApplyRequest] = useState(true);
   const [changedRequest, setChangedRequest] = useState<ReturnType<typeof currentShoppingRequest>>(null);
@@ -112,15 +115,15 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
 
   function resetDirectReceipt() {
     setParked(false);
-    setAccount(props.accountId);
-    setRequest(props.request);
+    setReviewed(current);
+    setRequest(current.request);
     setApplyRequest(true);
     setChangedRequest(null);
     setSubmitted(null);
     setQty("1");
     setPriceText("");
     setNotes("");
-    setOccurredOn(props.today);
+    setOccurredOn(current.today);
     setLotId(NO_LOT);
     setLotLabel("");
     setLotExpiry("");
@@ -153,6 +156,7 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
     messages: {
       shopping_request_changed: "The one-time quantity changed. Review it before recording this receipt.",
       shopping_account_changed: shoppingAccountChanged,
+      supply_counting_changed: countingChanged,
       purchase_request_conflict: shopping
         ? "This submission already recorded different purchase details. Open the supply and check its stock movements before recording another receipt."
         : "This submission already recorded different purchase details. Reload this item and check its ledger before recording another purchase.",
@@ -170,10 +174,11 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
   });
 
   const uncertain = call.unconfirmed || call.error === shoppingAccountChanged;
+  const stale = call.error === countingChanged;
   const future = Boolean(receiptDate && receiptDate > props.today);
   const edited = !applyRequest || changedRequest !== null || qty !== (shopping ? "" : "1") || lotId !== NO_LOT || placeId !== NO_LOT ||
     priceText !== "" || occurredOn !== props.today || notes !== "";
-  const protectReceipt = !shopping && (open || parked) && (edited || uncertain || call.pending);
+  const protectReceipt = !shopping && (open || parked) && (edited || uncertain || stale || call.pending);
   useEffect(() => {
     const scope = draftScope.current;
     if (!scope || !protectReceipt) return;
@@ -191,10 +196,10 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
     if (call.pending) return;
     detailsExpanded.current = optionalDetails.current?.open ?? false;
     if (shopping) {
-      shopping.onDismiss(uncertain || (!cancel && edited));
+      shopping.onDismiss(uncertain || (!cancel && (edited || stale)));
     } else {
       setOpen(false);
-      setParked(edited || uncertain);
+      setParked(edited || uncertain || stale);
       if (cancel && !uncertain) {
         call.reset();
         resetDirectReceipt();
@@ -363,9 +368,10 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
         : `Add what arrived to the stock of ${props.partName}.`}
       footer={
         <>
-          <Button variant="ghost" onClick={() => dismiss(true)} disabled={call.pending}>
-            {uncertain ? "Close" : "Cancel"}
+          <Button variant="ghost" onClick={() => dismiss(!stale)} disabled={call.pending}>
+            {stale ? "Close for now" : uncertain ? "Close" : "Cancel"}
           </Button>
+          {stale ? <Button onClick={() => { dismiss(true); router.refresh(); }}>Discard and refresh</Button> :
           <Button
             variant="primary"
             loading={call.pending}
@@ -375,7 +381,8 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
               if (changedRequest || lotError || quantity === null || quantityError !== null || price.error !== null || dateError !== null) return;
               const input = {
                 partId: props.partId,
-                expectedAccountId: account,
+                expectedAccountId: props.accountId,
+                expectedQuantity: { unit: props.unit, trackingMode: props.trackingMode },
                 ...(applyRequest && request && !future ? { shoppingRequestVersion: request.version } : {}),
                 qtyMilli: quantity,
                 lotId: newLot || lotId === NO_LOT ? null : lotId,
@@ -392,11 +399,11 @@ export function PurchaseDialog(props: PurchaseDialogProps) {
             }}
           >
             {uncertain ? "Confirm purchase" : shopping ? "Record receipt" : "Record it"}
-          </Button>
+          </Button>}
         </>
       }
     >
-      <fieldset disabled={call.pending || uncertain} className="flex min-w-0 flex-col gap-4">
+      <fieldset disabled={call.pending || uncertain || stale} className="flex min-w-0 flex-col gap-4">
         <Field
           label="How much arrived"
           required

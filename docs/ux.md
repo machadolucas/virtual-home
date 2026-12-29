@@ -148,6 +148,12 @@ supply and role when its amount changes. Cancel discards the draft, and saving c
 changes made elsewhere before replacing the list. An archived item can stay on the list
 or be removed. Parts-list kits do not show a shortage for the kit itself.
 
+On installed equipment, **Count stock** updates the shared balance of a stocked supply.
+Count all the spares on the shelf or choose one lot. A count starts blank and accepts zero.
+The same supply has one count action even when it serves several roles. Before saving, the
+app checks the balance and that the equipment still uses the item. The amount per change
+stays the same.
+
 Use **New supply** within **Edit consumables** to save an item without leaving the equipment
 record. Enter its unit and amount per change, then choose its role. An unfinished line keeps
 your notes. Canceling the equipment edit leaves the catalog item in Supplies with no stock
@@ -163,6 +169,16 @@ lists installed and planned units, roles and quantities per change. **What it fi
 separate fit records and their confidence. Choose **Set amount** there to open that unit’s
 editor with the supply selected. Review the role and amount before saving. Recording a possible
 fit alone has no effect on a task or on stock.
+
+For supplies counted in whole units, enter whole numbers for the reorder threshold,
+target and supplier pack size. An unrelated edit keeps older fractional values.
+Shopping rounds up the final quantity to buy and ignores fractional packs for these
+items. Stock, demand and the projected balance keep their recorded precision.
+
+Shopping requests, arrivals, purchases, shelf counts and usage entries keep their
+original unit and counting method while open. If another member changes those settings
+before the first entry, the save leaves stock and requests alone. **Close for now** keeps
+your entry for reference. **Discard and refresh** loads the updated supply.
 
 On an installed unit, **Use on matching units** offers the same supply, role and amount to
 other installed units with the same product identity. Review the locations and select the units

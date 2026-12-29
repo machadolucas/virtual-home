@@ -22,7 +22,7 @@ import {
   TRACKING_MODE_HELP,
   TRACKING_MODE_LABEL,
   readLeadTimeDays,
-  readOptionalQuantity,
+  readRestockQuantity,
   readRowQuantity,
 } from "@/features/inventory/units";
 import { confirmDiscardEdits } from "@/features/forms/unsaved";
@@ -175,8 +175,9 @@ export function PartForm({
   const duplicateEquipment = compatibilityErrors.some(Boolean);
 
   const leadTime = readLeadTimeDays(form.leadTimeDays);
-  const threshold = readOptionalQuantity(form.reorderThreshold);
-  const target = readOptionalQuantity(form.reorderTarget);
+  const previous = editing && initial.unit === form.unit && initial.trackingMode === form.trackingMode ? initial : undefined;
+  const threshold = readRestockQuantity(form.reorderThreshold, form.trackingMode, previous?.reorderThreshold);
+  const target = readRestockQuantity(form.reorderTarget, form.trackingMode, previous?.reorderTarget);
   const targetError = target.error ?? (threshold.qtyMilli !== null && target.qtyMilli !== null && target.qtyMilli < threshold.qtyMilli
     ? "Must be at least the reorder threshold." : null);
   const invalidPolicy = threshold.error !== null || targetError !== null || leadTime.error !== null;
@@ -442,7 +443,7 @@ export function PartForm({
             aria-errormessage={errorId}
             value={form.reorderThreshold}
             onChange={(event) => set("reorderThreshold", event.target.value)}
-            inputMode="decimal"
+            inputMode={form.trackingMode === "discrete" ? "numeric" : "decimal"}
             placeholder="1"
             trailing={<span className="text-xs text-ink-3">{form.unit}</span>}
           />
@@ -462,7 +463,7 @@ export function PartForm({
             aria-errormessage={errorId}
             value={form.reorderTarget}
             onChange={(event) => set("reorderTarget", event.target.value)}
-            inputMode="decimal"
+            inputMode={form.trackingMode === "discrete" ? "numeric" : "decimal"}
             placeholder="2"
             trailing={<span className="text-xs text-ink-3">{form.unit}</span>}
           />

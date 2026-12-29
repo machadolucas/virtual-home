@@ -143,8 +143,12 @@ export const upsertLotInput = z.object({
 });
 
 const shoppingVersion = z.string().min(1).max(200);
+// Optional for older forms and clients. Both fields are required for a reviewed quantity.
+const expectedQuantity = partFields.pick({ unit: true, trackingMode: true }).strict().optional();
+
 export const setShoppingRequestInput = z.object({
   partId: z.string().min(1),
+  expectedQuantity,
   remainingMilli: milli.nonnegative(),
   expectedVersion: shoppingVersion.nullable(),
   expectedAccountId: z.string().min(1),
@@ -154,6 +158,7 @@ export const setShoppingRequestInput = z.object({
 export const addPurchaseInput = z.object({
   requestId: z.string().min(8).max(200).optional(),
   expectedAccountId: z.string().min(1).optional(),
+  expectedQuantity,
   shoppingRequestVersion: shoppingVersion.optional(),
   partId: z.string().min(1),
   qtyMilli: positiveMilli,
@@ -175,6 +180,8 @@ export const addPurchaseInput = z.object({
 
 export const recordUseInput = z.object({
   partId: z.string().min(1),
+  expectedAccountId: z.string().min(1).optional(),
+  expectedQuantity,
   qtyMilli: positiveMilli,
   lotId: z.string().min(1).nullable().optional(),
   notes: optionalText,
@@ -183,12 +190,18 @@ export const recordUseInput = z.object({
 
 export const stockTakeInput = z.object({
   partId: z.string().min(1),
+  equipmentSource: z.object({ assetId: z.string().min(1), partName: z.string().min(1) }).strict().optional(),
+  expectedAccountId: z.string().min(1).optional(),
+  expectedQuantity,
   countedMilli: milli.nonnegative(),
   expectedBalanceMilli: milli.optional(),
   lotId: z.string().min(1).nullable().optional(),
   occurredOn: localDate.optional(),
   notes: optionalText,
   idempotencyKey: z.string().min(8).max(200).optional(),
+}).refine(input => !input.equipmentSource || (input.expectedAccountId && input.expectedQuantity &&
+  input.expectedBalanceMilli !== undefined && !input.occurredOn && input.idempotencyKey), {
+  message: "Review today's stock in the equipment record before counting.",
 });
 
 export const explodeKitInput = z.object({

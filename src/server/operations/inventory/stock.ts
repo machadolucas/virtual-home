@@ -3,7 +3,10 @@ import "server-only";
 import { saveLot } from "./lot";
 import { createHash } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
-import { appAlert, idempotencyKey, PURCHASE_RECEIPT_PREFIX, SHOPPING_REQUEST_RECEIPT_PREFIX, stockTransaction } from "@/db/schema";
+import {
+  appAlert, asset, assetConsumable, idempotencyKey, partLot,
+  PURCHASE_RECEIPT_PREFIX, SHOPPING_REQUEST_RECEIPT_PREFIX, stockTransaction,
+} from "@/db/schema";
 import { revalidatePath } from "@/server/operations/core";
 import { getDb, writeTx, type Db } from "@/db/client";
 import {
@@ -72,6 +75,22 @@ function confirmShoppingAccount(expected: string | undefined, userId: string) {
   if (expected !== undefined && expected !== userId) throw new HttpError(403, "shopping_account_changed");
 }
 
+/** A first request or movement can race an edit to the item's unit. Check only
+ * new writes inside the transaction so a lost reply can still be recovered. */
+function reviewedPart(tx: Db, input: {
+  partId: string;
+  expectedQuantity?: Pick<ReturnType<typeof getPart>, "unit" | "trackingMode">;
+}) {
+  const current = getPart(tx, input.partId);
+  const expected = input.expectedQuantity;
+  if (expected && (expected.unit !== current.unit || expected.trackingMode !== current.trackingMode)) {
+    throw new ConflictError("supply_counting_changed", "Check the current unit and counting method before saving.", {
+      unit: current.unit, trackingMode: current.trackingMode,
+    });
+  }
+  return current;
+}
+
 function shoppingChanged(tx: Db, partId: string, atMs: number) {
   publish(tx, [{ topic: EVENT_TOPICS.inventoryChanged, entityKey: partId, payload: { partId }, atMs }]);
 }
@@ -81,8 +100,10 @@ export const setShoppingRequest = action(setShoppingRequestInput, (input, sessio
   const { db } = getDb();
   const key = SHOPPING_REQUEST_RECEIPT_PREFIX + createHash("sha256")
     .update(JSON.stringify([session.user.id, input.requestId])).digest("hex");
-  const payloadHash = createHash("sha256")
-    .update(JSON.stringify([input.partId, input.remainingMilli, input.expectedVersion])).digest("hex");
+  // Preserve the original three-element receipt for requests without a reviewed quantity.
+  const payloadHash = createHash("sha256").update(JSON.stringify([
+    input.partId, input.remainingMilli, input.expectedVersion, ...(input.expectedQuantity ? [input.expectedQuantity] : []),
+  ])).digest("hex");
   const result = mapDomainErrors(() => writeTx(db, tx => {
     const previous = tx.select().from(idempotencyKey).where(eq(idempotencyKey.key, key)).get();
     if (previous) {
@@ -93,7 +114,7 @@ export const setShoppingRequest = action(setShoppingRequestInput, (input, sessio
       return saved.result;
     }
     const ctx = userContext(session, tx);
-    const result = changeShoppingRequest(tx, ctx, getPart(tx, input.partId), input.expectedVersion, { remainingMilli: input.remainingMilli });
+    const result = changeShoppingRequest(tx, ctx, reviewedPart(tx, input), input.expectedVersion, { remainingMilli: input.remainingMilli });
     const now = ctx.clock.now();
     tx.insert(idempotencyKey).values({ key, userId: session.user.id, responseJson: JSON.stringify({ payloadHash, result }), createdAtMs: now }).run();
     shoppingChanged(tx, input.partId, now);
@@ -135,7 +156,9 @@ export const addPurchase = action(addPurchaseInput, (input, session) => {
         .update(JSON.stringify([session.user.id, requestId])).digest("hex");
       // Keep old receipts replayable. Hash the entered lot details, never a generated lot id.
       const lotPayload = newLot ? { ...receipt, newLot } : receipt;
-      const payload = input.shoppingRequestVersion === undefined ? lotPayload : { ...lotPayload, shoppingRequestVersion: input.shoppingRequestVersion };
+      const payload = {
+        ...lotPayload, shoppingRequestVersion: input.shoppingRequestVersion, expectedQuantity: input.expectedQuantity,
+      };
       const payloadHash = receiptKey === null ? null : createHash("sha256").update(JSON.stringify(payload)).digest("hex");
       if (receiptKey !== null) {
         const previous = tx.select({ response: idempotencyKey.responseJson }).from(idempotencyKey)
@@ -150,7 +173,7 @@ export const addPurchase = action(addPurchaseInput, (input, session) => {
       }
 
       const ctx = userContext(session, tx);
-      const partRow = getPart(tx, input.partId);
+      const partRow = reviewedPart(tx, input);
       if (partRow.trackingMode === "discrete" && !isWholeUnit(input.qtyMilli)) {
         throw new ValidationError(
           "qty_not_whole_unit",
@@ -197,6 +220,7 @@ export const addPurchase = action(addPurchaseInput, (input, session) => {
 
 /** A supply used outside a recorded task. The ledger row also confirms subsequent retries. */
 export const recordUse = action(recordUseInput, (input, session) => {
+  confirmShoppingAccount(input.expectedAccountId, session.user.id);
   const { db } = getDb();
   const result = mapDomainErrors(() => writeTx(db, tx => {
     const group = "supply.use:" + createHash("sha256")
@@ -211,6 +235,7 @@ export const recordUse = action(recordUseInput, (input, session) => {
       }
       return { transactionId: previous.id, deltaMilli: previous.qtyMilli };
     }
+    const partRow = reviewedPart(tx, input);
     const ctx = userContext(session, tx);
     const row = recordTransaction(tx, ctx, {
       partId: input.partId, lotId, qtyMilli, kind: "consumption", reason: "maintenance_consumption",
@@ -219,7 +244,7 @@ export const recordUse = action(recordUseInput, (input, session) => {
     const balances = shelfBalancesOn(tx, input.partId, row.occurredLocalDate);
     const lotBalance = lotId ? balances.lots.get(lotId) ?? 0 : 0;
     if (lotBalance < 0 || balances.totalMilli < 0) {
-      const alert = raiseNegativeStockAlert(tx, ctx, getPart(tx, input.partId),
+      const alert = raiseNegativeStockAlert(tx, ctx, partRow,
         lotBalance < 0 ? lotBalance : balances.totalMilli, lotBalance < 0 ? lotId : null, "Recording this use");
       if (alert) publish(tx, [{ topic: EVENT_TOPICS.alertChanged, entityKey: alert.id, payload: { action: "raised" }, atMs: ctx.clock.now() }]);
     }
@@ -237,11 +262,27 @@ export const recordUse = action(recordUseInput, (input, session) => {
  * saying and not worth a ledger row.
  */
 export const stockTake = action(stockTakeInput, (input, session) => {
+  confirmShoppingAccount(input.expectedAccountId, session.user.id);
   const { db } = getDb();
   const result = mapDomainErrors(() =>
     writeTx(db, (tx) => {
       const ctx = userContext(session, tx);
-      const partRow = getPart(tx, input.partId);
+      const partRow = reviewedPart(tx, input);
+      if (input.equipmentSource) {
+        const { assetId, partName } = input.equipmentSource;
+        const linked = tx.select({ id: assetConsumable.id }).from(assetConsumable)
+          .innerJoin(asset, eq(asset.id, assetConsumable.assetId))
+          .where(and(eq(asset.id, assetId), eq(asset.status, "installed"), isNull(asset.replacedByAssetId),
+            eq(asset.isVirtual, false), eq(assetConsumable.partId, input.partId))).get();
+        if (!linked || partRow.archivedAtMs !== null || partRow.stockMode !== "stocked" || partRow.name !== partName) {
+          throw new ConflictError("equipment_supply_changed", "Check the equipment and its current supplies.");
+        }
+      }
+      // Matching counts write no transaction, so they also need an explicit lot check.
+      if (input.lotId && !tx.select({ id: partLot.id }).from(partLot)
+        .where(and(eq(partLot.id, input.lotId), eq(partLot.partId, input.partId))).get()) {
+        throw new ConflictError("supply_counting_changed", "Check the lot before counting.");
+      }
       if (partRow.trackingMode === "discrete" && !isWholeUnit(input.countedMilli)) {
         throw new ValidationError(
           "qty_not_whole_unit",
@@ -275,6 +316,7 @@ export const stockTake = action(stockTakeInput, (input, session) => {
     }),
   );
   revalidateFor(input.partId);
+  if (input.equipmentSource) revalidatePath(`/equipment/${input.equipmentSource.assetId}`);
   if (result.alertResolved) {
     revalidatePath("/today");
     revalidatePath("/settings/system");

@@ -20,6 +20,7 @@ import {
   maintenanceOccurrence,
   maintenancePlan,
   part,
+  partLot,
   procedure,
   procedureVersion,
   stockTransaction,
@@ -56,10 +57,12 @@ export interface ConsumableEntry {
   role: ConsumableRole;
   qtyMilli: number;
   unit: (typeof part.$inferSelect)["unit"];
+  trackingMode: (typeof part.$inferSelect)["trackingMode"];
   isKit: boolean;
   stockMode: (typeof part.$inferSelect)["stockMode"];
   archivedAtMs: number | null;
   onHandMilli: number;
+  lots: { value: string; label: string; hint?: string; balanceMilli: number }[];
   notes: string | null;
 }
 
@@ -184,6 +187,40 @@ export interface ReadAssetOptions {
   batteryStaleHours: number;
 }
 
+/** Keep lot balances separate from the shelf sum, which also includes unassigned movements. */
+function consumableLots(
+  tx: Db,
+  rows: Pick<ConsumableEntry, "partId" | "stockMode" | "archivedAtMs">[],
+  today: LocalDate,
+) {
+  const byPart = new Map<string, ConsumableEntry["lots"]>();
+  for (const row of rows) {
+    if (row.stockMode === "stocked" && row.archivedAtMs === null) byPart.set(row.partId, []);
+  }
+  if (!byPart.size) return byPart;
+
+  const lots = tx.select({
+    partId: partLot.partId,
+    value: partLot.id,
+    label: partLot.label,
+    expiresOn: partLot.expiresOn,
+    balanceMilli: sql<number>`coalesce(sum(${stockTransaction.qtyMilli}), 0)`,
+  }).from(partLot)
+    .leftJoin(stockTransaction, and(
+      eq(stockTransaction.partId, partLot.partId),
+      eq(stockTransaction.lotId, partLot.id),
+      lte(stockTransaction.occurredLocalDate, today),
+    ))
+    .where(inArray(partLot.partId, [...byPart.keys()]))
+    .groupBy(partLot.id)
+    .orderBy(desc(partLot.isOpen), asc(partLot.expiresOn), asc(partLot.label))
+    .all();
+  for (const { partId, expiresOn, ...lot } of lots) {
+    byPart.get(partId)?.push({ ...lot, hint: expiresOn === null ? undefined : `expires ${expiresOn}` });
+  }
+  return byPart;
+}
+
 /** Everything `/equipment/[assetId]` renders. `null` for an unknown id. */
 export function readAssetDetail(
   tx: Db,
@@ -210,7 +247,7 @@ export function readAssetDetail(
           .where(eq(location.id, locationRow.parentId))
           .get()?.name ?? null);
 
-  const consumables: ConsumableEntry[] = tx
+  const consumableRows = tx
     .select({
       id: assetConsumable.id,
       partId: assetConsumable.partId,
@@ -218,6 +255,7 @@ export function readAssetDetail(
       role: assetConsumable.role,
       qtyMilli: assetConsumable.qtyMilli,
       unit: part.unit,
+      trackingMode: part.trackingMode,
       isKit: part.isKit,
       stockMode: part.stockMode,
       archivedAtMs: part.archivedAtMs,
@@ -234,6 +272,8 @@ export function readAssetDetail(
     .groupBy(assetConsumable.id)
     .orderBy(asc(assetConsumable.role), asc(part.name))
     .all();
+  const lotsByPart = consumableLots(tx, consumableRows, options.today);
+  const consumables = consumableRows.map(line => ({ ...line, lots: lotsByPart.get(line.partId) ?? [] }));
 
   const systems = tx
     .select({

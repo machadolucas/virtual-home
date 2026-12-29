@@ -194,7 +194,11 @@ export function reorderSuggestions(tx: Db, options: ReorderOptions): ReorderSugg
     const request = requests.get(row.id);
     const restockMilli = restock ? Math.max(shortageMilli, target - projectedBalanceMilli) : 0;
     // The same purchase can cover the shopping request and the stock forecast.
-    const suggestedOrderMilli = Math.max(restockMilli, request?.remainingMilli ?? 0);
+    const requiredMilli = Math.max(restockMilli, request?.remainingMilli ?? 0);
+    // Older policies and tasks may contain fractions. Keep their exact demand
+    // and balance, and round only what the household can actually buy.
+    const suggestedOrderMilli = row.trackingMode === "discrete"
+      ? Math.ceil(requiredMilli / 1000) * 1000 : requiredMilli;
     const suggest = suggestedOrderMilli > 0;
 
     const fragments: string[] = [

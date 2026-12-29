@@ -13,7 +13,7 @@
  *    mirrors `reorderSuggestions`' own wording so the list and the detail page agree.
  */
 import { parseCents } from "@/features/projects/labels";
-import type { PartUnit } from "@/db/schema";
+import type { PartTrackingMode, PartUnit } from "@/db/schema";
 
 /** Millis per whole unit. The ledger's contract, not a display choice. */
 export const MILLI = 1000;
@@ -171,6 +171,19 @@ export function readOptionalQuantity(raw: string, minimum: "nonnegative" | "posi
   if (minimum === "positive" && qtyMilli <= 0) return { qtyMilli: null, error: "Must be more than zero." };
   if (qtyMilli < 0) return { qtyMilli: null, error: "Must be zero or more." };
   return { qtyMilli, error: null };
+}
+
+/** Keep an unchanged legacy value during an unrelated edit. A new or changed
+ * reorder amount must also work in the stock receipt form. */
+export function readRestockQuantity(
+  raw: string, trackingMode: PartTrackingMode, previous?: string, minimum: "nonnegative" | "positive" = "nonnegative",
+): RowQuantity {
+  const parsed = readOptionalQuantity(raw, minimum);
+  if (trackingMode === "discrete" && parsed.qtyMilli !== null && !isWholeUnit(parsed.qtyMilli) &&
+      (previous === undefined || parseQuantityToMilli(previous) !== parsed.qtyMilli)) {
+    return { qtyMilli: null, error: "Enter a whole number for this item." };
+  }
+  return parsed;
 }
 
 /** An omitted lead time clears the estimate. A partial number should remain in the editor. */

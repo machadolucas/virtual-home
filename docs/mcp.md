@@ -163,6 +163,11 @@ work, document unlink/report deletion, provider archive, plan cancellation, draf
 immutable validated payload, target snapshots and a 30-minute expiry. Their approval links open
 Settings → AI connections; the global alert button also surfaces pending requests.
 
+For `stock.purchase` and `stock.count`, supply `expectedQuantity` with the reviewed
+`unit` and `trackingMode` to guard an amount prepared before submitting the request.
+Both fields are required together. If the counting settings change, check the amount in
+the current unit before preparing a new request.
+
 For `maintenance.complete`, omitting `materials` prepares the task’s required amounts
 and zero actual use of optional items. Enter explicit amounts for supplies actually
 used differently. The review shows the proposed quantities before any stock changes.

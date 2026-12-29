@@ -20,6 +20,7 @@ import {
 } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { getPart, writeAudit } from "@/domain/inventory";
+import { isWholeUnit } from "@/features/inventory/units";
 import { defineOperation as action, type OperationActor } from "@/server/operations/core";
 import { userContext } from "@/server/queries/settings/household";
 import { quantityUses } from "@/server/queries/inventory/quantityUses";
@@ -76,6 +77,30 @@ function assertReorderPair(
       { thresholdMilli, targetMilli },
     );
   }
+}
+
+/** Editing a name must not force a decision about a legacy fraction. A change
+ * of unit or counting mode gives both quantities new meaning, so check both. */
+function assertWholeReorder(
+  input: z.output<typeof createPartInput> | z.output<typeof updatePartInput>,
+  before?: typeof part.$inferSelect,
+) {
+  if (input.trackingMode !== "discrete") return;
+  const prior = before?.trackingMode === input.trackingMode && before.unit === input.unit ? before : undefined;
+  const fieldErrors: Record<string, string[]> = {};
+  for (const field of ["reorderThresholdMilli", "reorderTargetMilli"] as const) {
+    const amount = input[field];
+    if (amount == null || isWholeUnit(amount) || amount === prior?.[field]) continue;
+    fieldErrors[field] = ["Enter a whole number or leave this blank."];
+  }
+  if (Object.keys(fieldErrors).length) {
+    throw new ValidationError("reorder_requires_whole_units", "Use whole numbers for reordering.", { fieldErrors });
+  }
+}
+
+function rejectFractionalPack(field: "suppliers" | "packQtyMilli"): never {
+  const message = "Use a whole number for the pack size or leave it blank.";
+  throw new ValidationError("pack_requires_whole_units", message, { fieldErrors: { [field]: [message] } });
 }
 
 export const createPart = action(createPartInput, (input, session) => {
@@ -147,6 +172,10 @@ function savePart(input: z.output<typeof createPartInput>, session: OperationAct
           }
           return { partId: current.id, name: current.name, unit: current.unit };
         }
+      }
+      assertWholeReorder(input);
+      if (input.trackingMode === "discrete" && input.suppliers.some(row => !isWholeUnit(row.packQtyMilli ?? 0))) {
+        rejectFractionalPack("suppliers");
       }
       const ctx = userContext(session, tx);
       const at = nowMs();
@@ -284,16 +313,8 @@ export const updatePart = action(updatePartInput, (input, session) => {
           throw new ConflictError("tracking_mode_fractional_use", message,
             { uses: uses.discrete, fieldErrors: { trackingMode: [message] } });
         }
-        if (goingDiscrete) {
-          const fieldErrors: Record<string, string[]> = {};
-          for (const field of ["reorderThresholdMilli", "reorderTargetMilli"] as const) {
-            if ((input[field] ?? 0) % 1000 !== 0) fieldErrors[field] = ["Enter a whole number or leave this blank."];
-          }
-          if (Object.keys(fieldErrors).length) {
-            throw new ValidationError("reorder_requires_whole_units", "Use whole numbers for reordering.", { fieldErrors });
-          }
-        }
       }
+      assertWholeReorder(input, before);
       const next = {
         name: input.name,
         spec: input.spec ?? null,
@@ -421,7 +442,14 @@ export const upsertSupplier = action(upsertSupplierInput, (input, session) => {
         }
       }
       const ctx = userContext(session, tx);
-      getPart(tx, input.partId);
+      const item = getPart(tx, input.partId);
+      if (item.trackingMode === "discrete" && !isWholeUnit(values.packQtyMilli ?? 0)) {
+        if (targetId === null) rejectFractionalPack("packQtyMilli");
+        const saved = tx.select({ size: partSupplier.packQtyMilli }).from(partSupplier)
+          .where(and(eq(partSupplier.id, targetId), eq(partSupplier.partId, input.partId))).get();
+        if (!saved) throw new NotFoundError("supplier", targetId);
+        if (saved.size !== values.packQtyMilli) rejectFractionalPack("packQtyMilli");
+      }
       // The partial unique index allows one preferred supplier per part, so demote the incumbent
       // in the same transaction rather than letting the insert fail.
       if (input.isPreferred) {

@@ -490,6 +490,7 @@ export default async function PartDetailPage({
               <SupplierDialog
                 partId={part.id}
                 unit={part.unit}
+                trackingMode={part.trackingMode}
                 initial={emptySupplier()}
                 triggerLabel="Add a supplier"
               />
@@ -541,6 +542,7 @@ export default async function PartDetailPage({
                       <SupplierDialog
                         partId={part.id}
                         unit={part.unit}
+                        trackingMode={part.trackingMode}
                         triggerLabel={`Edit ${supplier.supplierName}`}
                         initial={{
                           supplierId: supplier.id,

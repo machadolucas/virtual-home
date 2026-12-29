@@ -8,6 +8,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
+import { z } from "zod";
+import { addPurchaseInput, stockTakeInput } from "@/server/actions/inventory/schemas";
 
 const mocks = vi.hoisted(() => ({
   userId: { current: null as string | null },
@@ -43,6 +45,7 @@ import {
   procedure, procedureMaterial, procedureVersion, shoppingRequest, stockTransaction, storagePlace,
 } from "@/db/schema";
 import { quantityUses } from "@/server/queries/inventory/quantityUses";
+import { readShoppingList, shoppingListAsText } from "@/server/queries/inventory/shopping";
 import { getPart, getStock, raiseNegativeStockAlert, recordTransaction } from "@/domain/inventory";
 import { addDaysLocal, localDateOf } from "@/domain/time";
 import { userContext } from "@/server/queries/settings/household";
@@ -177,6 +180,23 @@ describe("createPart", () => {
     }));
     expect(db.select().from(partCompatibility).where(eq(partCompatibility.partId, partId)).all()).toHaveLength(4);
     expect(db.select().from(assetConsumable).where(eq(assetConsumable.partId, partId)).all()).toHaveLength(0);
+  });
+
+  it("rejects fractional reorder fields and nested packs only for whole-unit supplies", async () => {
+    const discrete = { name: "Box filter", trackingMode: "discrete", unit: "pcs" };
+    const fractions = { reorderThresholdMilli: 500, reorderTargetMilli: 1250 };
+    const suppliers = [{ supplierName: "Shop", packQtyMilli: 250 }];
+    expect(await createPart({ ...discrete, ...fractions })).toMatchObject({
+      ok: false, error: "reorder_requires_whole_units",
+      details: { fieldErrors: { reorderThresholdMilli: [expect.any(String)], reorderTargetMilli: [expect.any(String)] } },
+    });
+    expect(await createPart({ ...discrete, suppliers })).toMatchObject({
+      ok: false, error: "pack_requires_whole_units", details: { fieldErrors: { suppliers: [expect.any(String)] } },
+    });
+    expect(world.handle.db.select().from(part).all()).toHaveLength(0);
+    const { partId } = unwrap(await createPart({ name: "Cleaner", unit: "l", trackingMode: "measured", ...fractions, suppliers }));
+    const list = readShoppingList(world.handle.db, { today: "2026-06-10", horizonDays: 30 });
+    expect(list.groups[0]?.lines[0]).toMatchObject({ partId, packQtyMilli: 250, packsNeeded: 5 });
   });
 
   it("refuses a reorder target below the threshold", async () => {
@@ -386,6 +406,22 @@ describe("updatePart", () => {
     }
   });
 
+  it("preserves legacy whole-unit settings on unrelated edits and lets each be corrected independently", async () => {
+    const legacy = { reorderThresholdMilli: 500, reorderTargetMilli: 1500 };
+    const partId = seedPart(world, legacy);
+    const input = { ...fields(), ...legacy, partId, name: "Renamed filter", unit: "pcs", trackingMode: "discrete" };
+    unwrap(await updatePart(input));
+    expect(getPart(world.handle.db, partId)).toMatchObject({ name: input.name, ...legacy });
+    expect(expectRefusal(await updatePart({ ...input, unit: "kg" }))).toBe("reorder_requires_whole_units");
+    expect(expectRefusal(await updatePart({ ...input, reorderThresholdMilli: 600 }))).toBe("reorder_requires_whole_units");
+    const corrected = { ...input, reorderThresholdMilli: 1000 };
+    unwrap(await updatePart(corrected));
+    expect(expectRefusal(await updatePart({ ...corrected, reorderTargetMilli: 1250 }))).toBe("reorder_requires_whole_units");
+    expect(getPart(world.handle.db, partId)).toMatchObject({ reorderThresholdMilli: 1000, reorderTargetMilli: 1500 });
+    unwrap(await updatePart({ ...corrected, reorderTargetMilli: null }));
+    expect(getPart(world.handle.db, partId).reorderTargetMilli).toBeNull();
+  });
+
   it("allows correcting fractional reorder settings in the same edit when switching to whole counting", async () => {
     const partId = seedPart(world, { trackingMode: "measured", unit: "l", reorderThresholdMilli: 500 });
     const input = { ...fields({ trackingMode: "discrete" }), partId };
@@ -421,6 +457,106 @@ describe("updatePart", () => {
     expect(world.handle.db.select().from(part).where(eq(part.id, partId)).get()?.name).toBe(
       "HEPA filter F7, 46 mm",
     );
+  });
+});
+
+describe("reviewed inventory quantities", () => {
+  const measured = { unit: "l", trackingMode: "measured" } as const;
+  const counted = { unit: "pcs", trackingMode: "discrete" } as const;
+
+  it.each([
+    { unit: "kg", trackingMode: "measured" },
+    { unit: "l", trackingMode: "estimated" },
+  ] as const)("refuses all four first writes after changing litres to $trackingMode $unit", async current => {
+    const { db } = world.handle;
+    const partId = seedPart(world, { ...measured, tracksLots: true });
+    const review = { partId, expectedAccountId: world.user.id, expectedQuantity: measured };
+    unwrap(await updatePart({ partId, name: "Fluid", ...current, tracksLots: true }));
+    const conflict = { ok: false, error: "supply_counting_changed", details: current };
+    expect(await setShoppingRequest({ ...review, remainingMilli: 1000, expectedVersion: null, requestId: "stale-request" }))
+      .toMatchObject(conflict);
+    expect(await addPurchase({ ...review, qtyMilli: 1000, newLot: { label: "New bottle", initialQtyMilli: 1000 },
+      requestId: "stale-arrival" })).toMatchObject(conflict);
+    expect(await recordUse({ ...review, qtyMilli: 1000, requestId: "stale-consumption" })).toMatchObject(conflict);
+    expect(await stockTake({ ...review, countedMilli: 0, expectedBalanceMilli: 0, idempotencyKey: "stale-count" }))
+      .toMatchObject(conflict);
+    expect(db.select().from(partLot).all()).toHaveLength(0);
+    expect(db.select().from(shoppingRequest).all()).toHaveLength(0);
+    expect(db.select().from(stockTransaction).all()).toHaveLength(0);
+    expect(db.select().from(appAlert).all()).toHaveLength(0);
+    expect(db.select().from(auditLog).where(eq(auditLog.action, "stock_counted")).all()).toHaveLength(0);
+    expect(db.select().from(idempotencyKey).all()).toHaveLength(0);
+  });
+
+  it("replays saved submissions before checking today's counting mode and binds shopping receipts to the review", async () => {
+    const partId = seedPart(world, counted);
+    const review = { partId, expectedAccountId: world.user.id, expectedQuantity: counted };
+    const request = { ...review, remainingMilli: 2000, expectedVersion: null, requestId: "review-request" };
+    const first = unwrap(await setShoppingRequest(request));
+    const delivery = { ...review, qtyMilli: 2000, shoppingRequestVersion: first.version, requestId: "review-delivery" };
+    const received = unwrap(await addPurchase(delivery));
+    const use = { ...review, qtyMilli: 1000, requestId: "review-consumption" };
+    const used = unwrap(await recordUse(use));
+    const count = { ...review, countedMilli: 2000, expectedBalanceMilli: 1000, idempotencyKey: "review-stock-count" };
+    const adjusted = unwrap(await stockTake(count));
+    const changed = { ...counted, trackingMode: "measured" };
+    unwrap(await updatePart({ partId, name: "Recounted item", ...changed }));
+    expect(unwrap(await setShoppingRequest(request))).toEqual(first);
+    expect(unwrap(await addPurchase(delivery))).toEqual(received);
+    expect(unwrap(await recordUse(use))).toEqual(used);
+    expect(unwrap(await stockTake(count))).toEqual(adjusted);
+    for (const expectedQuantity of [changed, undefined]) {
+      expect(expectRefusal(await setShoppingRequest({ ...request, expectedQuantity }))).toBe("shopping_request_conflict");
+      expect(expectRefusal(await addPurchase({ ...delivery, expectedQuantity }))).toBe("purchase_request_conflict");
+    }
+    expect(world.handle.db.select().from(stockTransaction).all()).toHaveLength(3);
+    expect(world.handle.db.select().from(shoppingRequest).all()).toHaveLength(0);
+  });
+
+  it("checks the counting mode before a partial arrival changes an outstanding request", async () => {
+    const partId = seedPart(world, counted);
+    const review = { partId, expectedAccountId: world.user.id, expectedQuantity: counted };
+    const requested = unwrap(await setShoppingRequest({
+      ...review, remainingMilli: 2000, expectedVersion: null, requestId: "before-change-request",
+    }));
+    const changed = { ...counted, trackingMode: "measured" };
+    unwrap(await updatePart({ partId, name: "Changed supply", ...changed }));
+    const delivery = { ...review, qtyMilli: 1000, shoppingRequestVersion: requested.version, requestId: "before-change-delivery" };
+    expect(expectRefusal(await addPurchase(delivery))).toBe("supply_counting_changed");
+    expect(world.handle.db.select().from(shoppingRequest).get()).toMatchObject(requested);
+    expect(world.handle.db.select().from(stockTransaction).all()).toHaveLength(0);
+    unwrap(await addPurchase({ ...delivery, expectedQuantity: changed }));
+    expect(world.handle.db.select().from(shoppingRequest).get()?.remainingMilli).toBe(1000);
+  });
+
+  it("refuses a first count or use after a household account switch", async () => {
+    const partId = seedPart(world);
+    const review = { partId, expectedAccountId: world.user.id, expectedQuantity: counted };
+    mocks.userId.current = seedUser(world.handle, { username: "other-counter", name: "Other counter" }).id;
+    expect(expectRefusal(await recordUse({ ...review, qtyMilli: 1000, requestId: "cross-user-use" }))).toBe("shopping_account_changed");
+    expect(expectRefusal(await stockTake({ ...review, countedMilli: 1000, idempotencyKey: "cross-user-count" })))
+      .toBe("shopping_account_changed");
+    expect(world.handle.db.select().from(stockTransaction).all()).toHaveLength(0);
+  });
+
+  it("requires a complete review when supplied and keeps older clients and MCP inputs valid", async () => {
+    const partId = seedPart(world);
+    for (const expectedQuantity of [null, { unit: "pcs" }, { trackingMode: "discrete" },
+      { ...counted, unit: "box" }, { ...counted, trackingMode: "box" }, { ...counted, extra: true }]) {
+      expect(expectRefusal(await addPurchase({ partId, qtyMilli: 1000, expectedQuantity }))).toBe("invalid_request");
+    }
+    for (const [schema, input] of [[addPurchaseInput, { partId, qtyMilli: 1000 }],
+      [stockTakeInput, { partId, countedMilli: 1000 }]] as const) {
+      const strict = schema.strict();
+      expect(strict.safeParse(input).success).toBe(true);
+      expect(strict.safeParse({ ...input, expectedQuantity: counted }).success).toBe(true);
+      expect(z.toJSONSchema(strict, { io: "input", unrepresentable: "any" })).toMatchObject({
+        properties: { expectedQuantity: { type: "object", additionalProperties: false,
+          required: expect.arrayContaining(["unit", "trackingMode"]) } },
+      });
+    }
+    unwrap(await addPurchase({ partId, qtyMilli: 1000 }));
+    expect(unwrap(await stockTake({ partId, countedMilli: 1000 })).matched).toBe(true);
   });
 });
 
@@ -623,6 +759,39 @@ describe("recordUse", () => {
 });
 
 describe("stockTake", () => {
+  it("counts shared stock once from installed equipment and protects the reviewed link", async () => {
+    const { db } = world.handle;
+    const partId = seedPart(world, { name: "Spare" });
+    const assetId = seedAsset(world);
+    const second = seedAsset(world);
+    const planned = seedAsset(world, { status: "planned" });
+    writeTx(db, tx => tx.insert(assetConsumable).values(
+      [assetId, second, planned].map(id => ({ id: newId(), assetId: id, partId, role: "filter" as const, qtyMilli: 2000 })),
+    ).run());
+    const review = {
+      partId, expectedAccountId: world.user.id, expectedQuantity: { unit: "pcs", trackingMode: "discrete" } as const,
+      expectedBalanceMilli: 0, countedMilli: 3000, idempotencyKey: "count-from-equipment",
+      equipmentSource: { assetId, partName: "Spare" },
+    };
+    expect(stockTakeInput.safeParse({ ...review, expectedBalanceMilli: undefined }).success).toBe(false);
+    expect(stockTakeInput.safeParse({ ...review, expectedAccountId: undefined }).success).toBe(false);
+    expect(stockTakeInput.safeParse({ ...review, expectedQuantity: undefined }).success).toBe(false);
+    for (const equipmentSource of [{ assetId, partName: "Old name" }, { assetId: planned, partName: "Spare" }]) {
+      expect(await stockTake({ ...review, equipmentSource })).toMatchObject({ ok: false, error: "equipment_supply_changed" });
+    }
+    expect(await stockTake({ ...review, countedMilli: 0, lotId: newId() }))
+      .toMatchObject({ ok: false, error: "supply_counting_changed" });
+    const receipt = unwrap(await stockTake(review));
+    expect(receipt.deltaMilli).toBe(3000);
+    expect(unwrap(await stockTake(review))).toEqual(receipt);
+    expect(await stockTake({ ...review, idempotencyKey: "count-from-second", equipmentSource: { assetId: second, partName: "Spare" } }))
+      .toMatchObject({ ok: false, error: "stock_count_balance_changed" });
+    writeTx(db, tx => tx.delete(assetConsumable).where(eq(assetConsumable.assetId, assetId)).run());
+    expect(await stockTake({ ...review, idempotencyKey: "count-after-unlink", expectedBalanceMilli: 3000, countedMilli: 1000 }))
+      .toMatchObject({ ok: false, error: "equipment_supply_changed" });
+    expect(getStock(db, partId).onHandMilli).toBe(3000);
+  });
+
   it("rejects a stale count after a purchase and only accepts a fresh recount", async () => {
     const partId = seedPart(world);
     unwrap(await addPurchase({ partId, qtyMilli: 5000 }));
@@ -917,6 +1086,31 @@ describe("part definition edits", () => {
     expect(expectRefusal(await upsertLot({ partId, label: "box" }))).toBe(
       "part_does_not_track_lots",
     );
+  });
+
+  it("suppresses fractional discrete pack advice and preserves unchanged legacy sizes on supplier edits", async () => {
+    const db = world.handle.db;
+    const partId = seedPart(world, { reorderThresholdMilli: 500 });
+    const supplier = { partId, supplierName: "Store", packQtyMilli: 500, isPreferred: true };
+    expect(await upsertSupplier(supplier)).toMatchObject({
+      ok: false, error: "pack_requires_whole_units", details: { fieldErrors: { packQtyMilli: [expect.any(String)] } },
+    });
+    const supplierId = newId();
+    writeTx(db, tx => tx.insert(partSupplier).values({ ...supplier, id: supplierId }).run());
+    const edit = { ...supplier, supplierId, supplierName: "New name", requestId: "rename-old-pack" };
+    unwrap(await upsertSupplier(edit));
+    const shopping = () => readShoppingList(db, { today: "2026-06-10", horizonDays: 30 });
+    expect(shopping().groups[0]).toMatchObject({
+      supplierName: "New name", lines: [{ packQtyMilli: null, packsNeeded: null, suggestion: { suggestedOrderMilli: 1000 } }],
+    });
+    expect(shoppingListAsText(shopping())).not.toContain("packs of");
+    expect(expectRefusal(await upsertSupplier({ ...edit, requestId: "changed-pack", packQtyMilli: 250 })))
+      .toBe("pack_requires_whole_units");
+    unwrap(await upsertSupplier({ ...edit, requestId: "corrected-pack", packQtyMilli: 2000 }));
+    // The old retry confirms the original result without revalidating or restoring its fraction.
+    expect(unwrap(await upsertSupplier(edit))).toEqual({ supplierId });
+    expect(expectRefusal(await upsertSupplier({ ...edit, packQtyMilli: 250 }))).toBe("supplier_request_conflict");
+    expect(shopping().groups[0]?.lines[0]).toMatchObject({ packQtyMilli: 2000, packsNeeded: 1 });
   });
 
   it("replays a committed supplier when its response was lost, without reapplying preference", async () => {

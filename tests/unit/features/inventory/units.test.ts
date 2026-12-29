@@ -15,10 +15,24 @@ import {
   parseQuantityToMilli,
   readLeadTimeDays,
   readOptionalQuantity,
+  readRestockQuantity,
   readPrice,
   readRowQuantity,
   stockDisplay,
 } from "@/features/inventory/units";
+
+it("keeps new restocking quantities receivable without changing saved fractions", () => {
+  expect(readRestockQuantity("1,5", "discrete").error).toMatch(/whole/);
+  expect(readRestockQuantity("1.5", "discrete", "1.25", "positive").error).toMatch(/whole/);
+  expect(readRestockQuantity("1,50", "discrete", "1.5")).toEqual({ qtyMilli: 1500, error: null });
+  expect(readRestockQuantity("2", "discrete", "1.5")).toEqual({ qtyMilli: 2000, error: null });
+  expect(readRestockQuantity("", "discrete", "1.5")).toEqual({ qtyMilli: null, error: null });
+  expect(readRestockQuantity("0", "discrete", undefined, "positive").error).toMatch(/zero/);
+  expect(readRestockQuantity("0", "discrete")).toEqual({ qtyMilli: 0, error: null });
+  for (const mode of ["measured", "estimated"] as const) {
+    expect(readRestockQuantity("0,005", mode, undefined, "positive")).toEqual({ qtyMilli: 5, error: null });
+  }
+});
 
 describe("formatMilli", () => {
   it("prints a whole amount with no decimal tail", () => {

@@ -147,6 +147,30 @@ describe("reorderSuggestions", () => {
       expect(row(partId).suggestedOrderMilli).toBe(2_000);
     });
 
+    it("rounds only the final order for fractional legacy settings and demand on whole units", () => {
+      const partId = f.addPart({ name: "Seal", reorderThresholdMilli: 500, reorderTargetMilli: 1500 });
+      expect(row(partId)).toMatchObject({
+        reorderThresholdMilli: 500, reorderTargetMilli: 1500, projectedBalanceMilli: 0, suggestedOrderMilli: 2000,
+      });
+      const planId = f.addPlan({ title: "Use seals" });
+      f.addPlanMaterial(planId, partId, 1250);
+      f.addOccurrence({ planId, title: "Use seals", dueDate: "2026-06-20" });
+      expect(row(partId)).toMatchObject({
+        expectedDemandMilli: 1250, projectedBalanceMilli: -1250, suggestedOrderMilli: 3000,
+        reason: expect.stringContaining("short by 1.25 pcs"),
+      });
+    });
+
+    it("includes the request before rounding and keeps estimated amounts fractional", () => {
+      const partId = f.addPart({ name: "Seal", reorderThresholdMilli: 500 });
+      f.tx(tx => tx.insert(shoppingRequest).values({
+        partId, remainingMilli: 1001, version: "legacy", createdAtMs: f.clock.now(), updatedAtMs: f.clock.now(),
+      }).run());
+      expect(row(partId)).toMatchObject({ suggestedOrderMilli: 2000, request: { remainingMilli: 1001 } });
+      const liquid = f.addPart({ name: "Cleaner", unit: "l", trackingMode: "estimated", reorderThresholdMilli: 500 });
+      expect(row(liquid).suggestedOrderMilli).toBe(500);
+    });
+
     it("preserves fractional demand and shortfalls", () => {
       const partId = f.addPart({ name: "Oil", unit: "l", trackingMode: "measured" });
       f.tx((tx) => purchase(tx, f.ctx, { partId, qtyMilli: 1_000 }));

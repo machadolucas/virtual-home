@@ -44,6 +44,7 @@ import { EquipmentEditButton, EquipmentEditContent, EquipmentEditMode } from "..
 import { EquipmentTabs, EquipmentTabShortcut } from "../EquipmentTabs";
 import { ConsumablesEditor } from "./ConsumablesEditor";
 import { ShareSupply } from "./ShareSupply";
+import { StockAmountDialog } from "@/features/inventory/StockAmountDialog";
 import { supplyMatchCounts } from "@/server/queries/assets/supplyMatches";
 import { BatteryReminder } from "./BatteryReminder";
 import { batteryDisplay } from "@/features/assets/battery";
@@ -533,7 +534,7 @@ export default async function EquipmentDetailPage({
               </p>
             ) : (
               <ul className="flex list-none flex-col divide-y divide-line">
-                {detail.consumables.map((line) => (
+                {detail.consumables.map((line, index) => (
                   <li key={line.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
                     <Badge tone="neutral" size="sm">
                       {CONSUMABLE_ROLE_LABEL[line.role]}
@@ -558,6 +559,13 @@ export default async function EquipmentDetailPage({
                       </Badge>
                     ) : null}
                     {line.notes && <p className="w-full whitespace-pre-wrap text-sm text-ink-2 [overflow-wrap:anywhere]">{line.notes}</p>}
+                    {asset.status === "installed" && canReplace && !asset.isVirtual &&
+                      line.archivedAtMs === null && line.stockMode === "stocked" &&
+                      detail.consumables.findIndex(entry => entry.partId === line.partId) === index && (
+                        <StockAmountDialog mode="count" fromEquipmentId={asset.id} accountId={session.user.id}
+                          partId={line.partId} partName={line.partName} unit={line.unit} isKit={line.isKit}
+                          trackingMode={line.trackingMode} shelfMilli={line.onHandMilli} lots={line.lots} />
+                      )}
                     {!!matches.get(line.id) && <ShareSupply accountId={session.user.id} sourceAssetId={asset.id}
                       consumableId={line.id} partName={line.partName} eligibleCount={matches.get(line.id)!} />}
                   </li>

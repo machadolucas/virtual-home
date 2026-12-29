@@ -4,7 +4,7 @@ import type { Db } from "@/db/client";
 import { part, partLot, partSupplier, shoppingRequest, type PartTrackingMode } from "@/db/schema";
 import { partsToReorder, type ReorderSuggestion } from "@/domain/reorder";
 import type { LocalDate } from "@/domain/time";
-import { formatQuantity } from "@/features/inventory/units";
+import { formatQuantity, isWholeUnit } from "@/features/inventory/units";
 
 export interface ShoppingLine {
   partId: string;
@@ -104,7 +104,10 @@ export function readShoppingList(
   for (const suggestion of suggestions) {
     const partRow = parts.get(suggestion.partId);
     const supplier = suppliers.get(suggestion.partId) ?? null;
-    const packQtyMilli = supplier?.packQtyMilli ?? null;
+    // Keep the supplier, but don't recommend a legacy pack that cannot be received.
+    const size = supplier?.packQtyMilli;
+    const packQtyMilli = size != null && size > 0 && (partRow?.trackingMode !== "discrete" || isWholeUnit(size))
+      ? size : null;
     const line: ShoppingLine = {
       partId: suggestion.partId,
       partName: suggestion.partName,
@@ -117,10 +120,7 @@ export function readShoppingList(
       lastPriceCents: supplier?.lastPriceCents ?? null,
       currency: supplier?.currency ?? null,
       packQtyMilli,
-      packsNeeded:
-        packQtyMilli === null || packQtyMilli <= 0
-          ? null
-          : Math.ceil(suggestion.suggestedOrderMilli / packQtyMilli),
+      packsNeeded: packQtyMilli === null ? null : Math.ceil(suggestion.suggestedOrderMilli / packQtyMilli),
       receipt: partRow ? {
         trackingMode: partRow.trackingMode,
         tracksLots: partRow.tracksLots,

@@ -3,9 +3,9 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
-import type { PartUnit } from "@/db/schema";
+import type { PartTrackingMode, PartUnit } from "@/db/schema";
 import { Button, Checkbox, Dialog, Field, IconButton, Input, Select, Textarea } from "@/ui";
-import { readLeadTimeDays, readOptionalQuantity, readPrice, readRowQuantity } from "@/features/inventory/units";
+import { readLeadTimeDays, readOptionalQuantity, readPrice, readRestockQuantity, readRowQuantity } from "@/features/inventory/units";
 import { useAction } from "@/features/settings/actionClient";
 import {
   removeSupplier,
@@ -260,11 +260,13 @@ export function LotDialog({
 export function SupplierDialog({
   partId,
   unit,
+  trackingMode,
   initial,
   triggerLabel,
 }: {
   partId: string;
   unit: PartUnit;
+  trackingMode: PartTrackingMode;
   initial: SupplierDraft;
   triggerLabel: string;
 }) {
@@ -275,7 +277,7 @@ export function SupplierDialog({
 
   const price = readPrice(draft.lastPrice);
   const leadTime = readLeadTimeDays(draft.leadTimeDays);
-  const pack = readOptionalQuantity(draft.packQty, "positive");
+  const pack = readRestockQuantity(draft.packQty, trackingMode, editing ? initial.packQty : undefined, "positive");
 
   const call = useAction(upsertSupplier, {
     successTitle: editing ? "Supplier saved" : "Supplier added",
@@ -445,7 +447,7 @@ export function SupplierDialog({
                 aria-errormessage={errorId}
                 value={draft.packQty}
                 onChange={(event) => set("packQty", event.target.value)}
-                inputMode="decimal"
+                inputMode={trackingMode === "discrete" ? "numeric" : "decimal"}
               />
             )}
           </Field>
