@@ -8,7 +8,7 @@ import { part } from "@/db/schema/inventory";
 export function readEquipmentSupplies(db: Db, assetId: string) {
   return db.select({
     id: assetConsumable.id, partId: part.id, name: part.name, role: assetConsumable.role,
-    qtyMilli: assetConsumable.qtyMilli, unit: part.unit, isKit: part.isKit,
+    qtyMilli: assetConsumable.qtyMilli, unit: part.unit, isKit: part.isKit, trackingMode: part.trackingMode,
     spec: part.spec, productCode: part.productCode,
   }).from(assetConsumable)
     .innerJoin(asset, eq(asset.id, assetConsumable.assetId))

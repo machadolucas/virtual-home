@@ -55,7 +55,7 @@ import { readAssetDetail } from "@/server/queries/assets/detail";
 import { assetDeletionBlockers } from "@/server/queries/assets/trash";
 import { replaceAsset } from "@/domain/assets";
 import { listMaterialOptions, loadPlanDetail } from "@/server/queries/maintenance/plans";
-import { loadTaskDetail } from "@/server/queries/maintenance/task";
+import { loadPlanMaterials, loadProcedureMaterials, loadTaskDetail } from "@/server/queries/maintenance/task";
 import { currentInstructionsUsingFile, loadProcedureDetail } from "@/server/queries/maintenance/procedures";
 import {
   completion,
@@ -91,7 +91,7 @@ import {
 } from "@/server/actions/maintenance/procedures";
 import { bookProfessional, createProvider, updateBooking } from "@/server/actions/maintenance/bookings";
 import { postponeTask } from "@/server/actions/maintenance/occurrence";
-import { addConsumable, makeAsset, makeOccurrence, makePart, makePlan, makeWorld, type TestWorld } from "../../domain/fixtures";
+import { addConsumable, addStock, makeAsset, makeOccurrence, makePart, makePlan, makeWorld, type TestWorld } from "../../domain/fixtures";
 import {
   clearTestDb,
   expectFail,
@@ -1169,6 +1169,93 @@ describe("createPlan", () => {
     expect(failure.error).toBe("not_found");
   });
 
+  it("checks quantities, units and availability before creating either kind of work", async () => {
+    const { db } = world.handle;
+    const assetId = makeAsset(world);
+    const partId = makePart(world, { isKit: true });
+    const line = { partId, qtyMilli: 1000, isRequired: true };
+    const plan = planFields(assetId, { materials: [line] });
+    const seed = { kind: "start_now" };
+    expect(listMaterialOptions(db)).toMatchObject([{ value: partId, trackingMode: "discrete", unit: "pcs", isKit: true }]);
+    for (const expected of [
+      { partId, unit: "ml" }, { partId, unit: "pcs", isKit: false },
+      { partId, unit: "pcs", trackingMode: "measured" },
+    ]) {
+      expect(expectFail(await createPlan({ plan, seed, expectedMaterialUnits: [expected] })).error)
+        .toBe("plan_material_unit_changed");
+    }
+    const materials = [{ ...line, qtyMilli: 1250 }];
+    expect(expectFail(await createPlan({ plan: { ...plan, materials }, seed })).error).toBe("qty_not_whole_unit");
+    expect(expectFail(await createPlan({ plan: { ...plan, materials, scheduleFormKind: "one_off",
+      rule: { v: 1, kind: "one_off" } }, seed: { kind: "user_chosen", date: "2026-09-10" } })).error)
+      .toBe("qty_not_whole_unit");
+    expect(expectFail(await createPlan({ plan: { ...plan, materials: [line, line] }, seed })).error).toBe("duplicate_material");
+    writeTx(db, tx => tx.update(part).set({ archivedAtMs: clock.now() }).where(eq(part.id, partId)).run());
+    expect(expectFail(await createPlan({ plan, seed })).error).toBe("plan_material_unit_changed");
+    expect(db.select().from(maintenancePlan).all()).toEqual([]);
+    expect(db.select().from(maintenanceOccurrence).all()).toEqual([]);
+  });
+
+  it("updates the open task quantity without dropping notes or overwriting another edit", async () => {
+    const { db } = world.handle;
+    const assetId = makeAsset(world);
+    const partId = makePart(world, { name: "Rinse", unit: "l", trackingMode: "measured" });
+    const row = { partId, qtyMilli: 625, isRequired: false };
+    const noted = { ...row, notes: "Pour into the clean side" };
+    const created = expectOk(await createPlan({
+      plan: planFields(assetId, { materials: [noted] }), seed: { kind: "start_now" },
+    }));
+    const { planId } = created;
+    const before = db.select().from(planMaterial).get()!;
+    const request = {
+      planId, expectedMaterials: [noted], expectedMaterialUnits: [{ partId, unit: "l", trackingMode: "measured" }],
+      plan: planFields(assetId, { materials: [{ ...row, qtyMilli: 875 }] }),
+      idempotencyKey: "material-amount-retry",
+    };
+    const refreshed = vi.mocked(revalidatePath).mockClear();
+    const result = expectOk(await updatePlan(request));
+    expect(expectOk(await updatePlan(request))).toEqual(result);
+    expect(refreshed).toHaveBeenCalledWith(`/tasks/${created.firstOccurrenceId}`);
+    expect(refreshed).toHaveBeenCalledWith("/supplies/shopping");
+    expect(db.select().from(planMaterial).all()).toEqual([{ ...before, qtyMilli: 875 }]);
+    expect(loadPlanDetail(db, planId)?.materials).toMatchObject([{
+      partName: "Rinse", expectedQtyMilli: 875, notes: noted.notes, unit: "l", trackingMode: "measured", archived: false,
+    }]);
+    expect(loadTaskDetail(db, created.firstOccurrenceId!)?.materials).toMatchObject([{
+      partId, expectedQtyMilli: 875, isRequired: false,
+    }]);
+    const conflicting = planFields(assetId, { title: "Discard this stale edit", materials: [] });
+    for (const expectedMaterials of [[], [noted], [{ ...noted, qtyMilli: 875, notes: "Old note" }]]) {
+      expect(expectFail(await updatePlan({ planId, expectedMaterials, plan: conflicting })).error).toBe("plan_materials_changed");
+    }
+    expect(loadPlanDetail(db, planId)?.title).not.toBe(conflicting.title);
+    expect(db.select().from(planMaterial).all()).toEqual([{ ...before, qtyMilli: 875 }]);
+    expect(db.select().from(stockTransaction).all()).toEqual([]);
+  });
+
+  it("keeps unchanged archived and fractional legacy rows, allowing correction or removal", async () => {
+    const { db } = world.handle;
+    const assetId = makeAsset(world);
+    const archived = { partId: makePart(world), qtyMilli: 1000, isRequired: true };
+    const legacy = { partId: makePart(world), qtyMilli: 875, isRequired: true };
+    const planId = makePlan(world, { assetId, rule: SIX_MONTHS, materials: [archived, legacy], status: "paused" });
+    writeTx(db, tx => tx.update(part).set({ archivedAtMs: clock.now() }).where(eq(part.id, archived.partId)).run());
+    const before = db.select().from(planMaterial).all();
+    const request = {
+      planId, expectedMaterials: [legacy, archived], expectedMaterialUnits: [{ partId: archived.partId, unit: "pcs", archived: true }],
+      plan: planFields(assetId, { status: "paused", description: "Check labels", materials: [archived, legacy] }),
+    };
+    expectOk(await updatePlan(request));
+    expect(db.select().from(planMaterial).all()).toEqual(before);
+    expect(loadPlanDetail(db, planId)?.materials.find(line => line.partId === archived.partId)?.archived).toBe(true);
+    expect(expectFail(await updatePlan({ ...request, plan: { ...request.plan, materials: [{ ...archived, qtyMilli: 2000 }] } })).error)
+      .toBe("plan_material_unit_changed");
+    expect(expectFail(await updatePlan({ ...request, plan: { ...request.plan, materials: [{ ...legacy, qtyMilli: 900 }] } })).error)
+      .toBe("qty_not_whole_unit");
+    expectOk(await updatePlan({ ...request, plan: { ...request.plan, materials: [{ ...legacy, qtyMilli: 1000 }] } }));
+    expect(db.select().from(planMaterial).all()).toMatchObject([{ ...legacy, qtyMilli: 1000 }]);
+  });
+
   it("rejects an unparseable target", async () => {
     const failure = expectFail(
       await createPlan({
@@ -1442,6 +1529,96 @@ describe("procedure authoring", () => {
       { assetId: null, assetModelName: "096 MV (2019)", note: "The filter clip is reversed." },
     ],
   };
+
+  it("reads a full plan and procedure supply list in one query each, excluding future deliveries", async () => {
+    const { db, sqlite } = world.handle;
+    const materials = Array.from({ length: 40 }, () => ({ partId: makePart(world), qtyMilli: 1000, isRequired: true }));
+    const stocked = materials[0]!.partId;
+    addStock(world, stocked, 2000);
+    addStock(world, stocked, 3000);
+    writeTx(db, tx => tx.insert(stockTransaction).values({
+      id: "arriving", partId: stocked, qtyMilli: 4000, kind: "initial_count", reason: "initial_seed",
+      occurredLocalDate: "2026-09-10", occurredAtMs: Date.parse("2026-09-10T12:00:00+03:00"), createdAtMs: clock.now(),
+    }).run());
+    const planId = makePlan(world, { rule: SIX_MONTHS, materials });
+    const { procedureId, versionId } = expectOk(await createProcedure({ title: "Many materials" }));
+    expectOk(await saveProcedure({ procedureId, expectedVersionId: versionId, content: { ...content, materials } }));
+    const prepare = vi.spyOn(sqlite, "prepare");
+    try {
+      for (const lines of [loadPlanMaterials(db, planId, "2026-09-08"), loadProcedureMaterials(db, versionId, "2026-09-08")]) {
+        expect(lines).toHaveLength(40);
+        expect(lines.find(line => line.partId === stocked)?.availableMilli).toBe(5000);
+        expect(lines.filter(line => line.availableMilli === 0)).toHaveLength(39);
+      }
+      expect(prepare.mock.calls.filter(([sql]) => /^select/i.test(sql))).toHaveLength(2);
+      expect(loadPlanMaterials(db, planId, "2026-09-10").find(line => line.partId === stocked)?.availableMilli).toBe(9000);
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
+  it("checks procedure amounts and the draft snapshot before publishing without changing existing tasks", async () => {
+    const { db } = world.handle;
+    const partId = makePart(world, { name: "Replacement pack", isKit: true });
+    const row = { partId, qtyMilli: 2000, isRequired: true, notes: "Use both packs" };
+    const { procedureId, versionId } = expectOk(await createProcedure({ title: "Test procedure" }));
+    const expectedMaterialUnits = [{ partId, unit: "pcs", isKit: true, trackingMode: "discrete" }];
+    const request = {
+      procedureId, expectedVersionId: versionId, expectedAccountId: world.lucas.id, expectedMaterialUnits,
+      expectedMaterials: [], content: { ...content, materials: [row] },
+    };
+    const fraction = { ...content, materials: [{ ...row, qtyMilli: 1500 }] };
+    expect(expectFail(await saveProcedureDraft({ ...request, content: fraction })).error).toBe("qty_not_whole_unit");
+    expect(expectFail(await saveProcedure({ ...request, content: fraction })).error).toBe("qty_not_whole_unit");
+    expect(expectFail(await saveProcedure({ ...request, expectedAccountId: world.marja.id })).error).toBe("plan_material_account_changed");
+    expect(expectFail(await saveProcedure({ ...request, expectedMaterialUnits: [{ partId, unit: "l" }] })).error)
+      .toBe("plan_material_unit_changed");
+    expect(loadProcedureDetail(db, procedureId)?.currentVersionId).toBeNull();
+    expectOk(await saveProcedureDraft(request));
+    expect(expectFail(await saveProcedure(request)).error).toBe("plan_materials_changed");
+    const reviewed = { ...request, expectedMaterials: [row], idempotencyKey: "supply-in-procedure" };
+    const first = expectOk(await saveProcedure(reviewed));
+    expect(expectOk(await saveProcedure(reviewed))).toEqual(first);
+    const task = makeOccurrence(world, { procedureVersionId: first.versionId, dueDate: "2026-09-10" });
+    const changed = { partId, qtyMilli: 4000, isRequired: false };
+    const second = expectOk(await saveProcedure({
+      ...request, expectedVersionId: first.versionId, expectedMaterials: [row],
+      content: { ...content, materials: [changed] },
+    }));
+    expect(second.versionId).not.toBe(first.versionId);
+    expect(loadProcedureDetail(db, procedureId)?.editor?.materials).toMatchObject([{
+      partId, expectedQtyMilli: 4000, isRequired: false, notes: row.notes, archived: false, isKit: true,
+    }]);
+    expect(loadProcedureDetail(db, procedureId, first.versionId)?.shownMaterials).toMatchObject([{
+      partId, expectedQtyMilli: 2000, isRequired: true, notes: row.notes,
+    }]);
+    expect(loadTaskDetail(db, task)?.materials).toMatchObject([{ partId, expectedQtyMilli: 2000, isRequired: true }]);
+    expect(db.select().from(stockTransaction).all()).toEqual([]);
+  });
+
+  it("allows unchanged archived procedure rows on a fork and leaves earlier versions intact on removal", async () => {
+    const { db } = world.handle;
+    const partId = makePart(world, { unit: "l", trackingMode: "measured" });
+    const row = { partId, qtyMilli: 625, isRequired: false, notes: "Optional rinse" };
+    const { procedureId, versionId } = expectOk(await createProcedure({ title: "Rinse" }));
+    const request = { procedureId, expectedVersionId: versionId, content: { ...content, materials: [row] } };
+    const first = expectOk(await saveProcedure(request));
+    writeTx(db, tx => tx.update(part).set({ archivedAtMs: clock.now() }).where(eq(part.id, partId)).run());
+    const opened = { ...request, expectedVersionId: first.versionId, expectedMaterials: [row] };
+    expect(expectFail(await saveProcedure({
+      ...opened, content: { ...content, materials: [{ ...row, isRequired: true }] },
+    })).error).toBe("plan_material_unit_changed");
+    const second = expectOk(await saveProcedure({
+      ...opened, content: { ...request.content, safetyNotes: "Updated" },
+    }));
+    expect(second.version).toBe(2);
+    expect(loadProcedureDetail(db, procedureId)?.editor?.materials).toMatchObject([{
+      partId, archived: true, notes: row.notes, expectedQtyMilli: 625, unit: "l",
+    }]);
+    expectOk(await saveProcedure({ procedureId, expectedVersionId: second.versionId, expectedMaterials: [row], content }));
+    expect(loadProcedureDetail(db, procedureId)?.shownMaterials).toEqual([]);
+    expect(loadProcedureDetail(db, procedureId, second.versionId)?.shownMaterials).toMatchObject([{ partId, archived: true }]);
+  });
 
   it("starts work only with the selected procedure's reviewed, current, unarchived instructions", async () => {
     const { db } = world.handle;

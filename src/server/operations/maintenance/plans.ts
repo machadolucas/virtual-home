@@ -17,7 +17,6 @@ import { writeTx, type Db } from "@/db/client";
 import { newId } from "@/db/ids";
 import { asset, system } from "@/db/schema/assets";
 import { location } from "@/db/schema/model";
-import { PART_UNITS, part } from "@/db/schema/inventory";
 import { PRIORITIES, maintenancePlan, planFileCitation, planMaterial, serviceProvider } from "@/db/schema/maintenance";
 import { idempotencyKey as receiptTable, PLAN_FROM_FILE_RECEIPT_PREFIX } from "@/db/schema/system";
 import { procedure } from "@/db/schema/procedures";
@@ -59,6 +58,7 @@ import {
   positiveQtyMilli,
   revalidateMaintenance,
 } from "@/server/operations/maintenance/shared";
+import { expectedMaterialUnits, prepareMaterials, sameMaterials } from "./authoringMaterials";
 
 const materialInput = z.object({
   partId: id,
@@ -66,10 +66,6 @@ const materialInput = z.object({
   isRequired: z.boolean(),
   notes: z.string().trim().max(500).nullish(),
 });
-
-const expectedMaterialUnits = z.array(z.object({
-  partId: id, unit: z.enum(PART_UNITS), isKit: z.boolean().optional(),
-})).max(50).optional();
 
 export const planFields = z.object({
   /** A saved target key, or the explicit whole-property choice before its first save. */
@@ -121,47 +117,22 @@ function writeMaterials(
   planId: string,
   materials: readonly z.infer<typeof materialInput>[],
   expectedUnits: z.infer<typeof expectedMaterialUnits>,
+  edit?: { expectedMaterials?: readonly z.infer<typeof materialInput>[] },
 ): void {
-  const partIds = [...new Set(materials.map((line) => line.partId))];
-  if (partIds.length > 0) {
-    const known = tx
-      .select({ id: part.id, name: part.name, unit: part.unit, isKit: part.isKit, archivedAtMs: part.archivedAtMs })
-      .from(part)
-      .where(inArray(part.id, partIds))
-      .all();
-    const byId = new Map(known.map(row => [row.id, row]));
-    for (const expected of expectedUnits ?? []) {
-      if (!partIds.includes(expected.partId)) continue;
-      const current = byId.get(expected.partId);
-      if (!current || current.archivedAtMs !== null || current.unit !== expected.unit ||
-          (expected.isKit !== undefined && current.isKit !== expected.isKit)) {
-        throw new ConflictError("plan_material_unit_changed", "Review the supply before using its quantity.", {
-          partId: expected.partId, name: current?.name, currentUnit: current && current.archivedAtMs === null ? current.unit : null,
-          isKit: current?.isKit,
-        });
-      }
-    }
-    const missing = partIds.filter(partId => !byId.has(partId));
-    if (missing.length > 0) throw new NotFoundError("part", missing[0]);
+  const saved = edit ? tx.select().from(planMaterial).where(eq(planMaterial.planId, planId)).all() : [];
+  if (edit?.expectedMaterials && !sameMaterials(saved, edit.expectedMaterials)) {
+    throw new ConflictError("plan_materials_changed", "The saved supply list changed. Review it before editing again.");
   }
-  tx.delete(planMaterial).where(eq(planMaterial.planId, planId)).run();
-  const seen = new Set<string>();
-  for (const line of materials) {
-    // `ux_plan_material` is one row per (plan, part): the last entry for a part wins rather than
-    // the whole save failing on a duplicate the user did not notice.
-    if (seen.has(line.partId)) continue;
-    seen.add(line.partId);
-    tx.insert(planMaterial)
-      .values({
-        id: newId(),
-        planId,
-        partId: line.partId,
-        qtyMilli: line.qtyMilli,
-        isRequired: line.isRequired,
-        notes: line.notes ?? null,
-      })
-      .run();
-  }
+  const next = prepareMaterials(tx, materials, saved, expectedUnits);
+  if (sameMaterials(saved, next)) return;
+  const ids = new Map(saved.map(line => [line.partId, line.id]));
+  if (saved.length) tx.delete(planMaterial).where(eq(planMaterial.planId, planId)).run();
+  if (next.length) tx.insert(planMaterial).values(next.map(line => ({
+    id: ids.get(line.partId) ?? newId(), planId, ...line,
+  }))).run();
+  revalidatePath("/supplies");
+  revalidatePath("/supplies/shopping");
+  for (const id of new Set([...ids.keys(), ...next.map(line => line.partId)])) revalidatePath(`/supplies/${id}`);
 }
 
 const seedInput = z.object({
@@ -517,10 +488,8 @@ function editPlanTarget(tx: Db, ctx: DomainCtx, existing: TargetRef, requested: 
 }
 
 /**
- * Edit a plan. Open work is **not** rewritten: an occurrence snapshots the plan at generation
- * time, so somebody standing in front of the equipment keeps the task they started.
- *
- * Changing the rule therefore takes effect on the next occurrence, which the UI says out loud.
+ * The task's saved target and procedure version remain pinned. Its material defaults
+ * read the plan's current supply list. Schedule changes apply to the next occurrence.
  */
 export const updatePlan = action(
   z.object({
@@ -529,6 +498,7 @@ export const updatePlan = action(
     expectedTarget: planFields.shape.target.optional(),
     expectedAccountId: id.optional(),
     expectedMaterialUnits,
+    expectedMaterials: z.array(materialInput).max(50).optional(),
     targetReviewed: z.boolean().default(false),
     idempotencyKey: idempotencyKey.optional(),
   }),
@@ -575,7 +545,9 @@ export const updatePlan = action(
           .where(eq(maintenancePlan.id, input.planId))
           .run();
 
-        writeMaterials(tx, input.planId, plan.materials, input.expectedMaterialUnits);
+        writeMaterials(tx, input.planId, plan.materials, input.expectedMaterialUnits, {
+          expectedMaterials: input.expectedMaterials,
+        });
         writeAuditLog(tx, ctx, {
           entityTable: "maintenance_plan",
           entityId: input.planId,
@@ -591,7 +563,9 @@ export const updatePlan = action(
 
         // Pausing a plan should stop nagging about work nobody intends to schedule; the open
         // occurrence is left alone, because pausing is not cancelling.
-        if (plan.status === "active" && openOccurrenceOfPlan(tx, input.planId) === null) {
+        const open = openOccurrenceOfPlan(tx, input.planId);
+        if (open) revalidatePath(`/tasks/${open.id}`);
+        else if (plan.status === "active") {
           createOccurrenceForPlan(tx, ctx, input.planId);
         }
         if (existing.assetId && existing.assetId !== ref.assetId) revalidatePath(`/equipment/${existing.assetId}`);

@@ -124,9 +124,7 @@ test("a quick task can keep an edited supply on another target and recover a fai
   await draft.getByRole("button", { name: "Repeat or add details", exact: true }).press("Enter");
   await draft.getByRole("button", { name: "Retry saved supplies" }).press("Enter");
   await draft.getByRole("button", { name: `Add 2 pcs of ${supply} as Filter` }).press("Enter");
-  await selectOption(page, draft.getByRole("combobox", { name: "Part", exact: true }), supply);
-  await draft.getByRole("spinbutton", { name: "Quantity (pcs)", exact: true }).fill("4");
-  await draft.getByRole("button", { name: "Update quantity", exact: true }).press("Enter");
+  await draft.getByRole("textbox", { name: `Quantity of ${supply}, in pcs`, exact: true }).fill("4");
   await selectOption(page, draft.getByRole("combobox", { name: /^What it is attached to/ }), "Room A");
   const review = draft.getByRole("region", { name: "Review supplies for the changed target" });
   await expect(review).toContainText(`${supply} · 4 pcs`);

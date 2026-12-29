@@ -6,8 +6,7 @@ import { location } from "@/db/schema/model";
 import { maintenanceOccurrence, maintenancePlan } from "@/db/schema/maintenance";
 import { procedure, procedureReference, procedureVersion } from "@/db/schema/procedures";
 import { readSourceSchedules } from "./sourceSchedules";
-import { loadFrozenProcedure, loadProcedureMaterials, type FrozenProcedure } from "./task";
-import type { MaterialLine } from "@/features/maintenance/materials";
+import { loadFrozenProcedure, loadProcedureMaterials, type AuthoredMaterial, type FrozenProcedure } from "./task";
 
 export interface ProcedureListRow {
   id: string;
@@ -107,9 +106,9 @@ export interface ProcedureDetail {
   versions: ProcedureVersionSummary[];
   /** The requested published version, or the current one when no version was requested. */
   shown: FrozenProcedure | null;
-  shownMaterials: MaterialLine[];
+  shownMaterials: AuthoredMaterial[];
   /** Canonical records can edit their draft or start from the published version. */
-  editor: { version: FrozenProcedure; materials: MaterialLine[] } | null;
+  editor: { version: FrozenProcedure; materials: AuthoredMaterial[] } | null;
   openTasks: {
     id: string; title: string; dueDate: string; version: number;
     equipment: string | null; system: string | null; place: string | null;

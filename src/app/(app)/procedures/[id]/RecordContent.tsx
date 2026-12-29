@@ -4,6 +4,7 @@ import { requireSessionPage } from "@/server/auth/session";
 import { Badge, Panel, buttonClasses } from "@/ui";
 import { formatDate, formatInstant, formatMinutes } from "@/features/maintenance/dueDate";
 import { formatQty } from "@/features/maintenance/materials";
+import { savedSupplyLine } from "@/features/maintenance/materialDraft";
 import { ProcedureEquipmentNotes, ProcedureReadChecklist, ProcedureReferenceList } from "@/features/maintenance/ProcedureSupportingDetails";
 import { procedureReferenceEditorValue } from "@/features/maintenance/procedureReferenceInput";
 import type { ProcedureEditorProps } from "@/features/maintenance/ProcedureEditor";
@@ -52,6 +53,7 @@ export default async function ProcedurePage(props: {
   const editor: Omit<ProcedureEditorProps, "onPublished"> | null = editVersion && detail.editor ? {
     procedureId: detail.id,
     expectedVersionId: editVersion.versionId,
+    accountId: session.user.id,
     parts: listMaterialOptions(db),
     initial: {
       title: detail.title,
@@ -82,11 +84,7 @@ export default async function ProcedurePage(props: {
         isRequired: tool.isRequired,
         notes: tool.notes ?? "",
       })),
-      materials: detail.editor.materials.map((line) => ({
-        partId: line.partId,
-        qtyMilli: line.expectedQtyMilli,
-        isRequired: line.isRequired,
-      })),
+      materials: detail.editor.materials.map(savedSupplyLine),
       references: editVersion.references.map(procedureReferenceEditorValue),
       equipmentNotes: editVersion.equipmentNotes.map((note) => ({
         assetId: note.assetId ?? "",

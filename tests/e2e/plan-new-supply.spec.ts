@@ -57,7 +57,7 @@ test("confirming a new measured supply keeps one catalog entry, the plan draft a
   await expect(dialog).toBeHidden();
   await expect(trigger).toBeFocused();
   await expect(plan.getByLabel(/^What needs doing/)).toHaveValue(title);
-  await expect(plan.getByRole("listitem").filter({ hasText: name })).toContainText("0.625 l");
+  await expect(plan.getByRole("textbox", { name: `Quantity of ${name}, in l` })).toHaveValue("0.625");
   await plan.getByRole("button", { name: "Create the plan", exact: true }).press("Enter");
   const saved = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
   await expect(saved.getByRole("heading", { name: title, exact: true })).toBeVisible();
@@ -98,7 +98,7 @@ test("a confirmed change after a lost reply lets the member return and start a f
   const replacement = `Replacement ${name}`;
   await input.fill(replacement);
   await input.press("Enter");
-  await expect(plan.getByRole("listitem").filter({ hasText: replacement })).toContainText("1 pcs");
+  await expect(plan.getByRole("textbox", { name: `Quantity of ${replacement}, in pcs` })).toHaveValue("1");
   page.once("dialog", alert => alert.accept());
   await plan.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
   await expect(page).toHaveURL(/\/plans$/);

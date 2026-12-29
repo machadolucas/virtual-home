@@ -2,7 +2,7 @@ import "server-only";
 import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import type { Db } from "@/db/client";
-import { part, type PartUnit } from "@/db/schema/inventory";
+import { part, type PartTrackingMode, type PartUnit } from "@/db/schema/inventory";
 import {
   completion,
   maintenanceOccurrence,
@@ -13,10 +13,9 @@ import {
   type ScheduleKind,
 } from "@/db/schema/maintenance";
 import { procedure, procedureVersion } from "@/db/schema/procedures";
-import { loadPlanMaterials } from "./task";
+import { loadPlanMaterials, type AuthoredMaterial } from "./task";
 import { describeStoredRule, parseRecurrenceRule, type RecurrenceRule } from "@/domain/recurrence";
 import type { LocalDate } from "@/domain/time";
-import type { MaterialLine } from "@/features/maintenance/materials";
 import { needsPlanStartingPoint } from "./planSetup";
 import { readGenerationNote } from "./today";
 import { resolveTargets, targetOf, type TaskTarget } from "./targets";
@@ -201,7 +200,7 @@ export interface PlanDetail extends PlanListRow {
   cancelledAtMs: number | null;
   cancelReason: string | null;
   rule: RecurrenceRule | null;
-  materials: MaterialLine[];
+  materials: AuthoredMaterial[];
   /** Every occurrence of the plan, newest due date first — the plan's own history. */
   occurrences: PlanOccurrenceRow[];
   assetId: string | null;
@@ -371,6 +370,8 @@ export interface PartOption {
   label: string;
   hint: string;
   unit: PartUnit;
+  trackingMode: PartTrackingMode;
+  isKit: boolean;
 }
 
 /** Part search for the "required materials" step and the completion form. */
@@ -381,6 +382,8 @@ export function listMaterialOptions(db: Db): PartOption[] {
       name: part.name,
       spec: part.spec,
       unit: part.unit,
+      trackingMode: part.trackingMode,
+      isKit: part.isKit,
       manufacturer: part.manufacturer,
       productCode: part.productCode,
     })
@@ -393,7 +396,9 @@ export function listMaterialOptions(db: Db): PartOption[] {
     value: row.id,
     label: row.name,
     unit: row.unit,
-    hint: [row.spec, [row.manufacturer, row.productCode].filter(Boolean).join(" "), row.unit]
+    trackingMode: row.trackingMode,
+    isKit: row.isKit,
+    hint: [row.spec, [row.manufacturer, row.productCode].filter(Boolean).join(" "), row.isKit ? "kits" : row.unit]
       .filter((piece): piece is string => typeof piece === "string" && piece.length > 0)
       .join(" · "),
   }));

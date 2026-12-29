@@ -1,9 +1,9 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, lte, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { asset } from "@/db/schema/assets";
 import { attachment, attachmentLink } from "@/db/schema/attachments";
-import { part } from "@/db/schema/inventory";
+import { part, stockTransaction } from "@/db/schema/inventory";
 import {
   completion,
   completionMaterial,
@@ -26,7 +26,7 @@ import {
   procedureVersion,
   type ChecklistValueKind,
 } from "@/db/schema/procedures";
-import { completionStock, expectedMaterialsFor, loadOccurrenceLike, shelfBalanceOn } from "@/domain/inventory";
+import { completionStock, expectedMaterialsFor, loadOccurrenceLike } from "@/domain/inventory";
 import { loadHousehold } from "@/domain/occurrence";
 import { describeStoredRule } from "@/domain/recurrence";
 import { localDateOf, systemClock, type LocalDate } from "@/domain/time";
@@ -729,64 +729,75 @@ export function loadTaskHistory(
   return entries.slice(0, limit);
 }
 
+/** Saved rows retain their descriptions even when absent from the active picker. */
+export interface AuthoredMaterial extends MaterialLine {
+  notes: string | null;
+  archived: boolean;
+  isKit: boolean;
+}
+
+// Editors show the shelf total across lots. Join only movements through the household
+// date and group by each authored line to avoid a separate ledger read for every supply.
+function shelfMovements(today: LocalDate) {
+  return and(eq(stockTransaction.partId, part.id), lte(stockTransaction.occurredLocalDate, today));
+}
+
+const authoredPartFields = {
+  archivedAtMs: part.archivedAtMs,
+  isKit: part.isKit,
+  partName: part.name,
+  spec: part.spec,
+  unit: part.unit,
+  trackingMode: part.trackingMode,
+  availableMilli: sql<number>`coalesce(sum(${stockTransaction.qtyMilli}), 0)`,
+};
+
 /** Plan-level expected materials, for the plan editor (not the completion form). */
-export function loadPlanMaterials(db: Db, planId: string, today = localDateOf(systemClock.now(), loadHousehold(db).timezone)): MaterialLine[] {
+export function loadPlanMaterials(db: Db, planId: string, today = localDateOf(systemClock.now(), loadHousehold(db).timezone)): AuthoredMaterial[] {
   const rows = db
     .select({
       partId: planMaterial.partId,
-      qtyMilli: planMaterial.qtyMilli,
+      expectedQtyMilli: planMaterial.qtyMilli,
       isRequired: planMaterial.isRequired,
-      partName: part.name,
-      spec: part.spec,
-      unit: part.unit,
-      trackingMode: part.trackingMode,
+      notes: planMaterial.notes,
+      ...authoredPartFields,
     })
     .from(planMaterial)
     .innerJoin(part, eq(planMaterial.partId, part.id))
+    .leftJoin(stockTransaction, shelfMovements(today))
     .where(eq(planMaterial.planId, planId))
-    .orderBy(asc(part.name))
+    .groupBy(planMaterial.id)
+    .orderBy(asc(part.name), asc(part.id))
     .all();
 
-  return rows.map((row) => ({
-    partId: row.partId,
-    partName: row.partName,
-    spec: row.spec,
-    unit: row.unit,
-    trackingMode: row.trackingMode,
-    expectedQtyMilli: row.qtyMilli,
-    isRequired: row.isRequired,
+  return rows.map(({ archivedAtMs, ...row }) => ({
+    ...row,
+    archived: archivedAtMs !== null,
     source: "plan" as const,
-    availableMilli: shelfBalanceOn(db, row.partId, today),
   }));
 }
 
 /** Procedure-level materials, shown read-only beside the plan's own list. */
-export function loadProcedureMaterials(db: Db, versionId: string, today = localDateOf(systemClock.now(), loadHousehold(db).timezone)): MaterialLine[] {
+export function loadProcedureMaterials(db: Db, versionId: string, today = localDateOf(systemClock.now(), loadHousehold(db).timezone)): AuthoredMaterial[] {
   const rows = db
     .select({
       partId: procedureMaterial.partId,
-      qtyMilli: procedureMaterial.qtyMilli,
+      expectedQtyMilli: procedureMaterial.qtyMilli,
       isRequired: procedureMaterial.isRequired,
-      partName: part.name,
-      spec: part.spec,
-      unit: part.unit,
-      trackingMode: part.trackingMode,
+      notes: procedureMaterial.notes,
+      ...authoredPartFields,
     })
     .from(procedureMaterial)
     .innerJoin(part, eq(procedureMaterial.partId, part.id))
+    .leftJoin(stockTransaction, shelfMovements(today))
     .where(eq(procedureMaterial.versionId, versionId))
-    .orderBy(asc(part.name))
+    .groupBy(procedureMaterial.id)
+    .orderBy(asc(part.name), asc(part.id))
     .all();
 
-  return rows.map((row) => ({
-    partId: row.partId,
-    partName: row.partName,
-    spec: row.spec,
-    unit: row.unit,
-    trackingMode: row.trackingMode,
-    expectedQtyMilli: row.qtyMilli,
-    isRequired: row.isRequired,
+  return rows.map(({ archivedAtMs, ...row }) => ({
+    ...row,
+    archived: archivedAtMs !== null,
     source: "procedure" as const,
-    availableMilli: shelfBalanceOn(db, row.partId, today),
   }));
 }

@@ -15,7 +15,6 @@ import { writeTx, type Db } from "@/db/client";
 import { newId } from "@/db/ids";
 import { asset } from "@/db/schema/assets";
 import { attachment } from "@/db/schema/attachments";
-import { part } from "@/db/schema/inventory";
 import {
   CHECKLIST_VALUE_KINDS,
   PROCEDURE_REFERENCE_KINDS,
@@ -41,6 +40,7 @@ import {
   positiveQtyMilli,
   revalidateMaintenance,
 } from "@/server/operations/maintenance/shared";
+import { expectedMaterialUnits, prepareMaterials, sameMaterials } from "./authoringMaterials";
 
 const checklistItem = z.object({
   text: z.string().trim().min(1).max(300),
@@ -160,18 +160,17 @@ function writeDraftChildren(
   tx: Db,
   versionId: string,
   content: z.infer<typeof draftContent>,
+  sourceVersionId: string | null,
+  expectedUnits: z.infer<typeof expectedMaterialUnits>,
+  expectedMaterials: z.infer<typeof draftContent>["materials"] | undefined,
 ): void {
-  const partIds = [...new Set(content.materials.map((line) => line.partId))];
-  if (partIds.length > 0) {
-    const known = tx
-      .select({ id: part.id })
-      .from(part)
-      .where(inArray(part.id, partIds))
-      .all()
-      .map((row) => row.id);
-    const missing = partIds.filter((partId) => !known.includes(partId));
-    if (missing.length > 0) throw new NotFoundError("part", missing[0]);
+  // When the draft was just forked, compare with the version the editor actually read.
+  const saved = sourceVersionId && (content.materials.length || expectedMaterials)
+    ? tx.select().from(procedureMaterial).where(eq(procedureMaterial.versionId, sourceVersionId)).all() : [];
+  if (expectedMaterials && !sameMaterials(saved, expectedMaterials)) {
+    throw new ConflictError("plan_materials_changed", "The saved supply list changed. Review it before editing again.");
   }
+  const materials = prepareMaterials(tx, content.materials, saved, expectedUnits);
 
   // Children first: `procedure_checklist_item.step_id` cascades from the step, so deleting steps
   // before checklist items would take step-level items with them and leave the loose ones behind.
@@ -237,21 +236,9 @@ function writeDraftChildren(
       .run();
   }
 
-  const seenParts = new Set<string>();
-  for (const line of content.materials) {
-    if (seenParts.has(line.partId)) continue;
-    seenParts.add(line.partId);
-    tx.insert(procedureMaterial)
-      .values({
-        id: newId(),
-        versionId,
-        partId: line.partId,
-        qtyMilli: line.qtyMilli,
-        isRequired: line.isRequired,
-        notes: line.notes ?? null,
-      })
-      .run();
-  }
+  if (materials.length) tx.insert(procedureMaterial).values(materials.map(line => ({
+    id: newId(), versionId, ...line,
+  }))).run();
 
   for (const ref of content.references) {
     if (ref.attachmentId && !tx.select({ id: attachment.id }).from(attachment).where(eq(attachment.id, ref.attachmentId)).get()) {
@@ -401,17 +388,24 @@ export const saveProcedureDraft = action(
   z.object({
     procedureId: id,
     content: draftContent,
+    expectedAccountId: id.optional(),
+    expectedMaterialUnits,
+    expectedMaterials: draftContent.shape.materials.optional(),
     idempotencyKey: idempotencyKey.optional(),
   }),
   (input, session) => {
     const { handle, ctx } = maintenanceContext(session.user.id);
     const versionId = domainCall("save_draft", () =>
       writeTx(handle.db, (tx) => {
+        if (input.expectedAccountId && input.expectedAccountId !== session.user.id) {
+          throw new ConflictError("plan_material_account_changed", "Use the account that selected these supplies.");
+        }
         const row = tx.select().from(procedure).where(eq(procedure.id, input.procedureId)).get();
         if (!row) throw new NotFoundError("procedure", input.procedureId);
         const now = ctx.clock.now();
 
         let draft = draftOf(tx, input.procedureId);
+        const sourceVersionId = draft?.id ?? row.currentVersionId;
         if (draft === null) {
           const draftId = newId();
           tx.insert(procedureVersion)
@@ -450,7 +444,7 @@ export const saveProcedureDraft = action(
           .where(eq(procedureVersion.id, draft.id))
           .run();
 
-        writeDraftChildren(tx, draft.id, input.content);
+        writeDraftChildren(tx, draft.id, input.content, sourceVersionId, input.expectedMaterialUnits, input.expectedMaterials);
         writeAuditLog(tx, ctx, {
           entityTable: "procedure_version",
           entityId: draft.id,
@@ -487,12 +481,18 @@ export const saveProcedure = action(
     procedureId: id,
     expectedVersionId: id,
     content: draftContent,
+    expectedAccountId: id.optional(),
+    expectedMaterialUnits,
+    expectedMaterials: draftContent.shape.materials.optional(),
     idempotencyKey: idempotencyKey.optional(),
   }),
   (input, session) => {
     const { handle, ctx } = maintenanceContext(session.user.id);
     const result = domainCall("save_procedure", () =>
       writeTx(handle.db, (tx) => {
+        if (input.expectedAccountId && input.expectedAccountId !== session.user.id) {
+          throw new ConflictError("plan_material_account_changed", "Use the account that selected these supplies.");
+        }
         const row = tx.select().from(procedure).where(eq(procedure.id, input.procedureId)).get();
         if (!row) throw new NotFoundError("procedure", input.procedureId);
         if (input.content.steps.length === 0) {
@@ -546,7 +546,7 @@ export const saveProcedure = action(
           })
           .where(eq(procedureVersion.id, version.id))
           .run();
-        writeDraftChildren(tx, version.id, input.content);
+        writeDraftChildren(tx, version.id, input.content, input.expectedVersionId, input.expectedMaterialUnits, input.expectedMaterials);
 
         tx.update(procedureVersion)
           .set({ status: "superseded", updatedAtMs: now, updatedBy: ctx.actorUserId })

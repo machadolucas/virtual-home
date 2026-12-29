@@ -33,13 +33,12 @@ import { useRouter } from "next/navigation";
 import { isRedirectError } from "next/dist/client/components/redirect-error";
 import { getURLFromRedirectError } from "next/dist/client/components/redirect";
 import Link from "next/link";
-import { ChevronDown, Plus, Save, Trash2 } from "lucide-react";
+import { ChevronDown, Save, Trash2 } from "lucide-react";
 import {
   Button,
   Checkbox,
   Dialog,
   Field,
-  IconButton,
   Input,
   Panel,
   RadioGroup,
@@ -48,7 +47,6 @@ import {
   Textarea,
 } from "@/ui";
 import type { Priority } from "@/db/schema/maintenance";
-import type { PartUnit } from "@/db/schema/inventory";
 import {
   cancelPlanAction,
   createPlanAndOpen,
@@ -57,7 +55,8 @@ import {
 } from "@/server/actions/maintenance/plans";
 import { messageFor, useAction, type ActionFailure } from "./useAction";
 import { ScheduleDates, SchedulePicker } from "./SchedulePicker";
-import { parseQty } from "./materials";
+import { SupplyAmounts, validAmounts, type SupplyLine, type SupplyOption } from "./SupplyAmounts";
+import { supplyAmounts, supplyUnits } from "./materialDraft";
 import { formatQuantity } from "@/features/inventory/units";
 import type { EquipmentSupply } from "@/server/queries/maintenance/equipmentSupplies";
 import { EquipmentMaterialChoices } from "./EquipmentMaterialChoices";
@@ -78,14 +77,7 @@ export interface PickerOption {
   hint?: string;
 }
 
-export interface PlanFormMaterial {
-  partId: string;
-  qtyMilli: number;
-  isRequired: boolean;
-  expectedUnit?: { unit: PartUnit; isKit?: boolean };
-  /** Only the open draft tracks where a member chose the quantity. */
-  pickedFor?: { target: string; label: string; name: string; unit: PartUnit; isKit: boolean; reviewedTarget?: string };
-}
+export type PlanFormMaterial = SupplyLine;
 
 export interface PlanFormValues {
   target: string;
@@ -116,7 +108,7 @@ export interface PlanFormProps {
   initial?: Partial<PlanFormValues>;
   targets: readonly (PickerOption & Partial<StoredInstallationDate> & { wholeProperty?: true })[];
   procedures: readonly (PickerOption & { published?: PublishedVersion | null })[];
-  parts: readonly (PickerOption & { unit: PartUnit })[];
+  parts: readonly SupplyOption[];
   providers: readonly PickerOption[];
   members: readonly { id: string; name: string }[];
   today: string;
@@ -276,14 +268,19 @@ export function PlanForm({
     initial?.defaultProviderId ?? NO_PROVIDER,
   );
   const [materials, setMaterials] = useState<PlanFormMaterial[]>(initial?.materials ?? []);
-  const [definedSupplies, setDefinedSupplies] = useState<WorkSupply[]>([]);
+  const [expectedMaterials] = useState(() => supplyAmounts(initial?.materials ?? []));
+  const [editorAccount] = useState(accountId);
+  const [definedSupplies, setDefinedSupplies] = useState<SupplyOption[]>([]);
   // Keep the new definition selectable before a refreshed catalog reaches this parked form.
   const availableParts = [...parts, ...definedSupplies.filter(added => !parts.some(saved => saved.value === added.value))];
   function addDefinedSupply(supply: WorkSupply, qtyMilli: number) {
     if (formScope.current) markEditorDirty(formScope.current);
-    setDefinedSupplies(previous => previous.some(option => option.value === supply.value) ? previous : [...previous, supply]);
+    const trackingMode = supply.unit === "pcs" ? "discrete" : "measured";
+    setDefinedSupplies(previous => previous.some(option => option.value === supply.value)
+      ? previous : [...previous, { ...supply, trackingMode, isKit: false }]);
     setMaterials(previous => previous.some(line => line.partId === supply.value) ? previous : [...previous, {
-      partId: supply.value, qtyMilli, isRequired: true, expectedUnit: { unit: supply.unit, isKit: false },
+      partId: supply.value, partName: supply.label, qtyMilli, isRequired: true,
+      expectedUnit: { unit: supply.unit, isKit: false, trackingMode },
     }]);
   }
   const [status, setStatus] = useState<"active" | "paused">(initial?.status ?? "active");
@@ -470,18 +467,20 @@ export function PlanForm({
   }
   const reviewMaterials = materials.filter(line => line.pickedFor && line.pickedFor.target !== target && line.pickedFor.reviewedTarget !== target);
   const usesEquipmentSupply = materials.some(line => line.pickedFor);
-  const expectedMaterialUnits = materials.flatMap(line => line.expectedUnit ? [{ partId: line.partId, ...line.expectedUnit }] : []);
+  const expectedMaterialUnits = supplyUnits(materials);
+  const amountsReady = materials.length <= 50 && validAmounts(materials);
   const [supplyRevision, setSupplyRevision] = useState(0);
   function addEquipmentSupply(supply: EquipmentSupply) {
     if (!selectedTarget) return;
     if (formScope.current) markEditorDirty(formScope.current);
     const label = [selectedTarget.label, selectedTarget.hint].filter(Boolean).join(" · ");
     setMaterials(previous => previous.some(line => line.partId === supply.partId) ? previous : [...previous, {
-      partId: supply.partId, qtyMilli: supply.qtyMilli, isRequired: true, expectedUnit: { unit: supply.unit, isKit: supply.isKit },
+      partId: supply.partId, qtyMilli: supply.qtyMilli, isRequired: true,
+      expectedUnit: { unit: supply.unit, isKit: supply.isKit, trackingMode: supply.trackingMode },
       pickedFor: { target, label, name: supply.name, unit: supply.unit, isKit: supply.isKit },
     }]);
   }
-  const canSave = !reviewMaterials.length && !review && !reviewInstructions && target !== "" && title.trim() !== "" && ruleResult.ok && (!creating || seedReady);
+  const canSave = amountsReady && !reviewMaterials.length && !review && !reviewInstructions && target !== "" && title.trim() !== "" && ruleResult.ok && (!creating || seedReady);
 
   const seedOptions = SEED_EXPLANATIONS.filter((entry) =>
     (entry.kind !== "first_due_date" || completionInterval) &&
@@ -515,11 +514,7 @@ export function PlanForm({
       estimatedMinutes: estimatedMinutes.trim() === "" ? null : Number(estimatedMinutes),
       requiresProfessional,
       defaultProviderId: defaultProviderId === NO_PROVIDER ? null : defaultProviderId,
-      materials: materials.map((line) => ({
-        partId: line.partId,
-        qtyMilli: line.qtyMilli,
-        isRequired: line.isRequired,
-      })),
+      materials: supplyAmounts(materials),
       status,
     };
   }
@@ -536,7 +531,7 @@ export function PlanForm({
       try {
         const input = unconfirmedFileSave?.input ?? {
           plan: planPayload(),
-          expectedAccountId: (expectedMaterialUnits.length || choice.inferredId) && !fileStart ? accountId : undefined,
+          expectedAccountId: (expectedMaterialUnits.length || choice.inferredId) && !fileStart ? editorAccount : undefined,
           expectedLinkedEquipmentId: choice.inferredId,
           expectedMaterialUnits: expectedMaterialUnits.length ? expectedMaterialUnits : undefined,
           seed: seedPayload(),
@@ -556,7 +551,8 @@ export function PlanForm({
     if (planId === undefined) return;
     const result = await update.run({
       planId, plan: planPayload(), expectedTarget: savedTarget.value, targetReviewed: savedTarget.reviewed || usesEquipmentSupply,
-      expectedAccountId: expectedMaterialUnits.length ? accountId : undefined,
+      expectedAccountId: editorAccount,
+      expectedMaterials,
       expectedMaterialUnits: expectedMaterialUnits.length ? expectedMaterialUnits : undefined,
       idempotencyKey: update.requestKey,
     });
@@ -696,7 +692,8 @@ export function PlanForm({
     ? "Shared with the household"
     : members.find(member => member.id === assigneeUserId)?.name;
   let disabledHint: string | undefined;
-  if (reviewMaterials.length && target) disabledHint = "Review supplies for the changed target.";
+  if (!amountsReady) disabledHint = "Check the amounts under What it needs.";
+  else if (reviewMaterials.length && target) disabledHint = "Review supplies for the changed target.";
   else if (creating && !canSave) {
     if (eligibleTargets.length === 0) disabledHint = "Add equipment or a room before creating work.";
     else if (!target) disabledHint = "Choose equipment, system or place.";
@@ -856,17 +853,18 @@ export function PlanForm({
 
       <Panel
         title="What it needs"
-        actions={<PlanSupplyCreator accountId={accountId} visible={active && visible} onAdded={addDefinedSupply} />}
+        actions={materials.length < 50 && <PlanSupplyCreator accountId={editorAccount} visible={active && visible} onAdded={addDefinedSupply} />}
         subtitle={procedureId === NO_PROCEDURE
           ? "Choose supplies for this work. You can adjust what was actually used at completion."
           : "Instructions also supply materials. For an item listed in both, the amount you choose here applies."}
       >
-        {active && visible && (compactPlan ? detailsOpen : showOptions) && selectedTarget?.value.startsWith("asset:") && (
+        {!creating && <p className="mb-2 text-xs text-ink-2">Changes apply to open tasks on this plan.</p>}
+        {materials.length < 50 && active && visible && (compactPlan ? detailsOpen : showOptions) && selectedTarget?.value.startsWith("asset:") && (
           <EquipmentMaterialChoices key={accountId + ":" + selectedTarget.value + ":" + supplyRevision} accountId={accountId}
             assetId={selectedTarget.value.slice(6)} name={selectedTarget.label}
             added={new Set(materials.map(line => line.partId))} onAdd={addEquipmentSupply} />
         )}
-        <MaterialEditor parts={availableParts} materials={materials} onChange={(next) => {
+        <SupplyAmounts limit={50} parts={availableParts} materials={materials} onChange={(next) => {
           if (formScope.current) markEditorDirty(formScope.current);
           setMaterials(next);
         }} />
@@ -1354,122 +1352,4 @@ export function PlanForm({
 
 function seedNeedsDate(kind: SeedExplanationKind | undefined): boolean {
   return kind === "first_due_date" || kind === "baseline_exact" || kind === "baseline_approx" || kind === "user_chosen";
-}
-
-function MaterialEditor({
-  parts,
-  materials,
-  onChange,
-}: {
-  parts: readonly (PickerOption & { unit: PartUnit })[];
-  materials: readonly PlanFormMaterial[];
-  onChange: (next: PlanFormMaterial[]) => void;
-}) {
-  const [partId, setPartId] = useState("");
-  const [qty, setQty] = useState("1");
-
-  if (parts.length === 0 && materials.length === 0) {
-    return (
-      <p className="text-sm text-ink-3">
-        No supplies saved yet. Choose New supply to enter the first one.
-      </p>
-    );
-  }
-
-  const unitOf = (id: string): PartUnit => parts.find((part) => part.value === id)?.unit ?? "pcs";
-
-  return (
-    <div className="flex flex-col gap-3">
-      {materials.length === 0 ? (
-        <p className="text-sm text-ink-3">Nothing required yet.</p>
-      ) : (
-        <ul className="flex flex-col gap-2">
-          {materials.map((line, index) => (
-            <li
-              key={line.partId}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface-2 px-3 py-2"
-            >
-              <span className="text-sm text-ink">
-                {line.pickedFor?.name ?? parts.find((part) => part.value === line.partId)?.label ?? line.partId}
-              </span>
-              <span className="flex items-center gap-2">
-                <span className="vh-tnum text-sm text-ink-2">
-                  {formatQuantity(line.qtyMilli, line.pickedFor?.unit ?? unitOf(line.partId), line.pickedFor?.isKit)}
-                </span>
-                <Checkbox
-                  checked={line.isRequired}
-                  onCheckedChange={(value) =>
-                    onChange(
-                      materials.map((entry, i) =>
-                        i === index ? { ...entry, isRequired: value === true } : entry,
-                      ),
-                    )
-                  }
-                  label="Required"
-                />
-                <IconButton
-                  label={`Remove ${line.pickedFor?.name ?? parts.find(part => part.value === line.partId)?.label ?? line.partId}`}
-                  size="sm"
-                  icon={<Trash2 aria-hidden="true" />}
-                  onClick={() => onChange(materials.filter((_, i) => i !== index))}
-                />
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <div className="flex flex-wrap items-end gap-2">
-        <Field label="Part" className="min-w-48 flex-1">
-          {({ id }) => (
-            <Select
-              id={id}
-              value={partId}
-              placeholder="Choose a part"
-              onValueChange={setPartId}
-              options={parts.map((part) => ({
-                value: part.value,
-                label: part.label,
-                hint: part.hint,
-              }))}
-            />
-          )}
-        </Field>
-        <Field label={`Quantity (${unitOf(partId)})`} className="w-32">
-          {({ id }) => (
-            <Input
-              id={id}
-              type="number"
-              min={0.001}
-              step={0.001}
-              inputMode="decimal"
-              value={qty}
-              onChange={(event) => setQty(event.target.value)}
-            />
-          )}
-        </Field>
-        <Button
-          variant="secondary"
-          icon={<Plus aria-hidden="true" />}
-          disabled={partId === "" || parseQty(qty) === null || parseQty(qty) === 0}
-          onClick={() => {
-            const parsed = parseQty(qty);
-            if (parsed === null || parsed === 0) return;
-            const existing = materials.some((line) => line.partId === partId);
-            onChange(
-              existing
-                ? materials.map((line) =>
-                    line.partId === partId ? { ...line, qtyMilli: parsed } : line,
-                  )
-                : [...materials, { partId, qtyMilli: parsed, isRequired: true }],
-            );
-            setQty("1");
-          }}
-        >
-          {materials.some(line => line.partId === partId) ? "Update quantity" : "Add"}
-        </Button>
-      </div>
-
-    </div>
-  );
 }

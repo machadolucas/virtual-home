@@ -30,7 +30,6 @@ test("a member follows an open household alert from Today and resolves it by cou
   await taskForm.getByRole("button", { name: "Repeat or add details", exact: true }).click();
   await taskForm.getByRole("combobox", { name: "Part", exact: true }).click();
   await page.getByRole("option", { name: `${partName} pcs`, exact: true }).click();
-  await taskForm.getByRole("button", { name: "Add", exact: true }).click();
   await taskForm.getByRole("button", { name: "Create task", exact: true }).click();
   const task = page.getByRole("dialog", { name: "Task", exact: true });
   await task.getByRole("button", { name: "Complete…", exact: true }).click();

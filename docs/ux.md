@@ -545,6 +545,11 @@ the typed timeline, and earlier work on the same plan or unit.
   picture say so.
 - **Materials** show the ledger balance — the same number the completion transaction checks — with
   a one-click "waiting for materials" that writes a block whose reason names the parts.
+- In **What it needs** or a procedure’s **Materials**, choosing a supply adds it once. Edit
+  the amount beside the name. Uncheck **Required** if you may need it but typically use none.
+  The work form starts optional amounts at zero. Existing notes stay with their supply, and
+  archived lines can be kept or removed. Plan amounts apply to open tasks. Publishing new
+  instructions leaves existing tasks on their original procedure version.
 - **Photos** post to `/api/upload` (which sniffs the type and strips GPS) and are then linked by a
   server action; the input is `capture="environment"`, so a phone opens the camera.
 - **Actions** live in a sticky bottom bar: Complete…, Snooze, Postpone, Waiting for…, Book a

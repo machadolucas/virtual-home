@@ -88,7 +88,6 @@ test("New plan requires a target and a starting point, retaining advanced detail
   await editor.getByRole("combobox", { name: "Part", exact: true }).click();
   await page.getByRole("option", { name: `${partName} pcs`, exact: true }).click();
   await editor.getByLabel(/^Quantity/).fill("2");
-  await editor.getByRole("button", { name: "Add", exact: true }).click();
   await editor.getByRole("button", { name: "Close", exact: true }).press("Enter");
   await expect(page).toHaveURL(url => url.pathname + url.search === origin);
 

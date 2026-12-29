@@ -17,10 +17,10 @@ import {
   Select,
   Textarea,
 } from "@/ui";
-import type { PartUnit } from "@/db/schema/inventory";
 import { saveProcedure } from "@/server/actions/maintenance/procedures";
 import { messageFor, useAction } from "./useAction";
-import { parseQty } from "./materials";
+import { SupplyAmounts, validAmounts, type SupplyLine, type SupplyOption } from "./SupplyAmounts";
+import { supplyAmounts, supplyUnits } from "./materialDraft";
 import { NumberedStepGrouping } from "./NumberedStepGrouping";
 import { readWrittenSteps } from "./writtenSteps";
 import { procedureReferenceInput, type EditorReference } from "./procedureReferenceInput";
@@ -47,11 +47,7 @@ export interface EditorTool {
   notes: string;
 }
 
-export interface EditorMaterial {
-  partId: string;
-  qtyMilli: number;
-  isRequired: boolean;
-}
+export type EditorMaterial = SupplyLine;
 
 export interface EditorEquipmentNote {
   assetId: string;
@@ -75,9 +71,10 @@ export interface ProcedureEditorValues {
 
 export interface ProcedureEditorProps {
   procedureId: string;
+  accountId: string;
   expectedVersionId: string;
   initial: ProcedureEditorValues;
-  parts: readonly { value: string; label: string; hint?: string; unit: PartUnit }[];
+  parts: readonly SupplyOption[];
   titleInputRef?: RefCallback<HTMLInputElement>;
   onViewInstructions?: () => void;
   onPublished: (version: number) => void;
@@ -94,6 +91,7 @@ const EMPTY_STEP: EditorStep = {
 
 export function ProcedureEditor({
   procedureId,
+  accountId,
   expectedVersionId: initialVersionId,
   initial,
   parts,
@@ -102,6 +100,9 @@ export function ProcedureEditor({
   onPublished,
 }: ProcedureEditorProps) {
   const [values, setValues] = useState<ProcedureEditorValues>(initial);
+  const [expectedAccountId] = useState(accountId);
+  const [expectedMaterials] = useState(() => supplyAmounts(initial.materials));
+  const amountsReady = validAmounts(values.materials);
   const stepFieldsId = useId();
   const listButton = useRef<HTMLButtonElement>(null);
   const listInput = useRef<HTMLTextAreaElement>(null);
@@ -172,7 +173,7 @@ export function ProcedureEditor({
           isRequired: tool.isRequired,
           notes: tool.notes.trim() === "" ? null : tool.notes.trim(),
         })),
-      materials: values.materials,
+      materials: supplyAmounts(values.materials),
       references: procedureReferenceInput(values.references),
       equipmentNotes: values.equipmentNotes
         .filter((note) => note.note.trim() !== "")
@@ -507,9 +508,9 @@ export function ProcedureEditor({
 
       <Panel
         title="Materials"
-        subtitle="Added to whatever the plan requires; the plan wins if both name the same part."
+        subtitle="New tasks use these amounts unless their plan sets a different amount for the same item. Existing tasks keep their instructions."
       >
-        <MaterialRows
+        <SupplyAmounts limit={40}
           parts={parts}
           materials={values.materials}
           onChange={(next) => patch({ materials: next })}
@@ -778,7 +779,7 @@ export function ProcedureEditor({
           variant="secondary"
           size="lg"
           loading={save.pending}
-          disabled={values.title.trim() === "" || stepCount === 0 || untitledStep >= 0 || stepList.trim() !== ""}
+          disabled={!amountsReady || values.title.trim() === "" || stepCount === 0 || untitledStep >= 0 || stepList.trim() !== ""}
           icon={<Save aria-hidden="true" />}
           onClick={async event => {
             const scope = editorScope(event.currentTarget);
@@ -786,6 +787,9 @@ export function ProcedureEditor({
             const saved = await save.run({
               procedureId,
               expectedVersionId,
+              expectedAccountId,
+              expectedMaterials,
+              expectedMaterialUnits: supplyUnits(values.materials),
               content: payload(),
               idempotencyKey: save.requestKey,
             });
@@ -799,6 +803,7 @@ export function ProcedureEditor({
           Give step {untitledStep + 1} a title
         </Button>}
         {stepList.trim() && <span className="text-xs text-ink-2">Add the pasted steps before saving.</span>}
+        {!amountsReady && <span className="text-xs text-ink-2">Check the amounts under Materials.</span>}
         <Badge tone="neutral" icon={null} size="sm">
           {stepCount} {stepCount === 1 ? "step" : "steps"}
         </Badge>
@@ -910,121 +915,6 @@ function ChecklistEditor({
           ))}
         </ul>
       )}
-    </div>
-  );
-}
-
-function MaterialRows({
-  parts,
-  materials,
-  onChange,
-}: {
-  parts: readonly { value: string; label: string; hint?: string; unit: PartUnit }[];
-  materials: readonly EditorMaterial[];
-  onChange: (next: EditorMaterial[]) => void;
-}) {
-  const [partId, setPartId] = useState(parts[0]?.value ?? "");
-  const [qty, setQty] = useState("1");
-
-  if (parts.length === 0) {
-    return (
-      <p className="text-sm text-ink-3">
-        No parts are defined yet. Add them under Supplies first.
-      </p>
-    );
-  }
-
-  return (
-    <div className="flex flex-col gap-3">
-      {materials.length === 0 ? (
-        <p className="text-sm text-ink-3">No materials listed.</p>
-      ) : (
-        <ul className="flex flex-col gap-2">
-          {materials.map((line, index) => (
-            <li
-              key={line.partId}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface-2 px-3 py-2"
-            >
-              <span className="text-sm text-ink">
-                {parts.find((part) => part.value === line.partId)?.label ?? line.partId}
-              </span>
-              <span className="flex items-center gap-2">
-                <span className="vh-tnum text-sm text-ink-2">
-                  {line.qtyMilli / 1000}{" "}
-                  {parts.find((part) => part.value === line.partId)?.unit ?? ""}
-                </span>
-                <Checkbox
-                  checked={line.isRequired}
-                  onCheckedChange={(value) =>
-                    onChange(
-                      materials.map((entry, i) =>
-                        i === index ? { ...entry, isRequired: value === true } : entry,
-                      ),
-                    )
-                  }
-                  label="Required"
-                />
-                <IconButton
-                  label={`Remove material ${index + 1}`}
-                  size="sm"
-                  variant="danger"
-                  icon={<Trash2 aria-hidden="true" />}
-                  onClick={() => onChange(materials.filter((_, i) => i !== index))}
-                />
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="flex flex-wrap items-end gap-2">
-        <Field label="Part" className="min-w-48 flex-1">
-          {({ id }) => (
-            <Select
-              id={id}
-              value={partId}
-              onValueChange={setPartId}
-              options={parts.map((part) => ({
-                value: part.value,
-                label: part.label,
-                hint: part.hint,
-              }))}
-            />
-          )}
-        </Field>
-        <Field label="Quantity" className="w-28">
-          {({ id }) => (
-            <Input
-              id={id}
-              type="number"
-              min={0.001}
-              step={0.001}
-              inputMode="decimal"
-              value={qty}
-              onChange={(event) => setQty(event.target.value)}
-            />
-          )}
-        </Field>
-        <Button
-          variant="secondary"
-          icon={<Plus aria-hidden="true" />}
-          disabled={parseQty(qty) === null || parseQty(qty) === 0}
-          onClick={() => {
-            const parsed = parseQty(qty);
-            if (parsed === null || parsed === 0) return;
-            const exists = materials.some((line) => line.partId === partId);
-            onChange(
-              exists
-                ? materials.map((line) =>
-                    line.partId === partId ? { ...line, qtyMilli: parsed } : line,
-                  )
-                : [...materials, { partId, qtyMilli: parsed, isRequired: true }],
-            );
-            setQty("1");
-          }}
-        >
-          Add
-        </Button>
-      </div>
     </div>
   );
 }

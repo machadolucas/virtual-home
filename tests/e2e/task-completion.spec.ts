@@ -20,7 +20,6 @@ async function openDueTask(page: Page, title: string, part?: string) {
   if (part) {
     await editor.getByRole("combobox", { name: "Part", exact: true }).click();
     await page.getByRole("option", { name: new RegExp(part) }).click();
-    await editor.getByRole("button", { name: "Add", exact: true }).click();
   }
   await editor.getByRole("button", { name: "Create task", exact: true }).click();
   await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]+$/);

@@ -8,6 +8,7 @@ import { closureNote, recordedOutcome, recordedWhen } from "@/features/maintenan
 import { Badge, Panel, buttonClasses } from "@/ui";
 import { describeDue, formatDate, formatInstant, formatMinutes } from "@/features/maintenance/dueDate";
 import { formatQty } from "@/features/maintenance/materials";
+import { savedSupplyLine } from "@/features/maintenance/materialDraft";
 import { PlanRecordView, type EditablePlan } from "./PlanRecordView";
 import { formKindOf, formStateFromRule } from "@/features/maintenance/schedule";
 import { loadMembers, maintenanceContext } from "@/server/queries/maintenance/context";
@@ -82,11 +83,7 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
         plan.estimatedMinutes === null ? "" : String(plan.estimatedMinutes),
       requiresProfessional: plan.requiresProfessional,
       defaultProviderId: plan.defaultProviderId ?? "__none__",
-      materials: plan.materials.map((line) => ({
-        partId: line.partId,
-        qtyMilli: line.expectedQtyMilli,
-        isRequired: line.isRequired,
-      })),
+      materials: plan.materials.map(savedSupplyLine),
       status: plan.status === "paused" ? "paused" : "active",
     },
     targets: listPlanTargets(db),
