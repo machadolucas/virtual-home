@@ -668,6 +668,10 @@ test("group equipment across filters, review members and reopen a saved system",
   await expect(task.getByRole("heading", { name: taskName, exact: true })).toBeVisible();
   await task.getByRole("link", { name: "View system" }).click();
   await expect(page).toHaveURL(systemURL);
+  await page.goto("/today");
+  const systemRow = page.getByRole("listitem").filter({ has: page.getByRole("link", { name: taskName, exact: true }) });
+  await systemRow.getByRole("link", { name: title, exact: true }).click();
+  await expect(page).toHaveURL(systemURL);
   const openTask = activity.getByRole("link", { name: new RegExp(taskName) });
   await expect(openTask).toHaveCount(1);
   await expect(activity.getByText("Open tasks (1)")).toBeVisible();
@@ -801,6 +805,24 @@ test("open a system’s active equipment and keep filters while checking a recor
   await info.attach("member-work", { body: await page.screenshot(), contentType: "image/png" });
   await taskLink.click();
   await expect(page).toHaveURL(url => url.pathname === taskPath);
+  const attached = page.getByRole("dialog", { name: "Task", exact: true }).getByRole("link", { name: "Yard lamp", exact: true });
+  const maintenance = `/equipment/${equipmentId}?tab=maintenance`;
+  await expect(attached).toHaveAttribute("href", maintenance);
+  await attached.click();
+  const equipment = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await expect(equipment.getByRole("tab", { name: "Maintenance", exact: true })).toHaveAttribute("aria-selected", "true");
+  await page.goBack();
+  await expect(attached).toBeVisible();
+  await page.goto("/today");
+  const row = page.getByRole("listitem").filter({ has: page.getByRole("link", { name: taskName, exact: true }) });
+  const fromToday = row.getByRole("link", { name: "Yard lamp", exact: true });
+  await expect(fromToday).toHaveAttribute("href", maintenance);
+  await fromToday.scrollIntoViewIfNeeded();
+  await info.attach("today-target", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await fromToday.click();
+  await expect(equipment.getByRole("tab", { name: "Maintenance", exact: true })).toHaveAttribute("aria-selected", "true");
+  await page.goBack();
+  await expect(fromToday).toBeVisible();
 });
 
 test("review a category change across filters and distinguish a matching name from the category", async ({ page }, info) => {

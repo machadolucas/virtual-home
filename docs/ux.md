@@ -474,6 +474,11 @@ duplicate names and other choices. **Whole property** is a shortcut for general 
 Applying a suggested repeat carries the deadline forward as the first due date. Undo keeps
 edits to that date. These shortcuts never set a date for previous work.
 
+On Today, choose a task title to see the work or choose its equipment name to open
+**Maintenance**. For a condition alert, the name opens **Connections** so you can check
+the reading. A system name opens the system. Equipment links on tasks and schedules
+use each record’s own target, even when the schedule now points to a different unit.
+
 AGENTS.md rule 6 — **never fabricate maintenance history** — is a UI problem as much as a schema
 one, because every convenient shortcut is a way to write a lie. So, concretely:
 
@@ -1418,6 +1423,9 @@ After filing a manual on one installed unit, the reader offers **Same model** wh
 units share its manufacturer and exact model. Review the names and rooms, select any or all, then
 link the manual once. Nothing is selected automatically. Existing filings are skipped. The units
 share the file and keep separate identifiers, instructions, service history and reminders.
+**Already saved for this model** on the equipment record also uses an unambiguous linked
+Home Assistant product when model fields are blank. A different variant code keeps manuals
+separate. You choose whether to file the suggested manual.
 
 A service record must
 reference equipment, a booking or completed work. Each record type uses the same searchable related-record

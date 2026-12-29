@@ -86,6 +86,10 @@ it("keeps matching marketing names apart by variant in both manual directions an
   const input = await review();
   expect(input.targets.map(row => row.assetId)).toEqual(["first"]);
   expect(manualsForModel(db, "first")[0]?.reviewHash).toBe(input.targets[0]?.reviewHash);
+  const directory = equipmentModels(db);
+  expect(manualsForModel(db, "first", directory)[0]?.reviewHash).toBe(input.targets[0]?.reviewHash);
+  expect(manualsForModel(db, "second", directory)).toEqual([]);
+  expect(manualsForModel(db, "uncoded", directory)).toEqual([]);
   expect(manualsForModel(db, "second")).toEqual([]);
   expect(manualsForModel(db, "uncoded")).toEqual([]);
   const matches = () => matchingScheduleUnits(db, "source",

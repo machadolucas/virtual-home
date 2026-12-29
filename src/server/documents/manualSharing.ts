@@ -74,6 +74,8 @@ export function manualFileHints(file: ManualFile, models: Map<string, EquipmentM
 /** Look from an installed unit back to manuals already filed on this model. Fetch all
  * source labels together, and keep the first eligible source per file just like manualMatches. */
 export function manualsForModel(db: Db, unitId: string, models?: Map<string, EquipmentModel>) {
+  // The equipment page already resolved both saved and unambiguous linked product details.
+  if (models && !models.get(unitId)?.key) return [];
   const active = and(eq(asset.status, "installed"), isNull(asset.replacedByAssetId));
   const filed = db.select({ id: attachmentLink.attachmentId }).from(attachmentLink)
     .where(and(eq(attachmentLink.entityKind, "asset"), eq(attachmentLink.entityId, unitId)));

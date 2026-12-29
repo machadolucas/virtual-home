@@ -158,8 +158,7 @@ export default async function EquipmentDetailPage({
       hidden: false,
     }],
   } : null;
-  const savedManuals = asset.status === "installed" && canReplace && asset.manufacturer && asset.modelName
-    ? manualsForModel(db, asset.id, models) : [];
+  const savedManuals = models ? manualsForModel(db, asset.id, models) : [];
   const hasKnownDetails = asset.installedOn !== null || asset.installedOnPrecision === "unknown" ||
     asset.removedOn !== null || asset.warrantyUntil !== null || asset.expectedLifeYears !== null ||
     asset.purchasePriceCents !== null || asset.serialNumber !== null || !!asset.productCode || !!reported;

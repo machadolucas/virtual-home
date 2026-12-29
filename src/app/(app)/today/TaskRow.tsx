@@ -1,5 +1,6 @@
 import type { Route } from "next";
 import Link from "next/link";
+import { TargetName } from "@/features/maintenance/TargetName";
 import { BatteryLow, CalendarClock, ChevronRight, HardHat, MapPin } from "lucide-react";
 import { Avatar, Badge, StatusDot } from "@/ui";
 import { addDaysLocal, localTimeOf, type LocalDate } from "@/domain/time";
@@ -119,7 +120,7 @@ export function TaskRow({
               <span>No target recorded</span>
             ) : (
               <>
-                <span className="text-ink-2">{task.target.name}</span>
+                <TargetName target={task.target} condition={task.source === "condition"} inList />
                 {task.target.context !== null ? <span>{task.target.context}</span> : null}
                 {task.target.locatable ? (
                   <Link

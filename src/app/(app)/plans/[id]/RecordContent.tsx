@@ -1,6 +1,7 @@
 import type { Route } from "next";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { TargetName } from "@/features/maintenance/TargetName";
 import { ScheduleFileLink } from "@/features/maintenance/ScheduleFileLink";
 import { readPlanFileCitation } from "@/server/queries/maintenance/planFile";
 import { requireSessionPage } from "@/server/auth/session";
@@ -170,7 +171,7 @@ export default async function PlanPage(props: { params: Promise<{ id: string }> 
             <div className="sm:col-span-2">
               <dt className="text-xs uppercase tracking-[0.06em] text-ink-3">Attached to</dt>
               <dd className="mt-0.5 flex flex-wrap items-center gap-2 text-ink">
-                {plan.target.name}
+                <TargetName target={plan.target} />
                 {plan.target.context !== null ? (
                   <span className="text-xs text-ink-3">{plan.target.context}</span>
                 ) : null}

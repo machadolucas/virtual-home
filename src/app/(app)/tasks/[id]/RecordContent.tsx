@@ -5,6 +5,7 @@ import { AddToProject } from "@/features/projects/AddToProject";
 import { ProcedureEquipmentNotes, ProcedureReferenceList } from "@/features/maintenance/ProcedureSupportingDetails";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { TargetName } from "@/features/maintenance/TargetName";
 import { ScheduleFileLink } from "@/features/maintenance/ScheduleFileLink";
 import { readPlanFileCitation } from "@/server/queries/maintenance/planFile";
 import { HardHat, MapPin } from "lucide-react";
@@ -352,7 +353,7 @@ export default async function TaskPage(props: { params: Promise<{ id: string }> 
                 <span className="text-ink-3">No target recorded</span>
               ) : (
                 <>
-                  <span>{task.target.name}</span>
+                  <TargetName target={task.target} condition={task.source === "condition"} />
                   {task.target.context !== null ? (
                     <span className="text-xs text-ink-3">{task.target.context}</span>
                   ) : null}

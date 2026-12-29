@@ -669,6 +669,8 @@ test("edit procedure and plan supply amounts inline and start optional supplies 
   await createPlan.click();
   const saved = page.getByRole("dialog", { name: "Maintenance plan", exact: true });
   await expect(saved.getByRole("listitem").filter({ hasText: fluid })).toContainText("0.625 l · 0 l in stock");
+  await expect(saved.getByRole("link", { name: "Yard lamp", exact: true }))
+    .toHaveAttribute("href", /^\/equipment\/[^/]+\?tab=maintenance$/);
 });
 
 test("record a spare used during a procedure without editing the plan", async ({ page }, info) => {
