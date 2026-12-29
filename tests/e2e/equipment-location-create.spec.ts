@@ -228,7 +228,7 @@ test("room import keeps the destination through search and returns to the room a
   await sheet(page).getByRole("link", { name: "Import from Home Assistant", exact: true }).click();
   await expect(page).toHaveURL(importPath);
   await expect(page.getByRole("heading", { name: "Add from Home Assistant in Room A" })).toBeVisible();
-  await page.getByRole("button", { name: "Import Mapped fixture display", exact: true }).click();
+  await page.getByRole("button", { name: "New equipment from Mapped fixture display", exact: true }).click();
   const conflict = page.getByRole("dialog", { name: "Mapped fixture display", exact: true });
   await expect(conflict.getByText(/You started in Room A.*Room B/)).toBeVisible();
   await expect(conflict.getByRole("button", { name: "Create and link" })).toBeDisabled();
@@ -238,7 +238,7 @@ test("room import keeps the destination through search and returns to the room a
   await conflict.getByRole("button", { name: "Cancel", exact: true }).click();
   await page.getByRole("searchbox", { name: "Search devices" }).fill(source);
   await expect(page).toHaveURL(url => url.searchParams.get("q") === source && url.searchParams.get("importLocation") === room.id);
-  await page.getByRole("button", { name: `Import ${source}`, exact: true }).click();
+  await page.getByRole("button", { name: `New equipment from ${source}`, exact: true }).click();
   const dialog = page.getByRole("dialog", { name: source, exact: true });
   const save = dialog.getByRole("button", { name: "Create and link" });
   await expect(dialog.getByRole("combobox", { name: "Location", exact: true })).toHaveText("Room A");

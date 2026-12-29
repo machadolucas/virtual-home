@@ -4,8 +4,8 @@ import { IgnoreButton } from "@/features/ha/ReviewControls";
 import { createdEquipmentHubHref } from "../../equipment/new/links";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useTransition, type RefObject } from "react";
-import { ChevronRight, Cpu, Search, X } from "lucide-react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useTransition, type RefObject } from "react";
+import { Cpu, Search, X } from "lucide-react";
 import { ASSET_CATEGORIES, HA_LINK_ROLES, type AssetCategory, type HaLinkRole } from "@/db/schema";
 import {
   Badge,
@@ -23,7 +23,7 @@ import { CATEGORY_LABEL, HA_LINK_ROLE_HELP, HA_LINK_ROLE_LABEL } from "@/feature
 import { isBatteryPercentage } from "@/features/assets/equipmentEntityRole";
 import { useAction } from "@/features/settings/actionClient";
 import { ImportSelection } from "./ImportSelection";
-import { chooseReading, deviceReference, duplicateNames, needsReview, suggestedCategory, type PickedDevice } from "./importBatch";
+import { chooseReading, deviceReference, deviceTitle, duplicateNames, needsReview, suggestedCategory, type PickedDevice } from "./importBatch";
 import { importHaDevice } from "@/server/actions/ha/import";
 
 /**
@@ -158,7 +158,17 @@ export function RegistryBrowser({
   const [draftQuery, setDraftQuery] = useState(query);
   const [navigating, navigate] = useTransition();
   const filtering = navigating || query !== draftQuery;
-  const locked = bulkBusy || unconfirmed || filtering;
+  // Keep the only single-device editor above the filtered rows. A delayed or lost
+  // reply must remain checkable even if search or a fresh link removes its row.
+  const [visit, setVisit] = useState<ImportVisit>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const retryTrigger = useRef<HTMLButtonElement>(null);
+  const transition = useTransition();
+  const openDevice = useCallback<OpenDevice>((button, device, start) => {
+    trigger.current = button;
+    setVisit(previous => ({ key: (previous?.key ?? 0) + 1, open: true, device, start }));
+  }, []);
+  const locked = bulkBusy || unconfirmed || filtering || !!visit?.resume;
   /**
    * The filter values as of *now*, read at the moment the debounced push fires.
    *
@@ -307,20 +317,20 @@ export function RegistryBrowser({
             <ul className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
               {area.devices.map((device) => (
                 <DeviceRow key={device.deviceId} device={device} accountId={accountId}
-                  destination={destination} locations={locations} assets={assets}
+                  destination={destination} assets={assets}
                   entities={entitiesByDevice[device.deviceId] ?? EMPTY_ENTITIES}
                   showReference={needsReference(device) && !device.matchedReading}
-                  locked={locked} picked={selected.get(device.deviceId)} select={select} updateRole={updateRole} />
+                  openDevice={openDevice} locked={locked} picked={selected.get(device.deviceId)} select={select} updateRole={updateRole} />
               ))}
             </ul>
           </div>
         ))}
       </div>
     )),
-    [visibleGroups, accountId, destination, selected, locked, select, updateRole, needsReference, entitiesByDevice, locations, assets],
+    [visibleGroups, accountId, destination, selected, locked, select, openDevice, updateRole, needsReference, entitiesByDevice, assets],
   );
 
-  if (cacheEmpty && !selected.size) {
+  if (cacheEmpty && !selected.size && !visit) {
     return (
       <p className="max-w-prose text-sm leading-6 text-ink-2">
         The registry cache is empty. The worker owns the connection to Home Assistant and fills this
@@ -413,6 +423,16 @@ export function RegistryBrowser({
         </details>
       </div>
 
+      {visit?.resume && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-accent-soft p-3 text-sm">
+        <p className="min-w-0 wrap-anywhere">No confirmation came back for {deviceTitle(visit.device)}.</p>
+        <Button ref={retryTrigger} onClick={() => setVisit({ ...visit, open: true })}>Check import</Button>
+      </div>}
+      {visit && <ImportEditor key={visit.key} start={visit.start} transition={transition}
+        trigger={visit.resume ? retryTrigger : trigger} open={visit.open}
+        current={{ accountId, destination, device: visible.get(visit.device.deviceId) ?? visit.device,
+          entities: entitiesByDevice[visit.device.deviceId] ?? EMPTY_ENTITIES, locations, assets }}
+        inResults={visible.has(visit.device.deviceId)}
+        onClose={resume => setVisit({ ...visit, open: false, resume })} />}
       {matchingAreas.length > 1 && <SelectAvailable devices={matchingAreas.flatMap(area => area.available)}
         disabled={locked} selected={selected} select={select} />}
       {visibleDeviceCount === 0 ? (
@@ -426,7 +446,7 @@ export function RegistryBrowser({
         deviceRows
       )}
       {!destination && <ImportSelection accountId={accountId} selected={selected} current={visible}
-        entities={entitiesByDevice} onChange={setSelected} busy={bulkBusy} filtering={filtering} onUnconfirmed={setUnconfirmed}
+        entities={entitiesByDevice} onChange={setSelected} busy={bulkBusy} filtering={filtering || !!visit?.resume} onUnconfirmed={setUnconfirmed}
         onBusy={busy => {
           setBulkBusy(busy);
           if (busy && timer.current !== null) clearTimeout(timer.current);
@@ -437,17 +457,27 @@ export function RegistryBrowser({
 
 const EMPTY_ENTITIES: readonly BrowserEntity[] = [];
 
+function suggestedTarget(device: BrowserDevice, destination: Choice | undefined, assets: readonly ImportTarget[]) {
+  const match = device.possible;
+  if (!match || !availableForImport(device) ||
+      (destination && destination.value !== device.suggestedLocationId)) return;
+  return assets.some(unit => unit.value === match.id) ? match : undefined;
+}
+
 // Selecting a reading changes only that device's entry. New registry data and
 // filter locks still propagate to every affected row.
 const DeviceRow = memo(function DeviceRow({
-  device, accountId, destination, locations, assets, entities, showReference, locked, picked, select, updateRole,
-}: Omit<ImportDialogProps, "disabled"> & {
+  device, accountId, destination, assets, entities, showReference, locked, picked, select, openDevice, updateRole,
+}: Omit<ImportDialogProps, "locations"> & {
+  openDevice: OpenDevice;
   showReference: boolean;
   locked: boolean;
   picked?: PickedDevice;
   select: (devices: BrowserDevice[], checked: boolean) => void;
   updateRole: (device: BrowserDevice, entity: BrowserEntity, role: HaLinkRole | null) => void;
 }) {
+  const possible = suggestedTarget(device, destination, assets);
+  const referenceId = showReference || device.matchedReading ? `reference-${device.deviceId}` : undefined;
   return (
     <li
       className="grid scroll-mb-24 grid-cols-[1.5rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2 px-3 py-2.5 sm:grid-cols-[2.75rem_minmax(0,1fr)_auto]"
@@ -461,13 +491,13 @@ const DeviceRow = memo(function DeviceRow({
             htmlFor={`select-${device.deviceId}`}
             className="sr-only"
           >
-            Select {device.nameByUser ?? device.name ?? device.deviceId} for bulk
+            Select {deviceTitle(device)} for bulk
             import
           </label>
           <Checkbox
             id={`select-${device.deviceId}`}
             className="after:absolute after:inset-y-0 after:-left-3 after:w-11 after:content-['']"
-            describedBy={showReference ? `reference-${device.deviceId}` : undefined}
+            describedBy={referenceId}
             checked={!!picked}
             disabled={locked}
             onCheckedChange={(checked) =>
@@ -482,7 +512,7 @@ const DeviceRow = memo(function DeviceRow({
       </span>
       <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 [overflow-wrap:anywhere]">
         <span className="min-w-0 text-sm font-medium text-ink">
-          {device.nameByUser ?? device.name ?? device.deviceId}
+          {deviceTitle(device)}
         </span>
         {device.entryType === "service" ? (
           <Badge tone="neutral" size="sm">
@@ -517,29 +547,21 @@ const DeviceRow = memo(function DeviceRow({
             Already {owner.name}
           </Link>
         ))}
-        {showReference && <span id={`reference-${device.deviceId}`}
+        {showReference && <span id={referenceId}
           className="basis-full font-mono text-xs text-ink-2">
           {deviceReference(device, entities)}
         </span>}
-        {device.possible && <span className="basis-full text-xs font-medium text-accent-text [overflow-wrap:anywhere]">
-          Already recorded? {device.possible.name} · {device.possible.room}
+        {possible && <span className="basis-full text-xs font-medium text-accent-text [overflow-wrap:anywhere]">
+          Possible match · {possible.name} · {possible.room}
         </span>}
-        {device.matchedReading && <span className="basis-full text-xs text-ink-2 [overflow-wrap:anywhere]">
+        {device.matchedReading && <span id={referenceId} className="basis-full text-xs text-ink-2 [overflow-wrap:anywhere]">
           Matched reading · {device.matchedReading}
         </span>}
       </span>
-      <span className="col-span-2 flex shrink-0 flex-wrap items-center justify-end gap-1 sm:col-span-1">
-        {!destination && <IgnoreButton disabled={locked || !!picked} accountId={accountId} ignored={device.ignored} targets={[{ kind: "device", registryId: device.deviceId }]}/>}
-        <ImportDialog
-          key={accountId}
-          accountId={accountId}
-          destination={destination}
-          device={device}
-          entities={entities}
-          locations={locations}
-          assets={assets}
-          disabled={locked || !!picked}
-        />
+      <span className="col-span-2 flex min-w-0 flex-wrap items-center justify-end gap-1 sm:col-span-1 max-md:[&>button]:min-h-11 max-sm:[&>button]:px-1.5">
+        {(!destination || device.ignored) && <IgnoreButton disabled={locked || !!picked} accountId={accountId} ignored={device.ignored} targets={[{ kind: "device", registryId: device.deviceId }]}/>}
+        <ImportActions device={device} referenceId={referenceId} possible={possible}
+          hasTargets={assets.length > 0} disabled={locked || !!picked} openDevice={openDevice} />
       </span>
       {picked && (
         <div className="col-span-2 min-w-0 sm:col-start-2">
@@ -644,35 +666,43 @@ type ImportDialogProps = {
   entities: readonly BrowserEntity[];
   locations: readonly Choice[];
   assets: readonly ImportTarget[];
-  disabled?: boolean;
 };
 
-// Keep the same button for focus restoration. Only visited devices need an
-// editor and a save key. Reopen an unconfirmed submission with both intact.
-function ImportDialog(props: ImportDialogProps) {
-  const trigger = useRef<HTMLButtonElement>(null);
-  const transition = useTransition();
-  const [visit, setVisit] = useState<{ key: number; open: boolean; resume?: BrowserDevice }>({ key: 0, open: false });
-  const device = visit.resume ?? props.device;
-  function show() {
-    if (visit.open) return;
-    setVisit(visit.resume ? { ...visit, open: true } : { key: visit.key + 1, open: true });
+type ImportStart = { mode: "new" | "existing"; targetId?: string };
+type OpenDevice = (button: HTMLButtonElement, device: BrowserDevice, start: ImportStart) => void;
+type ImportVisit = { key: number; device: BrowserDevice; start: ImportStart; open: boolean; resume?: BrowserDevice };
+
+function ImportActions({ device, referenceId, possible, hasTargets, disabled, openDevice }: {
+  device: BrowserDevice;
+  referenceId?: string;
+  possible?: BrowserDevice["possible"];
+  hasTargets: boolean;
+  disabled: boolean;
+  openDevice: OpenDevice;
+}) {
+  if (device.ignored) return null;
+  const name = deviceTitle(device);
+  function action(start: ImportStart, label: string, accessibleName: string) {
+    return <Button size="sm" disabled={disabled} aria-haspopup="dialog"
+      aria-label={accessibleName} aria-describedby={referenceId}
+      onClick={event => openDevice(event.currentTarget, device, start)}>{label}</Button>;
+  }
+  if (device.linkedAssetId !== null) {
+    return action({ mode: "existing", targetId: device.owners.length === 1 ? device.owners[0]?.id : undefined },
+      "Link more", `Link more to ${name}`);
   }
   return <>
-    <Button ref={trigger} aria-haspopup="dialog" aria-expanded={visit.open} onClick={show}
-      variant="secondary" size="sm" disabled={props.disabled || transition[0]}
-      iconTrailing={<ChevronRight aria-hidden="true" />}
-      aria-label={`${device.linkedAssetId === null ? "Import" : "Link more to"} ${device.nameByUser ?? device.name ?? device.deviceId}`}>
-      {device.linkedAssetId === null ? "Import" : "Link more"}
-    </Button>
-    {visit.key > 0 && <ImportEditor key={visit.key} current={props} trigger={trigger}
-      open={visit.open} transition={transition}
-      onClose={resume => setVisit({ key: visit.key, open: false, resume })} />}
+    {action({ mode: "new" }, "New equipment", `New equipment from ${name}`)}
+    {possible
+      ? action({ mode: "existing", targetId: possible.id }, "Review link", `Review link to ${possible.name} for ${name}`)
+      : hasTargets && action({ mode: "existing" }, "Link existing", `Link existing equipment to ${name}`)}
   </>;
 }
 
-function ImportEditor({ current: props, trigger, open, onClose, transition }: {
+function ImportEditor({ current: props, start, trigger, open, onClose, transition, inResults }: {
+  inResults: boolean;
   current: ImportDialogProps;
+  start: ImportStart;
   trigger: RefObject<HTMLButtonElement | null>;
   open: boolean;
   onClose: (resume?: BrowserDevice) => void;
@@ -684,12 +714,15 @@ function ImportEditor({ current: props, trigger, open, onClose, transition }: {
   const [review, setReview] = useState<ImportDialogProps | null>(props);
   const [rechecking, setRechecking] = useState(false);
   const [rechecked, setRechecked] = useState(false);
+  const [preferenceBusy, setPreferenceBusy] = useState(false);
+  const [preferenceChanged, setPreferenceChanged] = useState(false);
   const { accountId, destination, device, entities, locations, assets } = review ?? props;
   const [refreshing, refresh] = transition;
   const isService = device.entryType === "service";
   const freshDevice = !device.owners.length;
-  const [mode, setMode] = useState<"new" | "existing">(freshDevice ? "new" : "existing");
-  const [existingAssetId, setExistingAssetId] = useState(device.owners.length === 1 ? device.linkedAssetId ?? "" : "");
+  const [mode, setMode] = useState(start.mode);
+  const unitPickerId = useId();
+  const [existingAssetId, setExistingAssetId] = useState(start.targetId ?? "");
   const [name, setName] = useState(device.nameByUser ?? device.name ?? "");
   const [category, setCategory] = useState<AssetCategory>(() => suggestedCategory(device, entities));
   const differentRoom = destination && device.suggestedLocationSource === "confirmed" &&
@@ -697,9 +730,9 @@ function ImportEditor({ current: props, trigger, open, onClose, transition }: {
   const [locationId, setLocationId] = useState(isService ? NO_LOCATION :
     differentRoom ? "" : (destination?.value ?? device.suggestedLocationId ?? NO_LOCATION));
   const [linkDevice, setLinkDevice] = useState(freshDevice);
-  const [roles, setRoles] = useState<Record<string, string>>(() => freshDevice ? defaultRoles(entities) : {});
   const target = mode === "existing" && existingAssetId ? assets.find(asset => asset.value === existingAssetId) : undefined;
-  const possible = !differentRoom && device.possible && assets.some(unit => unit.value === device.possible?.id) ? device.possible : undefined;
+  const [roles, setRoles] = useState<Record<string, string>>(() => freshDevice && !target?.hasBattery ? defaultRoles(entities) : {});
+  const possible = suggestedTarget(device, destination, assets);
   const wholeLinked = device.owners.some(owner => owner.id === target?.value && owner.wholeDevice);
 
   function chooseTarget(nextMode: "new" | "existing", id: string) {
@@ -717,6 +750,7 @@ function ImportEditor({ current: props, trigger, open, onClose, transition }: {
     role === NO_ROLE ? [] : [{ registryId, role: role as HaLinkRole }]);
   const call = useAction(importHaDevice, {
     showErrorToast: false,
+    keepUnconfirmedOn: ["ha_link_account_changed", "unauthorized"],
     messages: {
       ha_import_changed: "The device, room or equipment links changed. Refresh the choices before saving.",
       ha_import_in_use: "This device’s equipment links changed. Refresh the choices before saving.",
@@ -748,17 +782,20 @@ function ImportEditor({ current: props, trigger, open, onClose, transition }: {
   if (rechecking && !refreshing) {
     setRechecking(false);
     setRechecked(true);
+    setPreferenceChanged(false);
     setReview(props);
     setRoles({});
     setLinkDevice(false);
-    if (!props.assets.some(asset => asset.value === existingAssetId)) setExistingAssetId("");
+    const updatedMatch = suggestedTarget(props.device, props.destination, props.assets);
+    if (!props.assets.some(asset => asset.value === existingAssetId) ||
+        (existingAssetId === possible?.id && existingAssetId !== updatedMatch?.id)) setExistingAssetId("");
     if (name === (device.nameByUser ?? device.name ?? "")) setName(props.device.nameByUser ?? props.device.name ?? "");
     if (props.device.entryType === "service") setLocationId(NO_LOCATION);
     else if (isService || (locationId !== NO_LOCATION && !props.locations.some(location => location.value === locationId))) setLocationId("");
   }
 
   function close() {
-    if (call.pending || refreshing) return;
+    if (call.pending || refreshing || preferenceBusy) return;
     setRechecked(false);
     if (!call.unconfirmed) setReview(null);
     onClose(call.unconfirmed ? device : undefined);
@@ -769,26 +806,43 @@ function ImportEditor({ current: props, trigger, open, onClose, transition }: {
       returnFocusRef={trigger}
       open={open}
       onOpenChange={next => { if (!next) close(); }}
+      onOpenAutoFocus={event => {
+        if (mode !== "existing" || target || call.unconfirmed) return;
+        const picker = document.getElementById(unitPickerId);
+        if (picker) {
+          event.preventDefault();
+          picker.focus();
+        }
+      }}
       size="lg"
-      title={device.nameByUser ?? device.name ?? "Import device"}
-      description={[device.manufacturer, device.model].filter(Boolean).join(" · ") || "From Home Assistant"}
+      title={<span className="[overflow-wrap:anywhere]">{deviceTitle(device)}</span>}
+      description={<span className="[overflow-wrap:anywhere]">
+        {[device.areaName ?? "No Home Assistant area", device.manufacturer, device.model].filter(Boolean).join(" · ")}
+      </span>}
       footer={
         <>
-          {call.error && <div className="flex basis-full flex-wrap items-center gap-2">
-            <p role="alert" className="min-w-0 flex-1 text-sm font-medium text-overdue">{call.error}</p>
-            {!call.unconfirmed && <Button size="sm" disabled={call.pending} onClick={() => {
+          {(call.error || preferenceChanged) && <div className="flex basis-full flex-wrap items-center gap-2">
+            <p role="alert" className="min-w-0 flex-1 text-sm font-medium text-overdue">
+              {preferenceChanged
+                ? (inResults ? "Reading preferences changed. Refresh to choose connections again."
+                  : "This device left the results. Close and search for the device to review it again.")
+                : call.error}
+            </p>
+            {inResults && !call.unconfirmed && <Button size="sm" className="max-md:min-h-11" disabled={call.pending} onClick={() => {
               call.reset();
               setRechecking(true);
               refresh(() => router.refresh());
             }}>Refresh choices</Button>}
           </div>}
-          <Button variant="ghost" onClick={close} disabled={call.pending}>
+          <Button variant="ghost" className="max-md:min-h-11" onClick={close} disabled={call.pending}>
             Cancel
           </Button>
           <Button
+            variant="primary"
+            className="max-md:min-h-11"
             loading={call.pending}
             disabled={
-              refreshing || rechecking || (!linkDevice && !chosen.length) ||
+              preferenceBusy || preferenceChanged || refreshing || rechecking || (!linkDevice && !chosen.length) ||
               (mode === "new" && (!name.trim() || !locationId)) ||
               (mode === "existing" && !target)
             }
@@ -799,11 +853,11 @@ function ImportEditor({ current: props, trigger, open, onClose, transition }: {
                   targetKey: target?.reviewKey, locationId: device.suggestedLocationId,
                   source: device.suggestedLocationSource, service: isService },
                 existingAssetId: mode === "existing" ? existingAssetId : null,
-                name: mode === "new" ? name : (device.nameByUser ?? device.name ?? "Device"),
+                name: mode === "new" ? name : (target?.label.trim().slice(0, 200) || "Device"),
                 category,
-                manufacturer: device.manufacturer,
-                modelName: device.model,
-                locationId: locationId === NO_LOCATION ? null : locationId,
+                manufacturer: mode === "new" ? device.manufacturer : null,
+                modelName: mode === "new" ? device.model : null,
+                locationId: mode === "existing" || locationId === NO_LOCATION ? null : locationId,
                 isVirtual: isService,
                 linkDevice,
                 entities: chosen,
@@ -816,7 +870,11 @@ function ImportEditor({ current: props, trigger, open, onClose, transition }: {
         </>
       }
     >
-      <fieldset disabled={refreshing || call.pending || call.unconfirmed} className="flex min-w-0 flex-col gap-4">
+      <fieldset disabled={preferenceBusy || preferenceChanged || refreshing || call.pending || call.unconfirmed} className="flex min-w-0 flex-col gap-4">
+        <p className="text-xs text-ink-2 [overflow-wrap:anywhere]">
+          {device.matchedReading ? <>Matched reading · {device.matchedReading}</>
+            : <span className="font-mono">{deviceReference(device, entities)}</span>}
+        </p>
         {refreshing ? <p role="status">Refreshing connections…</p> : rechecked && (
           <p role="status" className="rounded-md bg-accent-soft p-3 text-sm">Review the updated details and choose which connections to add.</p>
         )}
@@ -833,31 +891,33 @@ function ImportEditor({ current: props, trigger, open, onClose, transition }: {
           </div>
           {target?.value === possible.id
             ? <span className="font-medium">Selected · Keeps your details</span>
-            : <Button size="sm" variant="secondary" onClick={() => chooseTarget("existing", possible.id)}>Use existing</Button>}
+            : <Button size="sm" className="max-md:min-h-11" onClick={() => chooseTarget("existing", possible.id)}>Use existing</Button>}
         </div>}
         <RadioGroup
           ariaLabel="What to do with this device"
           value={mode}
           onValueChange={value => { if (value !== mode) chooseTarget(value as "new" | "existing", existingAssetId); }}
           options={[
-            { value: "new", label: "Create new equipment from it" },
+            { value: "new", label: "Create new equipment" },
             {
               value: "existing",
-              label: "Link it to equipment I already have",
+              label: "Link existing equipment",
               hint:
                 assets.length === 0
                   ? "No equipment is recorded yet."
-                  : "For a device that reports on something you already added by hand.",
+                  : "Keep the unit’s name, location and history.",
               disabled: assets.length === 0,
             },
           ]}
         />
 
         {mode === "existing" ? (
-          <Field label="Which unit" required help={target?.hint}>
-            {({ id }) => (
+          <Field id={unitPickerId} label="Which unit" required
+            help={target ? target.hint : "Search by name, location, manufacturer or model."}>
+            {({ id, describedBy }) => (
               <Select
                 id={id}
+                describedBy={describedBy}
                 value={existingAssetId}
                 onValueChange={id => { if (id !== existingAssetId) chooseTarget("existing", id); }}
                 placeholder="Choose equipment…"
@@ -954,9 +1014,9 @@ function ImportEditor({ current: props, trigger, open, onClose, transition }: {
               {entities.map((entity) => (
                 <li
                   key={entity.registryId}
-                  className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2"
+                  className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 px-3 py-2 sm:grid-cols-[minmax(0,1fr)_auto_11rem] max-md:[&>button]:min-h-11"
                 >
-                  <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="col-span-2 flex min-w-0 flex-col [overflow-wrap:anywhere] sm:col-span-1">
                     <span className="text-xs font-medium text-ink">{entity.name ?? entity.originalName ?? entity.deviceClass ?? entity.domain}</span>
                     <span className="break-all font-mono text-xs text-ink-3">{entity.entityId}</span>
                     <EntityStatusBadges entity={entity} />
@@ -987,13 +1047,13 @@ function ImportEditor({ current: props, trigger, open, onClose, transition }: {
                       </span>
                     )}
                   </span>
-                  <IgnoreButton ignored={entity.ignored} targets={[{ kind: "entity", registryId: entity.registryId }]}/>
+                  <IgnoreButton accountId={accountId} ignored={entity.ignored} onBusyChange={setPreferenceBusy}
+                    onDone={() => setPreferenceChanged(true)} targets={[{ kind: "entity", registryId: entity.registryId }]}/>
                   {target && entity.linkedAssetIds.includes(target.value) ?
-                    <Badge tone="ok" size="sm">Already linked</Badge> : <span className="w-44 shrink-0">
+                    <Badge tone="ok" size="sm">Already linked</Badge> : !entity.ignored && <span className="min-w-0">
                     <Select
                       ariaLabel={`Role for ${entity.entityId}`}
                       selectSize="sm"
-                      disabled={entity.ignored}
                       value={roles[entity.registryId] ?? NO_ROLE}
                       onValueChange={(value) =>
                         setRoles((current) => setRole(current, entity.registryId, value))

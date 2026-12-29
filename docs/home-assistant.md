@@ -456,6 +456,10 @@ saving. The choice applies to this unit. Open **Connections** to select individu
 A single matching reading can go directly from device search to **Choose only this reading**.
 The server rechecks the match, including former addresses, before linking just that reading.
 
+Choose **New equipment** to add a unit, or **Link existing** to keep one you have
+already recorded. **Review link** opens a suggested unit for confirmation. You can
+choose a different one before saving.
+
 An import can suggest an existing unlinked unit if the manufacturer and model each identify
 the same product in a confirmed room, with exactly one candidate on each side before search
 filters. This is a hint, never a link by name. Batch import requires an explicit choice on
@@ -467,8 +471,9 @@ For several devices, open **Home Assistant → Import & link**. Select individua
 devices or the available devices in an area. When search finds available devices across areas,
 **Select N available matches** selects the displayed matches together. It preserves any edits
 and skips ignored or linked devices. A location-specific import keeps its own location review.
-Open **Review equipment** to check the list, including
-devices hidden by a later filter. The suggested categories are editable. A room is filled in only
+Open **Review equipment** to check how many units will be added or linked, including
+devices hidden by a later filter. **Next decision** takes you to the next unresolved
+match or changed device. Category changes only affect new equipment. A room is filled in only
 for a confirmed area mapping. Each import checks the selected device, existing links and readings
 against the reviewed details. Changed devices stay in the list for review. If the response is lost,
 **Confirm import** safely repeats the original request for the same account and selection.

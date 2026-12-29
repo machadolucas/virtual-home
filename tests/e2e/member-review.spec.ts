@@ -140,6 +140,7 @@ test("Today relationships and reversible HA ignore remain usable on a narrow pho
     await expect(row).toHaveCount(0);
     await page.getByRole("switch", { name: /Show ignored items/ }).click();
     await expect(row).toHaveCount(1);
+    await expect(row.getByRole("button")).toHaveCount(1);
     await row.getByRole("button", { name: "Restore", exact: true }).click();
     await expect(row.getByRole("button", { name: "Ignore", exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

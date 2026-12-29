@@ -1450,7 +1450,9 @@ Open **Home Assistant** from the sidebar, **More** on phones or **Equipment → 
 Connection details, room matches, reminder rules and name changes stay under **Home Assistant settings**.
 Old import bookmarks and room links still open the device list.
 
-Home Assistant import rows keep their selection, device details and import action in aligned columns.
+Choose **New equipment** or **Link existing** beside a device. **Review link** opens a
+specific possible match for confirmation. To add readings to a linked unit, choose **Link more**.
+Ignored devices show **Restore**. Home Assistant rows keep their selection, details and actions in aligned columns.
 Search by the name you gave a unit in Equipment, including a unit linked by just one reading.
 Each **Already** link opens that record's Connections tab. Closing it returns to the search and
 selection. While the search updates, actions on earlier results pause until the new list arrives.

@@ -1,8 +1,8 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check, ChevronRight, X } from "lucide-react";
+import { ChevronRight, X } from "lucide-react";
 import { ASSET_CATEGORIES, type AssetCategory } from "@/db/schema";
 import { CATEGORY_LABEL, HA_LINK_ROLE_LABEL } from "@/features/assets/labels";
 import { IgnoreButton } from "@/features/ha/ReviewControls";
@@ -75,13 +75,30 @@ export function ImportSelection({
   const [done, setDone] = useState(0);
   const running = useRef(false);
   const returnTo = useRef<HTMLButtonElement>(null);
+  const reviewId = useId();
+  const lastFocusedDevice = useRef<string | null>(null);
   const picks = [...selected.values()];
   const uncertain = result?.uncertain;
   const needsReference = duplicateNames(picks.map(row => row.device));
-  const changed = picks.filter(row => needsReview(row, current.get(row.device.deviceId)));
-  const undecided = picks.filter(row => row.device.possible && !row.matchChoice);
+  // A changed device can also have a pending match. Count and visit it only once.
+  const changed = new Set(picks.filter(row => needsReview(row, current.get(row.device.deviceId))));
+  const decisions = picks.flatMap((row, index) =>
+    changed.has(row) || (row.device.possible && !row.matchChoice) ? [index] : []);
+  const creating = new Set(picks.filter(row =>
+    !changed.has(row) && (!row.device.possible || row.matchChoice === "separate")));
+  const links = picks.length - decisions.length - creating.size;
   const outside = picks.filter(row => !current.has(row.device.deviceId)).length;
   const locked = busy || !!uncertain;
+
+  function nextDecision() {
+    const previous = picks.findIndex(row => row.device.deviceId === lastFocusedDevice.current);
+    const index = decisions.find(candidate => candidate > previous) ?? decisions[0];
+    if (index === undefined) return;
+    const button = document.getElementById(`${reviewId}-action-${index}`);
+    if (!button) return;
+    button.focus({ preventScroll: true });
+    button.scrollIntoView({ block: "center" });
+  }
 
   function edit(next: Map<string, PickedDevice>) {
     if (busy) return;
@@ -102,7 +119,7 @@ export function ImportSelection({
   }
 
   async function save() {
-    if (running.current || busy || (!uncertain && (changed.length || undecided.length))) return;
+    if (running.current || busy || (!uncertain && decisions.length)) return;
     running.current = true;
     onBusy(true);
     setDone(0);
@@ -125,7 +142,7 @@ export function ImportSelection({
   if (!picks.length && !result) return null;
   const noPicks = !picks.length;
   return <>
-    <div className="sticky bottom-1 z-10 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-line-strong bg-surface px-3 py-2 shadow-pop">
+    <div className="sticky bottom-1 z-10 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-line-strong bg-surface px-3 py-2 shadow-pop max-md:[&>button]:min-h-11">
       {noPicks && result ? <>
         <Summary result={result} />
         <ImportedSystem accountId={accountId} result={result} current={current} filtering={filtering} />
@@ -136,13 +153,24 @@ export function ImportSelection({
           {outside > 0 && <p className="text-xs text-ink-2">{outside} outside this view</p>}
         </div>
         {!uncertain && <Button variant="ghost" size="sm" disabled={busy} onClick={() => edit(new Map())}>Clear</Button>}
-        <Button variant="primary" ref={returnTo} disabled={busy || filtering} onClick={() => setOpen(true)} iconTrailing={<ChevronRight aria-hidden="true" />}>
+        <Button variant="primary" ref={returnTo} disabled={busy || filtering} onClick={() => {
+          lastFocusedDevice.current = null;
+          setOpen(true);
+        }} iconTrailing={<ChevronRight aria-hidden="true" />}>
           Review {picks.length}
         </Button>
       </>}
     </div>
     <Sheet side="right" title="Review equipment" open={open} returnFocusRef={returnTo}
-      description="Only confirmed rooms are filled in. Check possible matches before adding new equipment."
+      description={uncertain ? "Confirm the previous import to check what was saved." :
+        <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <span role="status" className="vh-tnum text-sm">
+            {creating.size} new · {links} {links === 1 ? "link" : "links"} · {decisions.length} to review
+          </span>
+          {!busy && decisions.length > 0 && <Button size="sm" className="max-md:min-h-11" onClick={nextDecision}>
+            Next decision
+          </Button>}
+        </span>}
       onOpenChange={setOpen}
       footer={<>
         {busy && <p role="status" className="mr-auto text-sm">Checked {done} devices</p>}
@@ -151,83 +179,92 @@ export function ImportSelection({
           {uncertain && "No confirmation came back. Retry the same batch to check what was saved before continuing. "}
           {errors[result.failure] ?? (!uncertain && "Import stopped. Review the remaining devices and retry.")}
         </p>}
-        {!busy && !uncertain && changed.length > 0 && <p role="alert" className="basis-full text-sm text-overdue">
-          Check the changed devices or remove them before importing.
-        </p>}
-        {!busy && !uncertain && !changed.length && undecided.length > 0 &&
-          <p role="status" className="basis-full text-sm text-due">Choose whether to use existing equipment for {undecided.length === 1 ? deviceTitle(undecided[0]!.device) : `${undecided.length} devices`}.</p>}
         {uncertain
-          ? <Button variant="ghost" disabled={busy} onClick={() => edit(new Map())}>Stop and clear</Button>
-          : <Button variant="secondary" disabled={busy} onClick={() => setOpen(false)}>Keep choosing</Button>}
-        <Button variant="primary" disabled={busy || (!uncertain && (changed.length > 0 || undecided.length > 0))} onClick={() => void save()} loading={busy}>
+          ? <Button variant="ghost" className="max-md:min-h-11" disabled={busy} onClick={() => edit(new Map())}>Stop and clear</Button>
+          : <Button variant="secondary" className="max-md:min-h-11" disabled={busy} onClick={() => setOpen(false)}>Keep choosing</Button>}
+        <Button variant="primary" className="max-md:min-h-11" disabled={busy || (!uncertain && decisions.length > 0)} onClick={() => void save()} loading={busy}>
           {uncertain ? "Confirm import" : `Import ${picks.length}`}
         </Button>
       </>}>
+      <p className="mb-3 text-xs leading-5">Whole devices include supported readings and controls. Only confirmed rooms are filled in.</p>
       {outside > 0 && <div className="mb-3 flex flex-wrap items-center justify-between gap-1 rounded-md bg-surface-2 p-2">
         <p>{outside} outside this view</p>
-        {!locked && <Button size="sm" variant="secondary"
+        {!locked && <Button size="sm" className="max-md:min-h-11"
           onClick={() => edit(new Map([...selected].filter(([id]) => current.has(id))))}>Remove hidden</Button>}
       </div>}
-      {picks.length > 1 && <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <span className="font-medium text-ink">Set all categories</span>
-        <Category label="Category for all devices" disabled={locked} value=""
-          onChange={category => edit(new Map(picks.map(row => [row.device.deviceId, { ...row, category }])))}/>
+      {creating.size > 1 && <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-ink">Category for {creating.size} new units</span>
+        <Category label={creating.size === picks.length ? "Category for all devices" : "Category for new equipment"}
+          disabled={locked} value=""
+          onChange={category => edit(new Map(picks.map(row => [row.device.deviceId, creating.has(row) ? { ...row, category } : row])))}/>
       </div>}
       <ul className="divide-y divide-line">
-        {picks.map(row => {
+        {picks.map((row, index) => {
           const { device } = row;
           const id = device.deviceId;
           const latest = current.get(id);
           const title = deviceTitle(device);
           const room = confirmedRoom(device) ? device.suggestedLocationName : null;
-          const stale = needsReview(row, latest);
-          return <li key={id} className="space-y-2 py-4 [overflow-wrap:anywhere]">
+          const stale = !uncertain && changed.has(row);
+          const reload = stale && latest && !latest.linkedAssetId && !latest.ignored &&
+            needsReview({ ...row, changed: false }, latest) ? latest : undefined;
+          const actionId = `${reviewId}-action-${index}`;
+          const infoId = `${reviewId}-info-${index}`;
+          const reasonId = `${reviewId}-reason-${index}`;
+          const description = `${infoId} ${reasonId}`;
+          const details = [...new Set([!stale && device.areaName === room ? null : device.areaName, device.manufacturer, device.model])]
+            .filter(value => value && value !== title).join(" · ");
+          return <li key={id} className="space-y-2 py-3 [overflow-wrap:anywhere]"
+            onFocusCapture={() => { lastFocusedDevice.current = id; }}>
             <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
+              <div id={infoId} className="min-w-0">
                 <h3 className="font-semibold text-ink">{title}</h3>
-                <p className="text-xs">{[device.areaName, device.manufacturer, device.model].filter(Boolean).join(" · ")}</p>
+                {details && <p className="text-xs">{details}</p>}
                 {needsReference(device) && <p className="font-mono text-xs">{row.reference}</p>}
                 {!latest && <p className="text-xs text-due">Outside this view</p>}
               </div>
-              <IconButton icon={<X />} label={`Remove ${title} from selection`} disabled={locked} onClick={() => changeOne(id)} />
+              <IconButton icon={<X />} label={`Remove ${title} from selection`} disabled={locked}
+                id={stale && !reload ? actionId : undefined}
+                aria-describedby={stale ? reasonId : needsReference(device) ? infoId : undefined}
+                onClick={() => changeOne(id)} />
             </div>
+            {stale && <div className="space-y-2 rounded-md bg-surface-2 p-3 text-sm text-overdue">
+              <p id={reasonId}>This device changed in Home Assistant. {reload
+                ? "Reload to reset its category, readings and match."
+                : "Remove it here and check the device list."}</p>
+              {reload && <Button id={actionId} aria-describedby={description} size="sm" className="max-md:min-h-11"
+                disabled={busy} onClick={() => changeOne(id, {
+                  device: reload, reference: deviceReference(reload, entities[id] ?? []),
+                  category: suggestedCategory(reload, entities[id] ?? []), readings: [],
+                })}>Reload device</Button>}
+            </div>}
             {device.possible && !stale && <div role="group" aria-label={`Possible match for ${title}`}
               className="space-y-2 rounded-md bg-accent-soft p-3 text-sm">
-              <p><strong>{device.possible.name}</strong> has the same make and model in {device.possible.room}.</p>
-              <div className="flex flex-wrap gap-2">
-                <Button size="sm" disabled={locked} aria-pressed={row.matchChoice === "existing"}
+              <p id={reasonId}><strong>{device.possible.name}</strong> has the same make and model in {device.possible.room}.</p>
+              <div className="flex flex-wrap gap-2 max-md:[&>button]:min-h-11">
+                <Button id={actionId} aria-describedby={description} size="sm" disabled={locked} aria-pressed={row.matchChoice === "existing"}
                   variant={row.matchChoice === "existing" ? "primary" : "secondary"}
                   onClick={() => changeOne(id, { ...row, matchChoice: "existing" })}>Link existing</Button>
-                <Button size="sm" disabled={locked} aria-pressed={row.matchChoice === "separate"}
+                <Button aria-describedby={description} size="sm" disabled={locked} aria-pressed={row.matchChoice === "separate"}
                   variant={row.matchChoice === "separate" ? "primary" : "secondary"}
                   onClick={() => changeOne(id, { ...row, matchChoice: "separate" })}>Create separate</Button>
               </div>
             </div>}
-            {row.matchChoice !== "existing" && <div className="flex flex-wrap items-center justify-between gap-2">
+            {!stale && (!device.possible || row.matchChoice === "separate") && <div className="flex flex-wrap items-center justify-between gap-2">
               <p>{device.entryType === "service" ? "Software" : room ?? "No room assigned"}</p>
-              <Category label={`Category for ${title}`} value={row.category} disabled={locked || stale}
+              <Category label={`Category for ${title}`} value={row.category} disabled={locked}
                 onChange={category => changeOne(id, { ...row, category })} />
             </div>}
-            <p className="flex items-center gap-1 text-xs"><Check className="size-4 shrink-0 text-accent-text" aria-hidden="true" />
-              {row.readings.length ? "Whole device and selected connections" : "Whole device only"}</p>
             {row.readings.map(reading => <div key={reading.registryId} className="flex items-center justify-between gap-2 rounded-md bg-surface-2 px-2">
               <p className="min-w-0 text-xs">{HA_LINK_ROLE_LABEL[reading.role]} · {reading.address}</p>
-              <IconButton size="sm" disabled={locked} icon={<X />} label={`Remove ${reading.address}`}
+              <IconButton size="sm" disabled={locked || stale} icon={<X />} label={`Remove ${reading.address}`}
                 onClick={() => changeOne(id, { ...row, readings: row.readings.filter(other => other !== reading) })} />
             </div>)}
-            {stale && !uncertain && <div className="space-y-1 text-sm text-overdue">
-              <p>This device changed in Home Assistant.</p>
-              {latest && !latest.linkedAssetId && !latest.ignored && needsReview({ ...row, changed: false }, latest)
-                ? <Button size="sm" variant="secondary" disabled={busy} onClick={() => changeOne(id, {
-                    device: latest, reference: deviceReference(latest, entities[id] ?? []), category: suggestedCategory(latest, entities[id] ?? []), readings: [],
-                  })}>Load current device and reset readings</Button>
-                : <p>Remove it here and check the device list.</p>}
-            </div>}
           </li>;
         })}
       </ul>
-      {!uncertain && <div className="border-t border-line pt-3">
-        <IgnoreButton disabled={busy || changed.length > 0} accountId={accountId} targets={picks.map(row => ({ kind: "device", registryId: row.device.deviceId }))}
+      {!uncertain && <div className="border-t border-line pt-3 max-md:[&>button]:min-h-11">
+        <IgnoreButton disabled={busy || changed.size > 0} accountId={accountId} targets={picks.map(row => ({ kind: "device", registryId: row.device.deviceId }))}
           label={`Ignore selected (${picks.length})`} onBusyChange={onBusy} onDone={() => edit(new Map())} />
       </div>}
     </Sheet>
