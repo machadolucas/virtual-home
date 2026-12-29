@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { Plus } from "lucide-react";
 import { HA_LINK_ROLES, type HaLinkRole } from "@/db/schema/assets";
 import { HA_LINK_ROLE_HELP, HA_LINK_ROLE_LABEL } from "@/features/assets/labels";
-import { defaultEquipmentEntityRole } from "@/features/assets/equipmentEntityRole";
+import { defaultEquipmentEntityRole, isBatteryPercentage } from "@/features/assets/equipmentEntityRole";
 import { useAction } from "@/features/settings/actionClient";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { linkHaEntity } from "@/server/actions/assets/haLinks";
@@ -20,7 +20,10 @@ type Mode = "devices" | "entities";
 type Search = { mode: Mode; query: string; page: number };
 type Results = DeviceChoices | { entities: LinkableEntity[]; hasMore: boolean };
 type DeviceOrigin = { deviceId: string; reviewKey: string; lookup: string };
-type ReadingChoice = LinkableEntity & { fromDevice?: DeviceOrigin };
+type ReadingChoice = LinkableEntity & {
+  fromDevice?: DeviceOrigin;
+  preview?: { selected: SelectedDevice; search: Search; includeBattery: boolean };
+};
 type LinkInput = { assetId: string; expectedAccountId: string; idempotencyKey: string } & (
   | { deviceId: string; reviewKey: string; includeBattery: boolean }
   | { registryId: string; fromDevice?: DeviceOrigin; role: HaLinkRole; notes: string; replaceDevicePrimaryId: string | undefined }
@@ -115,7 +118,11 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
 
   function changeChoice() {
     if (deviceMode) setDevice(null);
-    else { setChoice(null); setRole("status"); }
+    if (!deviceMode || choice?.preview) {
+      if (choice?.preview) setNotes("");
+      setChoice(null);
+      setRole("status");
+    }
     setSearch(value => ({ ...value }));
     call.reset();
   }
@@ -192,16 +199,23 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
       </>}
     </div> : "device" in selection ? <div ref={preview} tabIndex={-1} aria-label="Review this device" role="group">
       <DeviceReview selected={selection} includeBattery={includeBattery} setIncludeBattery={setIncludeBattery} locked={locked} changeChoice={changeChoice}
-        onlyMatch={() => {
-          const { matchedReading: match, id, reviewKey } = selection.device;
-          if (!match || locked) return;
+        onChooseOnly={match => {
+          if (locked) return;
+          const { id, reviewKey } = selection.device;
           const lookup = match.previousAddress ?? match.entityId;
           setSearch({ mode: "entities", query: lookup, page: 1 });
           setDevice(null);
           setIncludeBattery(false);
-          setNotes("");
           call.reset();
-          chooseReading({ ...match, fromDevice: { deviceId: id, reviewKey, lookup } });
+          // A trip back to the same preview keeps any note and role for this
+          // reading. They must never follow the user to a different reading.
+          if (choice?.preview?.selected === selection && choice.registryId === match.registryId) {
+            setChoice({ ...choice, preview: { selected: selection, search, includeBattery } });
+            return;
+          }
+          setNotes("");
+          chooseReading({ ...match, fromDevice: { deviceId: id, reviewKey, lookup },
+            preview: { selected: selection, search, includeBattery } });
         }} />
     </div> : <div className="space-y-3">
       <p className="text-sm [overflow-wrap:anywhere]"><strong>{selection.name}</strong>
@@ -210,7 +224,25 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
       {selection.fromDevice && <p className="rounded-md bg-accent-soft p-3 text-sm [overflow-wrap:anywhere]">
         Only this {["light", "switch"].includes(selection.domain) ? "control" : "reading"} from {selection.deviceName} will be linked.
       </p>}
-      <Button disabled={locked} size="sm" variant="secondary" onClick={changeChoice}>Choose another entity</Button>
+      <div className="flex flex-wrap gap-2">
+        {selection.preview && <Button disabled={locked} size="sm" className="max-md:min-h-11" onClick={() => {
+          const previous = selection.preview;
+          if (!previous || locked) return;
+          // After a failed review, keep the query but fetch fresh choices.
+          if (call.error) {
+            setChoice(null);
+            setNotes("");
+            setSearch({ ...previous.search });
+          } else {
+            setDevice(previous.selected);
+            setIncludeBattery(previous.includeBattery);
+            setSearch(previous.search);
+          }
+          call.reset();
+        }}>{call.error ? "Back to device search" : "Back to device"}</Button>}
+        <Button disabled={locked} size="sm" variant={selection.preview ? "ghost" : "secondary"}
+          className="max-md:min-h-11" onClick={changeChoice}>Choose another entity</Button>
+      </div>
       <details className="rounded border border-line p-3">
         <summary className="cursor-pointer text-sm font-medium">Role and note · {HA_LINK_ROLE_LABEL[role]}</summary>
         <fieldset disabled={locked} className="mt-3 space-y-3">
@@ -222,7 +254,7 @@ export function AddLinkDialog({ assetId, accountId, links, overview = false }: {
                 setRole(value);
                 setReplaceDevicePrimaryId(value === "primary" ? links.find(link => link.role === "primary" && link.linkKind === "device")?.id : undefined);
               }}>
-              {HA_LINK_ROLES.map(value => <option key={value} value={value}
+              {HA_LINK_ROLES.filter(value => value !== "battery_level" || isBatteryPercentage(selection)).map(value => <option key={value} value={value}
                 disabled={(value === "primary" || value === "battery_level") &&
                   links.some(link => link.role === value && (value !== "primary" || link.linkKind === "entity"))}>
                 {HA_LINK_ROLE_LABEL[value]}

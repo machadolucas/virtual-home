@@ -87,6 +87,7 @@ export default async function HomeAssistantSettingsPage({
       originalName: entity.originalName,
       deviceClass: entity.deviceClass,
       unitOfMeasurement: entity.unitOfMeasurement,
+      ...(entity.batteryConflict ? { batteryConflict: true } : {}),
       entityCategory: entity.entityCategory,
       state: entity.state,
       liveness: entity.liveness,

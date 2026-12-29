@@ -2,9 +2,11 @@ import "server-only";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { newId } from "@/db/ids";
-import { assetHaLink, haDevice, haEntity, type HaLinkRole } from "@/db/schema";
+import { assetHaLink, haDevice, haEntity, haEntityState, type HaLinkRole } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { writeAudit, type DomainContext } from "@/domain/inventory";
+import { isBatteryPercentage } from "@/features/assets/equipmentEntityRole";
+import { batteryReadingMetadata } from "@/server/queries/ha/registry";
 
 /**
  * Writes that create an `asset_ha_link` row.
@@ -33,12 +35,20 @@ export function insertEntityLink(
   },
 ): string {
   const entity = tx
-    .select()
+    .select({
+      removedAtMs: haEntity.removedAtMs, entityId: haEntity.entityId,
+      uniqueId: haEntity.uniqueId, platform: haEntity.platform, domain: haEntity.domain,
+      ...batteryReadingMetadata(),
+    })
     .from(haEntity)
+    .leftJoin(haEntityState, and(eq(haEntityState.registryId, haEntity.registryId), eq(haEntityState.entityId, haEntity.entityId)))
     .where(eq(haEntity.registryId, input.registryId))
     .get();
   if (!entity) throw new NotFoundError("ha_entity", input.registryId);
   if (entity.removedAtMs !== null) throw new ValidationError("entity_removed", "entity removed");
+  if (input.role === "battery_level" && !isBatteryPercentage(entity)) {
+    throw new ValidationError("ha_battery_incompatible", "Choose a battery sensor that reports a percentage.");
+  }
   const duplicate = tx.select().from(assetHaLink).where(and(
     eq(assetHaLink.assetId, input.assetId), eq(assetHaLink.haEntityRegistryId, input.registryId),
   )).get();
@@ -108,6 +118,9 @@ export function insertDeviceLink(
     .get();
   if (!device) throw new NotFoundError("ha_device", input.deviceId);
   if (device.removedAtMs !== null) throw new ValidationError("device_removed", "device removed");
+  if (input.role === "battery_level") {
+    throw new ValidationError("ha_battery_incompatible", "Choose a battery sensor that reports a percentage.");
+  }
   const existing = tx.select().from(assetHaLink).where(and(
     eq(assetHaLink.assetId, input.assetId), eq(assetHaLink.haDeviceId, input.deviceId),
   )).get();
@@ -115,11 +128,10 @@ export function insertDeviceLink(
     if (existing.linkState === "active" || existing.linkState === "renamed") return existing.id;
     throw new ConflictError("device_already_linked", "restore or remove the existing device link first");
   }
-  const occupied = input.role === "primary" || input.role === "battery_level"
+  const occupied = input.role === "primary"
     ? tx.select().from(assetHaLink).where(and(eq(assetHaLink.assetId, input.assetId), eq(assetHaLink.role, input.role))).get()
     : undefined;
-  if (occupied && input.role === "battery_level") throw new ConflictError("ha_role_taken", "role already occupied");
-  const role = occupied && input.role === "primary" ? "status" : input.role;
+  const role = occupied ? "status" : input.role;
   const id = newId();
   tx.insert(assetHaLink)
     .values({

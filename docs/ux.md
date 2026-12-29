@@ -1252,6 +1252,10 @@ room mappings, equipment names and manufacturer plus model. Search by reading, d
 Review the device and any other equipment sharing it. A suitable battery percentage can be linked
 for low-battery checks in the same step. **Link device** keeps the equipment's existing details.
 Choose **One reading or control** for a single entity. Both paths are also available in **Connections**.
+You can also choose **Only this** beside an available reading or control in the device
+preview. Check the selection before linking. **Back to device** keeps your search,
+including the note and role if you return to the same entry. **Battery level** requires
+a percentage sensor identified as a battery.
 
 Entities belonging to equipment's active HA device links appear first in the entity picker, before
 its result limit is applied. Disabled and hidden entries are filtered before limiting; enabled diagnostic and config

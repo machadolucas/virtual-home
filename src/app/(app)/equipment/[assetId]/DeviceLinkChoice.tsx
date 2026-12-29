@@ -2,6 +2,7 @@
 
 import { ChevronRight } from "lucide-react";
 import type { DeviceChoice, DeviceChoices } from "@/server/queries/ha/equipmentDevices";
+import type { LinkableEntity } from "@/server/queries/ha/registry";
 import { Button, Checkbox } from "@/ui";
 
 function description(device: DeviceChoice) {
@@ -52,11 +53,12 @@ export function DeviceResults({ result, onSelect }: { result: DeviceChoices; onS
   </>;
 }
 
-export function DeviceReview({ selected, includeBattery, setIncludeBattery, locked, changeChoice, onlyMatch }: {
+export function DeviceReview({ selected, includeBattery, setIncludeBattery, locked, changeChoice, onChooseOnly }: {
   selected: SelectedDevice; includeBattery: boolean; setIncludeBattery: (checked: boolean) => void;
-  locked: boolean; changeChoice: () => void; onlyMatch: () => void;
+  locked: boolean; changeChoice: () => void; onChooseOnly: (entry: LinkableEntity) => void;
 }) {
   const { device, equipment, location } = selected;
+  const match = device.matchedReading;
   return <div className="space-y-3 [overflow-wrap:anywhere]">
     <div className="rounded-md border border-line bg-surface-2 p-3">
       <p className="font-medium text-ink">{device.name}</p>
@@ -69,20 +71,29 @@ export function DeviceReview({ selected, includeBattery, setIncludeBattery, lock
     </div>
     <section aria-label="Device preview">
       <p className="font-medium text-ink">{countLabel(device)}</p>
-      {device.matchedReading && <div className="mt-2 space-y-1 rounded-md bg-accent-soft p-3 text-sm">
-        <p>Matched reading · {device.matchedReading.entityId}</p>
-        {device.matchedReading.previousAddress && <p className="text-xs">Previously {device.matchedReading.previousAddress}</p>}
-        <Button size="sm" variant="secondary" disabled={locked} onClick={onlyMatch}>
-          {["light", "switch"].includes(device.matchedReading.domain) ? "Choose only this control" : "Choose only this reading"}
-        </Button>
-      </div>}
       <ul className="mt-1 divide-y divide-line">
-        {device.readings.map(reading => <li key={reading.address} className="flex items-start justify-between gap-3 py-1">
-          <span className="min-w-0">{reading.name}
-            {reading.address !== reading.name && <span className="block text-xs text-ink-3">{reading.address}</span>}
-          </span>
-          <span className="vh-tnum max-w-36 text-right">{value(reading.state, reading.unit)}</span>
-        </li>)}
+        {device.readings.map(reading => {
+          const matched = match?.entityId === reading.address;
+          const entry = matched ? match : reading.single && {
+            ...reading.single, name: reading.name, entityId: reading.address, state: reading.state,
+            unitOfMeasurement: reading.unit, deviceName: device.name, areaName: device.area, linkedAssetName: null,
+          };
+          const kind = entry && ["light", "switch"].includes(entry.domain) ? "control" : "reading";
+          return <li key={reading.address} className={matched
+            ? "flex flex-wrap items-center gap-2 rounded-md bg-accent-soft p-3"
+            : "flex items-center gap-2 py-1"}>
+            <span className={matched ? "min-w-0 flex-[1_1_10rem]" : "min-w-0 flex-1"}>
+              {reading.address !== reading.name && <span className="block">{reading.name}</span>}
+              <span className="text-xs text-ink-2">{matched && "Matched reading · "}{reading.address}</span>
+              {matched && match?.previousAddress && <span className="block text-xs">Previously {match.previousAddress}</span>}
+            </span>
+            <span className="vh-tnum max-w-24 text-right">{value(reading.state, reading.unit)}</span>
+            {entry && <Button size="sm" variant={matched ? "secondary" : "ghost"} disabled={locked}
+              className={matched ? "max-md:min-h-11 max-sm:w-full" : "shrink-0 text-accent-text max-md:min-h-11"}
+              aria-label={matched ? undefined : `Only this ${kind} · ${reading.address}`}
+              onClick={() => onChooseOnly(entry)}>{matched ? `Choose only this ${kind}` : "Only this"}</Button>}
+          </li>;
+        })}
       </ul>
       {device.readingCount > device.readings.length && <p className="text-xs text-ink-3">Showing a sample of the available readings.</p>}
     </section>

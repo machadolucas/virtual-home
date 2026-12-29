@@ -74,7 +74,11 @@ export function readRepairChoices(tx: Db, source: RepairSource, options: { query
     AND (${source.deviceClass} IS NULL OR ${deviceClass}=${source.deviceClass})
     AND (${source.unit} IS NULL OR ${unit}=${source.unit})`;
   const watts = sql`${unit} IN ('mW','W','kW','MW','GW')`;
-  const battery = sql`e.domain='sensor' AND ${deviceClass}='battery' AND ${unit}='%'`;
+  // As in batteryReadingMetadata, a cached registry percentage must not mask
+  // a new class or unit reported at the same address.
+  const battery = sql`e.domain='sensor' AND ${deviceClass}='battery' AND ${unit}='%'
+    AND coalesce(${attribute("device_class")},'battery')='battery'
+    AND coalesce(${attribute("unit_of_measurement")},'%')='%'`;
   const power = sql`e.domain='sensor' AND ${deviceClass}='power' AND ${watts}`;
   const reading = source.role === "battery_level" ? battery : source.role === "power" ? power : sql`0`;
   // Include non-display identifiers in the review digest without returning them to the client.

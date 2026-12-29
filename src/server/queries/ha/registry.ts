@@ -19,6 +19,7 @@ import {
 } from "@/db/schema";
 
 export interface RegistryEntityRow {
+  batteryConflict?: boolean;
   registryId: string;
   entityId: string;
   domain: string;
@@ -421,7 +422,7 @@ export function readEntitiesByDevice(
       domain: haEntity.domain,
       name: entityDisplayName(),
       originalName: haEntity.originalName,
-      ...readingMetadata(),
+      ...batteryReadingMetadata(),
       entityCategory: haEntity.entityCategory,
       disabledBy: haEntity.disabledBy,
       hiddenBy: haEntity.hiddenBy,
@@ -462,11 +463,12 @@ export function readEntitiesByDevice(
     }
   }
 
-  for (const { deviceId, ...row } of rows) {
+  for (const { deviceId, batteryConflict, ...row } of rows) {
     const owners = linked.get(row.registryId) ?? [];
     const items = grouped.get(deviceId) ?? [];
     items.push({
       ...row,
+      ...(batteryConflict ? { batteryConflict: true } : {}),
       liveness: livenessOf(row),
       linkedAssetId: owners[0]?.id ?? null,
       linkedAssetName: owners.map(owner => owner.name).join(", ") || null,
@@ -596,12 +598,25 @@ export function readingMetadata() {
   return { deviceClass, unitOfMeasurement };
 }
 
+/** A registry value can lag behind a change in the current measurement. Keep the
+ * normal fallback for absent fields, but flag an explicit contradiction. As with
+ * readingMetadata, join the state by both registry ID and current address. */
+export function batteryReadingMetadata() {
+  const batteryConflict = sql`case
+    when coalesce(${haEntity.deviceClass}, ${haEntity.originalDeviceClass}) = 'battery'
+      and ${stateAttribute("device_class")} <> 'battery' then 1
+    when ${haEntity.unitOfMeasurement} = '%' and ${stateAttribute("unit_of_measurement")} <> '%' then 1
+    else 0 end`.mapWith(Boolean);
+  return { ...readingMetadata(), batteryConflict };
+}
+
 /** Display text only. Links and writes always carry the stable entity registry ID. */
 export function entityDisplayName() {
   return sql<string | null>`coalesce(nullif(trim(${haEntity.name}), ''), nullif(trim(${stateAttribute("friendly_name")}), ''), nullif(trim(${haEntity.originalName}), ''))`;
 }
 
 export interface LinkableEntity {
+  batteryConflict?: boolean;
   registryId: string;
   entityId: string;
   name: string;
@@ -632,7 +647,7 @@ export function listLinkableEntities(
 ): { entities: LinkableEntity[]; truncated: boolean } {
   const limit = options.limit ?? 500;
   const name = entityDisplayName();
-  const { deviceClass, unitOfMeasurement: unit } = readingMetadata();
+  const { deviceClass, unitOfMeasurement: unit, batteryConflict } = batteryReadingMetadata();
   const terms = [...new Set(searchTerms(options.query ?? ""))];
   const exact = addressSearch(tx, terms);
   const searchable = sql`vh_search_text(concat_ws(' ', ${haEntity.name}, ${stateAttribute("friendly_name")}, ${haEntity.originalName}, ${haEntity.entityId}, ${haEntity.registryId},
@@ -650,7 +665,7 @@ export function listLinkableEntities(
       deviceId: haEntity.deviceId,
       entityId: haEntity.entityId,
       domain: haEntity.domain,
-      name, deviceClass, unitOfMeasurement: unit,
+      name, deviceClass, unitOfMeasurement: unit, batteryConflict,
       canonicalBatteryId: haDevice.canonicalBatteryEntityId,
       disabledBy: haEntity.disabledBy,
       hiddenBy: haEntity.hiddenBy,
@@ -700,6 +715,7 @@ export function listLinkableEntities(
     truncated,
     entities: rows.slice(0, limit).map((row) => ({
       registryId: row.registryId, name: row.name ?? row.entityId, canonicalBattery: row.registryId === row.canonicalBatteryId,
+      ...(row.batteryConflict ? { batteryConflict: true } : {}),
       ...(exact && exact.address !== exact.typed ? { previousAddress: exact.typed } : {}),
       belongsToDevice: row.deviceId !== null && deviceIds.includes(row.deviceId),
       entityId: row.entityId,

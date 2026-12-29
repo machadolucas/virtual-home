@@ -40,7 +40,8 @@ import type { LocalDate } from "@/domain/time";
 import { describeStoredRule } from "@/domain/recurrence";
 import { plansWaitingForStart } from "../maintenance/planSetup";
 import { instructionsFromEquipmentFiles } from "./fileInstructions";
-import { entityDisplayName, readingMetadata } from "../ha/registry";
+import { batteryReadingMetadata, entityDisplayName } from "../ha/registry";
+import { isBatteryPercentage } from "@/features/assets/equipmentEntityRole";
 import { equipmentServicePaperwork } from "../documents";
 import { loadClosedOneTimeTasks, type ClosedOneTimeTask } from "../maintenance/plans";
 import { recordedWho } from "@/features/maintenance/recordedWork";
@@ -84,7 +85,7 @@ export interface HaLinkEntry {
   entityIdSnapshot: string | null;
   platformSnapshot: string | null;
   uniqueIdSnapshot: string | null;
-  /** Latest cached state, verbatim. `null` when nothing has been observed. */
+  /** Latest cached state, verbatim. Missing or incompatible battery readings are null. */
   state: string | null;
   stateLastUpdatedMs: number | null;
   unitOfMeasurement: string | null;
@@ -514,7 +515,7 @@ export function readHaLinks(tx: Db, assetId: string): HaLinkEntry[] {
       entityIdSnapshot: assetHaLink.entityIdSnapshot,
       platformSnapshot: assetHaLink.platformSnapshot,
       uniqueIdSnapshot: assetHaLink.uniqueIdSnapshot,
-      unitOfMeasurement: readingMetadata().unitOfMeasurement,
+      domain: haEntity.domain, ...batteryReadingMetadata(), removedAtMs: haEntity.removedAtMs,
       state: haEntityState.state,
       stateLastUpdatedMs: haEntityState.lastUpdatedMs,
       notes: assetHaLink.notes,
@@ -526,6 +527,8 @@ export function readHaLinks(tx: Db, assetId: string): HaLinkEntry[] {
     .where(eq(assetHaLink.assetId, assetId))
     .orderBy(asc(assetHaLink.role))
     .all()
+    .map(row => row.role === "battery_level" && (row.removedAtMs !== null || !isBatteryPercentage(row))
+      ? { ...row, state: null, stateLastUpdatedMs: null } : row)
     .map((row) => ({
       id: row.id,
       linkKind: row.linkKind,

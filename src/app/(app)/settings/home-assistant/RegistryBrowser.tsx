@@ -20,6 +20,7 @@ import {
   Switch,
 } from "@/ui";
 import { CATEGORY_LABEL, HA_LINK_ROLE_HELP, HA_LINK_ROLE_LABEL } from "@/features/assets/labels";
+import { isBatteryPercentage } from "@/features/assets/equipmentEntityRole";
 import { useAction } from "@/features/settings/actionClient";
 import { ImportSelection } from "./ImportSelection";
 import { chooseReading, deviceReference, duplicateNames, needsReview, suggestedCategory, type PickedDevice } from "./importBatch";
@@ -77,6 +78,7 @@ export interface BrowserFloor {
 }
 
 export interface BrowserEntity {
+  batteryConflict?: boolean;
   ignored?: boolean;
   registryId: string;
   entityId: string;
@@ -594,7 +596,7 @@ function BulkEntityChoices({ deviceName, entities, selected, disabled, onRoleCha
                   onValueChange={role => onRoleChange(entity, role === NO_ROLE ? null : role as HaLinkRole)}
                   options={[
                     { value: NO_ROLE, label: "Do not link" },
-                    ...HA_LINK_ROLES.map((role) => ({
+                    ...HA_LINK_ROLES.filter(role => role !== "battery_level" || isBatteryPercentage(entity)).map((role) => ({
                       value: role,
                       label: HA_LINK_ROLE_LABEL[role],
                       hint: HA_LINK_ROLE_HELP[role],
@@ -971,7 +973,7 @@ function ImportDialog(props: ImportDialogProps) {
                       options={[
                         { value: NO_ROLE, label: "Do not link" },
                         ...HA_LINK_ROLES.filter(role => !(role === "primary" && target?.primaryKind === "entity")
-                          && !(role === "battery_level" && target?.hasBattery)).map((role) => ({
+                          && (role !== "battery_level" || (!target?.hasBattery && isBatteryPercentage(entity)))).map((role) => ({
                           value: role,
                           label: HA_LINK_ROLE_LABEL[role],
                           hint: HA_LINK_ROLE_HELP[role],
@@ -995,8 +997,8 @@ function ImportDialog(props: ImportDialogProps) {
 
 /** Only suggest an unambiguous, eligible percentage sensor. */
 function defaultRoles(entities: readonly BrowserEntity[]): Record<string, string> {
-  const batteries = entities.filter(entity => entity.deviceClass === "battery" && entity.domain === "sensor"
-    && entity.unitOfMeasurement === "%" && !entity.ignored && !entity.disabledBy && !entity.hiddenBy);
+  const batteries = entities.filter(entity => isBatteryPercentage(entity) &&
+    !entity.ignored && !entity.disabledBy && !entity.hiddenBy);
   const battery = batteries.length === 1 ? batteries[0] : undefined;
   return battery && !battery.linkedAssetName ? { [battery.registryId]: "battery_level" } : {};
 }

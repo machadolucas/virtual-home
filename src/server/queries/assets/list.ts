@@ -14,6 +14,8 @@ import {
   type HaLinkState,
 } from "@/db/schema";
 import { batteryDisplay, type BatteryDisplay } from "@/features/assets/battery";
+import { isBatteryPercentage } from "@/features/assets/equipmentEntityRole";
+import { batteryReadingMetadata } from "../ha/registry";
 import type { LocalDate } from "@/domain/time";
 import { sectionFor } from "@/features/maintenance/grouping";
 import { householdToday } from "../settings/household";
@@ -190,6 +192,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
     for (const row of tx
       .select({
         registryId: haEntity.registryId,
+        domain: haEntity.domain, ...batteryReadingMetadata(),
         state: haEntityState.state,
         lastUpdatedMs: haEntityState.lastUpdatedMs,
         isStale: conditionSignal.isStale,
@@ -201,6 +204,7 @@ export function listEquipment(tx: Db, options: ListEquipmentOptions): EquipmentL
       .leftJoin(conditionSignal, eq(conditionSignal.haEntityRegistryId, haEntityState.registryId))
       .where(inArray(haEntityState.registryId, registryIds))
       .all()) {
+      if (!isBatteryPercentage(row)) continue;
       states.set(row.registryId, {
         state: row.state,
         lastUpdatedMs: row.lastUpdatedMs,

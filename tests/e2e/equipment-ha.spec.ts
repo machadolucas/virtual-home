@@ -2780,6 +2780,38 @@ test("select a room within a search and group one unit from its open record", as
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test("measure import form initialization before opening a device", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/settings/home-assistant" });
+  await page.addInitScript(() => {
+    let count = 0;
+    crypto.randomUUID = new Proxy(crypto.randomUUID, {
+      apply(target, receiver, args) {
+        count++;
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    Object.defineProperty(window, "vhCount", { get: () => count });
+  });
+  await page.reload();
+  const logger = `Inspector ${haFixtureKey(info.project.name)} logger`;
+  const trigger = page.getByRole("button", { name: `Import ${logger}`, exact: true });
+  const count = () => page.evaluate(() => (window as Window & { vhCount?: number }).vhCount ?? 0);
+  await expect(trigger).toBeVisible();
+  await trigger.focus();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const initial = await count();
+  const triggers = await page.getByRole("button", { name: /^(Import |Link more to )/ }).count();
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: logger, exact: true });
+  await expect(dialog).toBeVisible();
+  const opened = await count();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await info.attach("import-form-counts", { body: JSON.stringify({ initial, triggers, opened }), contentType: "application/json" });
+});
+
 test("select available Home Assistant search matches across areas without losing earlier edits", async ({ page }, info) => {
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/settings/home-assistant" });
@@ -3035,6 +3067,54 @@ test("reuse an active system by name while keeping a reviewed selection", async 
   await page.getByRole("link", { name: "View system" }).click();
   await expect(page).toHaveURL(url);
   await expect(page.getByRole("link", { name: /^Yard lamp/ })).toBeVisible();
+});
+
+test("choose one reading straight from a device preview without taking its controls", async ({ page }, info) => {
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/new" });
+  const key = haFixtureKey(info.project.name);
+  const title = `Test meter ${key} ${Date.now()}`;
+  const create = page.getByRole("dialog", { name: "New equipment", exact: true });
+  await create.getByRole("textbox", { name: /^Name/ }).fill(title);
+  await create.getByRole("button", { name: "Add the equipment", exact: true }).click();
+  const unit = page.getByRole("dialog", { name: "Equipment", exact: true });
+  await expect(unit.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  await unit.getByRole("button", { name: "Link Home Assistant", exact: true }).click();
+  const device = page.getByRole("dialog", { name: "Link a Home Assistant device" });
+  const query = `Inspector ${key} probe`;
+  await device.getByRole("searchbox", { name: "Search Home Assistant" }).fill(query);
+  await device.getByRole("list", { name: "Home Assistant devices" }).getByRole("button").filter({ hasText: query }).press("Enter");
+  const reading = `sensor.inspector_${key}_probe`;
+  const control = `switch.inspector_${key}`;
+  const onlyReading = device.getByRole("button", { name: `Only this reading · ${reading}`, exact: true });
+  const onlyControl = device.getByRole("button", { name: `Only this control · ${control}`, exact: true });
+  await expect(onlyReading).toBeVisible();
+  await expect(onlyControl).toBeVisible();
+  await info.attach("device-reading-choices", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await onlyControl.press("Enter");
+  const one = page.getByRole("dialog", { name: "Link a Home Assistant entity" });
+  await expect(one).toContainText(`Only this control from ${query}`);
+  await one.getByRole("button", { name: "Back to device", exact: true }).press("Enter");
+  await onlyReading.press("Enter");
+  await expect(one).toContainText(`Only this reading from ${query}`);
+  await one.getByText(/^Role and note/).press("Enter");
+  const role = one.getByRole("combobox", { name: "What it is for" });
+  await expect(role.locator('option[value="battery_level"]:enabled')).toHaveCount(0);
+  await role.selectOption("other");
+  const note = one.getByRole("textbox", { name: "Note" });
+  await note.fill("Only the measurement");
+  await one.getByRole("button", { name: "Back to device", exact: true }).press("Enter");
+  await onlyReading.press("Enter");
+  await one.getByText(/^Role and note/).press("Enter");
+  await expect(role).toHaveValue("other");
+  await expect(note).toHaveValue("Only the measurement");
+  await one.getByRole("button", { name: "Link it", exact: true }).press("Enter");
+  await expect(one).toBeHidden();
+  await unit.getByRole("tab", { name: "Connections", exact: true }).click();
+  const connections = unit.getByRole("tabpanel", { name: "Connections" });
+  await expect(connections).toContainText(reading);
+  await expect(connections).not.toContainText(control);
 });
 
 test("find equipment beyond the first twelve members of a system", async ({ page }, info) => {

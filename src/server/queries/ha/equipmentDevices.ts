@@ -7,7 +7,8 @@ import { asset, assetHaLink, haDevice, haEntity, haEntityState, haReview, locati
 import { matchesSearchTerms, normaliseSearchText, searchTerms } from "@/features/search/terms";
 import { equipmentDirectoryLocationId } from "../equipmentHouse";
 import { measurementDomains } from "@/domain/haReadings";
-import { entityDisplayName, readingMetadata, stateAttribute, type LinkableEntity } from "./registry";
+import { isBatteryPercentage } from "@/features/assets/equipmentEntityRole";
+import { batteryReadingMetadata, entityDisplayName, readingMetadata, stateAttribute, type LinkableEntity } from "./registry";
 
 export interface Reading {
   name: string;
@@ -16,6 +17,7 @@ export interface Reading {
   unit: string | null;
 }
 export type LinkedReading = Reading & { registryId: string };
+type PreviewChoice = Pick<LinkableEntity, "registryId" | "domain" | "deviceClass" | "canonicalBattery" | "belongsToDevice" | "batteryConflict">;
 export interface DeviceChoice {
   id: string;
   name: string;
@@ -23,7 +25,7 @@ export interface DeviceChoice {
   model: string | null;
   area: string | null;
   reasons: string[];
-  readings: Reading[];
+  readings: (Reading & { single?: PreviewChoice })[];
   matchedReading?: LinkableEntity;
   readingCount: number;
   controlCount: number;
@@ -131,7 +133,7 @@ export function equipmentDeviceChoices(tx: Db, target: Target, options: { query?
     deviceId: haEntity.deviceId, registryId: haEntity.registryId, address: haEntity.entityId,
     domain: haEntity.domain, category: haEntity.entityCategory, platform: haEntity.platform, uniqueId: haEntity.uniqueId,
     name: entityDisplayName(), original: haEntity.originalName, friendly: stateAttribute("friendly_name"),
-    ...readingMetadata(), ignored: haReview.ignored,
+    ...batteryReadingMetadata(), ignored: haReview.ignored,
     state: haEntityState.state, snapshot: haEntity.liveState, restored: haEntity.liveRestored,
   }).from(haEntity)
     .leftJoin(haEntityState, and(eq(haEntityState.registryId, haEntity.registryId), eq(haEntityState.entityId, haEntity.entityId)))
@@ -151,11 +153,10 @@ export function equipmentDeviceChoices(tx: Db, target: Target, options: { query?
     const rows = readings.filter(r => r.deviceId === id && (r.domain === "light" || r.domain === "switch"
       || (!r.ignored && r.category !== "config" && measurementDomains.includes(r.domain))));
     const others = owners.filter(r => r.deviceId === id);
-    const battery = rows.find(r => r.registryId === candidate.canonicalBattery && !r.ignored && r.domain === "sensor"
-      && r.deviceClass === "battery" && r.unitOfMeasurement === "%"
+    const battery = rows.find(r => r.registryId === candidate.canonicalBattery && !r.ignored && isBatteryPercentage(r)
       && !links.some(l => l.role === "battery_level" || l.registryId === r.registryId));
     const scope = rows.map(r => [r.registryId, r.platform, r.uniqueId, r.domain, r.address, r.name,
-      r.deviceClass, r.unitOfMeasurement, !!r.ignored]);
+      r.deviceClass, r.unitOfMeasurement, !!r.ignored, ...(r.batteryConflict ? [true] : [])]);
     const reviewKey = createHash("sha256").update(JSON.stringify([target, candidate, links, others, scope, battery?.registryId])).digest("hex");
     const reasons = [];
     if (exact) reasons.push(addressLabel(exact));
@@ -173,17 +174,24 @@ export function equipmentDeviceChoices(tx: Db, target: Target, options: { query?
       extra.length > 0 && matchesSearchTerms(extra, [r.name, r.original, r.friendly, r.address, r.domain])));
     const hit = hits[0];
     const sample = hit ? [hit, ...rows.filter(r => r !== hit)] : rows;
-    const matchedReading = hit && hits.length === 1 && !links.some(l => l.registryId === hit.registryId) ? {
-      registryId: hit.registryId, entityId: hit.address, name: hit.name || hit.address, domain: hit.domain,
-      deviceClass: hit.deviceClass, unitOfMeasurement: hit.unitOfMeasurement, canonicalBattery: hit.registryId === candidate.canonicalBattery,
-      deviceName: name, areaName: area, state: preview(hit).state, belongsToDevice: !!candidate.associated,
-      linkedAssetName: null,
+    const single = (row: typeof rows[number]): PreviewChoice | undefined => {
+      if (row.ignored || links.some(l => l.registryId === row.registryId)) return;
+      return { registryId: row.registryId, domain: row.domain, deviceClass: row.deviceClass,
+        ...(row.batteryConflict ? { batteryConflict: true } : {}),
+        canonicalBattery: row.registryId === candidate.canonicalBattery, belongsToDevice: !!candidate.associated };
+    };
+    const match = hit && hits.length === 1 ? single(hit) : undefined;
+    const matchedReading = hit && match ? {
+      ...match, entityId: hit.address, name: hit.name || hit.address, unitOfMeasurement: hit.unitOfMeasurement,
+      deviceName: name, areaName: area, state: preview(hit).state, linkedAssetName: null,
       ...(exact && exact.address !== exact.typed ? { previousAddress: exact.typed } : {}),
     } : undefined;
     result.devices.push({
       id, name, manufacturer, model, area, reasons, reviewKey,
       role: links.some(l => l.role === "primary") ? "status" : "primary",
-      matchedReading, readings: sample.slice(0, 4).map(r => ({ ...preview(r), unit: r.unitOfMeasurement })),
+      // Reuse the matched option so a previous address is always rechecked.
+      matchedReading, readings: sample.slice(0, 4).map(r => ({ ...preview(r), unit: r.unitOfMeasurement,
+        single: r.registryId === match?.registryId ? undefined : single(r) })),
       readingCount: rows.length, controlCount: rows.filter(r => r.domain === "light" || r.domain === "switch").length,
       battery: battery ? preview(battery) : null, otherEquipment: others.map(r => r.name),
     });
