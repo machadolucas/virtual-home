@@ -3636,14 +3636,17 @@ test("show more Home Assistant devices without losing area selections or reloadi
   page.on("request", req => {
     if (new URL(req.url()).pathname === "/home-assistant" && req.method() === "GET") loads.push(req.url());
   });
-  // The unassigned area spans the batch boundary. Its action covers every
-  // available device in the area, including ones whose rows have yet to mount.
-  const area = results.getByRole("button", { name: /^Select \d+ available devices in No area$/ });
+  // The final visible area spans the batch boundary. Its action includes
+  // every matching device, even when adding fixtures changes which area it is.
+  await expect(results.getByText(/Area selection includes all available matches/)).toBeVisible();
+  const area = results.getByRole("button", { name: /^Select \d+ available devices in / }).last();
+  await expect(area).toBeVisible();
   const count = Number((await area.getAttribute("aria-label"))!.split(" ")[1]);
   await area.press("Enter");
   const review = page.getByRole("button", { name: `Review ${count}`, exact: true });
   await expect(review).toBeVisible();
   const checked = results.getByRole("checkbox", { checked: true });
+  expect(await checked.count()).toBeGreaterThan(0);
   expect(await checked.count()).toBeLessThan(count);
   await expect(page.getByText(/outside this view/i)).toHaveCount(0);
   await more.press("Enter");
@@ -4006,6 +4009,48 @@ test("select available Home Assistant search matches across areas without losing
   await sheet.getByRole("button", { name: "Keep choosing" }).click();
   await deselect.click();
   await expect(page.getByRole("checkbox", { name: /for bulk import$/, checked: true })).toHaveCount(0);
+});
+
+test("guide imports from search and room destinations across device types without changing rooms", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  const key = haFixtureKey(info.project.name);
+  const study = "Study " + key + "-pair";
+  await login(page, "lucas", { next: "/home-assistant" });
+  const search = page.getByRole("searchbox", { name: "Search devices" });
+  const guide = page.getByRole("region", { name: "Guided review", exact: true });
+  const ready = guide.getByRole("button", { name: "Review 2 devices", exact: true });
+  await search.fill(study);
+  await expect(ready).toBeVisible();
+  await expect(guide).toContainText("Room B");
+  await expect(guide).toContainText("Lower floor");
+  await info.attach("guided-search", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  await ready.click();
+  const sheet = page.getByRole("dialog", { name: "Review equipment" });
+  await expect(sheet.getByLabel("Category for " + study + " fan")).toHaveValue("hvac");
+  await expect(sheet.getByLabel("Category for " + study + " switch")).toHaveValue("appliance");
+  await expect(sheet.getByText("Room B", { exact: true })).toHaveCount(2);
+  await sheet.getByRole("button", { name: "Keep choosing" }).click();
+  await search.fill("Dock " + key + "-kit");
+  await expect(page.getByText("2 outside this view", { exact: true })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: new RegExp("^Select Dock " + key + "-kit right") })).toBeDisabled();
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await expect(guide.getByRole("button", { name: "Choose room for 3" })).toBeVisible();
+  const room = "Nook " + key + " west";
+  await page.goto("/home-assistant?importLocation=sconces-" + key + "-west-room&q=" + encodeURIComponent(study));
+  await expect(page.getByRole("heading", { name: "Add from Home Assistant in " + room })).toBeVisible();
+  await expect(guide).toHaveCount(0);
+  await search.fill("Dock " + key + "-kit");
+  await guide.getByRole("button", { name: "Review 3 unplaced for " + room }).click();
+  await expect(sheet.getByRole("combobox", { name: "Room for 3 devices" })).toContainText(room);
+  await expect(sheet.getByRole("button", { name: /^Ignore selected/ })).toHaveCount(0);
+  await expect(sheet.getByRole("button", { name: "Import 3", exact: true })).toBeEnabled();
+  await info.attach("guided-destination", { body: await page.screenshot({ scale: "css", animations: "disabled" }), contentType: "image/png" });
+  await sheet.getByRole("button", { name: "Back to devices" }).click();
+  await expect(sheet).toBeHidden();
+  await expect(search).toHaveValue("Dock " + key + "-kit");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
 test("match several areas and review lighting across the matched rooms without losing exceptions", async ({ page }, info) => {

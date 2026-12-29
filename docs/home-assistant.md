@@ -480,6 +480,14 @@ From a location’s equipment list or its **New equipment** form, choose **Impor
 Devices in matching areas come first. The selected location follows the search and is filled in for
 new equipment. If a confirmed area mapping points elsewhere, choose the actual location before
 saving. The choice applies to this unit. Open **Connections** to select individual readings or controls.
+
+For a verified room, you can review devices together across types. Confirmed devices must match
+that room. The separate one-time placement review checks unplaced devices against that room
+before saving. Both use the same whole-registry duplicate checks as suggested imports.
+Searching or filtering by area or availability also offers a guided review before the list
+display limit, with up to 200 ready devices or possible matches and up to 50 for placement.
+Advanced visibility options, floors, zones and ambiguous rooms keep the individual editor.
+
 A single matching reading can go directly from device search to **Choose only this reading**.
 The server rechecks the match, including former addresses, before linking just that reading.
 When choosing one reading, check the destination equipment in results and again

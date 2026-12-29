@@ -465,6 +465,13 @@ async function seedHaImportDevices(handle: DbHandle): Promise<void> {
             liveState: "off", liveRestored: false, liveAtMs: at, firstSeenMs: at, lastSeenMs: at }).run();
         }
       }
+      if (room) for (const domain of ["fan", "switch"]) {
+        const id = `study-${viewport}-${domain}`;
+        tx.insert(haDevice).values({ deviceId: id, name: `Study ${viewport}-pair ${domain}`,
+          areaId: "fixture-display-area", firstSeenMs: at - 6000, lastSeenMs: at }).run();
+        tx.insert(haEntity).values({ deviceId: id, registryId: id + "-entry", domain, platform: "demo",
+          entityId: `${domain}.study_${viewport}`, liveState: "off", liveAtMs: at, firstSeenMs: at, lastSeenMs: at }).run();
+      }
       for (const kind of ["probe", "logger", "reader", "adapter", "counter"]) {
         const unit = `inspector-${viewport}-${kind}`;
         tx.insert(haDevice).values({ deviceId: unit, name: `Inspector ${viewport} ${kind}`, areaId: room ? "fixture-display-area" : null,

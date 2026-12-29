@@ -134,7 +134,13 @@ export const importDevicesInput = z.object({
   category: z.enum(ASSET_CATEGORIES),
   /** Apply each device's confirmed area→room mapping as the equipment location. */
   useMappedLocation: z.boolean().default(true),
+  /** A guided review opened from a specific room must stay in that reviewed room. */
+  reviewedDestination: placement.optional(),
   idempotencyKey: z.string().min(8).max(200),
+}).refine(({ reviewedDestination, useMappedLocation, devices }) =>
+  !reviewedDestination || (useMappedLocation && devices.every(row =>
+    (row.guided === "ready" || row.guided === "match") && row.mappedLocationId === reviewedDestination.value)), {
+  message: "Review only devices mapped to the selected room.", path: ["reviewedDestination"],
 }).transform(({ idempotencyKey: requestId, ...selection }) => ({ requestId, selection }));
 
 export const importDeviceInput = z.object({

@@ -69,7 +69,7 @@ export default async function HomeAssistantDevicesPage({
     const assets = importTargets(tx);
     return { assets, repairs: destination ? [] : missingConnections(tx, assets) };
   });
-  const rooms = destination ? [] : adoptionRooms(db);
+  const rooms = adoptionRooms(db).filter(room => !destination || room.value === destination.value);
   const areaMatches = !destination && !query && !showIgnored && !includeHidden && !showDead
     ? areaMatchOptions(db, rooms) : { areas: [], rooms: [] };
   const browser = (
@@ -136,7 +136,8 @@ export default async function HomeAssistantDevicesPage({
         eyebrow="Home Assistant"
         title={destination ? `Add from Home Assistant in ${destination.label}` : "Devices"}
         description={destination
-          ? "Choose a device and check its room before saving."
+          ? rooms.length ? "Review devices together or choose one below. Check the room before saving."
+            : "Choose a device and check its location before saving."
           : <span className="max-sm:sr-only">Add equipment or connect a device to a unit you already have.</span>}
         actions={<div className="flex max-w-full flex-wrap gap-2">
           {destination && <Link href={equipmentDirectoryHref(destination.value)} className={`${buttonClasses({ variant: "secondary" })} max-w-full`}>

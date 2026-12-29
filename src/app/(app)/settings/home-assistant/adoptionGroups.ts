@@ -17,6 +17,16 @@ export function canPlaceTogether(device: BrowserDevice) {
     && device.entryType !== "service";
 }
 
+/** Use the same evidence for the full guide and for a narrower result set. */
+export function adoptionKind(device: BrowserDevice): BrowserDevice["adoption"] {
+  const status = device.adoption;
+  if (!status || device.ignored || device.linkedAssetId || device.owners.length || device.entryType === "service") return;
+  if (status === "check") return "check";
+  if (status === "place") return canPlaceTogether(device) ? "place" : "check";
+  if (!confirmedRoom(device) || !device.suggestedLocationName || Boolean(device.possible) !== (status === "match")) return;
+  return status;
+}
+
 function deviceType(entities: readonly BrowserEntity[]) {
   const active = new Set(entities.filter(row =>
     row.liveness === "live" && !row.disabledBy && !row.hiddenBy && !row.ignored && !row.entityCategory,
@@ -42,16 +52,12 @@ export function adoptionGroups(groups: readonly BrowserFloor[], entities: Record
     const current = new Map<string, AdoptionBatch>();
     for (const device of area.devices) {
       if (matched && savedRoom !== confirmedRoom(device)) continue;
-      const status = device.adoption;
-      if (!status || device.ignored || device.linkedAssetId || device.owners.length || device.entryType === "service") continue;
+      const status = adoptionKind(device);
+      if (!status) continue;
       if (status === "check") { check.push(device); continue; }
-      if (status === "place") {
-        if (canPlaceTogether(device)) place.push(device);
-        else check.push(device);
-        continue;
-      }
+      if (status === "place") { place.push(device); continue; }
       const room = confirmedRoom(device);
-      if (!room || !device.suggestedLocationName || Boolean(device.possible) !== (status === "match")) continue;
+      if (!room || !device.suggestedLocationName) continue;
       const type = status === "match" ? "Possible matches" : deviceType(entities[device.deviceId] ?? []);
       const key = JSON.stringify([status, room, type]);
       let batch = current.get(key);
@@ -107,14 +113,17 @@ export function acrossRoomGroups(batches: readonly AdoptionBatch[]): AcrossRoomG
   return choices.sort((a, b) => b.count - a.count || a.type.localeCompare(b.type));
 }
 
-export function adoptionPicks(batch: Pick<AdoptionBatch, "devices"> & { status: AdoptionBatch["status"] | "place" },
+export function adoptionPicks(batch: Pick<AdoptionBatch, "devices"> & {
+  status: AdoptionBatch["status"] | "place"; placement?: PickedDevice["placement"];
+},
   entities: Record<string, BrowserEntity[]>) {
   const picks = new Map<string, PickedDevice>();
   for (const device of batch.devices) {
     if (batch.status === "place" && !canPlaceTogether(device)) continue;
     const readings = entities[device.deviceId] ?? [];
     picks.set(device.deviceId, { device, reference: deviceReference(device, readings),
-      category: suggestedCategory(device, readings), readings: [], guided: batch.status });
+      category: suggestedCategory(device, readings), readings: [], guided: batch.status,
+      ...(batch.status === "place" && batch.placement && { placement: batch.placement }) });
   }
   return picks;
 }

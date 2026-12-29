@@ -1554,6 +1554,13 @@ eligible devices to that room and pick readings. The room applies only to
 this import. It does not update saved area matches or Home Assistant.
 Search and the full list still include devices outside these suggestions.
 
+Filter by area, device status or search to review all matching device types
+together. The device review uses confirmed rooms, **Check matches** asks before
+linking, and **Choose room** groups unplaced devices. Each review covers
+matches beyond the first page. Narrow the filter for more than 50 unplaced
+devices. When you start from one room, the guided review stays in that room.
+Confirmed assignments elsewhere are left for individual review.
+
 To keep rooms for later, open **See all → Match rooms for future imports**.
 Choose a free room for each area, or leave it out. The guide shows examples
 and any consistent room from linked equipment. Only reviewed matches are saved.

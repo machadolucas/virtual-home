@@ -26,7 +26,7 @@ import { userContext } from "@/server/queries/settings/household";
 import { readAreaMappings } from "@/server/queries/ha/registry";
 import { importReceiptKey, importSystemReview, importSystemReviewInput, type ImportedUnit } from "@/server/queries/ha/importSystemReview";
 import { adoptionIndex, canPairDevice, missingImportDevices } from "@/server/queries/ha/adoption";
-import { checkAdoptionRoom, readImportBatch } from "@/server/queries/ha/adoptionRooms";
+import { checkAdoptionRoom, currentAdoptionRoom, readImportBatch } from "@/server/queries/ha/adoptionRooms";
 import { importOwners, importReadings, importReviewKey,
   importTargets, isUnifiOnlyDevice, possibleEquipment } from "@/server/queries/ha/importReview";
 import { importDeviceInput, importDevicesInput } from "./schemas";
@@ -230,6 +230,11 @@ export const importHaDevices = action(importDevicesInput, async ({ requestId, se
         return receipt.result;
       }
 
+      // House revisions can move a room to a different floor without changing its ID.
+      // Only a new save needs a current room. Replays above keep the original receipt.
+      if (selection.reviewedDestination && !currentAdoptionRoom(tx, selection.reviewedDestination)) {
+        throw new HttpError(409, "ha_import_destination_changed");
+      }
       const ctx = userContext(session, tx);
       const at = nowMs();
       const batch = readImportBatch(tx, selection.devices.map(device => device.deviceId));

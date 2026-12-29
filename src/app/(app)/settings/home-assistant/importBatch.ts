@@ -66,7 +66,7 @@ export function needsReview(item: PickedDevice, current: BrowserDevice | undefin
     confirmedRoom(item.device) !== confirmedRoom(current) || !!current.ignored || !!current.linkedAssetId);
 }
 
-export function importChunks(accountId: string, picks: PickedDevice[], key: string) {
+export function importChunks(accountId: string, picks: PickedDevice[], key: string, reviewedDestination?: PickedDevice["placement"]) {
   const chunks = [];
   for (let i = 0; i < picks.length; i += 50) {
     const rows = picks.slice(i, i + 50);
@@ -78,6 +78,7 @@ export function importChunks(accountId: string, picks: PickedDevice[], key: stri
       category, entities: readings.map(({ registryId, role }) => ({ registryId, role })),
     }));
     chunks.push({ rows, input: { accountId, devices, category: "appliance", useMappedLocation: true,
+      ...(reviewedDestination && { reviewedDestination }),
       idempotencyKey: `bulk-${key}-${i / 50}` } });
   }
   return chunks;

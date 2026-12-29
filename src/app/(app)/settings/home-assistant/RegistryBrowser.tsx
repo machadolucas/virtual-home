@@ -31,7 +31,8 @@ import { ImportSelection } from "./ImportSelection";
 import { Adoption, type SuggestionScope } from "./Adoption";
 import type { AreaMatches } from "./AreaMatching";
 import { PairEquipment } from "./PairEquipment";
-import { canPlaceTogether } from "./adoptionGroups";
+import { ScopedAdoption } from "./ScopedAdoption";
+import { reviewLimit, scopedKind } from "./scopedAdoptionGroups";
 import type { AdoptionRoomOption } from "./AdoptionRoom";
 import { chooseReading, deviceReference, deviceTitle, duplicateNames, needsReview, suggestedCategory, type PickedDevice } from "./importBatch";
 import { importHaDevice } from "@/server/actions/ha/import";
@@ -77,7 +78,7 @@ export interface BrowserDevice {
   linkedAssetName: string | null;
   owners: { id: string; name: string; wholeDevice: boolean }[];
   reviewKey: string;
-  possible?: { id: string; name: string; room: string };
+  possible?: { id: string; name: string; room: string; roomId?: string };
   matchedReading: string | null;
   matchedReadingRegistryId: string | null;
   suggestedLocationId: string | null;
@@ -167,7 +168,12 @@ export function RegistryBrowser({
   const router = useRouter();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [selected, setSelected] = useState<Map<string, PickedDevice>>(() => new Map());
-  const placing = selected.values().next().value?.guided === "place";
+  const [scopedReview, setScopedReview] = useState<{ destination?: PickedDevice["placement"] }>();
+  if (scopedReview && !selected.size) setScopedReview(undefined);
+  const firstKind = selected.values().next().value?.guided;
+  const restricted = scopedReview || firstKind === "place" ? firstKind : undefined;
+  const reviewRooms = useMemo(() => destination ? rooms.filter(room => room.value === destination.value) : rooms,
+    [destination, rooms]);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [view, setView] = useState<DeviceView>(destination ? "available" : "all");
@@ -190,6 +196,17 @@ export function RegistryBrowser({
   const locked = bulkBusy || unconfirmed || !!visit?.resume;
   const startReview = useRef<(() => void) | null>(null);
   const [receipt, setReceipt] = useState(false);
+  function review(picks: Map<string, PickedDevice>, scoped: boolean) {
+    if (!picks.size || !startReview.current || selected.size || locked || filtering || receipt) return;
+    // Keep the original room through list filters, edits and retries. One-time placement
+    // already freezes its own choice on each row.
+    const mapped = scoped && destination && picks.values().next().value?.guided !== "place";
+    const room = mapped ? reviewRooms[0] : undefined;
+    if (mapped && !room) return;
+    setScopedReview(scoped ? { destination: room && { value: room.value, reviewKey: room.reviewKey } } : undefined);
+    setSelected(picks);
+    startReview.current();
+  }
   // The guide unmounts while reviewing and showing receipts. Keep the saved area
   // and room identities through that round trip, scoped to this account and list.
   const [suggestions, setSuggestions] = useState<SuggestionScope>({ expanded: false });
@@ -228,25 +245,30 @@ export function RegistryBrowser({
     if (timer.current !== null) clearTimeout(timer.current);
   }, []);
 
+  const targetIds = useMemo(() => new Set(assets.map(unit => unit.value)), [assets]);
+  // Keep choosing must not turn a guided review into a regular bulk import.
+  const canAdd = useCallback((device: BrowserDevice, size: number) => !restricted ||
+    (size < reviewLimit(restricted) && scopedKind(device, targetIds, destination?.value) === restricted),
+  [restricted, targetIds, destination]);
   const select = useCallback((devices: BrowserDevice[], checked: boolean) => {
     setSelected(previous => {
       const next = new Map(previous);
       const first = previous.values().next().value;
       for (const device of devices) {
         if (!checked) next.delete(device.deviceId);
-        else if (first?.guided === "place" && (!canPlaceTogether(device) || next.size >= 50)) continue;
+        else if (!canAdd(device, next.size)) continue;
         else if (!next.has(device.deviceId)) next.set(device.deviceId, {
-          ...(first?.guided === "place" && { guided: "place", placement: first.placement }),
+          ...(restricted && { guided: restricted }),
+          ...(restricted === "place" && { placement: first?.placement }),
           device, reference: deviceReference(device, entitiesByDevice[device.deviceId] ?? []), category: suggestedCategory(device, entitiesByDevice[device.deviceId] ?? []), readings: [],
         });
       }
       return next;
     });
-  }, [entitiesByDevice]);
+  }, [entitiesByDevice, canAdd, restricted]);
 
   const references = useMemo(() => new Map(assets.flatMap(unit =>
     unit.reference ? [[unit.value, unit.reference] as const] : [])), [assets]);
-  const targetIds = useMemo(() => new Set(assets.map(unit => unit.value)), [assets]);
   // A selected device can gain a link and disappear from Available while the list is open.
   const registry = useMemo(() => new Map(groups.flatMap(floor =>
     floor.areas.flatMap(section => section.devices.map(device => [device.deviceId, device] as const)))), [groups]);
@@ -357,17 +379,17 @@ export function RegistryBrowser({
                 <h4 className="text-sm font-medium text-ink-2">{area.areaName}</h4>
                 {area.devices.length < area.total && <span className="text-xs text-ink-2">
                   {area.devices.length} of {area.total} shown
-                  {!destination && !placing && area.available.length > 1 && " · Area selection includes all available matches"}
+                  {!destination && !restricted && area.available.length > 1 && " · Area selection includes all available matches"}
                 </span>}
               </div>
-              {!destination && !placing && <SelectAvailable name={area.areaName} devices={area.available} disabled={locked}
+              {!destination && !restricted && <SelectAvailable name={area.areaName} devices={area.available} disabled={locked}
                 selected={selected} select={select} />}
             </div>
             <ul className="flex list-none flex-col divide-y divide-line rounded-md border border-line">
               {area.devices.map((device) => (
                 <DeviceRow key={device.deviceId} device={device} accountId={accountId}
                   destination={destination} targetIds={targetIds} references={references}
-                  cannotPick={placing && !selected.has(device.deviceId) && (selected.size >= 50 || !canPlaceTogether(device))}
+                  cannotPick={!selected.has(device.deviceId) && !canAdd(device, selected.size)}
                   entities={entitiesByDevice[device.deviceId] ?? EMPTY_ENTITIES}
                   showReference={needsReference(device) && !device.matchedReading}
                   openDevice={openDevice} locked={locked} picked={selected.get(device.deviceId)} select={select} updateRole={updateRole} />
@@ -377,10 +399,10 @@ export function RegistryBrowser({
         ))}
       </div>
     )),
-    [shownGroups, accountId, destination, selected, locked, select, openDevice, updateRole, needsReference, entitiesByDevice, targetIds, references, placing],
+    [shownGroups, accountId, destination, selected, locked, select, openDevice, updateRole, needsReference, entitiesByDevice, targetIds, references, restricted, canAdd],
   );
 
-  if (cacheEmpty && !selected.size && !visit) {
+  if (cacheEmpty && !selected.size && !visit && !receipt) {
     return (
       <p className="max-w-prose text-sm leading-6 text-ink-2">
         The registry cache is empty. The worker owns the connection to Home Assistant and fills this
@@ -398,11 +420,7 @@ export function RegistryBrowser({
           areaMatches={areaMatches} assets={assets} accountId={accountId}
           canPlace={rooms.length > 0}
           canLink={targetIds.size > 0}
-          review={picks => {
-            if (!picks.size || !startReview.current) return;
-            setSelected(picks);
-            startReview.current();
-          }} />
+          review={picks => review(picks, false)} />
       )}
       {!destination && !query && !filtering && !area && view === "all" && !includeHidden && !showIgnored &&
         !selected.size && !locked && !receipt &&
@@ -488,6 +506,9 @@ export function RegistryBrowser({
       {view === "possible" && visibleDeviceCount > 0 && <p className="text-sm text-ink-2">
         Same make and model in a confirmed room. Review each match before linking.
       </p>}
+      {!globalView && view !== "linked" && !extraFilters && !filtering && !selected.size && !locked && !receipt &&
+        <ScopedAdoption devices={visible} targetIds={targetIds} destination={destination} rooms={reviewRooms}
+          entities={entitiesByDevice} review={picks => review(picks, true)} />}
       {view === "linked" && visibleDeviceCount > 0 && !destination && !selected.size && !locked && !filtering && (
         <p className="flex flex-wrap items-center gap-x-2 text-sm text-ink-2">
           Plan maintenance for several units together.
@@ -508,7 +529,7 @@ export function RegistryBrowser({
           entities: entitiesByDevice[visit.device.deviceId] ?? EMPTY_ENTITIES, locations, assets }}
         inResults={visible.has(visit.device.deviceId)}
         onClose={resume => setVisit({ ...visit, open: false, resume })} />}
-      {!placing && matchingAreas.length > 1 && <SelectAvailable devices={matchingAreas.flatMap(area => area.available)}
+      {!restricted && matchingAreas.length > 1 && <SelectAvailable devices={matchingAreas.flatMap(area => area.available)}
         disabled={locked || filtering} selected={selected} select={select} />}
       {visibleDeviceCount === 0 ? (
         <div className="flex flex-wrap items-center gap-x-4 text-sm text-ink-2">
@@ -543,10 +564,11 @@ export function RegistryBrowser({
           </fieldset>
         </FilteringContext.Provider>
       )}
-      {!destination && <ImportSelection accountId={accountId} selected={selected} current={visible} registry={registry}
-        startReview={startReview} onReceipt={setReceipt} rooms={rooms}
+      <ImportSelection accountId={accountId} selected={selected} current={visible} registry={registry}
+        startReview={startReview} onReceipt={setReceipt} rooms={reviewRooms} destination={destination}
+        scopedTargets={scopedReview ? targetIds : undefined} reviewedDestination={scopedReview?.destination}
         entities={entitiesByDevice} onChange={setSelected} busy={bulkBusy} filtering={filtering || !!visit?.resume} onUnconfirmed={setUnconfirmed}
-        onBusy={handleBulkBusy} />}
+        onBusy={handleBulkBusy} />
     </div>
   );
 }

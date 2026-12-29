@@ -10,8 +10,9 @@ import { importHaDevices } from "@/server/actions/ha/import";
 import { ImportedSystem } from "./ImportedSystem";
 import { AdoptionRoom, useRoomReview, type AdoptionRoomOption } from "./AdoptionRoom";
 import { canPlaceTogether } from "./adoptionGroups";
+import { scopedKind } from "./scopedAdoptionGroups";
 import { Button, IconButton, Sheet } from "@/ui";
-import type { BrowserDevice, BrowserEntity } from "./RegistryBrowser";
+import type { BrowserDevice, BrowserEntity, Choice } from "./RegistryBrowser";
 import {
   confirmedRoom, deviceTitle, deviceReference, duplicateNames, importChunks, needsReview, saveChunks, suggestedCategory,
   type ImportProgress, type PickedDevice,
@@ -22,6 +23,7 @@ const errors: Record<string, string> = {
   invalid_request: "Check the selected devices and readings before trying again.",
   ha_link_account_changed: "The signed-in account changed. Return to the original account to import.",
   ha_import_request_conflict: "This request was already used for different choices. Check Equipment before starting again.",
+  ha_import_destination_changed: "The room changed. Clear the selection and review its current location before importing.",
   entity_not_linkable: "A reading is no longer available. Review your selection.",
   entity_device_mismatch: "A reading moved to another device. Review your selection.",
 };
@@ -58,10 +60,14 @@ function Summary({ result }: { result: ImportProgress }) {
 }
 
 export const ImportSelection = memo(function ImportSelection({
-  accountId, selected, current, registry, rooms, entities, busy, filtering, onBusy, onChange, onUnconfirmed, startReview, onReceipt,
+  accountId, selected, current, registry, rooms, destination, scopedTargets, reviewedDestination, entities, busy, filtering,
+  onBusy, onChange, onUnconfirmed, startReview, onReceipt,
 }: {
   accountId: string;
   rooms: readonly AdoptionRoomOption[];
+  destination?: Choice;
+  reviewedDestination?: PickedDevice["placement"];
+  scopedTargets?: ReadonlySet<string>;
   startReview: RefObject<(() => void) | null>;
   onReceipt: (active: boolean) => void;
   selected: Map<string, PickedDevice>;
@@ -95,9 +101,20 @@ export const ImportSelection = memo(function ImportSelection({
   const placement = useRoomReview(accountId, picks, rooms, open && !uncertain);
   const roomFieldId = reviewId + "-room";
   const needsReference = duplicateNames(picks.map(row => row.device));
+  const destinationRoom = destination && rooms.find(room => room.value === destination.value &&
+    (!reviewedDestination || (room.value === reviewedDestination.value && room.reviewKey === reviewedDestination.reviewKey)));
+  const destinationChanged = !!reviewedDestination && !destinationRoom;
+  // A refresh may move a device to another confirmed room while still calling it ready.
+  // For a destination review, even reloading a changed row must respect the original room.
+  const compatible = (row: PickedDevice, device: BrowserDevice) => !scopedTargets ||
+    (!!row.guided && (!destination || !!destinationRoom) &&
+      scopedKind(device, scopedTargets, destination?.value) === row.guided);
   // A changed device can also have a pending match. Count and visit it only once.
-  const changed = new Set(picks.filter(row => needsReview(row, registry.get(row.device.deviceId)) ||
-    placement.blocked.get(row.device.deviceId) === "changed"));
+  const changed = new Set(picks.filter(row => {
+    const latest = registry.get(row.device.deviceId);
+    return needsReview(row, latest) || !compatible(row, latest ?? row.device) ||
+      placement.blocked.get(row.device.deviceId) === "changed";
+  }));
   const roomConflict = (row: PickedDevice) => row.guided === "place" &&
     (placement.required || placement.blocked.has(row.device.deviceId));
   const decisions = picks.flatMap((row, index) =>
@@ -109,8 +126,9 @@ export const ImportSelection = memo(function ImportSelection({
   const locked = busy || !!uncertain;
   useImperativeHandle(startReview, () => () => {
     lastFocusedDevice.current = null;
+    placement.retry();
     setOpen(true);
-  }, []);
+  });
   const receiptShown = !picks.length && !!result;
   useEffect(() => onReceipt(receiptShown), [onReceipt, receiptShown]);
 
@@ -118,7 +136,7 @@ export const ImportSelection = memo(function ImportSelection({
     const previous = picks.findIndex(row => row.device.deviceId === lastFocusedDevice.current);
     const index = decisions.find(candidate => candidate > previous) ?? decisions[0];
     if (index === undefined) return;
-    const button = document.getElementById(placement.required ? roomFieldId : `${reviewId}-action-${index}`);
+    const button = document.getElementById(placement.required && rooms.length ? roomFieldId : `${reviewId}-action-${index}`);
     if (!button) return;
     button.focus({ preventScroll: true });
     button.scrollIntoView({ block: "center" });
@@ -149,7 +167,7 @@ export const ImportSelection = memo(function ImportSelection({
     setDone(0);
     try {
       const chunks = uncertain ?? importChunks(accountId, picks,
-        globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+        globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`, reviewedDestination);
       const outcome = await saveChunks(chunks, importHaDevices, setDone, result ?? undefined);
       const next = new Map(outcome.remaining.map(row => [row.device.deviceId, row]));
       setLast({ picks: next, outcome });
@@ -175,6 +193,9 @@ export const ImportSelection = memo(function ImportSelection({
         <div className="min-w-0 flex-1 text-sm">
           <p className="font-semibold">{busy ? `Importing ${done}…` : uncertain ? "Check import" : `${picks.length} selected`}</p>
           {outside > 0 && <p className="text-xs text-ink-2">{outside} outside this view</p>}
+          {scopedTargets && !destination && !uncertain && !placement.placing.length && <p className="text-xs text-ink-2">
+            {picks[0]?.guided === "match" ? "Possible matches only" : "Ready devices only"}
+          </p>}
           {placement.placing.length > 0 && !uncertain && <p className="text-xs text-ink-2">
             {placement.room ? `${placement.room.label} · ${placement.room.hint}` : "Choose room in review"} · Up to 50 unplaced devices
           </p>}
@@ -195,7 +216,7 @@ export const ImportSelection = memo(function ImportSelection({
           <span role="status" className="vh-tnum text-sm">
             {creating.size} new · {links} {links === 1 ? "link" : "links"} · {decisions.length} to review
           </span>
-          {!busy && decisions.length > 0 && <Button size="sm" className="max-md:min-h-11" onClick={nextDecision}>
+          {!busy && !destinationChanged && decisions.length > 0 && <Button size="sm" className="max-md:min-h-11" onClick={nextDecision}>
             Next decision
           </Button>}
         </span>}
@@ -209,11 +230,19 @@ export const ImportSelection = memo(function ImportSelection({
         </p>}
         {uncertain
           ? <Button variant="ghost" className="max-md:min-h-11" disabled={busy} onClick={() => edit(new Map())}>Stop and clear</Button>
-          : <Button variant="secondary" className="max-md:min-h-11" disabled={busy} onClick={() => setOpen(false)}>Keep choosing</Button>}
+          : <Button variant="secondary" className="max-md:min-h-11" disabled={busy} onClick={() => setOpen(false)}>
+            {destination ? "Back to devices" : "Keep choosing"}
+          </Button>}
         <Button variant="primary" className="max-md:min-h-11" disabled={busy || (!uncertain && decisions.length > 0)} onClick={() => void save()} loading={busy}>
           {uncertain ? "Confirm import" : `Import ${picks.length}`}
         </Button>
       </>}>
+      {destination && !uncertain && !placement.placing.length && (destinationRoom
+        ? <p className="mb-2 wrap-anywhere text-sm font-medium">{destinationRoom.label} · {destinationRoom.hint}</p>
+        : <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 text-sm text-overdue">
+          <p id={reviewId + "-destination"}>This room changed or is no longer available. Check the room before importing.</p>
+          <Button size="sm" className="max-md:min-h-11" disabled={busy} onClick={() => edit(new Map())}>Clear selection</Button>
+        </div>)}
       <p className="mb-3 text-xs leading-5">{picks.some(row => row.guided) &&
         "Each new unit gets a record for manuals, supplies and maintenance. "}
         Whole devices include supported readings and controls. {!placement.placing.length && "Only confirmed rooms are filled in."}</p>
@@ -246,7 +275,7 @@ export const ImportSelection = memo(function ImportSelection({
           const stale = !uncertain && changed.has(row);
           const duplicate = !uncertain && !stale && placement.blocked.get(id) === "check";
           const reload = stale && latest && !latest.linkedAssetId && !latest.ignored && (!row.guided || latest.adoption === row.guided) &&
-            (row.guided !== "place" || canPlaceTogether(latest)) &&
+            compatible(row, latest) && (row.guided !== "place" || canPlaceTogether(latest)) &&
             needsReview({ ...row, changed: false }, latest) ? latest : undefined;
           const actionId = `${reviewId}-action-${index}`;
           const infoId = `${reviewId}-info-${index}`;
@@ -265,13 +294,14 @@ export const ImportSelection = memo(function ImportSelection({
               </div>
               <IconButton icon={<X />} label={`Remove ${title} from selection`} disabled={locked}
                 id={(stale && !reload) || duplicate ? actionId : undefined}
-                aria-describedby={stale || duplicate ? reasonId : needsReference(device) ? infoId : undefined}
+                aria-describedby={stale && destinationChanged ? reviewId + "-destination"
+                  : stale || duplicate ? reasonId : needsReference(device) ? infoId : undefined}
                 onClick={() => changeOne(id)} />
             </div>
             {duplicate && <p id={reasonId} className="rounded-md bg-surface-2 p-2 text-sm text-overdue">
               Possible duplicate or conflicting link. Check this device separately before adding it here.
             </p>}
-            {stale && <div className="space-y-2 rounded-md bg-surface-2 p-3 text-sm text-overdue">
+            {stale && !destinationChanged && <div className="space-y-2 rounded-md bg-surface-2 p-3 text-sm text-overdue">
               <p id={reasonId}>This device changed in Home Assistant. {reload
                 ? "Reload to reset its category, readings and match."
                 : "Remove it here and check the device list."}</p>
@@ -308,7 +338,7 @@ export const ImportSelection = memo(function ImportSelection({
           </li>;
         })}
       </ul>
-      {!uncertain && <div className="border-t border-line pt-3 max-md:[&>button]:min-h-11">
+      {!destination && !uncertain && <div className="border-t border-line pt-3 max-md:[&>button]:min-h-11">
         <IgnoreButton disabled={busy || changed.size > 0} accountId={accountId} targets={picks.map(row => ({ kind: "device", registryId: row.device.deviceId }))}
           label={`Ignore selected (${picks.length})`} onBusyChange={onBusy} onDone={() => edit(new Map())} />
       </div>}

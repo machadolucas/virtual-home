@@ -63,11 +63,15 @@ export function readImportBatch(tx: Db, ids: string[]) {
   };
 }
 
+export function currentAdoptionRoom(tx: Db, reviewed: Placement) {
+  return adoptionRooms(tx).some(room => room.value === reviewed.value && room.reviewKey === reviewed.reviewKey);
+}
+
 /** A one-time placement changes only how conflicts are checked. Never turn it into an HA
  * mapping, a match hint or a decision to link to a unit that happens to be in the room. */
 export function checkAdoptionRoom(tx: Db, placement: Placement, rows: ReviewedDevice[],
   batch = readImportBatch(tx, rows.map(row => row.deviceId))) {
-  if (!adoptionRooms(tx).some(room => room.value === placement.value && room.reviewKey === placement.reviewKey)) return null;
+  if (!currentAdoptionRoom(tx, placement)) return null;
   const { catalog, devices, mappings, readings, ignoredDevices, owners, possibleByDevice } = batch;
   // Exclude stale rows from the projection itself. For instance, an intervening import may
   // have linked one of the selected devices. Its proposed room cannot vouch for a sibling.
