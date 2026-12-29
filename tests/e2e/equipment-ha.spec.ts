@@ -2,6 +2,92 @@ import { expect, test } from "@playwright/test";
 import { haFixtureKey, login, nextClientIp, openContext } from "./fixtures";
 import { disableServiceWorkerRegistration } from "./helpers/house";
 
+test("set up multiple systems from reviewed route types in one recoverable save", async ({ page }, info) => {
+  page.setDefaultTimeout(10_000);
+  await disableServiceWorkerRegistration(page);
+  await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
+  await login(page, "lucas", { next: "/equipment/systems" });
+  const base = "/api/house-model/fixture-house";
+  const { fingerprint } = await (await page.request.get(`${base}/status`)).json();
+  const prefix = `Quick setup ${info.project.name} ${Date.now()}`;
+  type Run = { id: string; pointIds: string[]; name: string; lifecycle: string; systemId: string | null };
+  const saved: Run[] = [];
+  for (const [index, medium] of ["ethernet", "waste", "drain", "heating_water"].entries()) {
+    const response = await page.request.put(`${base}/routes`, { data: {
+      fingerprint, viewMode: "normal", route: {
+        name: `${prefix} ${index}`, medium, lifecycle: index === 2 ? "planned" : "installed", certainty: "inferred",
+        points: [1, 2].map(x => ({ position: [x, 1, 1], floorId: "f-lower", roomId: "r-l-a" })),
+      },
+    } });
+    expect(response.ok(), await response.text()).toBe(true);
+    saved.push((await response.json()).route);
+  }
+  await page.reload();
+  const start = page.getByRole("button", { name: /^Review \d+ systems$/ });
+  await start.click();
+  const dialog = page.getByRole("dialog", { name: "Create systems from routes" });
+  const plans = dialog.getByRole("checkbox", { name: "Include planned routes" });
+  await expect(plans).toBeChecked();
+  const wastewater = dialog.getByRole("checkbox", { name: "Wastewater", exact: true });
+  const network = dialog.getByRole("checkbox", { name: "Networking", exact: true });
+  await expect(wastewater).toBeChecked();
+  await expect(network).toBeChecked();
+  await dialog.locator("summary").filter({ hasText: "in Wastewater" }).click();
+  const preview = dialog.getByRole("list", { name: "Wastewater routes" });
+  await expect(preview).toContainText(saved[2]!.name);
+  await info.attach("route-setup", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await plans.uncheck();
+  await expect(preview).not.toContainText(saved[2]!.name);
+  for (const box of await dialog.getByRole("checkbox").all()) {
+    if (await box.isChecked()) await box.uncheck();
+  }
+  await expect(dialog.getByRole("button", { name: "Create 0 systems" })).toBeDisabled();
+  await network.check();
+  await wastewater.check();
+  const posts: string[] = [];
+  await page.route("**/*", async route => {
+    const request = route.request();
+    const body = request.postData();
+    if (!request.headers()["next-action"] || !body?.includes('"operation":"setup"')) return route.continue();
+    posts.push(body);
+    if (posts.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
+  await dialog.getByRole("button", { name: "Create 2 systems" }).click();
+  await expect(network).toBeDisabled();
+  await dialog.getByRole("button", { name: "Confirm save" }).click();
+  await expect(dialog).toBeHidden();
+  expect(posts).toHaveLength(2);
+  expect(posts[0]).toBe(posts[1]);
+  await expect(page).toHaveURL(/\/equipment\/systems$/);
+  for (const name of ["Networking", "Wastewater"]) {
+    await expect(page.getByRole("link", { name: `Open ${name}`, exact: true })).toHaveCount(1);
+  }
+  const { routes } = await (await page.request.get(`${base}/routes`)).json() as { routes: Run[] };
+  const assigned = saved.map(run => routes.find(route => route.id === run.id)!);
+  expect(assigned.map(run => run.systemId)).toEqual([expect.any(String), expect.any(String), null, null]);
+  expect(assigned[0]!.systemId).not.toBe(assigned[1]!.systemId);
+  for (const [index, run] of saved.entries()) {
+    expect(assigned[index]).toMatchObject({ lifecycle: run.lifecycle, pointIds: run.pointIds });
+  }
+
+  // Projects share the isolated server. Free the test kinds again for the other viewport.
+  for (const name of ["Networking", "Wastewater"]) {
+    await page.goto("/equipment/systems");
+    await page.getByRole("link", { name: `Open ${name}`, exact: true }).click();
+    await expect(page).toHaveURL(/\/equipment\/systems\?system=.+/);
+    await page.getByRole("button", { name: "Unlink routes", exact: true }).click();
+    const unlink = page.getByRole("dialog", { name: `Unlink routes from ${name}` });
+    for (const box of await unlink.getByRole("checkbox").all()) await box.check();
+    await unlink.getByRole("button", { name: /^Unlink \d+ routes?$/ }).click();
+    await expect(unlink).toBeHidden();
+    await page.getByRole("button", { name: `Delete ${name}`, exact: true }).click();
+    await page.getByRole("button", { name: "Delete it", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: `Delete ${name}?` })).toBeHidden();
+  }
+});
+
 test("the equipment card accepts a slow controls read and recovers after a failed refresh", async ({ page }) => {
   await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });

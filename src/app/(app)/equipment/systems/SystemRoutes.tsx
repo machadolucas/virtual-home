@@ -13,6 +13,8 @@ import { systemsScope, type RouteFocus } from "@/features/assets/routeFocus";
 import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 import { useAction } from "@/features/settings/actionClient";
 import { SystemSaveGuard, systemSessionMessages } from "./SystemSaveGuard";
+import { routeSetupConflict, routeSetupTarget } from "@/features/assets/routeSetup";
+import { RouteSetupDialog, type RouteSetup } from "./RouteSetupDialog";
 import { MEDIUM_LABELS, systemOfMedium } from "@/features/projects/infraMedium";
 import { ROUTE_SYSTEM_LABEL } from "@/house/model/propertyTree";
 import type { RouteSystem } from "@/house/model/types";
@@ -58,10 +60,9 @@ function initialType(kind: Target["kind"], types: RouteSystem[]) {
 /** Suggest an editable name and kind only when all selected runs have the same known type. */
 function destinationFor(reviewed: SystemRoute[], systems: Target[]): Destination {
   const groups = new Set(reviewed.map(route => systemOfMedium(route.medium)));
-  const group = groups.size === 1 ? groups.values().next().value : undefined;
-  const kind = group === "network" ? "networking" : group === "drainage" ? "wastewater"
-    : group && group !== "other" ? group : "";
-  const label = kind ? SYSTEM_KIND_LABEL[kind] : "";
+  const suggestion = groups.size === 1 ? routeSetupTarget(reviewed[0]!.medium) : null;
+  const kind = suggestion?.kind ?? "";
+  const label = suggestion?.name ?? "";
   const taken = matchingSystems(systems, label).length > 0;
   const existing = taken || systems.some(row => !kind || row.kind === kind);
   return { mode: existing ? "existing" : "new", id: "", name: taken ? "" : label, kind };
@@ -402,9 +403,16 @@ export function FocusedRoute({ active, focus, choices, systems, accountId, candi
 /** Begin with the paths that exist in House, even if the household has no systems yet. */
 export function UnassignedRoutes({ choices, systems, accountId, candidates }: EquipmentReview & { choices: SystemRoute[]; systems: Target[] }) {
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [setup, setSetup] = useState<RouteSetup | null>(null);
   const opener = useRef<HTMLElement | null>(null);
-  if (!choices.length && !draft) return null;
+  if (!choices.length && !draft && !setup) return null;
   const groups = Map.groupBy(choices, row => systemOfMedium(row.medium));
+  const active = systems.filter(row => row.status === "active");
+  const eligible = [...groups.values()].flatMap(rows => {
+    const target = routeSetupTarget(rows[0]!.medium);
+    return target && !routeSetupConflict(target, active) ? [{ name: target.name, rows }] : [];
+  }).sort((a, b) => b.rows.length - a.rows.length);
+  const offer = eligible.length > 1 && eligible.reduce((total, group) => total + group.rows.length, 0) <= routeLimit;
   const planned = choices.filter(row => row.lifecycle === "planned").length;
   function open(button: HTMLElement, group: RouteSystem, reviewAll = false) {
     opener.current = button;
@@ -418,6 +426,11 @@ export function UnassignedRoutes({ choices, systems, accountId, candidates }: Eq
         <p className="mt-1 text-xs text-ink-2">{choices.length - planned} installed · {planned} planned</p>
       </div>
       <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+        {offer && <Button size="sm" variant="primary" aria-haspopup="dialog" className="min-h-11 w-full sm:min-h-9 sm:w-auto"
+          onClick={event => {
+            opener.current = event.currentTarget;
+            setSetup({ accountId, groups: eligible });
+          }}>Review {eligible.length} systems</Button>}
         {[...groups.entries()].sort((a, b) => b[1].length - a[1].length).map(([group, rows]) => {
           const label = ROUTE_SYSTEM_LABEL[group];
           const review = rows.length === 1 ? "Review" : "Review all";
@@ -442,6 +455,7 @@ export function UnassignedRoutes({ choices, systems, accountId, candidates }: Eq
           );
         })}
       </div>
+      {setup && <RouteSetupDialog draft={setup} opener={opener} close={() => setSetup(null)} describe={routeDetails} />}
       {draft && <RouteDialog draft={draft} opener={opener} onClose={() => setDraft(null)} />}
     </section>
   );

@@ -823,6 +823,12 @@ Cancel discards edits. A system can hold 200 units and 100 places. A saved role 
 member. Equipment that has gone out of service stays listed until explicitly removed.
 
 On the **Systems** list, **Unassigned routes in House** groups the available drawings by type.
+When two or more known types have no active system with their name or kind, **Review systems**
+offers to create one system per type in a single save, up to 200 routes in total. Expand
+each group to inspect the runs. You can uncheck groups or exclude planned runs. The review
+links only the routes you saw. If one changes, none of the groups are saved. Equipment,
+coverage and the drawings stay as they were.
+
 Choose the type to start with an empty selection or **Review all** to review up to 200
 runs of that type together, including planned runs. Back lets you adjust the selection.
 The **All** status includes both installed and planned routes in a single search.

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { writeTx } from "@/db/client";
 import {
   asset, assetPlacement, auditLog, householdSetting, idempotencyKey, infraEndpoint, infraRoute, infraRoutePoint,
-  location, modelNode, modelRevision, system, systemAsset, systemLocation,
+  location, modelNode, modelRevision, system, systemAsset, systemLocation, type InfraMedium,
 } from "@/db/schema";
 import { SYSTEM_ROUTES_RECEIPT_PREFIX } from "@/server/api/action";
 import { runHousekeeping } from "@/worker/jobs/housekeeping";
@@ -84,6 +84,110 @@ function change(...routes: ReturnType<typeof seed>[]) {
 function create(...routes: ReturnType<typeof seed>[]) {
   return { operation: "create", name: "  Lower heating  ", kind: "heating", routes, idempotencyKey: "create-request" };
 }
+
+function setupRow(id: string, medium: InfraMedium, lifecycle: "installed" | "planned" = "installed") {
+  return { ...seed(id, { medium, lifecycle }), medium, lifecycle };
+}
+
+function setup(...routes: ReturnType<typeof setupRow>[]) {
+  return { operation: "setup", expectedAccountId: world.user.id, routes, idempotencyKey: "setup-request" };
+}
+
+it("groups only the reviewed runs by functional kind and confirms an interrupted setup once", async () => {
+  const { db } = world.handle;
+  const input = setup(setupRow("hot", "hot_water"), setupRow("air", "supply_air"), setupRow("cold", "cold_water", "planned"),
+    setupRow("drain", "drain"), setupRow("exhaust", "extract_air"), setupRow("waste", "waste", "planned"));
+  seed("unselected", { medium: "cold_water" });
+  const before = db.select().from(infraRoute).all();
+  const points = db.select().from(infraRoutePoint).all();
+  const endpoints = db.select().from(infraEndpoint).all();
+  vi.mocked(revalidatePath).mockImplementationOnce(() => { throw new Error("Synthetic refresh failure"); });
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("internal");
+  expect(db.select().from(system).all()).toHaveLength(5);
+  auth.userId = seedUser(world.handle, { username: "other", name: "Other" }).id;
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("account_changed");
+  auth.userId = "";
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("unauthorized");
+  auth.userId = world.user.id;
+  const saved = unwrap(await changeSystemRoutes(input));
+  expect(saved).toEqual({ changedCount: 6, createdSystemIds: [expect.any(String), expect.any(String), expect.any(String)] });
+  const [water, air, waste] = saved.createdSystemIds!;
+  expect(db.select().from(system).all()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: water, name: "Water", kind: "water", status: "active" }),
+    expect.objectContaining({ id: air, name: "Ventilation", kind: "ventilation", status: "active" }),
+    expect.objectContaining({ id: waste, name: "Wastewater", kind: "wastewater", status: "active" }),
+  ]));
+  const owners = new Map([["hot", water], ["cold", water], ["air", air], ["exhaust", air], ["drain", waste], ["waste", waste]]);
+  expect(db.select().from(infraRoute).all()).toEqual(before.map(row => row.id === "unselected" ? row : {
+    ...row, systemId: owners.get(row.id), updatedBy: world.user.id, updatedAtMs: expect.any(Number),
+  }));
+  expect(db.select().from(infraRoutePoint).all()).toEqual(points);
+  expect(db.select().from(infraEndpoint).all()).toEqual(endpoints);
+  expect(db.select().from(systemAsset).all()).toEqual([]);
+  expect(db.select().from(systemLocation).all()).toEqual([]);
+  expect(expectRefusal(await changeSystemRoutes({ ...input, routes: input.routes.slice(1) }))).toBe("system_routes_changed");
+  expect(db.select().from(idempotencyKey).all()).toHaveLength(1);
+  const audit = db.select().from(auditLog).where(eq(auditLog.requestId, input.idempotencyKey)).all();
+  expect(audit.filter(row => row.entityTable === "system")).toHaveLength(3);
+  expect(audit.filter(row => row.entityTable === "infra_route")).toHaveLength(6);
+});
+
+it("refuses a conflicting active name or kind but permits a single group after decommissioning", async () => {
+  const { db } = world.handle;
+  const network = setupRow("fibre", "fiber");
+  const input = setup(setupRow("air", "extract_air"), network);
+  for (const patch of [{ name: "  NETworking ", kind: "other" }, { name: "LAN", kind: "networking" }] as const) {
+    writeTx(db, tx => tx.update(system).set(patch).where(eq(system.id, "a")).run());
+    expect(expectRefusal(await changeSystemRoutes(input))).toBe("system_setup_conflict");
+    expect(db.select().from(system).all()).toHaveLength(2);
+    expect(db.select().from(infraRoute).all().every(row => row.systemId === null)).toBe(true);
+    expect(db.select().from(idempotencyKey).all()).toEqual([]);
+  }
+  writeTx(db, tx => tx.update(system).set({ status: "decommissioned" }).where(eq(system.id, "a")).run());
+  const saved = unwrap(await changeSystemRoutes(setup(network)));
+  expect(saved).toEqual({ changedCount: 1, createdSystemIds: [expect.any(String)] });
+  expect(db.select().from(system).where(eq(system.id, saved.createdSystemIds![0]!)).get())
+    .toMatchObject({ name: "Networking", kind: "networking" });
+});
+
+it("validates the complete setup and refuses unreviewed route changes", async () => {
+  const { db } = world.handle;
+  const first = setupRow("air", "extract_air");
+  const row = setupRow("pipe", "cold_water");
+  const input = setup(first, row);
+  for (const patch of [
+    { routes: [] }, { routes: [row, row] }, { routes: Array.from({ length: 201 }, (_, i) => ({ ...row, id: String(i) })) },
+    { routes: [{ ...row, medium: "gas" }] }, { routes: [{ ...row, medium: "unknown" }] },
+    { routes: [{ ...row, lifecycle: "removed" }] }, { routes: [{ ...row, systemId: "a" }] },
+    { expectedAccountId: undefined }, { equipment: {} }, { name: "Guess" },
+  ]) expect(expectRefusal(await changeSystemRoutes({ ...input, ...patch }))).toBe("invalid_request");
+  for (const patch of [{ lifecycle: "planned" }, { medium: "hot_water" }, { updatedAtMs: 1 }, { modelRevisionId: "old" }]) {
+    expect(expectRefusal(await changeSystemRoutes({ ...input, routes: [first, { ...row, ...patch }] }))).toBe("system_routes_changed");
+  }
+  writeTx(db, tx => tx.update(infraRoutePoint).set({ needsReconciliation: true }).where(eq(infraRoutePoint.id, "pipe0")).run());
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("system_routes_changed");
+  writeTx(db, tx => {
+    tx.update(infraRoutePoint).set({ needsReconciliation: false }).where(eq(infraRoutePoint.id, "pipe0")).run();
+    tx.update(infraRoute).set({ systemId: "b" }).where(eq(infraRoute.id, "pipe")).run();
+  });
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("system_routes_changed");
+  expect(db.select().from(infraRoute).where(eq(infraRoute.id, "pipe")).get()?.systemId).toBe("b");
+  expect(db.select().from(infraRoute).where(eq(infraRoute.id, "air")).get()?.systemId).toBeNull();
+  expect(db.select().from(system).all()).toHaveLength(2);
+  expect(db.select().from(idempotencyKey).all()).toEqual([]);
+  expect(db.select().from(auditLog).all()).toEqual([]);
+});
+
+it("rolls back earlier groups and audit rows if a later setup group fails to save", async () => {
+  const { db, sqlite } = world.handle;
+  const input = setup(setupRow("pipe", "cold_water"), setupRow("duct", "supply_air"));
+  sqlite.exec("CREATE TEMP TRIGGER fail_second_group BEFORE INSERT ON system WHEN NEW.kind = 'ventilation' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("internal");
+  expect(db.select().from(system).all()).toHaveLength(2);
+  expect(db.select().from(infraRoute).all().every(row => row.systemId === null)).toBe(true);
+  expect(db.select().from(idempotencyKey).all()).toEqual([]);
+  expect(db.select().from(auditLog).all()).toEqual([]);
+});
 
 it("shows verified choices in point order and keeps unavailable links visible when the map changes", () => {
   const { db } = world.handle;
