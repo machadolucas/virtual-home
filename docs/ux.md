@@ -791,13 +791,19 @@ Choose a type, select the runs you want and review them together. Choose an acti
 create one in the same save. A selection of one known type can suggest an editable name and
 kind for a new group. A change to a reviewed route prevents the entire save, including creation.
 
+When creating a system, expand **Add equipment from House** to include ungrouped equipment
+in the same save. The symbol filter starts with a related group when available. Choose
+**Any symbol** to see all candidates. Nothing starts checked. Selected equipment stays with
+the new system draft, and **Selected only** shows the full list across filters. If equipment
+changes during review, the system and route links stay unsaved too.
+
 **Link routes** in a system opens available runs from the current House model. The type filter
 starts on a matching group when possible. Choose **All types** to see other media. Review installed
 and planned runs separately. **Selected only** shows the entire selection across both lists.
 **Link** saves up to 200 at once. Each run belongs to at most one system. **Unlink routes** lets
 you correct a link, including on an old drawing, without changing its points, photos or dates.
 Removed and unresolved runs are counted separately from current ones. Length refers to the path
-drawn on the map. Route links never change system members or coverage.
+drawn on the map. Linking routes to an existing system leaves members and coverage unchanged.
 
 ### 10.2 Quantities
 

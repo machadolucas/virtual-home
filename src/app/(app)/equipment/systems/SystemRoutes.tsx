@@ -5,6 +5,10 @@ import type { Route } from "next";
 import { ChevronRight, MapPin } from "lucide-react";
 import { houseRouteHref } from "@/house/store/urlSync";
 import { SYSTEM_KIND_LABEL } from "@/features/assets/labels";
+import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
+import { matchesSymbol, symbolOptions } from "@/features/assets/houseSymbols";
+import { SYMBOL_LABEL } from "@/house/model/placementSymbols";
+import type { HouseGroupCandidate } from "@/server/queries/assets/houseGroups";
 import { systemsScope, type RouteFocus } from "@/features/assets/routeFocus";
 import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 import { useAction } from "@/features/settings/actionClient";
@@ -18,9 +22,10 @@ import { Button, Dialog, EmptyState, Field, Input, SegmentedControl, Select } fr
 import { SystemPicker } from "./SystemPicker";
 
 type Target = Pick<SystemRow, "id" | "name" | "kind" | "status" | "updatedAtMs">;
+type EquipmentReview = { accountId: string; candidates: HouseGroupCandidate[] };
 type Draft = { initialRoute?: SystemRoute } & (
   | { system: Target; choices: SystemRoute[]; operation: "link" | "unlink" }
-  | { group: RouteSystem; systems: Target[]; choices: SystemRoute[]; operation: "organize"; reviewAll?: boolean }
+  | (EquipmentReview & { group: RouteSystem; systems: Target[]; choices: SystemRoute[]; operation: "organize"; reviewAll?: boolean })
 );
 type Destination = { mode: "existing" | "new"; id: string; name: string; kind: string };
 type Stage = "installed" | "planned" | "all";
@@ -58,6 +63,40 @@ function destinationFor(reviewed: SystemRoute[], systems: Target[]): Destination
   const taken = systems.some(row => row.name.trim().toLowerCase() === label.toLowerCase());
   const existing = taken || systems.some(row => !kind || row.kind === kind);
   return { mode: existing ? "existing" : "new", id: "", name: taken ? "" : label, kind };
+}
+
+/** A matching symbol narrows the initial list. Only checked units join the system. */
+function RouteEquipment({ candidates, kind, selected, onChange }: {
+  candidates: HouseGroupCandidate[];
+  kind: string;
+  selected: string[];
+  onChange: (ids: string[]) => void;
+}) {
+  const [filter, setFilter] = useState(() => {
+    const group = kind === "networking" ? "network" : kind === "wastewater" ? "water"
+      : kind === "ventilation" ? "heating" : kind;
+    return candidates.some(row => matchesSymbol(group, row.houseSymbol)) ? group : "";
+  });
+  const symbols = useMemo(() => candidates.map(row => row.houseSymbol), [candidates]);
+  const options = useMemo(() => candidates.map(row => ({
+    value: row.id, label: row.name,
+    hint: [row.locationPath, SYMBOL_LABEL[row.houseSymbol], row.reference].filter(Boolean).join(" · "),
+  })), [candidates]);
+  return (
+    <div className="space-y-2 pb-3">
+      <p className="text-xs leading-5 text-ink-2">
+        Choose ungrouped equipment with saved House symbols. Only checked units will join.
+      </p>
+      <SystemPicker label="Find equipment from House" placeholder="Name, room, model or symbol"
+        limit={SYSTEM_MEMBER_LIMIT} options={options} selected={selected} onChange={onChange}
+        scope={{
+          ids: new Set(candidates.filter(row => matchesSymbol(filter, row.houseSymbol)).map(row => row.id)),
+          controls: <Select ariaLabel="Equipment symbol" value={filter || "__all"}
+            options={symbolOptions(symbols, symbols, filter)}
+            onValueChange={value => setFilter(value === "__all" ? "" : value)} />,
+        }} />
+    </div>
+  );
 }
 
 function RouteDialog({ draft, onClose, opener, active = true }: {
@@ -98,11 +137,15 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
     ? systems.find(row => row.id === destination.id) : draft.system;
   const choosing = operation === "organize" && !review;
   const creating = review && destination.mode === "new";
+  const [expanded, setExpanded] = useState(false);
+  const [equipment, setEquipment] = useState<string[]>([]);
   const ready = selected.length > 0 && (choosing || (creating
     ? Boolean(destination.name.trim() && destination.kind) : Boolean(target)));
   const call = useAction(changeSystemRoutes, {
     messages: {
       system_changed: "This system changed. Close and refresh to review it again.",
+      account_changed: "Your account changed. Refresh and review the equipment again.",
+      house_group_changed: "Equipment changed while you were choosing. Nothing was saved. Refresh and review the equipment again.",
       system_name_taken: "An active system already uses that name. Choose it or enter a different name.",
       system_routes_changed: "The route selection changed. Nothing was updated. Close and refresh to review the latest routes.",
     },
@@ -136,8 +179,15 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
       routes: reviewed.map(({ id, modelRevisionId, updatedAtMs }) => ({ id, modelRevisionId, updatedAtMs })),
       idempotencyKey: call.idempotencyKey,
     };
-    if (creating) {
-      call.run({ ...batch, operation: "create", name: destination.name.trim(), kind: destination.kind });
+    if (creating && draft.operation === "organize") {
+      const selectedIds = new Set(equipment);
+      call.run({ ...batch, operation: "create", name: destination.name.trim(), kind: destination.kind,
+        ...(equipment.length ? { equipment: {
+          accountId: draft.accountId,
+          rows: draft.candidates.filter(row => selectedIds.has(row.id))
+            .map(({ id, reviewHash }) => ({ assetId: id, reviewHash })),
+        } } : {}),
+      });
     } else if (target) {
       call.run({ ...batch, operation: link ? "link" : "unlink",
         systemId: target.id, expectedSystemUpdatedAtMs: target.updatedAtMs });
@@ -198,6 +248,19 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
                 options={systems.map(row => ({ value: row.id, label: row.name, hint: SYSTEM_KIND_LABEL[row.kind] }))} />}
             </Field>
           )}
+          {creating && draft.operation === "organize" && draft.candidates.length > 0 && (
+            <details className="rounded-md border border-line px-3" open={expanded}
+              onToggle={event => setExpanded(event.currentTarget.open)}>
+              <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium text-accent-text">
+                {equipment.length ? `Equipment from House · ${equipment.length} selected` : "Add equipment from House (optional)"}
+              </summary>
+              {expanded && <RouteEquipment candidates={draft.candidates} kind={destination.kind}
+                selected={equipment} onChange={ids => { call.reset(); setEquipment(ids); }} />}
+            </details>
+          )}
+          {!creating && equipment.length > 0 && <p className="text-sm text-ink-2">
+            Only routes will be linked. Your {equipment.length} equipment {equipment.length === 1 ? "choice applies" : "choices apply"} to New system.
+          </p>}
           <div className="flex flex-wrap items-center justify-between gap-1">
             <p className="text-xs font-medium">{reviewed.length - planned} installed · {planned} planned</p>
             {initialRoute && <Button size="sm" className="min-h-11 text-accent-text sm:min-h-8" variant="ghost"
@@ -215,7 +278,7 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
       <div hidden={review} inert={call.pending || call.unconfirmed}>
         <SystemPicker label="Find routes" placeholder="Name, medium, room or endpoint" limit={routeLimit}
           options={options} selected={selected}
-          onChange={next => { call.reset(); if (!next.length) setEdited(null); setSelected(next); }}
+          onChange={next => { call.reset(); if (!next.length && !equipment.length) setEdited(null); setSelected(next); }}
           scope={{
             ids: new Set(typed.filter(route => stage === "all" || route.lifecycle === stage).map(route => route.id)),
             controls: <div className="flex flex-wrap gap-2">
@@ -246,7 +309,7 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
 
 /** Keep the exact route visible above even a long system. The dialog owns its original
  * evidence across a refresh. Only a new route URL or an explicit reopen starts a new review. */
-export function FocusedRoute({ active, focus, choices, systems }: {
+export function FocusedRoute({ active, focus, choices, systems, accountId, candidates }: EquipmentReview & {
   active: boolean;
   focus: RouteFocus | null;
   choices: SystemRoute[];
@@ -267,7 +330,7 @@ export function FocusedRoute({ active, focus, choices, systems }: {
   function snapshot({ route, system }: RouteFocus): Draft {
     if (system) return { initialRoute: route, operation: "unlink", system, choices: [route] };
     return {
-      initialRoute: route, operation: "organize", group: systemOfMedium(route.medium),
+      initialRoute: route, operation: "organize", group: systemOfMedium(route.medium), accountId, candidates,
       systems: systems.filter(row => row.status === "active"),
       choices: [route, ...choices.filter(row => row.id !== route.id)],
     };
@@ -305,7 +368,7 @@ export function FocusedRoute({ active, focus, choices, systems }: {
 }
 
 /** Begin with the paths that exist in House, even if the household has no systems yet. */
-export function UnassignedRoutes({ choices, systems }: { choices: SystemRoute[]; systems: Target[] }) {
+export function UnassignedRoutes({ choices, systems, accountId, candidates }: EquipmentReview & { choices: SystemRoute[]; systems: Target[] }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   if (!choices.length && !draft) return null;
@@ -313,7 +376,8 @@ export function UnassignedRoutes({ choices, systems }: { choices: SystemRoute[];
   const planned = choices.filter(row => row.lifecycle === "planned").length;
   function open(button: HTMLElement, group: RouteSystem, reviewAll = false) {
     opener.current = button;
-    setDraft({ operation: "organize", group, choices, reviewAll, systems: systems.filter(row => row.status === "active") });
+    setDraft({ operation: "organize", group, choices, reviewAll, accountId, candidates,
+      systems: systems.filter(row => row.status === "active") });
   }
   return (
     <section aria-label="Unassigned routes" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface px-4 py-3">

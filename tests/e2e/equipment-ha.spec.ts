@@ -1701,6 +1701,18 @@ test("open a specific House route in Systems and follow its current assignment",
   const { fingerprint } = await (await page.request.get(`${base}/status`)).json();
   const title = `Loop connection ${info.project.name} ${Date.now()}`;
   const group = `Water group ${info.project.name} ${Date.now()}`;
+  const valveName = `Isolation valve ${info.project.name} ${Date.now()}`;
+  await page.goto("/equipment/new");
+  const form = page.getByRole("dialog", { name: "New equipment", exact: true });
+  await form.getByRole("textbox", { name: /^Name/ }).first().fill(valveName);
+  await form.getByRole("button", { name: "Add the equipment", exact: true }).click();
+  await expect(page.getByRole("heading", { name: valveName, exact: true })).toBeVisible();
+  const equipmentId = new URL(page.url()).pathname.split("/").at(-1)!;
+  const placement = await page.request.put(`${base}/placements`, { data: {
+    fingerprint, viewMode: "normal", placement: { equipmentId, placementKind: "body", symbol: "valve",
+      floorId: "f-lower", roomId: "r-l-a", position: [1, 1, 1], mount: { kind: "free", height: 1 } },
+  } });
+  expect(placement.ok(), await placement.text()).toBe(true);
   const ids: string[] = [];
   for (const lifecycle of ["installed", "planned"]) {
     const saved = await page.request.put(`${base}/routes`, { data: {
@@ -1713,6 +1725,7 @@ test("open a specific House route in Systems and follow its current assignment",
     ids.push((await saved.json()).route.id);
   }
   const target = `/equipment/systems?route=${encodeURIComponent(ids[1]!)}`;
+  await page.goto("/equipment/systems");
   const search = page.getByRole("combobox", { name: "Search the house" });
   await search.fill(title);
   const routes = page.getByRole("group", { name: "Routes", exact: true });
@@ -1735,9 +1748,23 @@ test("open a specific House route in Systems and follow its current assignment",
   const create = review.getByText("New system", { exact: true });
   if (await create.isVisible()) await create.click();
   await review.getByRole("textbox", { name: /^Name/ }).fill(group);
-  await info.attach("focused-route-review", { body: await page.screenshot(), contentType: "image/png" });
+  const choices = review.locator("summary").filter({ hasText: "equipment from House" });
+  await choices.click();
+  await expect(review.getByRole("combobox", { name: "Equipment symbol" })).toContainText("Water fixtures");
+  const valve = review.getByRole("checkbox", { name: new RegExp(valveName) });
+  await expect(valve).not.toBeChecked();
+  await valve.check();
+  await review.getByRole("searchbox", { name: "Find equipment from House" }).fill("Other room");
+  await expect(review.getByText(/1 hidden by filters/)).toBeVisible();
+  await review.getByRole("button", { name: "Selected only" }).click();
+  await expect(valve).toBeChecked();
+  await info.attach("focused-route-review", { body: await page.screenshot({ animations: "disabled" }), contentType: "image/png" });
+  await choices.click();
+  await expect(choices).toContainText("1 selected");
   await review.getByRole("button", { name: "Create and link" }).click();
   await expect(page).toHaveURL(/\/equipment\/systems\?system=.+/);
+  await expect(page.getByRole("link", { name: new RegExp(`^${valveName}`) })).toHaveAttribute("href", `/equipment/${equipmentId}`);
+  await expect(page.getByText("Equipment (1)", { exact: true })).toBeVisible();
   const url = page.url();
   const rows = async () => (await (await page.request.get(`${base}/routes`)).json()).routes
     .filter((row: { name: string }) => row.name === title);

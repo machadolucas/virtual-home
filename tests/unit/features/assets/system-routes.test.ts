@@ -4,16 +4,17 @@ import { revalidatePath } from "next/cache";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { writeTx } from "@/db/client";
 import {
-  auditLog, householdSetting, idempotencyKey, infraEndpoint, infraRoute, infraRoutePoint,
+  asset, assetPlacement, auditLog, householdSetting, idempotencyKey, infraEndpoint, infraRoute, infraRoutePoint,
   location, modelNode, modelRevision, system, systemAsset, systemLocation,
 } from "@/db/schema";
 import { SYSTEM_ROUTES_RECEIPT_PREFIX } from "@/server/api/action";
 import { changeSystemRoutes } from "@/server/actions/assets/systemRoutes";
 import { addSystemMembers } from "@/server/actions/assets/systems";
+import { houseGroupCandidates } from "@/server/queries/assets/houseGroups";
 import { listSystemRoutes } from "@/server/queries/assets/systemRoutes";
 import { searchRecords } from "@/server/queries/search";
 import { seedUser } from "../../../helpers/db";
-import { expectRefusal, makeWorld, teardown, unwrap, type World } from "../inventory/actionSetup";
+import { expectRefusal, makeWorld, seedAsset, teardown, unwrap, type World } from "../inventory/actionSetup";
 
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -213,6 +214,21 @@ it("still confirms receipts from before route-based creation even after the revi
   expect(db.select().from(auditLog).all()).toEqual([]);
 });
 
+it("confirms route-only creation receipts saved before the optional equipment review", async () => {
+  const { db } = world.handle;
+  const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const input = create(seed("Pipe", { systemId: "a" }));
+  const userId = world.user.id;
+  const key = SYSTEM_ROUTES_RECEIPT_PREFIX + digest([userId, input.idempotencyKey]);
+  const payload = digest({ operation: "create", name: "Lower heating", kind: "heating", routes: input.routes });
+  const receipt = { changedCount: 1, createdSystemId: "a" };
+  writeTx(db, tx => tx.insert(idempotencyKey).values({
+    key, userId, createdAtMs: Date.now(), responseJson: JSON.stringify({ payload, ...receipt }),
+  }).run());
+  expect(unwrap(await changeSystemRoutes(input))).toEqual(receipt);
+  expect(db.select().from(auditLog).all()).toEqual([]);
+});
+
 it("creates and confirms one active system with only the reviewed routes and no guessed members or rooms", async () => {
   const { db } = world.handle;
   const input = create(seed("Pipe"), seed("Extension", { lifecycle: "planned" }));
@@ -256,6 +272,93 @@ it("creates and confirms one active system with only the reviewed routes and no 
   expect(expectRefusal(await changeSystemRoutes(input))).toBe("system_routes_changed");
   auth.userId = "";
   expect(expectRefusal(await changeSystemRoutes(input))).toBe("unauthorized");
+});
+
+function reviewEquipment() {
+  const { db } = world.handle;
+  const first = seedAsset(world, { name: "Radiator" });
+  const second = seedAsset(world, { name: "Valve", status: "planned" });
+  const other = seedAsset(world, { name: "Spare valve" });
+  writeTx(db, tx => tx.insert(assetPlacement).values([first, second, other].map((assetId, index) => ({
+    id: `marker-${index}`, assetId, modelRevisionId: "rev", modelNodeId: "r", ...stamp,
+    posX: index, posY: 1, posZ: 1, symbol: index === 0 ? "radiator" : "valve",
+  }))).run());
+  const rows = houseGroupCandidates(db).filter(row => row.id !== other)
+    .map(({ id, reviewHash }) => ({ assetId: id, reviewHash }));
+  expect(rows).toHaveLength(2);
+  return { first, second, equipment: { accountId: world.user.id, rows } };
+}
+
+it("saves only the chosen House equipment with the routes and confirms the same selection once", async () => {
+  const { db } = world.handle;
+  const { first, second, equipment } = reviewEquipment();
+  const input = { ...create(seed("Pipe"), seed("Return", { lifecycle: "planned" })), equipment };
+  const placements = db.select().from(assetPlacement).all();
+  const saved = unwrap(await changeSystemRoutes(input));
+  expect(saved).toEqual({ changedCount: 2, createdSystemId: expect.any(String), addedCount: 2 });
+  const systemId = saved.createdSystemId!;
+  expect(new Set(db.select().from(systemAsset).all())).toEqual(new Set([
+    { systemId, assetId: first, role: null }, { systemId, assetId: second, role: null },
+  ]));
+  expect(db.select().from(systemLocation).all()).toEqual([]);
+  expect(db.select().from(infraRoute).all().map(row => row.systemId)).toEqual([systemId, systemId]);
+  expect(db.select().from(assetPlacement).all()).toEqual(placements);
+  writeTx(db, tx => tx.delete(systemAsset).where(eq(systemAsset.assetId, first)).run());
+  expect(unwrap(await changeSystemRoutes(input))).toEqual(saved);
+  expect(db.select().from(systemAsset).all()).toEqual([{ systemId, assetId: second, role: null }]);
+  expect(db.select().from(idempotencyKey).all()).toHaveLength(1);
+  const audit = db.select().from(auditLog).where(eq(auditLog.requestId, input.idempotencyKey)).all();
+  expect(audit).toHaveLength(3);
+  expect(audit).toContainEqual(expect.objectContaining({ entityTable: "system", entityId: systemId,
+    action: "created", summary: "Created Lower heating with 2 routes and 2 units" }));
+  for (const changed of [undefined, { ...equipment, rows: equipment.rows.slice(1) }]) {
+    expect(expectRefusal(await changeSystemRoutes({ ...input, equipment: changed }))).toBe("system_routes_changed");
+  }
+  auth.userId = seedUser(world.handle, { username: "other", name: "Other" }).id;
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("account_changed");
+});
+
+it.each(["name", "symbol", "membership", "route"])("refuses the whole combined review after a change to a %s", async change => {
+  const { db } = world.handle;
+  const { second, equipment } = reviewEquipment();
+  const input = { ...create(seed("Free"), seed("Return")), equipment };
+  writeTx(db, tx => {
+    if (change === "name") tx.update(asset).set({ name: "Moved" }).where(eq(asset.id, second)).run();
+    if (change === "symbol") tx.update(assetPlacement).set({ symbol: "water_tap" }).where(eq(assetPlacement.assetId, second)).run();
+    if (change === "membership") tx.insert(systemAsset).values({ systemId: "a", assetId: second }).run();
+    if (change === "route") tx.update(infraRoute).set({ systemId: "a" }).where(eq(infraRoute.id, "Return")).run();
+  });
+  const members = db.select().from(systemAsset).all();
+  const routes = db.select().from(infraRoute).all();
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe(change === "route" ? "system_routes_changed" : "house_group_changed");
+  expect(db.select().from(systemAsset).all()).toEqual(members);
+  expect(db.select().from(infraRoute).all()).toEqual(routes);
+  expect(db.select().from(system).all()).toHaveLength(2);
+  expect(db.select().from(auditLog).all()).toEqual([]);
+  expect(db.select().from(idempotencyKey).all()).toEqual([]);
+});
+
+it("validates the equipment batch and rolls back both kinds of links if the receipt fails", async () => {
+  const { db, sqlite } = world.handle;
+  const { equipment } = reviewEquipment();
+  const pipe = seed("Pipe");
+  const input = { ...create(pipe), equipment };
+  const first = equipment.rows[0]!;
+  const second = equipment.rows[1]!;
+  for (const rows of [[], [first, first], Array.from({ length: 201 }, (_, i) => ({ ...first, assetId: String(i) }))]) {
+    expect(expectRefusal(await changeSystemRoutes({ ...input, equipment: { ...equipment, rows } }))).toBe("invalid_request");
+  }
+  expect(expectRefusal(await changeSystemRoutes({ ...change(pipe), equipment }))).toBe("invalid_request");
+  expect(expectRefusal(await changeSystemRoutes({ ...input, equipment: {
+    ...equipment, rows: [{ ...first, reviewHash: second.reviewHash }],
+  } }))).toBe("house_group_changed");
+  sqlite.exec("CREATE TEMP TRIGGER fail_route_receipt BEFORE INSERT ON idempotency_key BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("internal");
+  expect(db.select().from(system).all()).toHaveLength(2);
+  expect(db.select().from(systemAsset).all()).toEqual([]);
+  expect(db.select().from(infraRoute).get()?.systemId).toBeNull();
+  expect(db.select().from(auditLog).all()).toEqual([]);
+  expect(db.select().from(idempotencyKey).all()).toEqual([]);
 });
 
 it("rejects malformed or ambiguous creates and never substitutes an existing active system", async () => {

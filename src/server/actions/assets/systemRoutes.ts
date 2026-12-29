@@ -6,16 +6,20 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { newId } from "@/db/ids";
-import { idempotencyKey, infraRoute, system } from "@/db/schema";
+import { idempotencyKey, infraRoute, system, systemAsset } from "@/db/schema";
 import { writeAudit } from "@/domain/inventory";
 import { RowIdSchema } from "@/features/projects/wire";
 import { freshAction, SYSTEM_ROUTES_RECEIPT_PREFIX } from "@/server/api/action";
-import { conflict } from "@/server/api/handler";
+import { conflict, HttpError } from "@/server/api/handler";
+import { houseGroupCandidates } from "@/server/queries/assets/houseGroups";
 import { systemRoutesInTransaction } from "@/server/queries/assets/systemRoutes";
 import { userContext } from "@/server/queries/settings/household";
 import { upsertSystemInput } from "./schemas";
 
 const version = z.number().int().nonnegative();
+// A route can serve equipment from several symbol groups. Each unit must be explicitly reviewed.
+const equipmentReview = upsertSystemInput.shape.expectedHouseGroup.unwrap().omit({ group: true })
+  .refine(({ rows }) => new Set(rows.map(row => row.assetId)).size === rows.length);
 const batch = {
   routes: z.array(z.strictObject({ id: RowIdSchema, modelRevisionId: RowIdSchema, updatedAtMs: version }))
     .min(1).max(200).refine(rows => new Set(rows.map(row => row.id)).size === rows.length),
@@ -33,11 +37,12 @@ const input = z.discriminatedUnion("operation", [
     operation: z.literal("create"),
     name: upsertSystemInput.shape.name,
     kind: upsertSystemInput.shape.kind,
+    equipment: equipmentReview.optional(),
     ...batch,
   }),
 ]).transform(({ idempotencyKey: requestId, ...selection }) => ({ requestId, selection }));
 
-type Result = { changedCount: number; createdSystemId?: string };
+type Result = { changedCount: number; createdSystemId?: string; addedCount?: number };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const nameKey = (name: string) => name.normalize().trim().replace(/\s+/gu, " ").toLowerCase();
 
@@ -58,6 +63,8 @@ function reviewedTarget(tx: Db, selection: z.infer<typeof input>["selection"]) {
 export const changeSystemRoutes = freshAction(input, ({ requestId, selection }, session) => {
   const { routes } = selection;
   const userId = session.user.id;
+  const equipment = selection.operation === "create" ? selection.equipment : undefined;
+  if (equipment && equipment.accountId !== userId) throw new HttpError(403, "account_changed");
   const key = SYSTEM_ROUTES_RECEIPT_PREFIX + digest([userId, requestId]);
   const payload = digest(selection);
   const result = writeTx<Result>(getDb().db, tx => {
@@ -91,13 +98,25 @@ export const changeSystemRoutes = freshAction(input, ({ requestId, selection }, 
     };
     const receipt: Result = { changedCount: ids.length };
     if (selection.operation === "create") {
+      const members = equipment?.rows.map(row => row.assetId) ?? [];
+      if (equipment) {
+        const currentMembers = new Map(houseGroupCandidates(tx, members).map(row => [row.id, row.reviewHash]));
+        if (equipment.rows.some(row => currentMembers.get(row.assetId) !== row.reviewHash)) {
+          throw conflict("house_group_changed");
+        }
+      }
       tx.insert(system).values({
         id: systemId, name: target.name, kind: selection.kind, status: "active",
         createdBy: userId, createdAtMs: now, ...stamp,
       }).run();
+      if (members.length) {
+        tx.insert(systemAsset).values(members.map(assetId => ({ systemId, assetId }))).run();
+        receipt.addedCount = members.length;
+      }
       writeAudit(tx, ctx, {
         entityTable: "system", entityId: systemId, action: "created",
-        summary: `Created ${target.name} with ${ids.length} ${ids.length === 1 ? "route" : "routes"}`,
+        summary: `Created ${target.name} with ${ids.length} ${ids.length === 1 ? "route" : "routes"}` +
+          (members.length ? ` and ${members.length} ${members.length === 1 ? "unit" : "units"}` : ""),
         requestId,
       });
       receipt.createdSystemId = systemId;
