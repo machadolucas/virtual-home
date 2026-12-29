@@ -145,6 +145,7 @@ export default async function EquipmentDetailPage({
   const separateRules = detail.conditionRules.filter(rule =>
     !reminders.some(item => item.rule?.id === rule.id || (!item.rule && item.disabledRule?.id === rule.id)));
   const systemReview = isActiveUnit && canReplace ? {
+    accountId: session.user.id,
     systems: listSystemChoices(db).map(({ memberAssetIds, ...system }) => ({
       ...system,
       memberCount: memberAssetIds.length,

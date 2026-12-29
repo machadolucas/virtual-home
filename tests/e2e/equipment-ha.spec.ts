@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { haFixtureKey, login, nextClientIp } from "./fixtures";
+import { haFixtureKey, login, nextClientIp, openContext } from "./fixtures";
 import { disableServiceWorkerRegistration } from "./helpers/house";
 
 test("the equipment card accepts a slow controls read and recovers after a failed refresh", async ({ page }) => {
@@ -612,7 +612,8 @@ test("a lost command reply can be checked without replaying or discarding edits"
   expect(polls).toBe(4);
 });
 
-test("group equipment across filters, review members and reopen a saved system", async ({ page }, info) => {
+test("group equipment across filters, review members and reopen a saved system", async ({ page, browser }, info) => {
+  await disableServiceWorkerRegistration(page);
   await page.context().setExtraHTTPHeaders({ "x-forwarded-for": nextClientIp() });
   await login(page, "lucas", { next: "/equipment" });
   page.setDefaultTimeout(10_000);
@@ -638,8 +639,48 @@ test("group equipment across filters, review members and reopen a saved system",
   await review.getByRole("combobox", { name: /^Kind/ }).click();
   await page.getByRole("option", { name: "Electrical" }).click();
   await info.attach("system-creation", { body: await page.screenshot(), contentType: "image/png" });
+  const saves: string[] = [];
+  await page.route(url => url.pathname === "/equipment", async route => {
+    const request = route.request();
+    const body = request.postData();
+    if (!request.headers()["next-action"] || !body?.includes('"reviewedActiveNames"')) return route.continue();
+    saves.push(body);
+    if (saves.length > 1) return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort();
+  });
   await review.getByRole("button", { name: "Create system" }).click();
+  const retry = review.getByRole("button", { name: "Confirm save", exact: true });
+  await expect(retry).toBeEnabled();
+  await expect(review.getByRole("textbox", { name: /^Name/ })).toBeDisabled();
+  const prompt = page.waitForEvent("dialog").then(async dialog => {
+    const message = dialog.message();
+    await dialog.dismiss();
+    return message;
+  });
+  await page.evaluate(() => history.back());
+  expect(await prompt).toContain("unsaved changes");
+  await expect(retry).toBeEnabled();
+  await page.route("**/api/session/identity", route => route.abort());
+  const original = await page.context().cookies();
+  const other = await openContext(browser);
+  try {
+    await login(await other.newPage(), "marja");
+    await page.context().addCookies(await other.cookies());
+    await retry.click();
+    await expect(review.getByRole("alert")).toContainText("under the original account");
+    await expect(review.getByRole("textbox", { name: /^Name/ })).toBeDisabled();
+    await expect(retry).toBeEnabled();
+  } finally {
+    await page.context().addCookies(original);
+    await page.unroute("**/api/session/identity");
+    await other.close();
+  }
+  await retry.click();
   await page.getByRole("button", { name: "Change category for 2 units" }).click();
+  expect(saves).toHaveLength(3);
+  expect(saves[0]).toContain('"expectedAccountId"');
+  expect(new Set(saves).size).toBe(1);
   const sameUnits = page.getByRole("dialog", { name: "Change category" });
   await expect(sameUnits.getByRole("listitem")).toHaveCount(2);
   await expect(sameUnits.getByRole("list")).toContainText("Hidden by the filter");

@@ -9,6 +9,7 @@ import { SYSTEM_KIND_LABEL, SYSTEM_STATUS_LABEL } from "@/features/assets/labels
 import { SYSTEM_LOCATION_LIMIT, SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import { equipmentRooms, keepEquipmentRooms } from "@/features/assets/coverageRooms";
 import { useAction } from "@/features/settings/actionClient";
+import { SystemSaveGuard, systemSessionMessages } from "./SystemSaveGuard";
 import { deleteSystem, upsertSystem } from "@/server/actions/assets/systems";
 import { SystemPicker, type PickerOption } from "./SystemPicker";
 import type { ModelGroup } from "@/server/queries/assets/modelGroups";
@@ -34,10 +35,11 @@ const emptySystem: SystemDraft = {
 };
 
 export function SystemDialog({
-  initial = emptySystem, assets, locations, models, activeNames,
+  initial = emptySystem, accountId, assets, locations, models, activeNames,
 }: {
   initial?: SystemDraft;
   activeNames: ActiveSystem[];
+  accountId: string;
   models: ModelGroup[];
   assets: readonly PickerOption[];
   locations: readonly PickerOption[];
@@ -49,15 +51,19 @@ export function SystemDialog({
   const rooms = open ? equipmentRooms(draft, assets, locations) : null;
   const editing = initial.systemId !== undefined;
   const [tab, setTab] = useState(editing ? "members" : "details");
-  const [snapshot, setSnapshot] = useState({ names: activeNames, name: initial.name, status: initial.status });
+  const [snapshot, setSnapshot] = useState({ accountId, names: activeNames, name: initial.name, status: initial.status });
   const [separate, setSeparate] = useState(false);
   const checkName = open && draft.status === "active" && (!editing || snapshot.status !== "active" ||
     systemNameKey(snapshot.name) !== systemNameKey(draft.name));
   const matches = checkName ? matchingSystems(snapshot.names, draft.name, draft.systemId) : [];
   const needsReview = !!matches.length && !separate;
   const call = useAction(upsertSystem, {
+    showErrorToast: false,
+    keepUnconfirmedOn: ["account_changed", "unauthorized"],
     successTitle: editing ? "System saved" : undefined,
     messages: {
+      ...systemSessionMessages,
+      system_request_conflict: "The first save used different details. Close and reopen Systems to check the result.",
       system_changed: "This system changed since you opened it. Reload to review the latest members before editing again.",
       system_name_taken: "The systems using this name changed. Choose a different name or refresh and review again.",
       equipment_changed: "Equipment or its room changed. Reload to review the current list.",
@@ -78,7 +84,7 @@ export function SystemDialog({
     if (next) {
       // Snapshot both the selection and its expected version for this editing session.
       setDraft(initial);
-      setSnapshot({ names: activeNames, name: initial.name, status: initial.status });
+      setSnapshot({ accountId, names: activeNames, name: initial.name, status: initial.status });
       setSeparate(false);
       setTab(editing ? "members" : "details");
       setModel("");
@@ -88,6 +94,8 @@ export function SystemDialog({
   }
 
   return (
+    <>
+    <SystemSaveGuard active={open && call.unconfirmed} />
     <Dialog
       open={open}
       onOpenChange={changeOpen}
@@ -123,6 +131,7 @@ export function SystemDialog({
               draft.locationIds.length > SYSTEM_LOCATION_LIMIT}
             onClick={() => call.run({
               systemId: draft.systemId ?? null,
+              expectedAccountId: snapshot.accountId,
               expected: draft.expected,
               ...(checkName && { reviewedActiveNames: matches.map(row => row.id) }),
               idempotencyKey: call.idempotencyKey,
@@ -241,6 +250,7 @@ export function SystemDialog({
         </Tabs>
       </div>
     </Dialog>
+    </>
   );
 }
 

@@ -309,6 +309,7 @@ const expectedHouseGroup = z.strictObject({
 }).optional();
 
 export const upsertSystemInput = z.object({
+  expectedAccountId: z.string().min(1).max(240).optional(),
   expectedImport: importSystemReviewInput.optional(),
   expectedHouseGroup,
   /** Other active system IDs reviewed for this name. A blank list expects no matches. */
@@ -340,9 +341,12 @@ export const upsertSystemInput = z.object({
     .max(SYSTEM_MEMBER_LIMIT)
     .default([]),
   locationIds: z.array(z.string().min(1)).max(SYSTEM_LOCATION_LIMIT).default([]),
+}).refine(input => !input.expectedAccountId || input.idempotencyKey !== undefined, {
+  message: "An account-bound system draft needs a confirmation key.",
 });
 
 export const addSystemMembersInput = z.object({
+  expectedAccountId: upsertSystemInput.shape.expectedAccountId,
   expectedImport: importSystemReviewInput.optional(),
   expectedHouseGroup,
   expectedTarget: z.strictObject({ name: z.string().min(1).max(200), kind: z.enum(SYSTEM_KINDS) }).optional(),

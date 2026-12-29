@@ -40,6 +40,8 @@ export interface UseActionOptions<O> {
   onSuccess?: (data: O) => void;
   /** Set to false when the editor displays every failure inline. Defaults to true. */
   showErrorToast?: boolean;
+  /** After a lost reply these errors cannot confirm whether the original account saved. */
+  keepUnconfirmedOn?: readonly string[];
   /**
    * Called with the mapped message when the action refuses.
    *
@@ -174,7 +176,8 @@ export function useAction<I, O>(
           }
           return;
         }
-        setUnconfirmed(!result.ok && result.error === "internal");
+        setUnconfirmed(previous => !result.ok && (result.error === "internal" ||
+          (previous && !!options.keepUnconfirmedOn?.includes(result.error))));
         if (result.ok) {
           editorSaved();
           setData(result.data);

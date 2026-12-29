@@ -774,6 +774,10 @@ other memberships, roles and coverage intact. Open **View system** to see just t
 **All systems** to return to the list. From any current unit, **Connections → Add to system**
 opens the same review without leaving the record. Its memberships link directly to each group.
 
+If a connection drops while saving a system, membership or route link, **Confirm save**
+checks that same submission using the original account. Once a change is saved, confirmation
+recovers the result without repeating it, even after another member edits the system.
+
 Open a system for its full equipment list. **Locate** goes to a verified marker in House and
 **Room** goes to the room when only that is known. A system’s declared coverage stays separate
 from each unit’s location. The system page also shows its own open tasks and recurring schedules.

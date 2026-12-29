@@ -64,6 +64,9 @@ export const EQUIPMENT_CREATE_RECEIPT_PREFIX = "equipment.create:";
 export const EQUIPMENT_FROM_FILE_RECEIPT_PREFIX = "equipment.from-file:";
 export const PLAN_FROM_FILE_RECEIPT_PREFIX = "plan.from-file:";
 export const ENDPOINT_CREATE_RECEIPT_PREFIX = "house.endpoint-create:";
+/** Confirm committed systems, membership and route edits even after the underlying rows change. */
+export const SYSTEM_SAVE_RECEIPT_PREFIX = "system.save:";
+export const SYSTEM_ROUTES_RECEIPT_PREFIX = "system.routes:";
 
 /** A saved supply stays confirmable when the originating work draft loses its reply. */
 export const PART_CREATE_RECEIPT_PREFIX = "supplies.part-create:";

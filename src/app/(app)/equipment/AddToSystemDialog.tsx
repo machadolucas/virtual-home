@@ -6,12 +6,14 @@ import { SYSTEM_MEMBER_LIMIT } from "@/features/assets/systemLimits";
 import type { equipmentRooms } from "@/features/assets/coverageRooms";
 import { useRecordActivity } from "@/features/records/RecordActivity";
 import { useAction } from "@/features/settings/actionClient";
+import { SystemSaveGuard, systemSessionMessages } from "./systems/SystemSaveGuard";
 import { addSystemMembers, upsertSystem } from "@/server/actions/assets/systems";
 import type { SystemChoice } from "@/server/queries/assets/systemChoices";
 import type { ImportSystemReviewInput } from "@/server/queries/ha/importSystemReview";
 import { Button, Checkbox, Dialog, Field, Input, SegmentedControl, Select, focusRingInset } from "@/ui";
 
 export interface SystemReview {
+  accountId: string;
   /** A record sends only its own matching member ID and the total size of each system. */
   systems: (SystemChoice & { memberCount?: number })[];
   rows: { id: string; name: string; locationPath: string | null; houseSymbol: PlacementSymbol | null; hidden: boolean; reference?: string }[];
@@ -30,7 +32,8 @@ export interface SystemReceipt {
 }
 
 const messages = {
-  account_changed: "Return to the account that opened this review.",
+  system_request_conflict: "A different selection was saved. Close and reopen Systems to check the result.",
+  ...systemSessionMessages,
   house_group_changed: "The equipment or its system membership changed. Refresh the groups and choose again.",
   system_name_taken: "An active system already uses that name. Choose it or enter another name.",
   ha_link_account_changed: "The signed-in account changed. Return to the account that imported this equipment.",
@@ -45,7 +48,7 @@ function units(count: number) {
 }
 
 export function AddToSystemDialog({
-  review: { systems, rows, expectedImport, expectedHouseGroup },
+  review: { accountId, systems, rows, expectedImport, expectedHouseGroup },
   picker,
   returnFocusRef,
   onCancel,
@@ -82,11 +85,13 @@ export function AddToSystemDialog({
   const tooMany = (system?.memberCount ?? members.size) + additions.length > SYSTEM_MEMBER_LIMIT;
 
   const create = useAction(upsertSystem, {
+    keepUnconfirmedOn: ["account_changed", "unauthorized"],
     messages,
     showErrorToast: false,
     onSuccess: result => onSaved({ ...result, name: name.trim(), addedCount: rows.length }),
   });
   const add = useAction(addSystemMembers, {
+    keepUnconfirmedOn: ["account_changed", "unauthorized"],
     messages,
     showErrorToast: false,
     onSuccess: result => onSaved({ ...result, name: system!.name }),
@@ -105,7 +110,7 @@ export function AddToSystemDialog({
   function submit() {
     if (choosing || stale || call.pending || !ready) return;
     const expectedSymbols = additions.map(row => ({ assetId: row.id, houseSymbol: row.houseSymbol }));
-    const checks = { expectedSymbols, expectedImport, ...(expectedHouseGroup && { expectedHouseGroup }) };
+    const checks = { expectedAccountId: accountId, expectedSymbols, expectedImport, ...(expectedHouseGroup && { expectedHouseGroup }) };
     if (creating) {
       create.run({
         name: name.trim(), kind,
@@ -131,6 +136,8 @@ export function AddToSystemDialog({
   }
 
   return (
+    <>
+    <SystemSaveGuard active={call.unconfirmed} />
     <Dialog
       open={active}
       hideClose
@@ -270,5 +277,6 @@ export function AddToSystemDialog({
         </ul>
       </form>}
     </Dialog>
+    </>
   );
 }

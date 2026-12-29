@@ -9,6 +9,7 @@
 import { importHaDevice } from "@/server/actions/ha/import";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray } from "drizzle-orm";
+import { revalidatePath } from "next/cache";
 
 const mocks = vi.hoisted(() => ({
   userId: { current: null as string | null },
@@ -19,7 +20,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 
 vi.mock("next/cache", () => ({
-  revalidatePath: () => undefined,
+  revalidatePath: vi.fn(),
   revalidateTag: () => undefined,
 }));
 
@@ -43,6 +44,9 @@ vi.mock("@/server/auth/session", () => {
 
 import { writeTx } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
+import { idempotencyKey, SYSTEM_SAVE_RECEIPT_PREFIX } from "@/db/schema/system";
+import { runHousekeeping } from "@/worker/jobs/housekeeping";
+import { seedUser } from "../../../helpers/db";
 import {
   appAlert,
   asset,
@@ -1737,6 +1741,117 @@ describe("systems", () => {
     const result = unwrap(await upsertSystem(input));
     expect(unwrap(await upsertSystem(input))).toEqual(result);
     expect(world.handle.db.select().from(system).all()).toHaveLength(1);
+  });
+
+  it("confirms a committed House group after a failed refresh, even after later edits and cleanup", async () => {
+    const { db } = world.handle;
+    const { a, b, review } = houseReview();
+    const input = {
+      expectedAccountId: world.user.id, idempotencyKey: newId(), expectedHouseGroup: review,
+      name: "Sensors", kind: "other", members: [{ assetId: a }, { assetId: b, role: "Backup" }],
+      locationIds: [world.locationId],
+    };
+    vi.mocked(revalidatePath).mockImplementationOnce(() => { throw new Error("Synthetic refresh failure"); });
+    expect(expectRefusal(await upsertSystem(input))).toBe("internal");
+    const saved = db.select().from(system).get()!;
+    const systemId = saved.id;
+    const receipt = db.select().from(idempotencyKey).get()!;
+    expect(receipt.key.startsWith(SYSTEM_SAVE_RECEIPT_PREFIX)).toBe(true);
+    expect(readMembers(systemId)).toHaveLength(2);
+    const changed = { ok: false, error: "system_request_conflict", details: { systemId } };
+    for (const patch of [
+      { name: "Different" }, { members: [{ assetId: b }] }, { locationIds: [] }, { expectedHouseGroup: undefined },
+    ]) expect(await upsertSystem({ ...input, ...patch })).toMatchObject(changed);
+    expect(await addSystemMembers({
+      systemId, assetIds: [b], expectedAccountId: world.user.id, idempotencyKey: input.idempotencyKey,
+    })).toMatchObject(changed);
+    for (const key of [receipt.key, receipt.key.toUpperCase()]) {
+      expect(expectRefusal(await upsertSystem({ name: "Test", kind: "other", idempotencyKey: key }))).toBe("invalid_request");
+      expect(expectRefusal(await addSystemMembers({ systemId, assetIds: [a], idempotencyKey: key }))).toBe("invalid_request");
+    }
+
+    const edit = {
+      systemId, name: "Renamed", kind: "other", members: [{ assetId: b }], idempotencyKey: newId(),
+      expectedAccountId: world.user.id, expected: { updatedAtMs: saved.updatedAtMs, memberAssetIds: [a, b] },
+    };
+    unwrap(await upsertSystem(edit));
+    const after = readSystem(systemId);
+    const clock = { now: () => receipt.createdAtMs + 2 * 86_400_000 };
+    runHousekeeping({ handle: world.handle, clock, checkpoint: false });
+    vi.mocked(revalidatePath).mockClear();
+    expect(unwrap(await upsertSystem(input))).toEqual({ systemId });
+    expect(unwrap(await upsertSystem(edit))).toEqual({ systemId });
+    expect(revalidatePath).toHaveBeenCalledWith("/equipment/systems");
+    expect(db.select().from(system).all()).toEqual([after]);
+    expect(readMembers(systemId)).toEqual([{ systemId, assetId: b, role: "Backup" }]);
+    expect(db.select().from(systemLocation).all()).toEqual([]);
+    expect(db.select().from(auditLog).where(eq(auditLog.requestId, input.idempotencyKey)).all()).toHaveLength(1);
+  });
+
+  it("binds system saves to the original account before lookup and isolates the same key across accounts", async () => {
+    const { db } = world.handle;
+    const peer = seedUser(world.handle, { username: "other", name: "Other" });
+    const input = { name: "Lighting", kind: "electrical", idempotencyKey: newId(), expectedAccountId: world.user.id };
+    expect(expectRefusal(await upsertSystem({ ...input, idempotencyKey: undefined }))).toBe("invalid_request");
+    mocks.userId.current = peer.id;
+    expect(expectRefusal(await upsertSystem(input))).toBe("account_changed");
+    expect(db.select().from(system).all()).toHaveLength(0);
+    mocks.userId.current = world.user.id;
+    const results = await Promise.all([upsertSystem(input), upsertSystem(input)]);
+    const saved = unwrap(results[0]);
+    expect(unwrap(results[1])).toEqual(saved);
+    mocks.userId.current = peer.id;
+    expect(expectRefusal(await upsertSystem(input))).toBe("account_changed");
+    expect(unwrap(await upsertSystem({ ...input, expectedAccountId: peer.id, name: "Network" }))).not.toEqual(saved);
+    expect(db.select().from(system).all()).toHaveLength(2);
+  });
+
+  it("confirms the original additions without restoring members removed after the save", async () => {
+    const { db } = world.handle;
+    const current = { name: "Heating", kind: "heating" };
+    const { systemId } = unwrap(await upsertSystem(current));
+    const unit = seedAsset(world);
+    const input = {
+      systemId, expectedTarget: current, assetIds: [unit], idempotencyKey: newId(), expectedAccountId: world.user.id,
+    };
+    vi.mocked(revalidatePath).mockImplementationOnce(() => { throw new Error("Synthetic refresh failure"); });
+    expect(expectRefusal(await addSystemMembers(input))).toBe("internal");
+    expect(readMembers(systemId)).toEqual([{ systemId, assetId: unit, role: null }]);
+    const unchanged = { ...input, idempotencyKey: newId() };
+    expect(unwrap(await addSystemMembers(unchanged))).toEqual({ systemId, addedCount: 0 });
+    unwrap(await upsertSystem({ ...current, systemId, name: "Updated" }));
+    mocks.userId.current = seedUser(world.handle, { username: "peer", name: "Peer" }).id;
+    expect(expectRefusal(await addSystemMembers(input))).toBe("account_changed");
+    mocks.userId.current = world.user.id;
+    expect(unwrap(await addSystemMembers(input))).toEqual({ systemId, addedCount: 1 });
+    expect(unwrap(await addSystemMembers(unchanged))).toEqual({ systemId, addedCount: 0 });
+    expect(await addSystemMembers({ ...input, assetIds: [newId()] })).toMatchObject({
+      ok: false, error: "system_request_conflict", details: { systemId },
+    });
+    expect(db.select().from(auditLog).where(eq(auditLog.requestId, input.idempotencyKey)).all()).toHaveLength(1);
+    expect(readMembers(systemId)).toEqual([]);
+  });
+
+  it("rolls back system changes and membership if the confirmation receipt cannot be written", async () => {
+    const { db, sqlite } = world.handle;
+    const unit = seedAsset(world);
+    const { systemId } = unwrap(await upsertSystem({ name: "Water", kind: "water" }));
+    const initial = readSystem(systemId);
+    const audit = db.select().from(auditLog).all();
+    const request = { expectedAccountId: world.user.id, idempotencyKey: newId() };
+    const add = { ...request, systemId, assetIds: [unit] };
+    sqlite.exec("CREATE TEMP TRIGGER fail_system_receipt BEFORE INSERT ON idempotency_key BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END");
+    expect(expectRefusal(await upsertSystem({
+      ...request, name: "Hot water", kind: "water", members: [{ assetId: unit }], locationIds: [world.locationId],
+    }))).toBe("internal");
+    expect(expectRefusal(await addSystemMembers(add))).toBe("internal");
+    expect(db.select().from(system).all()).toEqual([initial]);
+    expect(db.select().from(systemAsset).all()).toEqual([]);
+    expect(db.select().from(systemLocation).all()).toEqual([]);
+    expect(db.select().from(auditLog).all()).toEqual(audit);
+    expect(db.select().from(idempotencyKey).all()).toEqual([]);
+    sqlite.exec("DROP TRIGGER fail_system_receipt");
+    expect(unwrap(await addSystemMembers(add))).toEqual({ systemId, addedCount: 1 });
   });
 
   it("retains roles and historical members on edit and clears a role only when requested", async () => {

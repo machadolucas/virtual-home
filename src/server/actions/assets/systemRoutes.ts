@@ -22,6 +22,7 @@ const version = z.number().int().nonnegative();
 const equipmentReview = upsertSystemInput.shape.expectedHouseGroup.unwrap().omit({ group: true })
   .refine(({ rows }) => new Set(rows.map(row => row.assetId)).size === rows.length);
 const batch = {
+  expectedAccountId: upsertSystemInput.shape.expectedAccountId,
   routes: z.array(z.strictObject({ id: RowIdSchema, modelRevisionId: RowIdSchema, updatedAtMs: version }))
     .min(1).max(200).refine(rows => new Set(rows.map(row => row.id)).size === rows.length),
   idempotencyKey: z.string().min(8).max(200),
@@ -63,6 +64,7 @@ function reviewedTarget(tx: Db, selection: z.infer<typeof input>["selection"]) {
 export const changeSystemRoutes = freshAction(input, ({ requestId, selection }, session) => {
   const { routes } = selection;
   const userId = session.user.id;
+  if (selection.expectedAccountId && selection.expectedAccountId !== userId) throw new HttpError(403, "account_changed");
   const equipment = selection.operation === "create" ? selection.equipment : undefined;
   if (equipment && equipment.accountId !== userId) throw new HttpError(403, "account_changed");
   const key = SYSTEM_ROUTES_RECEIPT_PREFIX + digest([userId, requestId]);

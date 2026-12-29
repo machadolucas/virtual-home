@@ -199,6 +199,7 @@ export function EquipmentList({
   function reviewSystem(rows: EquipmentListRow[], opener: HTMLElement) {
     confirmReturnFocus.current = opener;
     setSystemReview({
+      accountId,
       systems,
       rows: rows.map(({ id, name, locationPath, houseSymbol }) => ({
         id, name, locationPath, houseSymbol, hidden: !visibleIds.has(id),

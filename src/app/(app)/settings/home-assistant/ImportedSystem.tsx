@@ -59,7 +59,7 @@ export function ImportedSystem({ accountId, result, current, filtering }: {
     </p>}
     {data && !filtering && <AddToSystemDialog returnFocusRef={trigger} onCancel={review.reset} onSaved={setSaved}
       review={{
-        expectedImport, systems: data.systems,
+        accountId, expectedImport, systems: data.systems,
         rows: data.rows.map(({ deviceId, ...row }) => ({
           ...row, hidden: !current.has(deviceId),
           reference: duplicates.has(row.name.trim().toLowerCase()) ? references.get(deviceId) : undefined,

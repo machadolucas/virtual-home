@@ -12,6 +12,7 @@ import type { HouseGroupCandidate } from "@/server/queries/assets/houseGroups";
 import { systemsScope, type RouteFocus } from "@/features/assets/routeFocus";
 import { matchesSearchTerms, searchTerms } from "@/features/search/terms";
 import { useAction } from "@/features/settings/actionClient";
+import { SystemSaveGuard, systemSessionMessages } from "./SystemSaveGuard";
 import { MEDIUM_LABELS, systemOfMedium } from "@/features/projects/infraMedium";
 import { ROUTE_SYSTEM_LABEL } from "@/house/model/propertyTree";
 import type { RouteSystem } from "@/house/model/types";
@@ -25,7 +26,7 @@ import { matchingSystems, NameReview, systemOptions } from "./NameReview";
 type Target = Pick<SystemRow, "id" | "name" | "kind" | "status" | "updatedAtMs">;
 type EquipmentReview = { accountId: string; candidates: HouseGroupCandidate[] };
 type Draft = { initialRoute?: SystemRoute } & (
-  | { system: Target; choices: SystemRoute[]; operation: "link" | "unlink" }
+  | { system: Target; accountId: string; choices: SystemRoute[]; operation: "link" | "unlink" }
   | (EquipmentReview & { group: RouteSystem; systems: Target[]; choices: SystemRoute[]; operation: "organize"; reviewAll?: boolean })
 );
 type Destination = { mode: "existing" | "new"; id: string; name: string; kind: string };
@@ -144,9 +145,10 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
   const ready = selected.length > 0 && (choosing || (creating
     ? Boolean(destination.name.trim() && destination.kind && !matches.length) : Boolean(target)));
   const call = useAction(changeSystemRoutes, {
+    keepUnconfirmedOn: ["account_changed", "unauthorized"],
     messages: {
       system_changed: "This system changed. Close and refresh to review it again.",
-      account_changed: "Your account changed. Refresh and review the equipment again.",
+      ...systemSessionMessages,
       house_group_changed: "Equipment changed while you were choosing. Nothing was saved. Refresh and review the equipment again.",
       system_name_taken: "An active system already uses that name. Choose it or enter a different name.",
       system_routes_changed: "The route selection changed. Nothing was updated. Close and refresh to review the latest routes.",
@@ -178,6 +180,7 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
       return;
     }
     const batch = {
+      expectedAccountId: draft.accountId,
       routes: reviewed.map(({ id, modelRevisionId, updatedAtMs }) => ({ id, modelRevisionId, updatedAtMs })),
       idempotencyKey: call.idempotencyKey,
     };
@@ -203,6 +206,8 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
   }
 
   return (
+    <>
+    <SystemSaveGuard active={call.unconfirmed} />
     <Dialog open={active} size="lg" returnFocusRef={opener} onOpenChange={open => { if (!open) cancel(); }}
       title={<span className="line-clamp-2 [overflow-wrap:anywhere]">{draft.operation === "organize"
         ? review ? `Add ${quantity(reviewed.length)} to a system` : "Organize routes"
@@ -307,6 +312,7 @@ function RouteDialog({ draft, onClose, opener, active = true }: {
         />
       </div>
     </Dialog>
+    </>
   );
 }
 
@@ -331,7 +337,7 @@ export function FocusedRoute({ active, focus, choices, systems, accountId, candi
     }
   }, [active, focus?.route.id]);
   function snapshot({ route, system }: RouteFocus): Draft {
-    if (system) return { initialRoute: route, operation: "unlink", system, choices: [route] };
+    if (system) return { initialRoute: route, operation: "unlink", accountId, system, choices: [route] };
     return {
       initialRoute: route, operation: "organize", group: systemOfMedium(route.medium), accountId, candidates,
       systems: systems.filter(row => row.status === "active"),
@@ -418,7 +424,8 @@ export function UnassignedRoutes({ choices, systems, accountId, candidates }: Eq
   );
 }
 
-export function SystemRoutes({ system, linked, available }: {
+export function SystemRoutes({ system, linked, available, accountId }: {
+  accountId: string;
   system: Target;
   linked: SystemRoute[];
   available: SystemRoute[];
@@ -441,11 +448,11 @@ export function SystemRoutes({ system, linked, available }: {
         <div className="flex flex-wrap gap-2">
           {canLink && <Button size="sm" className="min-h-11 sm:min-h-9" onClick={event => {
             opener.current = event.currentTarget;
-            setDraft({ operation: "link", system, choices: available });
+            setDraft({ operation: "link", accountId, system, choices: available });
           }}>Link routes</Button>}
           {linked.length > 0 && <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={event => {
             opener.current = event.currentTarget;
-            setDraft({ operation: "unlink", system, choices: linked });
+            setDraft({ operation: "unlink", accountId, system, choices: linked });
           }}>Unlink routes</Button>}
         </div>
       </div>

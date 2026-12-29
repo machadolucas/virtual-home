@@ -1,9 +1,11 @@
 "use server";
 
+import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { getDb, writeTx, type Db } from "@/db/client";
 import { newId, nowMs } from "@/db/ids";
+import { idempotencyKey, SYSTEM_SAVE_RECEIPT_PREFIX } from "@/db/schema/system";
 import { asset, infraRoute, location, maintenanceOccurrence, maintenancePlan, projectLink, system, systemAsset, systemLocation } from "@/db/schema";
 import { ConflictError, NotFoundError, ValidationError } from "@/domain/errors";
 import { writeAudit } from "@/domain/inventory";
@@ -98,10 +100,51 @@ function revalidateSystems(): void {
   revalidatePath("/(app)/equipment/[assetId]", "page");
 }
 
-export const upsertSystem = action(upsertSystemInput, async (input, session) => {
-  const { db } = getDb();
-  const systemId = mapDomainErrors(() =>
-    writeTx(db, (tx) => {
+type SystemRequest = { expectedAccountId?: string; idempotencyKey?: string };
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+/** Leave only legacy keys visible to the generic action replay lookup. The next check
+ * must run for every account-bound request, including a retry after a lost reply. */
+function submission<T extends SystemRequest>(input: T) {
+  return { input, idempotencyKey: input.expectedAccountId ? undefined : input.idempotencyKey };
+}
+
+function saveSystem<R extends { systemId: string }>(
+  operation: "save" | "add", userId: string, input: SystemRequest, save: (tx: Db) => R,
+) {
+  if (input.expectedAccountId && input.expectedAccountId !== userId) throw new HttpError(403, "account_changed");
+  const receipt = input.expectedAccountId ? {
+    key: SYSTEM_SAVE_RECEIPT_PREFIX + digest([userId, input.idempotencyKey]),
+    payload: digest([operation, input]),
+  } : null;
+  const result = mapDomainErrors(() => writeTx(getDb().db, tx => {
+    if (!receipt) return save(tx);
+    const row = tx.select().from(idempotencyKey).where(eq(idempotencyKey.key, receipt.key)).get();
+    if (row) {
+      if (row.userId !== userId) throw new HttpError(403, "account_changed");
+      const saved = JSON.parse(row.responseJson) as { payload: string; result: R };
+      if (saved.payload !== receipt.payload) {
+        throw new ConflictError("system_request_conflict", "This request already saved different details.", {
+          systemId: saved.result.systemId,
+        });
+      }
+      return saved.result;
+    }
+    const result = save(tx);
+    tx.insert(idempotencyKey).values({
+      key: receipt.key, userId, createdAtMs: nowMs(),
+      responseJson: JSON.stringify({ payload: receipt.payload, result }),
+    }).run();
+    return result;
+  }));
+  revalidateSystems();
+  return result;
+}
+
+export const upsertSystem = action(
+  upsertSystemInput.transform(input => submission(input)),
+  ({ input }, session) =>
+    saveSystem("save", session.user.id, input, tx => {
       const ctx = userContext(session, tx);
       const id = input.systemId ?? newId();
       const before = input.systemId ? tx.select().from(system).where(eq(system.id, id)).get() : null;
@@ -203,19 +246,16 @@ export const upsertSystem = action(upsertSystemInput, async (input, session) => 
         summary: `system ${input.name} with ${input.members.length} unit(s) across ${locations.length} location(s)`,
         requestId: input.idempotencyKey,
       });
-      return id;
+      return { systemId: id };
     }),
-  );
-  revalidateSystems();
-  return { systemId };
-});
+);
 
 /** A list selection adds links only. It never replaces membership or the rooms served. */
-export const addSystemMembers = action(addSystemMembersInput, async (input, session) => {
-  const { db } = getDb();
-  const { systemId, assetIds } = input;
-  const addedCount = mapDomainErrors(() =>
-    writeTx(db, (tx) => {
+export const addSystemMembers = action(
+  addSystemMembersInput.transform(input => submission(input)),
+  ({ input }, session) =>
+    saveSystem("add", session.user.id, input, tx => {
+      const { systemId, assetIds } = input;
       const ctx = userContext(session, tx);
       const row = tx.select().from(system).where(eq(system.id, systemId)).get();
       const target = input.expectedTarget;
@@ -228,7 +268,7 @@ export const addSystemMembers = action(addSystemMembersInput, async (input, sess
       const roles = memberRoles(tx, systemId);
       requireImportedEquipment(tx, session.user.id, input.expectedImport, assetIds, roles);
       const additions = assetIds.filter((assetId) => !roles.has(assetId));
-      if (additions.length === 0) return 0;
+      if (additions.length === 0) return { systemId, addedCount: 0 };
       if (roles.size + additions.length > SYSTEM_MEMBER_LIMIT) throw new ConflictError("system_full");
 
       tx.insert(systemAsset).values(additions.map((assetId) => ({ systemId, assetId }))).run();
@@ -244,12 +284,9 @@ export const addSystemMembers = action(addSystemMembersInput, async (input, sess
         changes: { memberAssetIds: [[...roles.keys()], [...roles.keys(), ...additions]] },
         requestId: input.idempotencyKey,
       });
-      return additions.length;
+      return { systemId, addedCount: additions.length };
     }),
-  );
-  revalidateSystems();
-  return { systemId, addedCount };
-});
+);
 
 export const deleteSystem = freshAction(deleteSystemInput, async (input, session) => {
   const { db } = getDb();

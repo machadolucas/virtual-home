@@ -46,6 +46,7 @@ function GroupDialog({ draft, opener, close }: {
     <AddToSystemDialog
       returnFocusRef={opener}
       review={{
+        accountId: draft.accountId,
         systems: draft.systems,
         rows: chosen.map(row => ({ ...row, hidden: false })),
         expectedHouseGroup: {

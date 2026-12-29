@@ -8,6 +8,7 @@ import {
   location, modelNode, modelRevision, system, systemAsset, systemLocation,
 } from "@/db/schema";
 import { SYSTEM_ROUTES_RECEIPT_PREFIX } from "@/server/api/action";
+import { runHousekeeping } from "@/worker/jobs/housekeeping";
 import { changeSystemRoutes } from "@/server/actions/assets/systemRoutes";
 import { addSystemMembers } from "@/server/actions/assets/systems";
 import { houseGroupCandidates } from "@/server/queries/assets/houseGroups";
@@ -198,6 +199,33 @@ it("links a reviewed batch once, preserving path data and refusing a replay afte
   expect(expectRefusal(await changeSystemRoutes({ ...input, operation: "unlink" }))).toBe("system_routes_changed");
   auth.userId = "";
   expect(expectRefusal(await changeSystemRoutes(input))).toBe("unauthorized");
+});
+
+it("checks the original account for route-only saves and confirms a lost reply after cleanup", async () => {
+  const { db } = world.handle;
+  const expectedAccountId = world.user.id;
+  const peer = seedUser(world.handle, { username: "other", name: "Other" });
+  const route = seed("Pipe");
+  const input = { ...change(route), expectedAccountId };
+  auth.userId = peer.id;
+  for (const review of [input, { ...input, operation: "unlink" }, { ...create(route), expectedAccountId }]) {
+    expect(expectRefusal(await changeSystemRoutes(review))).toBe("account_changed");
+  }
+  expect(db.select().from(idempotencyKey).all()).toHaveLength(0);
+  expect(db.select().from(infraRoute).get()?.systemId).toBeNull();
+  auth.userId = expectedAccountId;
+  vi.mocked(revalidatePath).mockImplementationOnce(() => { throw new Error("Synthetic refresh failure"); });
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("internal");
+  const row = db.select().from(infraRoute).get()!;
+  expect(row.systemId).toBe("a");
+  const clock = { now: () => row.updatedAtMs + 2 * 86_400_000 };
+  runHousekeeping({ handle: world.handle, clock, checkpoint: false });
+  auth.userId = peer.id;
+  expect(expectRefusal(await changeSystemRoutes(input))).toBe("account_changed");
+  auth.userId = expectedAccountId;
+  expect(unwrap(await changeSystemRoutes(input))).toEqual({ changedCount: 1 });
+  expect(db.select().from(infraRoute).all()).toEqual([row]);
+  expect(db.select().from(auditLog).all()).toHaveLength(1);
 });
 
 it("still confirms receipts from before route-based creation even after the reviewed rows changed", async () => {

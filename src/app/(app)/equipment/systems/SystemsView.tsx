@@ -64,7 +64,7 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
               All equipment
             </Link>
             {overview ? (
-              <SystemDialog assets={assets} locations={locations} models={models} activeNames={activeNames} />
+              <SystemDialog accountId={accountId} assets={assets} locations={locations} models={models} activeNames={activeNames} />
             ) : (
               <Link href="/equipment/systems" className={`${buttonClasses({ variant: "secondary" })} min-h-11 sm:min-h-9`}>
                 All systems
@@ -117,6 +117,7 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
             actions={
               <>
                 <SystemDialog
+                  accountId={accountId}
                   activeNames={activeNames}
                   models={models}
                   assets={historical.length ? [...historical, ...assets] : assets}
@@ -172,7 +173,7 @@ export function SystemsView({ systems, assets, historicalHints, locations, units
                 </dd>
               </div>
             </dl>
-            {!overview && <SystemRoutes system={system} linked={linked} available={routes.get(null) ?? []} />}
+            {!overview && <SystemRoutes accountId={accountId} system={system} linked={linked} available={routes.get(null) ?? []} />}
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3">
               <h3 className="font-medium">Equipment ({memberAssetIds.length})</h3>
               {!overview && system.status === "active" && activeCount > 0 && (
